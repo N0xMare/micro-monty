@@ -1238,7 +1238,10 @@ impl Vm {
             frac_grouping: None,
             ty: Some(char::from(conv)),
         };
-        self.burn(p / 8);
+        // Nonfinite values emit a fixed token, regardless of precision.
+        if x.is_finite() {
+            self.burn(p / 8);
+        }
         let s = self.format_float(x, &spec)?;
         let head = usize::from(s.starts_with(['-', '+', ' ']));
         if extra == 0 {

@@ -2916,6 +2916,22 @@ fn percent_buffers_share_the_memory_budget() {
 }
 
 #[test]
+fn nonfinite_percent_precision_fits_a_small_fuel_budget() {
+    let engine = Engine::new(EngineConfig::default());
+    let code = engine
+        .compile(
+            include_str!("../../../conformance/own/942_nonfinite_percent_precision.py"),
+            "percent.py",
+        )
+        .expect("compiles");
+    let mut session = Session::new(&engine).expect("session");
+    session.set_fuel(Some(1_000));
+    session.set_fuel_total(Some(1_000));
+    assert_eq!(session.start(&code), Progress::Complete(None));
+    assert!(session.fuel_total().expect("a total") > 0);
+}
+
+#[test]
 fn byte_builders_keep_their_capacity_charged_during_arena_allocation() {
     // Byte results are built in their final arena block (bytes.rs), so the
     // peak is the result itself: 4 MiB cannot hold it on top of the session.
