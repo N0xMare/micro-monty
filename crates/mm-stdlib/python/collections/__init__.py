@@ -215,6 +215,17 @@ def _slice_bound(i, n):
 _DEQUE_FIELDS = ('_items', '_head', '_maxlen', '_state')
 
 
+def _deque_iter(d, state):
+    i = 0
+    while True:
+        if d._state != state:
+            raise RuntimeError('deque mutated during iteration')
+        if i >= len(d._items) - d._head:
+            return
+        yield d._items[d._head + i]
+        i += 1
+
+
 class deque:
     __mm_tpname__ = 'collections.deque'
     __abc_tpflags__ = 1 << 5  # a sequence to `match`
@@ -465,15 +476,8 @@ class deque:
                 self._set_list(items[n - k:] + items[:n - k])
 
     def __iter__(self):
-        state = self._state
-        i = 0
-        while True:
-            if self._state != state:
-                raise RuntimeError('deque mutated during iteration')
-            if i >= len(self._items) - self._head:
-                return
-            yield self._items[self._head + i]
-            i += 1
+        # Capture the mutation state at iterator creation, not its first next.
+        return _deque_iter(self, self._state)
 
     def __reversed__(self):
         state = self._state
@@ -528,35 +532,54 @@ class deque:
             return f'deque({body})'
         return f'deque({body}, maxlen={self._maxlen})'
 
-    def __eq__(self, other):
+    def _compare(self, other, op):
         if not isinstance(other, deque):
             return NotImplemented
-        return self._list() == other._list()
+        if op == 'eq' or op == 'ne':
+            if self is other:
+                return op == 'eq'
+            if deque.__len__(self) != deque.__len__(other):
+                return op == 'ne'
+        # Advance the live iterators, which check their mutation state only
+        # if the preceding elements compared equal and we need another pair.
+        left, right = iter(self), iter(other)
+        end = object()
+        while True:
+            a, b = next(left, end), next(right, end)
+            if a is end or b is end:
+                a, b = a is not end, b is not end
+                break
+            if a is not b and not (a == b):
+                break
+        if op == 'lt':
+            return bool(a < b)
+        if op == 'le':
+            return bool(a <= b)
+        if op == 'gt':
+            return bool(a > b)
+        if op == 'ge':
+            return bool(a >= b)
+        if op == 'eq':
+            return bool(a == b)
+        return bool(a != b)
+
+    def __eq__(self, other):
+        return self._compare(other, 'eq')
 
     def __ne__(self, other):
-        if not isinstance(other, deque):
-            return NotImplemented
-        return self._list() != other._list()
+        return self._compare(other, 'ne')
 
     def __lt__(self, other):
-        if not isinstance(other, deque):
-            return NotImplemented
-        return self._list() < other._list()
+        return self._compare(other, 'lt')
 
     def __le__(self, other):
-        if not isinstance(other, deque):
-            return NotImplemented
-        return self._list() <= other._list()
+        return self._compare(other, 'le')
 
     def __gt__(self, other):
-        if not isinstance(other, deque):
-            return NotImplemented
-        return self._list() > other._list()
+        return self._compare(other, 'gt')
 
     def __ge__(self, other):
-        if not isinstance(other, deque):
-            return NotImplemented
-        return self._list() >= other._list()
+        return self._compare(other, 'ge')
 
     __hash__ = None
 

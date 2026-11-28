@@ -407,7 +407,7 @@
 {"file":"list__unpack_type_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"longint__index_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"longint__repeat_error.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"lookup__mutation.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError: expected RuntimeError","category":"unexpected AssertionError"}
+{"file":"lookup__mutation.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"loop__break_continue.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"loop__break_finally.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"loop__break_in_function_error.py","tags":["cpython"],"status":"pass","reason":""}
