@@ -546,7 +546,7 @@ impl Vm {
             }
         }
         put_u32(out, self.tramp);
-        put_u64(out, self.std_scratch);
+        put_u64(out, self.prelude_unpack);
         // Bundled modules: the code range each was loaded into, its body
         // and its globals (its code is referenced, not stored).
         put_len(out, self.std_codes.len());
@@ -1841,7 +1841,10 @@ impl Vm {
             }));
         }
         let tramp = need(r.u32(), "code table")?;
-        let mut std_scratch = need(r.u64(), "bundled workspace")?;
+        let prelude_unpack = need(r.u64(), "prelude unpacking workspace")?;
+        // Recover program decode workspace from the referenced code on this
+        // target. Only the width-independent prelude unpacking peak is saved.
+        let mut std_scratch = prelude_unpack;
         charge(&mut budget, std_scratch)?;
         let nstd = need(r.count(20), "bundled modules")?;
         if nstd != stdlib.len() {
@@ -1910,8 +1913,6 @@ impl Vm {
                         // module cache holds). The reservation is a maximum,
                         // not the sum of imported programs.
                         drop(std_prog.take());
-                        // The saved workspace was measured on the writer's
-                        // target; this one may need more (wider pointers).
                         let allowance = budget.saturating_add(std_scratch);
                         let mut workspace = allowance;
                         // Instructions are decoded when a code first runs
@@ -2704,6 +2705,7 @@ impl Vm {
             stdlib,
             std_codes,
             std_globals,
+            prelude_unpack,
             std_scratch,
             module_cache,
             host_code_in_snapshots: false,

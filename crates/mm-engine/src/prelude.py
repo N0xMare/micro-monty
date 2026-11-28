@@ -11,8 +11,12 @@
 # named `_op_<name>`. Helpers from the engine (`_dict_probe`, ...) and
 # `_MISSING` are installed before this module runs. Its frames are hidden
 # from tracebacks.
+#
+# Each top-level `# pack: ...` starts a named chunk. Keep units that are
+# loaded together in one chunk and leave room below the 4 KiB cap. The
+# build rejects overflow instead of moving units to the next chunk.
 
-# --------------------------------------------------------------- keys
+# pack: key lookup and equality
 
 
 def _khash(k, what):
@@ -247,6 +251,9 @@ def _eq_bool(a, b):
     return True if a == b else False
 
 
+# pack: ordering, membership and index normalization
+
+
 def _ord(a, b, d):
     # The order of two lists or two tuples at nesting `d` (-1, 0, 1, or 2
     # if unordered), found in one descent: `==` and then `<` at each level
@@ -464,6 +471,9 @@ def _slice_part(x):
     return _key
 
 
+# pack: subscript, store and collection-update handoffs
+
+
 def _key(k):
     # A subscript with `__index__` objects as (slice) indices. A slice's
     # in CPython's order (`PySlice_Unpack`): the step, the start, then the
@@ -624,6 +634,9 @@ def _op_dict_update(d, m, in_call, f):
         d[k] = m[k]
 
 
+# pack: unpacking, iteration and coroutine handoffs
+
+
 def _op_unpack(v, n):
     out = []
     for x in v:
@@ -726,6 +739,9 @@ def _seq_iter(v):
             return
         yield x
         i += 1
+
+
+# pack: binary operators
 
 
 def _op_binop(a, b, op, inplace):
@@ -928,7 +944,7 @@ def _percent(fmt, args):
         pre.append(x)
 
 
-# ---------------------------------------------------------------- repr
+# pack: representations and string conversion
 
 # What no iterator yields: the end of one.
 _REPR_END = []
@@ -1166,6 +1182,9 @@ def _str(a):
     return _repr_of(x)
 
 
+# pack: formatting, printing, numeric conversion and hashing
+
+
 def _format(a):
     v = a[0]
     spec = a[1] if len(a) > 1 else ''
@@ -1306,6 +1325,9 @@ def _BaseException___repr__(a):
 
 def _object___repr__(a):
     return _repr_of(a[0])
+
+
+# pack: call, construction and argument-conversion handoffs
 
 
 def _object___new__(a, kw=None):
@@ -1497,6 +1519,9 @@ def _pulled(it, f, conv, ok):
             f((x,))
         xs.append(x)
     return xs
+
+
+# pack: iterable conversion, container construction and mutators
 
 
 def _is_float(x):
@@ -1704,6 +1729,9 @@ def _set_update(a):
         set.update(s, a[i])
 
 
+# pack: set algebra and dict view operations
+
+
 def _set_union(a):
     # CPython's `set_union`: the set itself among the others is skipped.
     s = set(a[0])
@@ -1880,6 +1908,9 @@ def _frozenset_symmetric_difference(a):
     return _set_table(_set_symmetric_difference(a), None)
 
 
+# pack: sequence methods and dir handoffs
+
+
 def _seq_find(seq, x, start, stop):
     n = len(seq)
     if start < 0:
@@ -2025,6 +2056,8 @@ def _module___dir__(args):
     return list(d) + ['__name__']
 
 
+# pack: builtin names for dir
+
 # CPython 3.14's names of builtin types that micro-monty implements as VM
 # operations or data attributes, not method-table entries.
 _DIR_EXTRA = {
@@ -2090,6 +2123,9 @@ _DIR_EXTRA = {
     'OSError': 'characters_written errno filename filename2 strerror',
     'StopIteration': 'value',
 }
+
+
+# pack: builtin construction and iterable consumers
 
 
 def _bx_call(cls, args, kw):
@@ -2340,6 +2376,9 @@ def _max(a, key, default):
     return _minmax(a, key, default, 'max', True)
 
 
+# pack: sorting and iterator-producing builtins
+
+
 def _sort(xs, key, reverse):
     if key is _MISSING or key is None:
         keys = list(xs)
@@ -2520,6 +2559,9 @@ def filter(f, iterable, /):
     return _filter_gen(f, iter(iterable))
 
 
+# pack: open and string format entry points
+
+
 def open(file, mode='r', buffering=-1, encoding=None, errors=None, newline=None, closefd=True,
          opener=None):
     # The sandbox has no filesystem: an embedder that has one registers an
@@ -2554,6 +2596,9 @@ def _str_format(a, kw):
 
 def _str_format_map(a):
     return _fmt_build(a[0], None, a[1], [0, 0], 2)
+
+
+# pack: text transformation and scalar conversions
 
 
 def _str_maketrans(a):
@@ -2704,6 +2749,9 @@ def _float(a):
     if isinstance(r, float):
         return _bx_value(r)
     raise TypeError(f'{type(x).__name__}.__float__ returned non-float (type {type(r).__name__})')
+
+
+# pack: string format parser
 
 
 def _fmt_int(s):
@@ -2880,6 +2928,9 @@ def _fmt_field(name, args, kw, auto):
     return v
 
 
+# pack: numeric slots and class construction handoffs
+
+
 def _pow_slot(t):
     # Which `nb_power` type `t` has: user classes defining `__pow__` or
     # `__rpow__` share one slot (CPython's `slot_nb_power`).
@@ -3043,7 +3094,7 @@ def _finish_class(cls, kwargs):
     return cls
 
 
-# --------------------------------------------------------------- match
+# pack: pattern matching and interactive builtins
 
 _MATCH_SELF = (bool, bytes, dict, float, frozenset, int, list, set, str, tuple)
 
@@ -3148,7 +3199,7 @@ def help(*args, **kwds):
     print(text, end='' if text.endswith('\n') else '\n')
 
 
-# ---------------------------------------------------------- reporting
+# pack: session reports and result repr
 
 
 def _post_complete(v):
@@ -3276,7 +3327,7 @@ def _rl_repr(x, level):
     return _rl_cut(s, 30)
 
 
-# ---------------------------------------------------------------- json
+# pack: JSON decoder
 # The `json` module (docs/spec.md §12): argument handling as in CPython's
 # json/__init__.py, encoder.py and decoder.py; encoding and scanning are
 # native, and anything the native encoder cannot write itself (a `default=`
@@ -3358,6 +3409,8 @@ def _json_decode(dec, s, idx):
     v = _json_hooks(r[0], hooks) if raw else r[0]
     return v if idx is None else (v, r[1])
 
+
+# pack: JSON encoder and dump entry points
 
 __name__ = 'json.encoder'
 
@@ -3484,6 +3537,9 @@ def _json_tname(o):
     return f'{m}.{t.__qualname__}'
 
 
+# pack: JSON encoder fallback
+
+
 def _json_py(o, st, level):
     markers, default, ea, indent, ksep, isep, sort_keys, skipkeys, allow_nan, out = st
     if o is None:
@@ -3584,6 +3640,9 @@ def _json_py(o, st, level):
             del markers[id(o)]
 
 
+# pack: JSON load entry points and hooks
+
+
 def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, parse_constant=None,
           object_pairs_hook=None, **kw):
     if isinstance(s, str):
@@ -3667,7 +3726,7 @@ def load(fp, *, cls=None, object_hook=None, parse_float=None, parse_int=None, pa
                  object_pairs_hook=object_pairs_hook, **kw)
 
 
-# ------------------------------------------------------------- asyncio
+# pack: asyncio futures and semaphores
 # `asyncio` (docs/spec.md §8.5): gather, sleep, create_task, the
 # Task/Future methods and cancellation are native; these follow CPython
 # 3.14's runners.py, locks.py, tasks.py and timeouts.py over the native
@@ -3804,6 +3863,9 @@ def _aio_opt(qual, args, kwargs, names, defaults):
     return out
 
 
+# pack: asyncio lock and event
+
+
 class Lock:
 
     def __init__(self):
@@ -3901,6 +3963,9 @@ class Event:
             self._waiters.remove(fut)
 
 
+# pack: asyncio condition
+
+
 class Condition:
 
     def __init__(self, *args, **kwargs):
@@ -3981,6 +4046,9 @@ class Condition:
 
     def notify_all(self):
         self.notify(len(self._waiters))
+
+
+# pack: asyncio barrier and runner entry
 
 
 class Barrier:
@@ -4110,6 +4178,9 @@ async def _aio_await(aw):
 
 async def _aio_noop():
     pass
+
+
+# pack: asyncio runner and async generator shutdown
 
 
 class Runner:
@@ -4259,6 +4330,9 @@ async def _aio_close_asyncgens(gens):
                     'exception': r, 'asyncgen': g})
 
 
+# pack: asyncio completion, reporting and timed waits
+
+
 def _aio_unretrieved():
     # What CPython's Future.__del__ reports when the last reference goes.
     from _mm import aio_unretrieved
@@ -4403,6 +4477,8 @@ def as_completed(fs, *, timeout=None):
         raise TypeError(f'expects an iterable of awaitables, not {type(fs).__name__}')
     return _AsCompletedIterator(fs, timeout)
 
+
+# pack: asyncio queue and its exceptions
 
 __name__ = 'asyncio.queues'
 
@@ -4576,6 +4652,9 @@ class Queue:
                 putter.set_result(None)
 
 
+# pack: asyncio queue variants
+
+
 class PriorityQueue(Queue):
 
     def _init(self, maxsize):
@@ -4601,6 +4680,8 @@ class LifoQueue(Queue):
     def _get(self):
         return self._queue.pop()
 
+
+# pack: asyncio callback handles
 
 __name__ = 'asyncio.events'
 
@@ -4732,6 +4813,9 @@ def _aio_call_at(when, callback, args, kwargs):
     return h
 
 
+# pack: asyncio event loop
+
+
 class _UnixSelectorEventLoop:
     # The one event loop: the engine's scheduler on the virtual clock.
     __module__ = 'asyncio.unix_events'
@@ -4838,6 +4922,9 @@ class _UnixSelectorEventLoop:
 
 
 EventLoop = _UnixSelectorEventLoop
+
+
+# pack: asyncio loop, future and task helpers
 
 
 def _aio_unavailable(what, group):
@@ -4959,6 +5046,9 @@ def ensure_future(coro_or_future, *, loop=None):
     raise TypeError('An asyncio.Future, a coroutine or an awaitable is required')
 
 
+# pack: asyncio waiting and shielding
+
+
 def _release_waiter(waiter, *args):
     if not waiter.done():
         waiter.set_result(None)
@@ -5046,6 +5136,8 @@ def shield(arg):
     outer.add_done_callback(_outer_done_callback)
     return outer
 
+
+# pack: asyncio task group
 
 __name__ = 'asyncio.taskgroups'
 
@@ -5194,6 +5286,8 @@ class TaskGroup:
             self._parent_task.cancel()
 
 
+# pack: asyncio timeout contexts
+
 __name__ = 'asyncio.timeouts'
 
 
@@ -5281,7 +5375,7 @@ def timeout_at(when):
     return Timeout(when)
 
 
-# ----------------------------------------------------------------- sys
+# pack: sys struct sequences and eager exports
 # `sys` struct sequences (`version_info`, `float_info`, `flags`): tuples
 # with field names, without tuple subclassing.
 
@@ -5416,6 +5510,9 @@ _int_info = _StructSeq(
 _int_max_str_digits = 4300
 
 
+# pack: sys controls and builtin slot wrappers
+
+
 def exit(*args):
     # `sys.exit`: CPython sets the status as the exception's value, so a
     # tuple becomes its arguments.
@@ -5492,7 +5589,7 @@ def _slot(name, a):
     return a[0] >= a[1]
 
 
-# --------------------------------------------------------- host records
+# pack: host records and metaclass calls
 # A `HostValue::Record` from the host arrives as an instance of a named
 # tuple class the engine builds from these methods (one class per name and
 # field list, cached in `_host_records`); a named tuple sent to the host
@@ -5587,6 +5684,8 @@ def _type_call(cls, args, kw):
             init(obj, *args, **kw)
     return obj
 
+
+# pack: namespace and class inspection handoffs
 
 # `__import__(name, fromlist=...)` with a non-empty `fromlist`: the named
 # module itself, and for a package each `fromlist` name that is not an
@@ -5783,6 +5882,9 @@ def _unionable(x):
     return x is None or isinstance(x, (type, GenericAlias, Union))
 
 
+# pack: generic aliases
+
+
 class GenericAlias:
     __module__ = 'types'
     __mm_tpname__ = 'types.GenericAlias'
@@ -5870,6 +5972,9 @@ def _union_of(args):
     self = object.__new__(Union)
     object.__setattr__(self, '__args__', tuple(flat))
     return self
+
+
+# pack: unions and type-protocol handoffs
 
 
 class Union:
@@ -5976,6 +6081,8 @@ def _class_getitem(cls, *args):
                         f'({len(args)} given)')
     return GenericAlias(cls, args[0])
 
+
+# pack: globals view and coroutine wrapper
 
 __name__ = 'builtins'
 
@@ -6092,6 +6199,9 @@ class coroutine_wrapper:
 
     def __repr__(self):
         return f'<coroutine_wrapper object at {hex(id(self))}>'
+
+
+# pack: exception group construction and matching
 
 
 def _eg_new(cls, args, kwargs):
@@ -6237,6 +6347,9 @@ def _star_prep(st):
     return raised[0]
 
 
+# pack: exception group classes
+
+
 class BaseExceptionGroup(BaseException):
 
     def __new__(cls, *args, **kwargs):
@@ -6269,6 +6382,9 @@ class BaseExceptionGroup(BaseException):
 
 class ExceptionGroup(BaseExceptionGroup, Exception):
     __module__ = 'builtins'
+
+
+# pack: bulk and sequence scan continuations
 
 
 def _bulk(r, prog, pc, i, res):
@@ -6398,6 +6514,8 @@ def _seq_scan_rest(s, x, i, stop, kind, c):
         raise ValueError(f'{t}.index(x): x not in {t}')
     raise ValueError('list.remove(x): x not in list')
 
+
+# pack: module registry and importlib entry point
 
 # Keep the lazy registry units away from sys's eager exports, which
 # should not have to decompress the registry's code.

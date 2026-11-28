@@ -43,10 +43,35 @@ fn a_prelude_edit_moves_the_hash_or_keeps_every_unit_in_place() {
         "an alias line moved a unit's record and left the prelude hash"
     );
     // A function before the others moves records, and the hash with them.
-    let func = places(&format!("def aaaa_first(x):\n    return x + 1\n\n{src}"));
+    let func = places(&src.replacen(
+        "def _khash(",
+        "def aaaa_first(x):\n    return x + 1\n\ndef _khash(",
+        1,
+    ));
     assert!(
         base.0 != func.0 || refs_stay_valid(&base, &func),
         "a new function moved a unit's record and left the prelude hash"
+    );
+}
+
+#[test]
+fn a_prelude_group_never_spills_into_the_next_chunk() {
+    let src = |n: usize| {
+        format!(
+            "# pack: data\nPAYLOAD = {:?}\nTAIL = 0\n# pack: later\nNEXT = 1\n__name__ = 'builtins'\n",
+            "x".repeat(n)
+        )
+    };
+    let before = places(&src(4069));
+    let full = places(&src(4070));
+    assert_eq!(before.1["TAIL"].expect("tail record").0, 0);
+    assert_eq!(full.1["TAIL"].expect("tail record").0, 0);
+    assert_eq!(before.1["NEXT"].expect("next record").0, 1);
+    assert_eq!(full.1["NEXT"], before.1["NEXT"]);
+    let error = build::unit_places(&src(4071)).expect_err("the group cannot spill");
+    assert!(
+        error.contains("# pack: data exceeds 4096 unpacked bytes at TAIL (4097 so far)"),
+        "{error}"
     );
 }
 

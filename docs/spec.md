@@ -1278,8 +1278,8 @@ xtask/size_map.py` maps the shipped builds by section and crate into
 `target/size-map/report/size-map.md`. The `mm-cell-worker` binary is larger
 (serde, tokio) and is not what the budget measures.
 
-**Bundled bytecode.** The bundled modules are written by
-`Program::encode_sections` as nine byte streams: own strings, string
+**Bundled bytecode.** `Program::encode_sections` writes each bundled
+module as its own record of nine byte streams: own strings, string
 references, other metadata, opcodes, registers, `u` operands (inline-cache
 slots predicted), and `b`, `i` and `j` operands. Strings that three or more
 modules use are stored once, raw, and made `Arc`s only when a decode uses
@@ -1291,11 +1291,13 @@ else by the session for one cell or one restore; each unpacking is still
 charged its decoder workspace, so a session's charges do not depend on
 whether the tables existed. A restore unpacks a program's instruction
 sections only when its code first runs, and then decodes the whole
-program again (§9.3). The prelude is packed the
-same way, in chunks of units (one per top-level `def`, class, instance or
-literal binding), and a unit is built in a session on the first lookup of
-its name (`mm-engine/src/prelude.rs`); no prelude Python runs at session
-start. The stdlib and the prelude are
+program again (§9.3). The prelude is packed in chunks of units (one per
+top-level `def`, class, instance or literal binding). Top-level
+`# pack: NAME` markers in `prelude.py` group units used together. Each
+nonempty group is one chunk. The build rejects a group over 4,096 unpacked
+bytes [S] rather than moving units into the next chunk. A unit is built in
+a session on the first lookup of its name (`mm-engine/src/prelude.rs`); no
+prelude Python runs at session start. The stdlib and the prelude are
 part of the one engine module: a default build, the shipped guest
 included, carries their packed bytecode in its data segments. The bundle
 guest (`host-bundle`) keeps the same bytes in the custom sections
@@ -3079,9 +3081,13 @@ bound owned capacities, not an allocator's transient peak or process RSS.
   preflight before cloning; reclamation and failed loads release. Bundled
   and synthesized code count too. Bytecode verification uses one scratch
   bit per byte of code; loading reserves the largest such workspace across
-  retained codes, so a same-budget restore can verify. Code is charged by
-  its buffers' capacities: compiled code keeps the growth slack of its
-  bytecode and tables, which an image carries and a restore reserves, so
+  retained codes, so a same-budget restore can verify. Bundled code also
+  reserves the largest unpack or decode workspace. The image carries the
+  prelude unpacking peak, including copies held during batch loads; the
+  restoring target recomputes the program decode peak in its own sizes
+  from the referenced bundled code. Code is charged by its buffers'
+  capacities: compiled code keeps the growth slack of its bytecode and
+  tables, which an image carries and a restore reserves, so
   a restored session holds and is charged what the session it came from
   is, and stays so through its next loads. The charge is not in the
   image: a restore computes it from the code and capacities it holds, in

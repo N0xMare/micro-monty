@@ -582,6 +582,7 @@ impl Vm {
         // computes the code charge from what it holds, and the session that
         // went on must be charged the same.
         let used = allowance - remaining;
+        self.prelude_unpack = self.prelude_unpack.max(used);
         if used > self.std_scratch {
             self.std_scratch = used;
             self.reserve_code(0)?;

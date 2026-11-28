@@ -1245,7 +1245,12 @@ pub struct Vm {
     /// Per bundled module: its globals, or `None` while not imported
     /// (since the last reset).
     pub(crate) std_globals: Vec<Value>,
-    /// Maximum decoder workspace across loaded modules, reserved for restore.
+    /// Maximum prelude unpacking workspace, including earlier copies in a
+    /// batch. It is width-independent and cannot be recovered from the code
+    /// references in an image, which do not say how units were batched.
+    pub(crate) prelude_unpack: u64,
+    /// Maximum of `prelude_unpack` and bundled program decode workspace on
+    /// this target, reserved for restore.
     pub(crate) std_scratch: u64,
     /// Where decoded bundled modules are shared, if anywhere. Not in the
     /// image.
@@ -1504,6 +1509,7 @@ impl Vm {
             stdlib: config.stdlib,
             std_codes: vec![None; config.stdlib.len()],
             std_globals: vec![Value::NONE; config.stdlib.len()],
+            prelude_unpack: 0,
             std_scratch: 0,
             module_cache: None,
             host_code_in_snapshots: false,

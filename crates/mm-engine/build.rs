@@ -19,7 +19,7 @@ use mm_compile::ast::{Const, Expr, ExprKind, Module, Params, Stmt, StmtKind, Una
 use mm_compile::bytecode::{Code, Program, instr_len, op, opcode, operand};
 use std::{collections::BTreeMap, env, fmt::Write as _, fs, path::Path, path::PathBuf};
 
-/// Unpacked bytes per chunk of units, about: a lookup unpacks one chunk.
+/// Maximum unpacked bytes in a named group: a lookup unpacks one chunk.
 const CHUNK: usize = 4096;
 
 /// Parts per chunk: the nine program sections, then the unit records.
@@ -421,7 +421,7 @@ fn main() -> Result<(), String> {
     let module = mm_parse::parse(&src).map_err(|e| format!("prelude.py: {e:?}"))?;
     let out_dir = PathBuf::from(env::var("OUT_DIR").map_err(|e| e.to_string())?);
     let (module_name, units) = split(&module)?;
-    write_units(&out_dir, &module_name, &units)?;
+    write_units(&out_dir, &module_name, &units, &src)?;
     // The VM-section codec (sections, `Cont` and host-value encodings,
     // snapshotted mode flags), whole.
     write_layout_hash(&out_dir, &["src/snapshot.rs"])
@@ -587,10 +587,6 @@ fn fnv1a(parts: &[&[u8]]) -> u64 {
     hash
 }
 
-/// Writes `prelude_chunks.bin` and `prelude_units.rs`. Unit records (see
-/// [`record`]) go into chunks of about [`CHUNK`] bytes in source order,
-/// packed against one shared Huffman header. The Rust side gets the chunk
-/// bounds, the sorted unit names and one row per unit.
 /// Where each unit's record is: its chunk, offset and length in the
 /// chunk's records.
 type Places<'a> = BTreeMap<&'a str, (usize, usize, usize)>;
@@ -620,7 +616,7 @@ pub(crate) type UnitPlaces = (u64, BTreeMap<String, Option<(usize, usize, usize)
 pub(crate) fn unit_places(src: &str) -> Result<UnitPlaces, String> {
     let module = mm_parse::parse(src).map_err(|e| format!("prelude.py: {e:?}"))?;
     let (_, units) = split(&module)?;
-    let l = layout(&units)?;
+    let l = layout(&units, src)?;
     let places = units
         .keys()
         .map(|n| (n.clone(), l.place.get(n.as_str()).copied()))
@@ -628,7 +624,13 @@ pub(crate) fn unit_places(src: &str) -> Result<UnitPlaces, String> {
     Ok((l.hash, places))
 }
 
-fn layout(units: &BTreeMap<String, Unit>) -> Result<Layout<'_>, String> {
+fn layout<'a>(units: &'a BTreeMap<String, Unit>, src: &str) -> Result<Layout<'a>, String> {
+    let mut cuts = src
+        .lines()
+        .enumerate()
+        .filter_map(|(i, s)| s.strip_prefix("# pack: ").map(|group| (i + 1, group)))
+        .peekable();
+    let mut group = None;
     let mut order: Vec<&String> = units
         .keys()
         .filter(|n| !matches!(units[*n].kind, Kind::Alias(_)))
@@ -638,24 +640,36 @@ fn layout(units: &BTreeMap<String, Unit>) -> Result<Layout<'_>, String> {
     let shared: Vec<&str> = owned.iter().map(String::as_str).collect();
     let (text, ends) = mm_compile::SharedStrings::build(&shared)
         .ok_or_else(|| String::from("prelude shared strings: more than 64 KiB"))?;
-    // Each chunk: the nine program sections of its units, one after
-    // another, and the unit records (`record`: each unit's section lengths,
-    // then what its kind needs).
-    let mut chunks: Vec<[Vec<u8>; PARTS]> = vec![Default::default()];
+    // Each source group gets one chunk, unless its units are all disabled.
+    // Its nine program sections concatenate the corresponding sections of
+    // its units; the last part holds their records.
+    let mut chunks: Vec<[Vec<u8>; PARTS]> = Vec::new();
     let mut size = 0;
     let mut place: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
     for n in order {
         let u = &units[n];
+        let mut cut = None;
+        while let Some((_, name)) = cuts.next_if(|(line, _)| *line < u.line as usize) {
+            cut = Some(name);
+        }
+        if let Some(name) = cut {
+            group = Some(name);
+            chunks.push(Default::default());
+            size = 0;
+        }
+        let group =
+            group.ok_or_else(|| format!("prelude.py:{}: {n} has no # pack: group", u.line))?;
         let sections = programs
             .get(n.as_str())
             .map_or_default(|p| p.encode_sections(&shared));
         let r = record(u, &sections);
-        let bytes = sections.iter().map(Vec::len).sum::<usize>() + r.len();
-        if size > 0 && size + bytes > CHUNK {
-            chunks.push(Default::default());
-            size = 0;
+        size += sections.iter().map(Vec::len).sum::<usize>() + r.len();
+        if size > CHUNK {
+            return Err(format!(
+                "prelude.py:{}: # pack: {group} exceeds {CHUNK} unpacked bytes at {n} ({size} so far); split the group explicitly",
+                u.line
+            ));
         }
-        size += bytes;
         let c = chunks.len() - 1;
         let records = &mut chunks[c][PARTS - 1];
         place.insert(n, (c, records.len(), r.len()));
@@ -680,10 +694,13 @@ fn layout(units: &BTreeMap<String, Unit>) -> Result<Layout<'_>, String> {
     })
 }
 
+/// Writes the packed chunks and their Rust index. All chunks share one
+/// Huffman header per part.
 fn write_units(
     out_dir: &Path,
     module_name: &str,
     units: &BTreeMap<String, Unit>,
+    src: &str,
 ) -> Result<(), String> {
     let Layout {
         blob,
@@ -693,7 +710,7 @@ fn write_units(
         ends,
         hash,
         place,
-    } = layout(units)?;
+    } = layout(units, src)?;
     let header_len = header_ends[PARTS - 1];
     let external = env::var_os("CARGO_FEATURE_HOST_BUNDLE").is_some();
     let path = out_dir.join("prelude_chunks.bin");
