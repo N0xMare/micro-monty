@@ -246,7 +246,11 @@ impl Tables {
         if header.len() != HEADER {
             return None;
         }
-        let lens: Vec<u8> = header.iter().flat_map(|&b| [b & 15, b >> 4]).collect();
+        let mut lens = [[0; 2]; HEADER];
+        for (pair, &b) in lens.iter_mut().zip(header) {
+            *pair = [b & 15, b >> 4];
+        }
+        let lens = lens.as_flattened();
         Some(Tables {
             lit: Huff::new(lens.get(..NLIT)?),
             dist: Huff::new(lens.get(NLIT..NLIT + NDIST)?),

@@ -235,6 +235,18 @@ def _eqd(x, y, d):
     return x == y
 
 
+# Keep the equality handoffs with the equality helpers in the packed prelude.
+_op_eq = _eq
+
+
+def _op_ne(a, b):
+    return not _eq(a, b)
+
+
+def _eq_bool(a, b):
+    return True if a == b else False
+
+
 def _ord(a, b, d):
     # The order of two lists or two tuples at nesting `d` (-1, 0, 1, or 2
     # if unordered), found in one descent: `==` and then `<` at each level
@@ -258,18 +270,6 @@ def _ord(a, b, d):
             return c
         i = _seq_scan(a, b, i + 1, d)
     return (len(a) > len(b)) - (len(a) < len(b))
-
-
-# One frame per level of a comparison the native walk handed off.
-_op_eq = _eq
-
-
-def _op_ne(a, b):
-    return not _eq(a, b)
-
-
-def _eq_bool(a, b):
-    return True if a == b else False
 
 
 def _cmp1(x, y, op):
