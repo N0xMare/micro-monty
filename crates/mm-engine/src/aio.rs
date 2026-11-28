@@ -844,36 +844,24 @@ impl Vm {
         Ok(Value::from_ref(b, ty::BUF as u8))
     }
 
-    /// The delegation's iterator yielded `y` to the `AWAIT` at `pc` of
-    /// `st`, which steps delegation `w`. Under `send()`, every coroutine
-    /// from `st` to the one `send()` runs saves its frame (as a generator
-    /// does at a `yield`) and `send()` returns `y`. In a task (`asyncio`),
-    /// `None` yields to the event loop and any other value is an error.
-    pub(crate) fn await_yield(
-        &mut self,
-        st: &mut State,
-        y: Value,
-        w: Value,
-        pc: usize,
-    ) -> Result<crate::interp::Landed, Raised> {
+    /// For a valid stack, how many coroutine frames a manual driver must
+    /// suspend; zero when the yield goes to the scheduler instead.
+    fn await_yield_levels(&self, st: &State) -> Option<u32> {
         use crate::cont::Cont;
-        use crate::interp::Landed;
-        let frames = crate::interp::walk_frames(
-            &self.stack,
-            &self.specials,
-            &self.codes,
-            st.base,
-            self.depth,
-        )
-        .unwrap_or_default();
-        self.burn(frames.len() as u64);
-        // The frames up to the one `send()` entered, when it drives this.
+        let (mut base, mut sp) = (st.base, self.specials.len());
         let mut levels = 0;
         let mut driven = false;
         let mut c = st.coro;
-        for f in &frames {
-            if !c.is_obj_kind(ty::CORO as u8) {
-                break;
+        for _ in 0..self.depth {
+            let f = crate::interp::caller_frame(
+                &self.stack,
+                &self.specials,
+                &self.codes,
+                &mut base,
+                &mut sp,
+            )?;
+            if driven || !c.is_obj_kind(ty::CORO as u8) {
+                continue;
             }
             levels += 1;
             let fc = f
@@ -883,22 +871,51 @@ impl Vm {
                 .unwrap_or(Cont::None);
             if fc == Cont::CoroSend {
                 driven = true;
-                break;
+            } else {
+                let awaits = self.codes.get(f.code as usize).is_some_and(|code| {
+                    code.code
+                        .bytecode
+                        .get(f.call_pc as usize)
+                        .is_some_and(|&w| {
+                            crate::interp::op_of(w) == mm_compile::bytecode::op::AWAIT
+                        })
+                });
+                c = if fc == Cont::None && awaits {
+                    f.coro
+                } else {
+                    Value::NONE
+                };
             }
-            let awaits = self.codes.get(f.code as usize).is_some_and(|code| {
-                code.code
-                    .bytecode
-                    .get(f.call_pc as usize)
-                    .is_some_and(|&w| crate::interp::op_of(w) == mm_compile::bytecode::op::AWAIT)
-            });
-            if fc != Cont::None || !awaits {
-                break;
-            }
-            c = f.coro;
         }
+        (sp == 0).then_some(if driven { levels } else { 0 })
+    }
+
+    /// The delegation's iterator yielded `y` to the `AWAIT` at `pc` of
+    /// `st`, which steps delegation `w`. Under `send()`, every coroutine
+    /// from `st` to the one `send()` runs saves its frame (as a generator
+    /// does at a `yield`) and `send()` returns `y`. In a task (`asyncio`),
+    /// `None` yields to the event loop and any other value is an error.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+    pub(crate) fn await_yield(
+        &mut self,
+        st: &mut State,
+        y: Value,
+        w: Value,
+        pc: usize,
+    ) -> Result<crate::interp::Landed, Raised> {
+        use crate::cont::Cont;
+        use crate::interp::Landed;
+        let levels = self.await_yield_levels(st);
+        // Charge the whole walk, not just the part that will be suspended.
+        self.burn(if levels.is_some() {
+            u64::from(self.depth)
+        } else {
+            0
+        });
+        let levels = levels.unwrap_or(0);
         st.pc = pc;
         st.acc = w;
-        if !driven {
+        if levels == 0 {
             if y == Value::NONE {
                 return Ok(Landed::Block(w));
             }
@@ -911,8 +928,9 @@ impl Vm {
         // `Vm::clear_running`): a buffer refused after the first frame had
         // gone raised in a frame `st` no longer was (`Vm::landing`).
         // Refused here, nothing has changed.
+        let (mut base, mut sp) = (st.base, self.specials.len());
         let mut level = (st.coro, st.ci);
-        for f in &frames[..levels] {
+        for _ in 0..levels {
             let nregs = self.codes[level.1 as usize].code.nregs as usize;
             let buf = self.vslot_hot(level.0, coro::ARGS);
             let len = buf
@@ -926,6 +944,15 @@ impl Vm {
                 let b = self.alloc_buf(nregs.max(1))?;
                 self.set_slot_hot(r, coro::ARGS, Value::from_ref(b, ty::BUF as u8));
             }
+            let Some(f) = crate::interp::caller_frame(
+                &self.stack,
+                &self.specials,
+                &self.codes,
+                &mut base,
+                &mut sp,
+            ) else {
+                return Err(self.err(T::SystemError, "micro-monty: lost send() frame"));
+            };
             level = (f.coro, f.code);
         }
         let mut awaited = w;
@@ -953,8 +980,7 @@ impl Vm {
             };
             if let (Some(b), Some(regs)) = (buf.as_obj(), self.stack.get(st.base..st.base + nregs))
             {
-                let regs: Vec<Value> = regs.to_vec();
-                let _ = self.heap.set_values(b, 0, &regs);
+                let _ = self.heap.set_values(b, 0, regs);
             }
             let _ = self.heap.set_values(r, coro::ARGS, &[buf, awaited]);
             let keep = self.raw_hot(r, coro::STATE) & coro::RUN_BITS;

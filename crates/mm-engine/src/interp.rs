@@ -108,6 +108,28 @@ impl From<Resumed> for Invoked {
     }
 }
 
+/// Reads the next caller and advances the stack and special-record cursors.
+pub(crate) fn caller_frame(
+    stack: &[Value],
+    specials: &[Frame],
+    codes: &[Arc<CodeObj>],
+    base: &mut usize,
+    sp: &mut usize,
+) -> Option<Frame> {
+    let f = match header(stack, codes, *base)? {
+        Header::Plain(f) => f,
+        Header::Special => {
+            *sp = sp.checked_sub(1)?;
+            specials[*sp]
+        }
+    };
+    if f.base as usize >= *base {
+        return None;
+    }
+    *base = f.base as usize;
+    Some(f)
+}
+
 /// The records of the `depth` frames below the running one (whose base is
 /// `base`), innermost first, decoded from their headers; `None` if a header
 /// is malformed or the special records do not match the headers.
@@ -121,18 +143,7 @@ pub(crate) fn walk_frames(
     let mut out = Vec::new();
     let mut sp = specials.len();
     for _ in 0..depth {
-        let f = match header(stack, codes, base)? {
-            Header::Plain(f) => f,
-            Header::Special => {
-                sp = sp.checked_sub(1)?;
-                specials[sp]
-            }
-        };
-        if f.base as usize >= base {
-            return None;
-        }
-        base = f.base as usize;
-        out.push(f);
+        out.push(caller_frame(stack, specials, codes, &mut base, &mut sp)?);
     }
     (sp == 0).then_some(out)
 }
