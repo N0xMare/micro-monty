@@ -1212,7 +1212,14 @@ impl Vm {
                 }
             }
         };
-        if !collect(&mut self.heap, kind, &mut roots, &mut weak) {
+        let complete = collect(&mut self.heap, kind, &mut roots, &mut weak);
+        // A request can wait past an older mark, or through a lazy sweep
+        // when a retry superseded a mark. Release at the end of the wait.
+        if self.gc_release && !self.gc_held() {
+            self.heap.release_empty_bumps();
+            self.gc_release = false;
+        }
+        if !complete {
             return;
         }
         // The registry's capacity is charged, so it follows the length alone

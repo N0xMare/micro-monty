@@ -1178,6 +1178,9 @@ pub struct Vm {
     /// retry after `MemoryError` waits for ([`Vm::oom_retry`]); 0: none. In
     /// the image.
     pub(crate) gc_wait: u64,
+    /// Return empty bump backing once an explicit collection or retry's
+    /// collection ends. This intent must survive a park or restore.
+    pub(crate) gc_release: bool,
     /// A safepoint parked ahead of a collection step, which runs when the
     /// session resumes (`Vm::safepoint`). In the image.
     pub(crate) gc_owed: bool,
@@ -1481,6 +1484,7 @@ impl Vm {
             name_error_built: false,
             gc_stress: false,
             gc_wait: 0,
+            gc_release: false,
             gc_owed: false,
             gc_off: false,
             gc_yield: false,
@@ -2452,6 +2456,7 @@ impl Vm {
                 self.heap.take_refused();
                 self.burn(self.collection_charge());
                 self.heap.restart_collection();
+                self.gc_release = true;
                 self.collect_in_steps(false);
             }
             GuestGc::Result(paid) => {
@@ -2464,6 +2469,7 @@ impl Vm {
             }
             GuestGc::Collect => {
                 self.burn(self.collection_charge());
+                self.gc_release = true;
                 self.collect_in_steps(true);
             }
         }

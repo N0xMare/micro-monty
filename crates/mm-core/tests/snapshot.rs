@@ -205,6 +205,36 @@ fn empty_heap_round_trips() {
 }
 
 #[test]
+fn empty_word_bump_is_warm_until_cross_space_release() {
+    let mut heap = Heap::new(HeapConfig {
+        memory_limit: 3 << 20,
+        ..HeapConfig::default()
+    });
+    let keep = heap.alloc(T, 0, 0, 12_000).unwrap();
+    heap.set_raw(keep, 0, 42).unwrap();
+    let mut last = keep;
+    for _ in 0..12 {
+        last = heap.alloc(T, 0, 0, 12_000).unwrap();
+    }
+    assert_ne!(keep.segment(), last.segment());
+    let payload = 1536 << 10;
+    let before = heap.committed_bytes();
+    heap.collect(&mut |t| t.value(Value::from_ref(keep, 0)));
+    assert_eq!(heap.committed_bytes(), before);
+    assert_eq!(heap.alloc_bytes_zeroed(payload), Err(Error::OutOfMemory));
+
+    heap.release_empty_bumps();
+    assert_eq!(before - heap.committed_bytes(), 1_081_344);
+    let mut copy = Heap::read_snapshot(&mut Reader::new(&image(&heap)), u64::MAX).unwrap();
+    for h in [&mut heap, &mut copy] {
+        let block = h.alloc_bytes_zeroed(payload).unwrap();
+        assert_eq!(h.bytes(block).unwrap().len(), payload);
+        assert_eq!(h.get_raw(keep, 0), Ok(42));
+    }
+    assert_eq!(image(&copy), image(&heap));
+}
+
+#[test]
 fn truncated_and_corrupt_images_are_errors() {
     let (heap, _) = sample();
     let bytes = image(&heap);

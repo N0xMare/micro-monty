@@ -79,7 +79,7 @@ const CODE_PRELUDE: u8 = 5;
 ///   set tables;
 /// - what an opcode's operands mean, with the same format;
 /// - how frames, generators or coroutines keep their state.
-pub(crate) const SNAPSHOT_EPOCH: u32 = 22;
+pub(crate) const SNAPSHOT_EPOCH: u32 = 23;
 
 /// This build's engine fingerprint for snapshot build ids: what an image
 /// written by this engine means. The layout epoch; the codecs and every
@@ -815,6 +815,7 @@ impl Vm {
         put_bool(out, self.gc_pending);
         put_u32(out, self.tick_spare.cast_unsigned());
         put_u64(out, self.gc_wait);
+        put_bool(out, self.gc_release);
         put_bool(out, self.oom_wait);
         put_u64(out, self.oom_defer_at);
         put_values(out, &self.dunders);
@@ -2465,6 +2466,7 @@ impl Vm {
             return Err(SnapError::Corrupt("collector"));
         }
         let gc_wait = need(r.u64(), "collector")?;
+        let gc_release = need(r.bool(), "collector")?;
         let oom_wait = need(r.bool(), "collector")?;
         let oom_defer_at = need(r.u64(), "collector")?;
         let ndunders = need(r.count(8), "collector")?;
@@ -2682,6 +2684,7 @@ impl Vm {
             name_error_built: true,
             gc_stress: false,
             gc_wait,
+            gc_release,
             gc_owed,
             gc_off: false,
             gc_yield: false,

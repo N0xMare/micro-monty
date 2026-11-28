@@ -1453,6 +1453,7 @@ impl Vm {
         self.iter_open = false;
         self.stop_wait = 0;
         self.gc_wait = 0;
+        self.gc_release = false;
         // A clearing pass the ended cell left part way (it parked between
         // two slices and was cancelled or replaced) starts over: the next
         // cell's code runs before the collection the pass was for, and a

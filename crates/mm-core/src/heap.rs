@@ -1376,6 +1376,12 @@ impl Heap {
         self.stats.live_bytes = self.stats.live_bytes.saturating_sub(units * 8);
     }
 
+    /// Returns empty bump backing to the shared budget after a requested collection.
+    pub fn release_empty_bumps(&mut self) {
+        self.words.release_empty_bump();
+        self.bytes.release_empty_bump();
+    }
+
     /// Gives back committed memory no live block needs, without moving
     /// any (`Space::shrink`): for a reset, right after a full collection.
     pub fn shrink(&mut self) {

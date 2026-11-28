@@ -182,14 +182,19 @@ than the address space (`u64::MAX` included) means no limit, never a panic.
 Copied class names and opaque type names in host arguments count toward
 the memory limit, both during conversion and when restoring a host call.
 `Limits::memory` bounds what the session retains, not process RSS
-([Embedding guarantees](#embedding-guarantees)). Fuel bounds work; bounded
-native steps bound latency: a native operation charges fuel in proportion
-to its work, and one whose work a guest can make large runs in steps of at
-most 2^17 units, parking between them (spec §5.1). Large int operations and
-long sorts park before starting when the fuel left cannot pay their
-estimate. A forced `gc.collect()` is charged as a collection a retry
-after `MemoryError` waits for: a unit per 64 bytes of the memory limit, at
-most 2^20 units.
+([Embedding guarantees](#embedding-guarantees)). Ordinary collections keep
+the empty allocation segment of each space ready for reuse. A guest
+`gc.collect()` or collection for an allocation retry returns those empty
+segments to the shared budget. It does not move live objects or make free
+space in a partly occupied segment usable by the other space.
+
+Fuel bounds work; bounded native steps bound latency. A native operation
+charges fuel in proportion to its work. One whose work a guest can make
+large runs in steps of at most 2^17 units, parking between them (spec §5.1).
+Large int operations and long sorts park before starting when the fuel left
+cannot pay their estimate. A forced `gc.collect()` is charged as a collection
+a retry after `MemoryError` waits for: a unit per 64 bytes of the memory
+limit, at most 2^20 units.
 
 Set lookups compare colliding keys in probe order, even when the exact object
 is already in the set. When a comparison deletes a slot the insertion probe

@@ -78,6 +78,74 @@ fn plain(src: &str, name: &str) -> (String, String) {
     (text, outcome(&p))
 }
 
+#[test]
+fn cold_word_bump_makes_room_for_a_bytearray_across_restore() {
+    let memory = 8 << 20;
+    let engine = Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(memory)));
+    let mut retry_fuel = [0; 2];
+    for explicit in [false, true] {
+        let collect = if explicit { "gc.collect()" } else { "pass" };
+        let src = format!(
+            "import gc\npool = [[0] * 12_000 for _ in range(40)]\n\
+             anchor = pool[0]\ndel pool\n{collect}\n\
+             blob = bytearray(6 << 20)\nprint(len(anchor), len(blob))"
+        );
+        let code = engine.compile(&src, "cold.py").expect("compiles");
+        let run = |slice: Option<u64>, incremental: bool| {
+            let mut s = Session::new(&engine).expect("session");
+            if incremental {
+                s.set_gc_incremental(8192, 0);
+            }
+            let out = Arc::new(Mutex::new(String::new()));
+            attach(&mut s, &out);
+            let total = 1 << 24;
+            let budget = slice.unwrap_or(total);
+            s.set_fuel_total(Some(total));
+            s.set_fuel(Some(budget));
+            s.set_gc_yield(slice.is_some());
+            let mut p = s.start(&code);
+            let mut parks = 0;
+            let mut marked = false;
+            while let Progress::Parked { .. } = p {
+                parks += 1;
+                assert!(parks < 1000, "{explicit}: collection does not finish");
+                marked |= s.gc_marking();
+                let image = s.snapshot().expect("snapshot");
+                s = engine.restore(&image).expect("restore");
+                attach(&mut s, &out);
+                s.set_fuel(Some(budget.max(s.fuel_wanted())));
+                s.set_gc_yield(true);
+                if incremental {
+                    s.set_gc_incremental(8192, 0);
+                }
+                p = s.resume(Resume::Continue).expect("resumes");
+            }
+            assert!(matches!(p, Progress::Complete(_)), "{explicit}: {p:?}");
+            assert_eq!(out.lock().expect("output").as_str(), "12000 6291456\n");
+            assert_eq!(marked, incremental && slice.is_some());
+            (parks, total - s.fuel_total().expect("fuel"))
+        };
+        for (i, incremental) in [false, true].into_iter().enumerate() {
+            let (unparked, plain) = run(None, incremental);
+            let (parked, restored) = run(Some(2048), incremental);
+            assert_eq!(unparked, 0);
+            assert!(parked > 0);
+            assert_eq!(plain, restored);
+            if explicit {
+                // If the explicit collection kept the bump, the retry
+                // could still succeed, but would cost another collection.
+                assert!(
+                    plain.abs_diff(retry_fuel[i]) < memory / 128,
+                    "explicit collection did not avoid a retry: {plain} vs {}",
+                    retry_fuel[i],
+                );
+            } else {
+                retry_fuel[i] = plain;
+            }
+        }
+    }
+}
+
 /// Parks every `fuel` units; at every `every`-th park, snapshots, restores
 /// into a new session (dropping the old one) and continues there. Every
 /// second hop also checks that the restored session saves to the bytes the

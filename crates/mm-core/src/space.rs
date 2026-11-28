@@ -1282,6 +1282,14 @@ impl<S: Store> Space<S> {
         out
     }
 
+    /// An empty bump's whole free tail belongs to the frontier, not the lists.
+    pub(crate) fn release_empty_bump(&mut self) {
+        if self.bump != 0 && self.segs.get(self.bump).is_some_and(|s| s.top == 0) {
+            let idx = core::mem::take(&mut self.bump);
+            self.release(idx);
+        }
+    }
+
     /// After a full sweep (`pending` empty): each normal segment keeps the
     /// smallest capacity from `FIRST` that covers its last block and that
     /// block's room, and an empty bump segment is released, so what a full

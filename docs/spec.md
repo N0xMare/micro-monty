@@ -1401,6 +1401,14 @@ tags           1 SmallInt (i48) | 2 Ref (u32 offset, optional kind byte)
   class only when no bigger free block is listed. An object's `id()`
   does not change while it lives; which address a new object gets depends
   on when collections run (§5.1, clause 4).
+- **Returning empty segments:** sweep releases wholly dead segments but
+  ordinarily keeps an empty bump ready for reuse in its space. On completion
+  of a guest `gc.collect()` or a collection an allocation retry waits for,
+  both spaces return an empty bump to the shared budget. A segment with
+  a live block stays committed; free runs in it still serve only that space.
+  A refusal that collects without retrying keeps the bump warm.
+  Release on wasm makes the backing reusable by the allocator without
+  reducing the linear-memory page count.
 - Header (one word): `type:16 | flags:8 | nvals:8 | len:32`. `nvals` counts the
   leading value slots the GC traces (255 = all slots); the rest are raw words.
   Shape ids live in a value slot as a SmallInt. A side object-start bitmap
@@ -2434,7 +2442,8 @@ heap     memory limit, GC ratio and floor, GC statistics, intern table;
          incremental mark's state and partial scans, char positions,
          the idle flag
 vm       registers, fuel left, limits, seq / virtual clock, the
-         collector's schedule (owed and pending steps, waits), the
+         collector's schedule (owed and pending steps, waits and whether
+         to release empty bumps when a wait ends), the
          capacities of the VM's tables, the code loaded since the last
          reclamation (in bytes of the writer's charge) and the bytes
          charged outside the arena, frames,
