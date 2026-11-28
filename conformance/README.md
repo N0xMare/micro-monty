@@ -93,8 +93,12 @@ timeout) and a wall-clock backstop six times as long. Then:
   `async_fail`) as host functions and the `tools`/`tools.nested` host
   modules, defines the `CONST_*` names as globals, answers sync calls in
   place and `async_call`/`async_fail` with futures resolved when the cell
-  waits. The host-object fixtures (`make_point`, ...) raise
-  `NotImplementedError` until classes exist (M4).
+  waits. Four cases use `--dataclass-fixtures` to supply guest-side
+  equivalents of Monty's fixture dataclasses: `builtin__setattr.py`,
+  `dataclass__basic.py`, `dataclass__call_field_error.py` and
+  `dataclass__get_missing_attr_error.py`. They cover guest attribute and
+  dataclass behavior, not mutable objects crossing the host boundary.
+  Other cases keep the normal host fixtures.
 - Module dunders as on the CPython side: a case runs in a namespace without
   `__name__` (so code sees the builtins module's, functions report `f()`
   and classes have no `__main__.` prefix), except traceback cases (which

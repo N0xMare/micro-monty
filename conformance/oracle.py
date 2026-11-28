@@ -663,6 +663,13 @@ def mm_env(zone):
     return dict(os.environ, TZ=zone or 'UTC')
 
 
+def fixture_flag(name):
+    if name in ('builtin__setattr.py', 'dataclass__basic.py',
+                'dataclass__call_field_error.py', 'dataclass__get_missing_attr_error.py'):
+        return '--dataclass-fixtures'
+    return '--host-fixtures'
+
+
 def run_mm(mm, name, code, timeout, fixtures=False, module_flags=(), zone=None):
     """Runs `code` as `<scratch>/<name>` through `mm exec --json`; returns (report, path).
 
@@ -679,7 +686,7 @@ def run_mm(mm, name, code, timeout, fixtures=False, module_flags=(), zone=None):
             f.write(code)
         args = ['exec', '--json', '--recursion-limit', str(MM_RECURSION_LIMIT)]
         if fixtures:
-            args.append('--host-fixtures')
+            args.append(fixture_flag(name))
         args.extend(module_flags)
         args.append(name)
         command = wasm_command(*mm, scratch, args, zone) if isinstance(mm, tuple) else [mm, *args]
@@ -970,7 +977,7 @@ def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, 
             return {'file': name, 'status': 'skip', 'parks': 0, 'reason': 'not run on micro-monty'}
         flags = ['--recursion-limit', str(MM_RECURSION_LIMIT)]
         if header['call-external']:
-            flags.append('--host-fixtures')
+            flags.append(fixture_flag(name))
         flags.extend(mm_module_flags(expectation, header))
         zone = header['timezone']
     root, scratch = durability_scratch()

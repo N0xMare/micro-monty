@@ -822,8 +822,8 @@ fn mm_summary_markdown(results: &[CaseResult], version: &str) -> String {
         results.len()
     );
     out.push_str(
-        "Tags are those of `summary.md`. `call-external` cases run with `mm exec \
-         --host-fixtures` (mm's emulation of the datatest's host functions). Skipped: \
+        "Tags are those of `summary.md`. `call-external` cases use mm's CLI fixture \
+         emulation (see `conformance/README.md`). Skipped: \
          `mount-fs` cases (they need the host filesystem), `excluded` cases \
          (`refcount__*`) and ref-counts expectations. \
          `crash` is a panic, signal or missing report from `mm`; `timeout` is a case \

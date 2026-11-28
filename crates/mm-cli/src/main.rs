@@ -11,8 +11,8 @@
 //!   module of Monty's datatest fixtures (`conformance/monty-scripts/
 //!   test_fixtures.py`) for `call-external` cases: sync calls are answered
 //!   in place, `async_call`/`async_fail` with futures resolved when the
-//!   cell waits. The host-object fixtures (`make_point`, ...) raise
-//!   `NotImplementedError` until classes exist (M4).
+//!   cell waits. `--dataclass-fixtures` selects the guest-side mirrors
+//!   for the cases that need mutable fixture objects.
 //! - Durability (docs/spec.md §13): `mm exec --json --snapshot-every N
 //!   --snapshot-dir DIR FILE` runs with N fuel units per slice; when a slice
 //!   runs out (and, with `--host-fixtures`, at every host call and every
@@ -134,6 +134,7 @@ fn settings(entropy: Option<&Arc<AtomicU64>>) -> SessionSettings {
 )]
 struct Flags {
     fixtures: bool,
+    dataclass_fixtures: bool,
     report_fuel: bool,
     main_module: bool,
     digest: bool,
@@ -146,8 +147,10 @@ impl Flags {
     /// The switches in `refs`, which it removes; `park_every` is left
     /// unset.
     fn take(refs: &mut Vec<&str>) -> Flags {
+        let dataclass_fixtures = refs.contains(&"--dataclass-fixtures");
         let flags = Flags {
-            fixtures: refs.contains(&"--host-fixtures"),
+            fixtures: dataclass_fixtures || refs.contains(&"--host-fixtures"),
+            dataclass_fixtures,
             report_fuel: refs.contains(&"--report-fuel"),
             main_module: refs.contains(&"--main-module"),
             digest: refs.contains(&"--digest"),
@@ -158,6 +161,7 @@ impl Flags {
             !matches!(
                 *a,
                 "--host-fixtures"
+                    | "--dataclass-fixtures"
                     | "--report-fuel"
                     | "--main-module"
                     | "--digest"
@@ -504,7 +508,7 @@ fn exec_json(
                 let sink = Arc::clone(&stdout);
                 session.set_output(Box::new(move |s: &str| lock(&sink).push_str(s)));
                 if flags.fixtures {
-                    install_fixtures(&engine, &mut session);
+                    install_fixtures(&engine, &mut session, flags.dataclass_fixtures);
                 }
                 // The fuel spent, counted exactly, parked or not: the
                 // session's total (kept in the image) from `u64::MAX` down.
@@ -1012,7 +1016,7 @@ const TOOLS_FUNCTIONS: [&str; 7] = [
     "async_fail",
 ];
 
-fn install_fixtures(engine: &Engine, session: &mut Session) {
+fn install_fixtures(engine: &Engine, session: &mut Session, dataclasses: bool) {
     let module = |name: &str, functions: &mut dyn Iterator<Item = &str>| HostModule {
         name: name.to_owned(),
         functions: functions.map(HostSignature::any).collect(),
@@ -1026,6 +1030,14 @@ fn install_fixtures(engine: &Engine, session: &mut Session) {
         ..module("tools.nested", &mut ["return_value"].into_iter())
     });
     if let Ok(code) = engine.compile(FIXTURE_CONSTANTS, "<fixtures>") {
+        let _ = session.start(&code);
+    }
+    if dataclasses
+        && let Ok(code) = engine.compile(
+            include_str!("fixture_dataclasses.py"),
+            "<fixture dataclasses>",
+        )
+    {
         let _ = session.start(&code);
     }
 }

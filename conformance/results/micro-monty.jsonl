@@ -82,7 +82,7 @@
 {"file":"builtin__print_invalid_kwarg.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"builtin__print_kwargs.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"builtin__repr.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"builtin__setattr.py","tags":["host"],"status":"fail","reason":"unexpected exception: NotImplementedError: mm's host fixtures do not provide host objects (make_mutable_point) until clas…","category":"unexpected NotImplementedError"}
+{"file":"builtin__setattr.py","tags":["host"],"status":"pass","reason":""}
 {"file":"builtin__string_funcs.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"builtins__format.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__decode_invalid_utf8.py","tags":["cpython"],"status":"pass","reason":""}
@@ -145,11 +145,11 @@
 {"file":"csv__module.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"csv__reader.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"csv__writer.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"dataclass__basic.py","tags":["host"],"status":"fail","reason":"unexpected exception: NotImplementedError: mm's host fixtures do not provide host objects (make_point) until classes land…","category":"unexpected NotImplementedError"}
-{"file":"dataclass__call_field_error.py","tags":["host"],"status":"fail","reason":"traceback line 2: expected …aclass__call_field_error.py\", line 6, in <module>, got …aclass__call_field_error.py\", line 5, in <module>","category":"wrong traceback"}
+{"file":"dataclass__basic.py","tags":["host"],"status":"pass","reason":""}
+{"file":"dataclass__call_field_error.py","tags":["host"],"status":"pass","reason":""}
 {"file":"dataclass__field.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"dataclass__generated_methods.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"dataclass__get_missing_attr_error.py","tags":["host"],"status":"fail","reason":"traceback line 2: expected …__get_missing_attr_error.py\", line 6, in <module>, got …__get_missing_attr_error.py\", line 5, in <module>","category":"wrong traceback"}
+{"file":"dataclass__get_missing_attr_error.py","tags":["host"],"status":"pass","reason":""}
 {"file":"dataclass__init.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"dataclass__is_dataclass.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"dataclass__options.py","tags":["cpython"],"status":"pass","reason":""}

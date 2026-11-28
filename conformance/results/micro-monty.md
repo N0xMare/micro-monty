@@ -2,17 +2,17 @@
 
 [M] `cargo xtask conformance --engine micro-monty` over the 726 cases of `conformance/monty/` (Monty `66fff6bf`). Each case runs through `mm exec --json` (release build) under `conformance/oracle.py` on CPython 3.14.7, which checks the case's expectation the way Monty's datatest checks its Monty side (see `conformance/README.md`). Per-case results are in `micro-monty.jsonl`; `cargo xtask check` reruns the corpus with `--check` and fails on any change: a newly failing case is a regression, and a newly passing one has to be recorded by regenerating both files with `cargo xtask conformance --engine micro-monty`.
 
-Tags are those of `summary.md`. `call-external` cases run with `mm exec --host-fixtures` (mm's emulation of the datatest's host functions). Skipped: `mount-fs` cases (they need the host filesystem), `excluded` cases (`refcount__*`) and ref-counts expectations. `crash` is a panic, signal or missing report from `mm`; `timeout` is a case that used more than 10 s of mm's CPU time (or ran past 60 s).
+Tags are those of `summary.md`. `call-external` cases use mm's CLI fixture emulation (see `conformance/README.md`). Skipped: `mount-fs` cases (they need the host filesystem), `excluded` cases (`refcount__*`) and ref-counts expectations. `crash` is a panic, signal or missing report from `mm`; `timeout` is a case that used more than 10 s of mm's CPU time (or ran past 60 s).
 
 | Tag | Cases | Pass | Fail | Skip | Crash | Timeout | Error |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `cpython` | 568 | 547 | 21 | 0 | 0 | 0 | 0 |
-| `host` | 81 | 62 | 7 | 12 | 0 | 0 | 0 |
+| `host` | 81 | 66 | 3 | 12 | 0 | 0 | 0 |
 | `monty-specific` | 8 | 2 | 6 | 0 | 0 | 0 | 0 |
 | `excluded` | 69 | 0 | 0 | 69 | 0 | 0 | 0 |
-| total | 726 | 611 | 34 | 81 | 0 | 0 | 0 |
+| total | 726 | 615 | 30 | 81 | 0 | 0 | 0 |
 
-## Failures by first cause (34)
+## Failures by first cause (30)
 
 The first thing that stops each case: a feature `mm` reports it does not support, a 64-bit int limit (`bigint`), one int operation's work past about 50 ms (`int work cap`, docs/spec.md §11), a builtin it lacks, else how the result differs (`wrong output`, `wrong exception`, `wrong traceback`, `no exception raised`, `unexpected <Type>`), or `crash`/`timeout`. Largest first, to order the milestones.
 
@@ -20,13 +20,11 @@ The first thing that stops each case: a feature `mm` reports it does not support
 |---|---:|---|
 | unexpected AssertionError | 18 | `args__macro_errors.py`, `bytes__percent_format.py`, `collections__deque.py` |
 | missing builtin | 8 | `builtin__eval_exec.py`, `builtin__exec_import_traceback.py`, `builtin__exec_namespaces.py` |
-| unexpected NotImplementedError | 2 | `builtin__setattr.py`, `dataclass__basic.py` |
 | wrong exception | 2 | `fstring__error_invalid_spec.py`, `fstring__error_invalid_spec_str.py` |
-| wrong traceback | 2 | `dataclass__call_field_error.py`, `dataclass__get_missing_attr_error.py` |
 | int work cap | 1 | `builtin__math_funcs.py` |
 | no exception raised | 1 | `import__star_error.py` |
 
-## Failing cases (34)
+## Failing cases (30)
 
 | Case | Tag | Status | Cause | Reason |
 |---|---|---|---|---|
@@ -56,11 +54,7 @@ The first thing that stops each case: a feature `mm` reports it does not support
 | `functools__lru_cache.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'locals' is not defined |
 | `inline__string_operations.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'eval' is not defined. micro-monty does not support eval() |
 | `iter__user_class.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'locals' is not defined |
-| `builtin__setattr.py` | host | fail | unexpected NotImplementedError | unexpected exception: NotImplementedError: mm's host fixtures do not provide host objects (make_mutable_point) until clas… |
-| `dataclass__basic.py` | host | fail | unexpected NotImplementedError | unexpected exception: NotImplementedError: mm's host fixtures do not provide host objects (make_point) until classes land… |
 | `fstring__error_invalid_spec.py` | monty-specific | fail | wrong exception | expected SyntaxError("Invalid format specifier '10xyz'"), got ValueError("Invalid format specifier '10xyz' for object of type 'int'… |
 | `fstring__error_invalid_spec_str.py` | monty-specific | fail | wrong exception | expected SyntaxError("Invalid format specifier 'abc'"), got ValueError("Invalid format specifier 'abc' for object of type 'str'") |
-| `dataclass__call_field_error.py` | host | fail | wrong traceback | traceback line 2: expected …aclass__call_field_error.py", line 6, in &lt;module>, got …aclass__call_field_error.py", line 5, in &lt;module> |
-| `dataclass__get_missing_attr_error.py` | host | fail | wrong traceback | traceback line 2: expected …__get_missing_attr_error.py", line 6, in &lt;module>, got …__get_missing_attr_error.py", line 5, in &lt;module> |
 | `builtin__math_funcs.py` | cpython | fail | int work cap | unexpected exception: MemoryError: integer operation too large |
 | `import__star_error.py` | monty-specific | fail | no exception raised | no exception raised, expected Traceback (most recent call last):\\n  File "import__star_error.py", line 4, in &lt;module>\\n    from s… |
