@@ -1733,8 +1733,10 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
   Objects that refuse new attributes in CPython (slotted classes,
   `datetime`) accept them here. `__getattr__`, properties and descriptors
   work.
-- **`exec`, `eval` and `compile`** are not defined (`NameError ...
-  micro-monty does not support exec()`); code arrives only as cells.
+- **`exec`, `eval` and `compile`** are not defined; code arrives only as
+  cells. For a missing name, the rendered `NameError` report adds a hint
+  such as `micro-monty does not support exec()`. The hint does not change
+  a caught exception's `str(e)`, `repr(e)` or `e.args`.
   `__import__(name, globals, locals, fromlist, level)` works over the same
   modules as `import`. **`globals()`** is a read-only view, not a `dict`:
   reads and iteration work as on CPython, and any write raises `TypeError`.
@@ -1742,7 +1744,11 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
   an empty list that imports never search; there are no packages on disk,
   no relative imports and no C extensions. A first import of a native
   module charges fuel for the entries in its namespace, in addition to
-  normal allocation and loading costs. `platform` reports fixed values
+  normal allocation and loading costs.
+- **Platform and version.** `sys.platform` is always `'linux'`;
+  `sys.version_info` describes the emulated Python version rather than the
+  host, and `sys.version` reports that version followed by ` (micro-monty)`.
+  `platform` likewise reports fixed values
   (`system()` is `'Linux'`, `python_implementation()` `'micro-monty'`).
 - **Surrogates.** A `str` is UTF-8, so it cannot hold a lone surrogate
   (U+D800 to U+DFFF). A surrogate escape in a literal (`'\ud800'`) is a
@@ -1768,10 +1774,13 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
 - The builtin `type` methods `__subclasses__`, `__prepare__`,
   `__instancecheck__`, `__subclasscheck__` and `__sizeof__` are not provided.
   `type.__new__` is callable with an explicit metaclass, but has no `__self__`.
-- **Evaluated annotations.** An annotation is kept as its source text:
-  `C.__annotations__` is `{'x': 'int'}`, functions have no
-  `__annotations__`, and `typing.get_type_hints` and
-  `dataclasses.Field.type` give strings. For `Required`, `NotRequired`, or
+- **Evaluated annotations.** Class annotations are kept as source text:
+  `C.__annotations__` can be `{'x': 'int'}`, and on such classes
+  `typing.get_type_hints` and `dataclasses.Field.type` give strings.
+  Ordinary guest functions have no `__annotations__` by default, so
+  `typing.get_type_hints` returns `{}` for them. Registered host signatures
+  do not supply evaluated annotations to `typing.get_type_hints`.
+  For `Required`, `NotRequired`, or
   `ReadOnly` in a `TypedDict` field, use the functional form, such as
   `TypedDict('Row', {'id': Required[int]})`. Class syntax rejects qualifiers
   it recognizes by looking in the class and module namespaces; it does not

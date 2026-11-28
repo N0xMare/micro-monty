@@ -258,11 +258,13 @@ The check does not consult function-local bindings.
   registered from Python are seen by `codecs.lookup`/`encode`/`decode` and
   `lookup_error` only, not by `str.encode`/`bytes.decode`; no incremental
   or stream codecs. `platform` (Python) answers with fixed sandbox values
-  that reveal nothing about the host (`system()` is `'Linux'` like
-  `sys.platform`, node, release, version and machine are empty,
+  that reveal nothing about the host (`system()` is `'Linux'`,
+  node, release, version and machine are empty,
   `python_implementation()` is `'micro-monty'`); the version queries read
-  `sys.version_info`. `sys.path` is an empty list: imports never search it
-  (`conformance/own/325`–`326`). `tempfile` exists so that modules
+  `sys.version_info`, which describes the emulated Python version.
+  `sys.platform` is `'linux'`, and `sys.version` is the emulated version
+  followed by ` (micro-monty)`. `sys.path` is an empty list: imports never
+  search it (`conformance/own/325`–`326`). `tempfile` exists so that modules
   importing it load; everything in it that would touch the filesystem
   raises the sandbox's `PermissionError`, as `open()` does
   (`conformance/own/347`). The bundled `re` and `datetime` emit CPython's
@@ -395,13 +397,17 @@ The check does not consult function-local bindings.
 Rejected at compile time with "micro-monty does not support X": `__slots__`
 semantics, `__del__`, a user `__getattribute__` (it would cost a check on
 the attribute fast path), t-strings, type parameters and `type` aliases,
-named Unicode escapes (`\N{...}`), threads, `exec`/`eval` of modules,
-imports of anything not bundled or host-registered, C extensions. A missing
+named Unicode escapes (`\N{...}`), threads, imports of anything not bundled
+or host-registered, C extensions. A missing
 import keeps CPython's `No module named 'x'` and the report adds one
 sentence per group (data libraries, network, processes, filesystem, time
 zones, ...; modules a build leaves out say so), which the host can replace
 or drop per group (`Session::set_hint`; `docs/user-guide.md`, "Messages for
 models"). `memoryview` is not supported (§7.4).
+
+`exec`, `eval` and `compile` are not builtins. A missing name raises
+`NameError`; the rendered report adds an unsupported-feature hint, but
+the exception's `str`, `repr` and `args` do not include it.
 
 Source of truth for subset decisions: Monty's `docs/limitations/*.md` and error
 messages; copy wording where behaviour matches.
