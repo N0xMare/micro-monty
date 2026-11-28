@@ -1472,6 +1472,15 @@ impl Vm {
         if let Some(idx) = callee.as_native() {
             self.ensure_stack(top + npos + nkw + 64)
                 .map_err(|_| self.oom_retry_expansion(st, call_pc))?;
+            // A small-int total cannot end `_sum_rest`'s int stage.
+            // Use the normal stack admission above and CALL tick on return.
+            if idx == const { builtins::sum_off_index() }
+                && npos == 1
+                && kwnames == Value::NONE
+                && self.stack[args].is_int()
+            {
+                return Ok(Some(Value::FALSE));
+            }
             // Only the dispatch loop's `CALL` instructions reach here: the
             // builtin may park before it starts (`Vm::native_short`).
             self.direct_call = true;

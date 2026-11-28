@@ -8099,6 +8099,13 @@ fn pl_hash_tuple(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.alloc_tuple(&[i, acc])
 }
 
+/// The already-packed `_sum_off` index; no new table entry or image field.
+pub(crate) const fn sum_off_index() -> u32 {
+    let idx = function_index("_prelude", "_sum_off");
+    assert!(idx != u32::MAX, "no native _prelude._sum_off");
+    idx
+}
+
 /// `_sum_off(s)`: whether `sum`'s fast int loop in the prelude stops at
 /// sum `s`: unless `s` is an int (not a bool) in [-2**62, 2**62). From a
 /// total in that range, an int item outside i64 takes the sum out of it,
