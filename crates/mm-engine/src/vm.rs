@@ -3956,12 +3956,11 @@ impl Vm {
             return Err(self.err(T::SystemError, "invalid list buffer"));
         };
         let at = u32::try_from(len).unwrap_or(u32::MAX);
-        if self.heap.set_values(buf, at, &[v]).is_err() {
+        if self.heap.set(buf, at, v).is_err() {
             return Ok(Some((buf, len)));
         }
-        if let Ok([n, ..]) = self.heap.raw_words_mut(r) {
-            *n = len + 1;
-        }
+        // `list_parts_hot` proved the live list and its length slot.
+        self.heap.set_raw_guarded(r, 1, len + 1);
         Ok(None)
     }
 
