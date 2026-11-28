@@ -300,14 +300,16 @@ def _op_cmp(a, b, op, d=0):
             if op == 31:
                 return c > 0
             return c >= 0
-        n = len(a)
-        if len(b) < n:
-            n = len(b)
         i = _seq_scan(a, b, 0, d)
-        while i < n:
+        while i < len(a) and i < len(b):
             x = a[i]
             y = b[i]
             if not (x is y or _eqd(x, y, d + 1)):
+                if ta is list:
+                    # __eq__ can clear or replace either live item.
+                    if i >= len(a) or i >= len(b):
+                        break
+                    x, y = a[i], b[i]
                 # `_cmp1`, inline: one frame per level.
                 if op == 29:
                     return x < y
