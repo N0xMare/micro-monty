@@ -1185,74 +1185,77 @@ fn decode_module(v: &HostValue) -> Option<HostModule> {
         let [name, params, returns, doc, dict_as_kwargs] = list(v)? else {
             return None;
         };
-        let params = list(params)?
-            .iter()
-            .map(|p| {
-                let [name, annotation, kind, default] = list(p)? else {
-                    return None;
-                };
-                Some(HostParam {
-                    name: s(name)?,
-                    annotation: s(annotation)?,
-                    kind: match kind {
-                        HostValue::Int(0) => ParamKind::PositionalOrKeyword,
-                        HostValue::Int(1) => ParamKind::KeywordOnly,
-                        HostValue::Int(2) => ParamKind::VarPositional,
-                        _ => ParamKind::VarKeyword,
-                    },
-                    default: list(default)?.first().cloned(),
-                })
-            })
-            .collect::<Option<_>>()?;
+        let mut decoded = Vec::new();
+        for p in list(params)? {
+            let [name, annotation, kind, default] = list(p)? else {
+                return None;
+            };
+            decoded.push(HostParam {
+                name: s(name)?,
+                annotation: s(annotation)?,
+                kind: match kind {
+                    HostValue::Int(0) => ParamKind::PositionalOrKeyword,
+                    HostValue::Int(1) => ParamKind::KeywordOnly,
+                    HostValue::Int(2) => ParamKind::VarPositional,
+                    _ => ParamKind::VarKeyword,
+                },
+                default: list(default)?.first().cloned(),
+            });
+        }
         Some(HostSignature {
             name: s(name)?,
-            params,
+            params: decoded,
             returns: s(returns)?,
             doc: s(doc)?,
             dict_as_kwargs: matches!(dict_as_kwargs, HostValue::Bool(true)),
         })
     }
+    fn sigs(v: &HostValue) -> Option<Vec<HostSignature>> {
+        let mut decoded = Vec::new();
+        for v in list(v)? {
+            decoded.push(sig(v)?);
+        }
+        Some(decoded)
+    }
     let [name, functions, classes, exceptions, _help] = list(v)? else {
         return None;
     };
-    let exceptions = list(exceptions)?
-        .iter()
-        .map(|e| match list(e)? {
-            [name, base, doc] => Some(HostException {
-                name: s(name)?,
-                base: HostErrorKind::from_name(&s(base)?)?,
-                doc: s(doc)?,
-            }),
-            _ => None,
-        })
-        .collect::<Option<_>>()?;
-    let classes = list(classes)?
-        .iter()
-        .map(|c| {
-            let [name, fields, methods, doc] = list(c)? else {
+    let mut decoded_exceptions = Vec::new();
+    for e in list(exceptions)? {
+        let [name, base, doc] = list(e)? else {
+            return None;
+        };
+        decoded_exceptions.push(HostException {
+            name: s(name)?,
+            base: HostErrorKind::from_name(&s(base)?)?,
+            doc: s(doc)?,
+        });
+    }
+    let mut decoded_classes = Vec::new();
+    for c in list(classes)? {
+        let [name, fields, methods, doc] = list(c)? else {
+            return None;
+        };
+        let mut decoded_fields = Vec::new();
+        for f in list(fields)? {
+            let [f, a] = list(f)? else {
                 return None;
             };
-            let fields = list(fields)?
-                .iter()
-                .map(|f| match list(f)? {
-                    [f, a] => Some((s(f)?, s(a)?)),
-                    _ => None,
-                })
-                .collect::<Option<_>>()?;
-            Some(HostClass {
-                name: s(name)?,
-                fields,
-                methods: list(methods)?.iter().map(sig).collect::<Option<_>>()?,
-                doc: s(doc)?,
-            })
-        })
-        .collect::<Option<_>>()?;
+            decoded_fields.push((s(f)?, s(a)?));
+        }
+        decoded_classes.push(HostClass {
+            name: s(name)?,
+            fields: decoded_fields,
+            methods: sigs(methods)?,
+            doc: s(doc)?,
+        });
+    }
     Some(HostModule {
         name: s(name)?,
-        functions: list(functions)?.iter().map(sig).collect::<Option<_>>()?,
-        classes,
+        functions: sigs(functions)?,
+        classes: decoded_classes,
         constants: Vec::new(),
-        exceptions,
+        exceptions: decoded_exceptions,
     })
 }
 
