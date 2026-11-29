@@ -365,20 +365,20 @@ impl Vm {
     /// [`Vm::gen_yield`] for a plain generator, with guarded writes (the
     /// kind byte proves the generator's slots).
     #[inline]
-    pub(crate) fn gen_yield_fast(&mut self, st: &State, pc: usize) {
+    pub(crate) fn gen_yield_fast(&mut self, st: &State, pc: usize, nregs: usize) {
         let gn = st.coro;
         let Some(r) = gn.as_obj() else {
             return;
         };
-        let nregs = self.codes[st.ci as usize].code.nregs as usize;
         let regs = self.heap.get_guarded(r, g::REGS);
         if let Some(b) = regs.as_obj()
             && let Some(frame) = self.stack.get(st.base..st.base + nregs)
         {
             let _ = self.heap.set_values(b, 0, frame);
         }
-        self.heap.set_raw_guarded(r, g::STATE, g::SUSPENDED);
-        self.heap.set_raw_guarded(r, g::YPC, pc as u64);
+        debug_assert_eq!(g::YPC, g::STATE + 1);
+        self.heap
+            .set_raw_pair_guarded(r, g::STATE, [g::SUSPENDED, pc as u64]);
         if self.heap.get_guarded(r, g::HANDLED) != Value::NONE {
             self.own_handler_suspend(r, g::HANDLED);
         }

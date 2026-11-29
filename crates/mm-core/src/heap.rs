@@ -579,6 +579,19 @@ impl Heap {
         }
     }
 
+    /// Sets two consecutive raw slots, `i` and `i + 1`, under the
+    /// [`Heap::get_guarded`] contract.
+    #[inline]
+    pub fn set_raw_pair_guarded(&mut self, r: Ref, i: u32, pair: [u64; 2]) {
+        let (seg, off) = space::split(r.0);
+        let at = off + 1 + i as usize;
+        if let Some(s) = self.words.segs.get_mut(seg)
+            && let Some(dst) = s.data.get_mut(at..at + 2)
+        {
+            dst.copy_from_slice(&pair);
+        }
+    }
+
     /// Sets value slot `i + 1` of `r` to `v` (write barrier) if slot `i` is
     /// not `UNDEFINED` (a live dict entry's key), with one access for both,
     /// under the [`Heap::get_guarded`] contract. Whether it wrote.

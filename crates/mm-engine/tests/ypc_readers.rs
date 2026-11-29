@@ -19,8 +19,8 @@ const USES: &[(&str, &str, &str)] = &[
     ("generator.rs", "w[g::YPC as usize]", "read, gen_enter_fast"),
     (
         "generator.rs",
-        "set_raw_guarded(r, g::YPC, pc as u64)",
-        "write, gen_yield_fast suspends",
+        "debug_assert_eq!(g::YPC, g::STATE + 1)",
+        "layout, gen_yield_fast suspends with a pair write",
     ),
     (
         "generator.rs",
@@ -90,9 +90,9 @@ fn every_ypc_use_is_listed_and_every_reader_masks_the_cleared_bit() {
             "{file}: no use found for `{role}`; update the list"
         );
     }
-    // The other suspension, `gen_yield`, writes STATE and YPC as one
-    // pair of raw words: YPC whole.
+    // Both suspension paths write STATE and the whole YPC together.
     let generator = fs::read_to_string(src.join("generator.rs")).unwrap();
+    assert!(generator.contains("set_raw_pair_guarded(r, g::STATE, [g::SUSPENDED, pc as u64])"));
     assert!(generator.contains("if let [state, ypc, ..] = raw {"));
     assert!(generator.contains("*ypc = pc as u64;"));
 }

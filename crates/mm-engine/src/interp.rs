@@ -5222,7 +5222,7 @@ impl Vm {
                 }
                 sync!();
                 if st.coro.is_obj_kind(ty::GEN as u8) {
-                    self.gen_yield_fast(st, pc);
+                    self.gen_yield_fast(st, pc, code.code.nregs as usize);
                 } else {
                     self.gen_yield(st, pc);
                 }
