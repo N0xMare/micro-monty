@@ -3912,10 +3912,30 @@ impl Vm {
         Ok(l)
     }
 
+    /// Detaches a sort's input. The empty target gets a zero-capacity
+    /// buffer, which even its first append must replace. Its capacity
+    /// marks an untouched target across a park without charging normal
+    /// list writes for mutation tracking.
+    pub(crate) fn sort_detach(&mut self, target: Value) -> Result<Value, Raised> {
+        let xs = self.new_list(&[])?;
+        self.list_move(xs, target, 0)?;
+        Ok(xs)
+    }
+
+    pub(crate) fn sort_detached(&self, target: Value) -> bool {
+        self.list_buf(target)
+            .is_some_and(|buf| self.obj_len(buf) == 0)
+    }
+
     /// List `to` takes list `from`'s items (its buffer, no copy), and
-    /// `from` gets an empty one.
-    pub(crate) fn list_move(&mut self, to: Value, from: Value) -> Result<(), Raised> {
-        let fresh = self.alloc_buf(4)?;
+    /// `from` gets an empty one of the given capacity.
+    pub(crate) fn list_move(
+        &mut self,
+        to: Value,
+        from: Value,
+        capacity: usize,
+    ) -> Result<(), Raised> {
+        let fresh = self.alloc_buf(capacity)?;
         let (Some(t), Some(f)) = (to.as_obj(), from.as_obj()) else {
             return Ok(());
         };
@@ -4019,6 +4039,11 @@ impl Vm {
     /// Replaces a list's contents.
     pub(crate) fn list_set_items(&mut self, l: Value, items: &[Value]) -> Result<(), Raised> {
         let Some(r) = l.as_obj() else { return Ok(()) };
+        // Clearing an untouched sort target (including an empty slice
+        // assignment) is a no-op, just like CPython's null item array.
+        if items.is_empty() && self.sort_detached(l) {
+            return Ok(());
+        }
         if items.len() >= 8 {
             self.burn_result(items.len() * 8, false);
         }

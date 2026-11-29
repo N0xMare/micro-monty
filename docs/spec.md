@@ -533,12 +533,15 @@ messages; copy wording where behaviour matches.
   request is honoured inside it. Its first step allocates the two arrays
   and reads the input in place: `sorted` of a list without `key=` runs no
   Python code and never writes it, and `list.sort` moves the list's buffer,
-  not its items (`Vm::list_move`). Pass 0 fills the first array with runs
-  of 1,024 items (`SORT_RUN_BITS`), each sorted, read reversed for
-  `reverse=True`; bottom-up merge passes follow, in the same stable order
-  (a mixed-type list may fail on another pair first). A last pass reverses
-  the merged array (`reverse=True`) or maps indexes to items (`key=`), a
-  slice per step. Keys that are all small ints, all strs or all floats
+  not its items (`Vm::sort_detach`). A detached list's empty buffer has
+  no capacity: the first insertion replaces it, so the mutation is
+  observable even if the list is empty again at the end of the sort.
+  The mark lives in the list and survives parking. Pass 0 fills the first
+  array with runs of 1,024 items (`SORT_RUN_BITS`), each sorted, read
+  reversed for `reverse=True`; bottom-up merge passes follow, in the same
+  stable order (a mixed-type list may fail on another pair first). A last
+  pass reverses the merged array (`reverse=True`) or maps indexes to items
+  (`key=`), a slice per step. Keys that are all small ints, all strs or all floats
   compare directly (CPython's pre-checked compares), and two runs already in
   order take one comparison while that pays. 1M items, best of 5 [M]: strs
   676 ms (CPython 270), sorted strs 130, ints 112, tuples 812, `key=len`

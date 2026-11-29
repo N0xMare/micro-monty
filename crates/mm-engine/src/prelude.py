@@ -2454,15 +2454,15 @@ def _sorted(a, key, reverse):
 
 def _list_sort(a, key, reverse):
     # CPython detaches the items while it sorts: callbacks see an empty
-    # list, and refilling it is an error once the sorted items are back.
+    # list, and a mutation is an error once the sorted items are back.
     l = a[0]
-    items = list(l)
-    _list_replace(l, [])
+    items = _list_replace(l, None)
+    if items is None:
+        return
     try:
         items = _sort(items, key, reverse)
     finally:
-        modified = len(l) != 0
-        _list_replace(l, items)
+        modified = _list_replace(l, items)
     if modified:
         raise ValueError('list modified during sort')
 

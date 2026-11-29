@@ -8193,11 +8193,22 @@ fn sum_off_big(vm: &Vm, s: Value) -> bool {
             .is_some_and(|i| (-(1 << 62)..1 << 62).contains(&i))
 }
 
+/// `_list_sort`'s detach (`items=None`) and reattach. Reattaching returns
+/// the mutation check separately so it doesn't mask a callback exception.
 #[cfg_attr(mm_shipped, optimize(size))]
 fn pl_list_replace(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let items = vm.list_items(vm.arg_o(&a, 1));
-    vm.list_set_items(vm.arg_o(&a, 0), &items)?;
-    Ok(Value::NONE)
+    let target = vm.unbx(vm.arg_o(&a, 0));
+    let items = vm.arg_o(&a, 1);
+    if items == Value::NONE {
+        return if vm.list_len(target) == 0 {
+            Ok(Value::NONE)
+        } else {
+            vm.sort_detach(target)
+        };
+    }
+    let modified = !vm.sort_detached(target);
+    vm.list_move(target, items, 4)?;
+    Ok(Value::from_bool(modified))
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
@@ -9008,8 +9019,11 @@ fn list_sort(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if key != Value::UNDEFINED && key != Value::NONE || sort_is_long(vm.list_len(l)) {
         // CPython detaches the items while it sorts: key calls (and, past
         // a park, anything) see `[]`. The buffer moves, not the items.
-        let xs = vm.new_list(&[])?;
-        vm.list_move(xs, l)?;
+        if vm.sort_detached(l) {
+            // A nested sort of the still-empty target is a no-op.
+            return Ok(Value::NONE);
+        }
+        let xs = vm.sort_detach(l)?;
         let key = if key == Value::UNDEFINED {
             Value::NONE
         } else {

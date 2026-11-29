@@ -450,10 +450,10 @@ impl Vm {
         if target == Value::NONE {
             return Ok(Next::Acc(sorted));
         }
-        // `list.sort`: the list must still be empty (CPython detaches its
-        // items while it sorts); the sorted items go back either way.
-        let modified = self.list_len_hot(target) != 0;
-        self.list_move(target, sorted)?;
+        // An insertion replaces the detached buffer even if the callback
+        // removes those items again. The sorted items go back either way.
+        let modified = !self.sort_detached(target);
+        self.list_move(target, sorted, 4)?;
         if modified {
             return Err(self.err(T::ValueError, "list modified during sort"));
         }
@@ -491,7 +491,7 @@ impl Vm {
     /// `list.sort` failed: its list gets its items back, unsorted.
     fn sort_reattach(&mut self, xs: Value, target: Value) {
         if target.is_obj_kind(ty::LIST as u8) && xs.is_obj_kind(ty::LIST as u8) {
-            let _ = self.list_move(target, xs);
+            let _ = self.list_move(target, xs, 4);
         }
     }
 }

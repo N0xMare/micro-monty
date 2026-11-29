@@ -2036,6 +2036,12 @@ differs:
   only `<`. For a total order the result is CPython's, but `__lt__` is
   called on other pairs and a different number of times, and a mixed-type
   list can fail on another pair first.
+  If a callback inserts into the detached list, `list.sort` raises
+  `ValueError: list modified during sort` when sorting completes, even if
+  the callback removes the inserted items. A callback exception takes
+  precedence. An empty operation such as `clear()` on the detached list
+  does not count. Extending it with an empty generator is also a no-op
+  here: unlike CPython, we do not preallocate from a length hint.
 - **NaN.** Floats are NaN-boxed and are not objects with an identity of
   their own: every NaN of one sign is the same object, where on CPython
   each `float('nan')` call makes another. `x == y` is `False` as in
