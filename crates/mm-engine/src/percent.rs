@@ -374,6 +374,7 @@ impl Vm {
         // A literal or `%%` run this long is a piece of the result.
         let piece = if long { RUN } else { PIECE };
         let mut f = Vec::new();
+        let mut small = [0; 64];
         let mut win = WINDOW;
         // A step stops only past where it began: a conversion longer than
         // a window is read in the one step that reaches it.
@@ -388,17 +389,30 @@ impl Vm {
             let most = (n - base).min(win.saturating_add(3));
             let res = self.heap.reserve_scratch(most);
             let _input_charge = self.hx_hot(res)?;
-            f.clear();
-            let res = f
-                .try_reserve_exact(most)
-                .map_err(|_| mm_core::Error::OutOfMemory);
-            self.hx_hot(res)?;
+            let on_stack = most <= small.len();
+            if !on_stack {
+                f.clear();
+                let res = f
+                    .try_reserve_exact(most)
+                    .map_err(|_| mm_core::Error::OutOfMemory);
+                self.hx_hot(res)?;
+            }
             let data = self.pct_data(fmt);
             let mut end = base.saturating_add(win).min(n);
             while data.get(end).is_some_and(|&b| b & 0xC0 == 0x80) {
                 end += 1;
             }
-            f.extend_from_slice(data.get(base..end).unwrap_or(&[]));
+            let data = data.get(base..end).unwrap_or(&[]);
+            let f: &[u8] = if on_stack {
+                // The window is wider than the buffer, so a short copy
+                // includes the rest of the format and needs no adjustment.
+                let buf = &mut small[..data.len()];
+                buf.copy_from_slice(data);
+                buf
+            } else {
+                f.extend_from_slice(data);
+                &f
+            };
             let m = f.len();
             self.burn(m as u64 / 8);
             let last = end == n;
@@ -441,7 +455,7 @@ impl Vm {
                     }
                     continue;
                 }
-                if !last && spec_end(&f, i).is_none() {
+                if !last && spec_end(f, i).is_none() {
                     // The conversion goes past the window: the next one
                     // starts at it (twice as long when it is the first).
                     i -= 1;
