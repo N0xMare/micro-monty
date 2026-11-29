@@ -2382,12 +2382,21 @@ impl Vm {
             }
             T::str => {
                 if let Some(i) = self.int_of(key) {
-                    let n = self.str_len(obj);
-                    let Some(k) = Vm::norm_index(i, n) else {
+                    let Some((data, k, ascii)) = obj
+                        .as_obj()
+                        .and_then(|r| self.heap.str_block(r).ok())
+                        .and_then(|(data, n, ascii)| {
+                            Vm::norm_index(i, usize::try_from(n).ok()?).map(|k| (data, k, ascii))
+                        })
+                    else {
                         return Err(self.err(T::IndexError, "string index out of range"));
                     };
-                    let c = if self.str_ascii(obj) {
-                        self.str_bytes_hot(obj).get(k).map(|b| char::from(*b))
+                    let c = if ascii {
+                        self.heap
+                            .bytes(data)
+                            .ok()
+                            .and_then(|b| b.get(k))
+                            .map(|b| char::from(*b))
                     } else {
                         // From the nearest known position, not from the
                         // start, with the walk charged (docs/spec.md §5).
