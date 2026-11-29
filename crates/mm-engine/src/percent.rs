@@ -853,11 +853,14 @@ impl Vm {
         let float_back = back.filter(|b| b.is_float());
         let mut text = match conv {
             b's' | b'r' | b'a' if !bytes => {
-                if user || self.text_needs_py(v) {
+                if conv == b's' && Vm::is_str(v) {
+                    // An exact str has no children to scan or Python code
+                    // to call. Keep the scan's check for exhausted fuel.
+                    self.burn(0);
+                    Text::Arena(v, usize::MAX)
+                } else if user || self.text_needs_py(v) {
                     let s = need!(r.converted(self, v, char::from(conv)));
                     Text::Arena(s, usize::MAX)
-                } else if conv == b's' && Vm::is_str(v) {
-                    Text::Arena(v, usize::MAX)
                 } else {
                     let saved = self.exc;
                     let s = if conv == b's' {
