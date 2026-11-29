@@ -5223,6 +5223,25 @@ impl Vm {
                 sync!();
                 if st.coro.is_obj_kind(ty::GEN as u8) {
                     self.gen_yield_fast(st, pc, code.code.nregs as usize);
+                    // An inline iterator link has no continuation slot to
+                    // return, and a yield only needs the caller's success pc.
+                    if self.depth != 0
+                        && base.checked_sub(1).and_then(|i| self.stack.get(i))
+                            == Some(&SPECIAL_LINK)
+                        && let Some(fr) = self.specials.pop_if(|f| {
+                            f.cont >= crate::vm::ITER_LINK && (f.code as usize) < self.codes.len()
+                        })
+                    {
+                        self.depth -= 1;
+                        st.ci = fr.code;
+                        st.func = fr.func;
+                        st.coro = fr.coro;
+                        base = fr.base as usize;
+                        pc = fr.ret_pc as usize;
+                        tick!();
+                        sync!();
+                        return Ok(Rare::Frames);
+                    }
                 } else {
                     self.gen_yield(st, pc);
                 }
