@@ -101,6 +101,54 @@ fn compiled_words_verify_and_jumps_land_on_instruction_starts() {
 }
 
 #[test]
+fn sectioned_qualnames_round_trip_in_both_decode_modes() {
+    use mm_compile::{SharedStrings, bytecode::Program};
+    use std::sync::Arc;
+
+    let src = "\
+class Véh:
+    def méth(self):
+        def inner():
+            return 3
+        return inner
+class ClassWithAVeryLongNameSoThatItsMethodQualifiedNameDoesNotFitInTheBuffer:
+    def fallback(self):
+        return 4
+";
+    let module = mm_parse::parse(src).expect("parses");
+    let program = compile(&module, Options::default()).expect("compiles");
+    let pooled = program.strings();
+    assert!(
+        program
+            .codes
+            .iter()
+            .any(|c| &*c.qualname == "Véh.méth.<locals>.inner")
+    );
+    assert!(
+        !pooled
+            .iter()
+            .any(|s| s == "Véh.méth" || s == "Véh.méth.<locals>.inner")
+    );
+    assert!(pooled.iter().any(|s| s.ends_with(".fallback")));
+
+    let shared = ["Véh", "méth"];
+    let (text, ends) = SharedStrings::build(&shared).expect("small table");
+    let strings = SharedStrings::new(&text, &ends);
+    let encoded = program.encode_sections(&shared);
+    let sections = encoded.each_ref().map(Vec::as_slice);
+    let decoded = Program::decode_sections(&sections, strings, &mut { u64::MAX }).expect("decodes");
+    assert_eq!(decoded.codes, program.codes);
+
+    let mut deferred = Program::decode_sections_deferred(&sections, strings, &mut { u64::MAX })
+        .expect("decodes metadata");
+    for (code, original) in deferred.codes.iter_mut().zip(&program.codes) {
+        assert!(code.bytecode_deferred());
+        Arc::make_mut(code).bytecode.clone_from(&original.bytecode);
+    }
+    assert_eq!(deferred.codes, program.codes);
+}
+
+#[test]
 fn the_live_table_names_the_registers_a_collection_clears() {
     // While `load()` runs, the slot its result goes to and both call
     // windows' reserved registers hold nothing; `len`'s window is live from

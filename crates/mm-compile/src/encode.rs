@@ -12,7 +12,8 @@
 //! on its own. Instructions are split into opcodes and operands by operand
 //! kind; jump targets are relative and a 16-bit operand equal to the next
 //! unused inline-cache slot is written as 0. Strings may also come from a
-//! table shared by every bundled module.
+//! table shared by every bundled module. A qualified name can be derived
+//! from the code's name and an earlier code's qualified name.
 
 use crate::ast::{Anchor, Pos};
 use crate::bytecode::{
@@ -47,6 +48,9 @@ pub mod section {
     pub const COUNT: usize = 9;
 }
 use section::COUNT as SECTIONS;
+
+// Derived names fit in a stack buffer; longer ones stay in the pool.
+const DERIVED_QUALNAME_MAX: usize = 64;
 
 /// How [`Out`] writes strings: inline, or as indices into a pool.
 trait Strings {
@@ -227,9 +231,11 @@ impl<P: Strings> Out<'_, P> {
         }
     }
 
-    fn code(&mut self, c: &Code) {
+    fn code(&mut self, c: &Code, derived_qualname: Option<usize>) {
         self.str(&c.name);
-        self.str(&c.qualname);
+        if derived_qualname.is_none() {
+            self.str(&c.qualname);
+        }
         let p = &c.params;
         let extras = !(c.freevars.is_empty()
             && c.freenames.is_empty()
@@ -246,6 +252,7 @@ impl<P: Strings> Out<'_, P> {
             p.varargs,
             p.varkw,
             extras,
+            derived_qualname.is_some(),
         ];
         self.byte(
             flags
@@ -253,6 +260,9 @@ impl<P: Strings> Out<'_, P> {
                 .enumerate()
                 .fold(0, |acc, (i, &f)| acc | u8::from(f) << i),
         );
+        if let Some(derived) = derived_qualname {
+            self.len(derived);
+        }
         self.u32(c.first_line);
         self.words(&c.bytecode);
         self.len(c.consts.len());
@@ -354,6 +364,28 @@ impl<P: Strings> Out<'_, P> {
             self.str(&r.name);
         }
     }
+}
+
+/// The sectioned qualname's replacement: zero means just the code's name;
+/// otherwise the backward distance to a prefix code, with the separator in
+/// the low bit. Compare text so unusual code names can fall back to the pool.
+fn derived_qualname(c: &Code, previous: &[Arc<Code>]) -> Option<usize> {
+    if c.name == c.qualname {
+        return Some(0);
+    }
+    if c.qualname.len() > DERIVED_QUALNAME_MAX {
+        return None;
+    }
+    let prefix = c.qualname.strip_suffix(c.name.as_ref())?;
+    let (parent, locals) = if let Some(parent) = prefix.strip_suffix(".<locals>.") {
+        (parent, 1)
+    } else {
+        (prefix.strip_suffix('.')?, 0)
+    };
+    let at = previous
+        .iter()
+        .rposition(|c| c.qualname.as_ref() == parent)?;
+    (previous.len() - at).checked_mul(2)?.checked_add(locals)
 }
 
 /// Why a bounded code decode failed.
@@ -785,17 +817,50 @@ impl<'a> In<'a> {
         for k in 0..TABLES {
             self.spares[k] = usize::try_from(self.u64()?).ok()?;
         }
-        self.code()
+        self.code(&[])
     }
 
-    fn code(&mut self) -> Option<Code> {
-        let name = self.shared()?;
-        let qualname = self.shared()?;
-        let flags = self.byte()?;
-        if flags >> 7 != 0 {
-            return None;
+    fn derived_qualname(&mut self, name: &Arc<str>, previous: &[Arc<Code>]) -> Option<Arc<str>> {
+        let derived = usize::try_from(self.u64()?).ok()?;
+        if derived == 0 {
+            self.charge(name.len() as u64)?;
+            return Some(name.clone());
         }
+        let distance = derived >> 1;
+        let parent = &previous
+            .get(previous.len().checked_sub(distance)?)?
+            .qualname;
+        let separator = if derived & 1 == 0 { "." } else { ".<locals>." };
+        let mut buf = [0; DERIVED_QUALNAME_MAX];
+        let mut n = 0;
+        for part in [parent.as_ref(), separator, name.as_ref()] {
+            let end = n + part.len();
+            buf.get_mut(n..end)?.copy_from_slice(part.as_bytes());
+            n = end;
+        }
+        self.charge(n as u64)?;
+        core::str::from_utf8(&buf[..n]).ok().map(Arc::from)
+    }
+
+    fn code(&mut self, previous: &[Arc<Code>]) -> Option<Code> {
+        let name = self.shared()?;
+        let inline_qualname = if self.split {
+            None
+        } else {
+            Some(self.shared()?)
+        };
+        let flags = self.byte()?;
         let flag = |i: u8| flags >> i & 1 != 0;
+        let qualname = if flag(7) {
+            if !self.split {
+                return None;
+            }
+            self.derived_qualname(&name, previous)?
+        } else if let Some(q) = inline_qualname {
+            q
+        } else {
+            self.shared()?
+        };
         let first_line = self.u32()?;
         let [bytecode, consts, names, varnames, ..] = self.spares;
         self.spare = bytecode;
@@ -984,13 +1049,13 @@ impl Code {
         for spare in self.spare() {
             o.len(spare);
         }
-        o.code(self);
+        o.code(self, None);
     }
 
     /// Streams the code alone, without its tables' spare room (a hash of
     /// what the code is), allocating no output buffer.
     pub fn encode_to(&self, out: &mut dyn FnMut(&[u8])) {
-        Out(&mut |_, b| out(b), Inline, section::META).code(self);
+        Out(&mut |_, b| out(b), Inline, section::META).code(self, None);
     }
 
     /// Reads one code object [`Code::encode_into`] wrote from the front of
@@ -1037,12 +1102,12 @@ impl Program {
         self.encode_parts(shared, true)
     }
 
-    /// Every distinct string the encoded forms refer to.
+    /// Every distinct string the sectioned form refers to.
     #[must_use]
     pub fn strings(&self) -> Vec<String> {
         let mut body = Out(&mut |_, _| {}, Pool::default(), section::META);
-        for c in &self.codes {
-            body.code(c);
+        for (i, c) in self.codes.iter().enumerate() {
+            body.code(c, derived_qualname(c, &self.codes[..i]));
         }
         body.1.0.into_keys().collect()
     }
@@ -1065,8 +1130,13 @@ impl Program {
         };
         let mut out = Out(&mut write, pool, section::META);
         out.len(self.codes.len());
-        for c in &self.codes {
-            out.code(c);
+        for (i, c) in self.codes.iter().enumerate() {
+            let derived = if split {
+                derived_qualname(c, &self.codes[..i])
+            } else {
+                None
+            };
+            out.code(c, derived);
         }
         out.u32(self.entry);
         out.bool(self.returns_last_expr);
@@ -1169,11 +1239,13 @@ impl Program {
 impl In<'_> {
     /// The code objects, entry and flag of a program, after its pool.
     fn program(&mut self) -> Option<Program> {
-        let codes = self.list(|r| {
+        let n = self.len()?;
+        let mut codes = self.room(n)?;
+        for _ in 0..n {
             // The shared allocation each code object now lives in.
-            r.charge(size_of::<Code>() as u64 + 2 * size_of::<usize>() as u64)?;
-            In::code(r).map(Arc::new)
-        })?;
+            self.charge(size_of::<Code>() as u64 + 2 * size_of::<usize>() as u64)?;
+            codes.push(Arc::new(self.code(&codes)?));
+        }
         let entry = self.u32()?;
         let returns_last_expr = self.bool()?;
         (self.meta.is_empty() && (entry as usize) < codes.len()).then_some(Program {
