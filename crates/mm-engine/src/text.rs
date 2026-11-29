@@ -2805,6 +2805,9 @@ fn in_ranges(t: &[(u32, u32)], c: u32) -> bool {
 
 /// `str.isdigit` of one character.
 pub(crate) fn is_digit(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_digit();
+    }
     is_decimal(c as u32) || in_ranges(DIGIT_ONLY, c as u32)
 }
 

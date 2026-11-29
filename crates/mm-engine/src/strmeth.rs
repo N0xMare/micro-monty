@@ -1600,10 +1600,16 @@ mod ucd {
 
     /// `str.isalpha`: Lu, Ll, Lt, Lm, Lo.
     pub(super) fn alpha(c: char) -> bool {
+        if c.is_ascii() {
+            return c.is_ascii_alphabetic();
+        }
         category_of(u32::from(c)).starts_with('L')
     }
 
     pub(super) fn alnum(c: char) -> bool {
+        if c.is_ascii() {
+            return c.is_ascii_alphanumeric();
+        }
         alpha(c) || crate::text::is_numeric(c)
     }
 
