@@ -196,6 +196,27 @@ impl Vm {
         self.err(T::TypeError, &msg)
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn no_len(&mut self, v: Value) -> Raised {
+        let msg = format!("object of type '{}' has no len()", self.type_name(v));
+        self.err(T::TypeError, &msg)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn not_iterable(&mut self, v: Value) -> Raised {
+        let msg = format!("'{}' object is not iterable", self.type_name(v));
+        self.err(T::TypeError, &msg)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn not_iterator(&mut self, v: Value) -> Raised {
+        let msg = format!("'{}' object is not an iterator", self.type_name(v));
+        self.err(T::TypeError, &msg)
+    }
+
     /// The `T` of an exception instance.
     pub(crate) fn exc_type(&self, e: Value) -> T {
         self.type_of(e)

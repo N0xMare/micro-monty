@@ -1887,8 +1887,7 @@ pub(crate) fn hex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
                     b.get(1).copied().map(char::from),
                 )
             } else {
-                let msg = format!("object of type '{}' has no len()", vm.type_name(v));
-                return Err(vm.err(T::TypeError, &msg));
+                return Err(vm.no_len(v));
             };
             match pair {
                 (Some(c), None) if c.is_ascii() => Some(c),

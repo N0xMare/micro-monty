@@ -5584,8 +5584,7 @@ fn bi_reversed(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     }
     // A sequence without a length: CPython's `PySequence_Size` error.
     if vm.uflags(v) & crate::class::f::GETITEM != 0 && vm.backing(v).is_none() {
-        let msg = format!("object of type '{}' has no len()", vm.type_name(v));
-        return Err(vm.err(T::TypeError, &msg));
+        return Err(vm.no_len(v));
     }
     reversed_of(vm, b)
 }
@@ -6254,14 +6253,18 @@ fn bi_format(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.format_str(v, FormatSpec::Value(spec_v))
 }
 
+#[cold]
+#[inline(never)]
+fn invalid_attr_name(vm: &mut Vm, n: Value) -> Raised {
+    let msg = format!("attribute name must be string, not '{}'", vm.type_name(n));
+    vm.err(T::TypeError, &msg)
+}
+
 #[cfg_attr(mm_shipped, optimize(size))]
 fn bi_getattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (o, n, d) = (vm.arg_o(&a, 0), vm.unbx(vm.arg_o(&a, 1)), vm.arg_o(&a, 2));
     if !Vm::is_str(n) {
-        return Err(vm.err(
-            T::TypeError,
-            &format!("attribute name must be string, not '{}'", vm.type_name(n)),
-        ));
+        return Err(invalid_attr_name(vm, n));
     }
     // Attribute names compare by identity: intern computed ones.
     let n = vm.intern_value(n)?;
@@ -6280,8 +6283,7 @@ fn bi_getattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 fn bi_setattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (o, n, v) = (vm.arg_o(&a, 0), vm.unbx(vm.arg_o(&a, 1)), vm.arg_o(&a, 2));
     if !Vm::is_str(n) {
-        let msg = format!("attribute name must be string, not '{}'", vm.type_name(n));
-        return Err(vm.err(T::TypeError, &msg));
+        return Err(invalid_attr_name(vm, n));
     }
     // Attribute names compare by identity: intern computed ones.
     let n = vm.intern_value(n)?;
@@ -6297,8 +6299,7 @@ fn bi_setattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 fn bi_delattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (o, n) = (vm.arg_o(&a, 0), vm.unbx(vm.arg_o(&a, 1)));
     if !Vm::is_str(n) {
-        let msg = format!("attribute name must be string, not '{}'", vm.type_name(n));
-        return Err(vm.err(T::TypeError, &msg));
+        return Err(invalid_attr_name(vm, n));
     }
     // Attribute names compare by identity: intern computed ones.
     let n = vm.intern_value(n)?;
@@ -6936,8 +6937,7 @@ fn object_hash(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 fn object_setattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (o, n, v) = (vm.arg_o(&a, 0), vm.unbx(vm.arg_o(&a, 1)), vm.arg_o(&a, 2));
     if !Vm::is_str(n) {
-        let msg = format!("attribute name must be string, not '{}'", vm.type_name(n));
-        return Err(vm.err(T::TypeError, &msg));
+        return Err(invalid_attr_name(vm, n));
     }
     if vm.is_marked_shared(o) && vm.user_class(o).is_some() {
         // An instance every reset shares (a `sys` struct sequence): its
@@ -8323,11 +8323,7 @@ fn mm_module_dict(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 fn bi_hasattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (o, n) = (vm.arg_o(&a, 0), vm.unbx(vm.arg_o(&a, 1)));
     if !Vm::is_str(n) {
-        let msg = format!(
-            "attribute name must be string, not '{}'",
-            String::from(vm.type_name(n))
-        );
-        return Err(vm.err(T::TypeError, &msg));
+        return Err(invalid_attr_name(vm, n));
     }
     // Attribute names compare by identity: intern computed ones.
     let n = vm.intern_value(n)?;

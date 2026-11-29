@@ -769,8 +769,7 @@ impl Vm {
         if self.user_class(v).is_some() || self.meta_of_hot(v).is_some() {
             if self.dunder(v, Dn::Iter) == Some(Value::NONE) {
                 // `__iter__ = None` opts out of iteration.
-                let msg = format!("'{}' object is not iterable", self.type_name(v));
-                return Err(self.err(T::TypeError, &msg));
+                return Err(self.not_iterable(v));
             }
             if let Some(r) = self.dunder_request(v, Dn::Iter, &[], Cont::Check(check::ITER))? {
                 return Ok(r);
@@ -783,12 +782,14 @@ impl Vm {
     }
 
     /// `next(it)` of a user iterator, finishing through `cont`.
+    // Outlining the error makes native LLVM inline this into `dispatch`,
+    // growing the loop by more than the shared formatters save.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
     pub(crate) fn op_user_next(&mut self, it: Value, cont: Cont) -> Result<Value, Raised> {
         if let Some(r) = self.dunder_request(it, Dn::Next, &[], cont)? {
             return Ok(r);
         }
-        let msg = format!("'{}' object is not an iterator", self.type_name(it));
-        Err(self.err(T::TypeError, &msg))
+        Err(self.not_iterator(it))
     }
 
     /// Is `v` an iterator whose `next` runs no Python code?

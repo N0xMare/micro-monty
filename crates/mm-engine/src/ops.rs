@@ -345,8 +345,7 @@ impl Vm {
                 if let Some(b) = self.backing(v) {
                     return self.len_of(b);
                 }
-                let msg = format!("object of type '{}' has no len()", self.type_name(v));
-                return Err(self.err(T::TypeError, &msg));
+                return Err(self.no_len(v));
             }
         };
         Ok(n as u64)
@@ -2935,8 +2934,7 @@ impl Vm {
                 if let Some(b) = self.backing_hot(v) {
                     return self.get_iter(b);
                 }
-                let msg = format!("'{}' object is not iterable", self.type_name(v));
-                Err(self.err(T::TypeError, &msg))
+                Err(self.not_iterable(v))
             }
         }
     }
@@ -3203,8 +3201,7 @@ impl Vm {
                 {
                     return Err(self.need_py());
                 }
-                let msg = format!("'{}' object is not an iterator", self.type_name(itv));
-                Err(self.err(T::TypeError, &msg))
+                Err(self.not_iterator(itv))
             }
         }
     }
