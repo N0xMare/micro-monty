@@ -4720,7 +4720,10 @@ fn sort_lt(
 #[inline]
 fn sort_key(keys: Option<&[u64]>, v: Value) -> Value {
     let Some(kw) = keys else { return v };
-    let j = usize::try_from(v.as_int().unwrap_or(-1)).unwrap_or(usize::MAX);
+    // XOR away the SmallInt tag: non-integers and negative ints then
+    // have a payload far past the end of any list.
+    let zero = Value::int(0).unwrap_or(Value::NONE).to_bits();
+    let j = usize::try_from(v.to_bits() ^ zero).unwrap_or(usize::MAX);
     kw.get(j)
         .and_then(|&x| Value::from_bits(x))
         .unwrap_or(Value::NONE)
@@ -5143,16 +5146,8 @@ impl Vm {
             let (mut front, mut back) = ([Value::NONE; 256], [Value::NONE; 256]);
             {
                 let (dw, xw) = (self.seq_words(done), self.seq_words(xs));
-                let item = |w: u64| {
-                    let v = Value::from_bits(w).unwrap_or(Value::NONE);
-                    if !keyed {
-                        return v;
-                    }
-                    let j = usize::try_from(v.as_int().unwrap_or(-1)).unwrap_or(usize::MAX);
-                    xw.get(j)
-                        .and_then(|&x| Value::from_bits(x))
-                        .unwrap_or(Value::NONE)
-                };
+                let xw = keyed.then_some(xw);
+                let item = |w: u64| sort_key(xw, Value::from_bits(w).unwrap_or(Value::NONE));
                 for t in 0..m {
                     let q = if rev { n - 1 - p - t } else { p + t };
                     front[t] = item(dw.get(q).copied().unwrap_or(0));
