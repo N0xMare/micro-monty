@@ -3030,14 +3030,15 @@ impl Vm {
                     return Ok(Some(self.new_str(&s)?));
                 }
                 it::RANGE => {
-                    let left = self.raw_hot(r, 3);
-                    if left == 0 {
+                    let Ok([_, cur, left, step, ..]) = self.heap.raw_words_mut(r) else {
+                        return Ok(None);
+                    };
+                    if *left == 0 {
                         return Ok(None);
                     }
                     // Wraps only past the last item, which is never read.
-                    let next = a.wrapping_add(self.raw_hot(r, 4));
-                    self.set_raw_hot(r, 2, next);
-                    self.set_raw_hot(r, 3, left - 1);
+                    *cur = a.wrapping_add(*step);
+                    *left -= 1;
                     return Ok(Some(self.new_int(a.cast_signed())?));
                 }
                 it::DICT_KEYS | it::DICT_VALUES | it::DICT_ITEMS => {
