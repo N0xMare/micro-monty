@@ -2324,62 +2324,70 @@ impl Vm {
                 None => Err(self.err_value(T::KeyError, key)),
             };
         }
+        // Exact byte buffers do not have value slots: route them before
+        // `seq_slots` would try the out-of-line list accessor.
+        let is_bytearray = obj.is_obj_kind(ty::BYTEARRAY as u8);
+        if is_bytearray || obj.is_obj_kind(ty::BYTES as u8) {
+            if (key.is_obj_kind(ty::INST as u8) || Vm::is_heap_int(key))
+                && let Some(v) =
+                    self.index_key(obj, if is_bytearray { T::bytearray } else { T::bytes }, key)?
+            {
+                return Ok(v);
+            }
+            return self.bytes_getitem(obj, key);
+        }
+        if let Some((slots, n)) = self.seq_slots(obj) {
+            if let Some(i) = self.int_of(key) {
+                return match Vm::norm_index(i, n) {
+                    Some(k) => Ok(self.slot_hot(slots, u32::try_from(k).unwrap_or(u32::MAX))),
+                    None => Err(self.err(
+                        T::IndexError,
+                        if obj.is_obj_kind(ty::TUPLE as u8) {
+                            "tuple index out of range"
+                        } else {
+                            "list index out of range"
+                        },
+                    )),
+                };
+            }
+            let t = if obj.is_obj_kind(ty::TUPLE as u8) {
+                T::tuple
+            } else {
+                T::list
+            };
+            if key.is_obj_kind(ty::SLICE as u8) {
+                let (start, _, step, len) = self.slice_indices(key, n)?;
+                if len >= SEQ_LONG {
+                    let segs = [Seg::of(3, start, step, len as u64)];
+                    return self.seq_new(t == T::tuple, &[obj], &segs, len);
+                }
+                // Only the picked items are read (the result's
+                // constructor charges for them), not the whole sequence.
+                let picked = Vm::slice_pick(self.seq_words(obj), start, step, len);
+                return if t == T::list {
+                    self.new_list(&picked)
+                } else {
+                    self.alloc_tuple_hot(&picked)
+                };
+            }
+            if let Some(v) = self.index_key(obj, t, key)? {
+                return Ok(v);
+            }
+            if self.uflags(key) & f::INDEX != 0 {
+                return Err(self.need_py());
+            }
+            return Err(self.err(
+                T::TypeError,
+                &format!(
+                    "{} indices must be integers or slices, not {}",
+                    t.name(),
+                    self.type_name(key)
+                ),
+            ));
+        }
         let t = self.type_of(obj);
         let is_slice = key.is_obj_kind(ty::SLICE as u8);
         match t {
-            T::list | T::tuple => {
-                let n = if t == T::list {
-                    self.list_len_hot(obj)
-                } else {
-                    self.tuple_len(obj)
-                };
-                if let Some(i) = self.int_of(key) {
-                    return match Vm::norm_index(i, n) {
-                        Some(k) => Ok(if t == T::list {
-                            self.list_get(obj, k)
-                        } else {
-                            self.vslot_hot(obj, u32::try_from(k).unwrap_or(0))
-                        }),
-                        None => Err(self.err(
-                            T::IndexError,
-                            if t == T::list {
-                                "list index out of range"
-                            } else {
-                                "tuple index out of range"
-                            },
-                        )),
-                    };
-                }
-                if is_slice {
-                    let (start, _, step, len) = self.slice_indices(key, n)?;
-                    if len >= SEQ_LONG {
-                        let segs = [Seg::of(3, start, step, len as u64)];
-                        return self.seq_new(t == T::tuple, &[obj], &segs, len);
-                    }
-                    // Only the picked items are read (the result's
-                    // constructor charges for them), not the whole sequence.
-                    let picked = Vm::slice_pick(self.seq_words(obj), start, step, len);
-                    return if t == T::list {
-                        self.new_list(&picked)
-                    } else {
-                        self.alloc_tuple_hot(&picked)
-                    };
-                }
-                if let Some(v) = self.index_key(obj, t, key)? {
-                    return Ok(v);
-                }
-                if self.uflags(key) & f::INDEX != 0 {
-                    return Err(self.need_py());
-                }
-                Err(self.err(
-                    T::TypeError,
-                    &format!(
-                        "{} indices must be integers or slices, not {}",
-                        t.name(),
-                        self.type_name(key)
-                    ),
-                ))
-            }
             T::str => {
                 if let Some(i) = self.int_of(key) {
                     let Some((data, k, ascii)) = obj
@@ -2443,14 +2451,6 @@ impl Vm {
                 Some(v) => Ok(v),
                 None => Err(self.err_value(T::KeyError, key)),
             },
-            T::bytes | T::bytearray => {
-                if (key.is_obj_kind(ty::INST as u8) || Vm::is_heap_int(key))
-                    && let Some(v) = self.index_key(obj, t, key)?
-                {
-                    return Ok(v);
-                }
-                self.bytes_getitem(obj, key)
-            }
             T::range => {
                 let (start, _, step) = self.range_parts(obj);
                 let n = self.range_len(obj);
