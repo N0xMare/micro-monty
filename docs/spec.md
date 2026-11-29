@@ -279,7 +279,13 @@ The check does not consult function-local bindings.
   assignment, `del`, `update`, `setdefault`, `pop`, `popitem`, `clear`,
   `|=`) raises `TypeError`, so code that relies on writing through
   `globals()` is refused rather than silently diverging
-  (`conformance/own/373`). There is no writable `globals()` or `locals()`.
+  (`conformance/own/373`). `locals()` and `vars()` without an argument read
+  the guest caller's scope, skipping internal builtin implementation
+  frames. At module or class level they use the same live read-only view
+  over that namespace; there is no writable `globals()` or `locals()`
+  namespace. In an optimized scope they produce a fresh dict of bound
+  names, including cells; writes to that snapshot do not affect variables.
+  Snapshot key order is the engine's register order, not CPython's.
 - A reset is a boundary: nothing a cell does reaches the cells after
   `Session::reset`, which report what they report in a new session with
   the same host definitions. What every reset of a session shares is

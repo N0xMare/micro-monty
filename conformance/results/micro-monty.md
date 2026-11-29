@@ -6,25 +6,25 @@ Tags are those of `summary.md`. `call-external` cases use mm's CLI fixture emula
 
 | Tag | Cases | Pass | Fail | Skip | Crash | Timeout | Error |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `cpython` | 568 | 548 | 20 | 0 | 0 | 0 | 0 |
+| `cpython` | 568 | 549 | 19 | 0 | 0 | 0 | 0 |
 | `host` | 81 | 66 | 3 | 12 | 0 | 0 | 0 |
 | `monty-specific` | 8 | 2 | 6 | 0 | 0 | 0 | 0 |
 | `excluded` | 69 | 0 | 0 | 69 | 0 | 0 | 0 |
-| total | 726 | 616 | 29 | 81 | 0 | 0 | 0 |
+| total | 726 | 617 | 28 | 81 | 0 | 0 | 0 |
 
-## Failures by first cause (29)
+## Failures by first cause (28)
 
 The first thing that stops each case: a feature `mm` reports it does not support, a 64-bit int limit (`bigint`), one int operation's work past about 50 ms (`int work cap`, docs/spec.md §11), a builtin it lacks, else how the result differs (`wrong output`, `wrong exception`, `wrong traceback`, `no exception raised`, `unexpected <Type>`), or `crash`/`timeout`. Largest first, to order the milestones.
 
 | Cause | Cases | Examples |
 |---|---:|---|
 | unexpected AssertionError | 17 | `args__macro_errors.py`, `bytes__percent_format.py`, `collections__deque.py` |
-| missing builtin | 8 | `builtin__eval_exec.py`, `builtin__exec_import_traceback.py`, `builtin__exec_namespaces.py` |
+| missing builtin | 7 | `builtin__eval_exec.py`, `builtin__exec_import_traceback.py`, `builtin__exec_namespaces.py` |
 | wrong exception | 2 | `fstring__error_invalid_spec.py`, `fstring__error_invalid_spec_str.py` |
 | int work cap | 1 | `builtin__math_funcs.py` |
 | no exception raised | 1 | `import__star_error.py` |
 
-## Failing cases (29)
+## Failing cases (28)
 
 | Case | Tag | Status | Cause | Reason |
 |---|---|---|---|---|
@@ -50,9 +50,8 @@ The first thing that stops each case: a feature `mm` reports it does not support
 | `builtin__exec_namespaces.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'exec' is not defined. micro-monty does not support exec() |
 | `builtin__exec_traceback.py` | cpython | fail | missing builtin | traceback line 4: expected \~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~\~, got \~\~\~\~ |
 | `ext_call__eval_exec.py` | host | fail | missing builtin | unexpected exception: NameError: name 'eval' is not defined. micro-monty does not support eval() |
-| `functools__lru_cache.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'locals' is not defined |
+| `functools__lru_cache.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'eval' is not defined. micro-monty does not support eval() |
 | `inline__string_operations.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'eval' is not defined. micro-monty does not support eval() |
-| `iter__user_class.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'locals' is not defined |
 | `fstring__error_invalid_spec.py` | monty-specific | fail | wrong exception | expected SyntaxError("Invalid format specifier '10xyz'"), got ValueError("Invalid format specifier '10xyz' for object of type 'int'… |
 | `fstring__error_invalid_spec_str.py` | monty-specific | fail | wrong exception | expected SyntaxError("Invalid format specifier 'abc'"), got ValueError("Invalid format specifier 'abc' for object of type 'str'") |
 | `builtin__math_funcs.py` | cpython | fail | int work cap | unexpected exception: MemoryError: integer operation too large |

@@ -298,7 +298,7 @@ const DEFS: &[Def] = &[
     n!("format", None, 1, 2, NO, NO, bi_format),
     n!("getattr", None, 2, 3, NO, NO, bi_getattr),
     n!("hasattr", None, 2, 2, NO, NO, bi_hasattr),
-    n!("vars", None, 1, 1, NO, NO, bi_vars),
+    n!("vars", None, 0, 1, NO, NO, bi_vars),
     // `<scope>`: what a compiled zero-argument `dir()` passes (compiler).
     n!("dir", None, 0, 1, NO, &["<scope>"], bi_dir),
     n!("ascii", None, 1, 1, NO, NO, bi_ascii),
@@ -1826,6 +1826,8 @@ const DEFS: &[Def] = &[
     p!("_sum_off", 1, 1, pl_sum_off),
     p!("_class_slot", 3, 3, pl_class_slot),
     p!("_index_callable", 1, 1, pl_index_callable),
+    n!("locals", None, 0, 0, NO, NO, bi_locals),
+    m!("_mm", "locals", 0, 0, NO, NO, crate::mmmod::mm_locals),
 ];
 
 // ------------------------------------------------------- packed table
@@ -2056,6 +2058,7 @@ const _: () = assert!(CTX_SWAP != u32::MAX, "no native _mm.ctx_swap");
 // globals of sessions that never need user-defined index conversion.
 pub(crate) const CLASS_SLOT: u32 = function_index("_prelude", "_class_slot");
 pub(crate) const INDEX_CALLABLE: u32 = function_index("_prelude", "_index_callable");
+pub(crate) const LOCALS: u32 = builtin_index("locals");
 const _: () = assert!(CLASS_SLOT != u32::MAX, "no native _prelude._class_slot");
 const _: () = assert!(
     INDEX_CALLABLE != u32::MAX,
@@ -2341,8 +2344,9 @@ const fn pack() -> Packed {
             f: d.f,
         };
         // What a session start binds ([`BUILTIN_FNS`], [`PRELUDE_FNS`]).
+        // `locals` is native for descriptor binding, but installed lazily.
         match (d.owner, d.module) {
-            (None, None) if !names_builtin_type(d.name) => {
+            (None, None) if k as u32 != LOCALS && !names_builtin_type(d.name) => {
                 p.builtin_fns[p.builtin_fns_len] = k as u16;
                 p.builtin_fns_len += 1;
             }
@@ -6993,6 +6997,9 @@ fn type_mro(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 #[cfg_attr(mm_shipped, optimize(size))]
 fn bi_vars(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    if a.n == 0 {
+        return bi_locals(vm, a);
+    }
     let o = vm.arg_o(&a, 0);
     let k = vm.intern("__dict__")?;
     match vm.getattr(o, k) {
@@ -7001,6 +7008,12 @@ fn bi_vars(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         }
         r => r,
     }
+}
+
+fn bi_locals(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
+    // Keep native descriptor semantics, but give the frame walker a
+    // Python frame whose header names the frame that invoked the builtin.
+    vm.prelude_request("_locals", Vec::new(), Cont::None)
 }
 
 /// `dir()` and `dir(o)`. `dir(o)` is the prelude's `_dir`: the `__dir__`
@@ -9612,6 +9625,7 @@ mod tests {
         let builtins = indices(&|n| {
             n.owner.is_none()
                 && n.module().is_none()
+                && n.name() != "locals"
                 && !crate::types::ALL
                     .iter()
                     .any(|t| t.name() == n.name() && t.is_builtin_name())

@@ -297,7 +297,7 @@
 {"file":"function__too_many_args_two.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"function__too_many_args_zero.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"functools__gc.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"functools__lru_cache.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: NameError: name 'locals' is not defined","category":"missing builtin"}
+{"file":"functools__lru_cache.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: NameError: name 'eval' is not defined. micro-monty does not support eval()","category":"missing builtin"}
 {"file":"functools__lru_cache_async.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"functools__lru_cache_external.py","tags":["host"],"status":"pass","reason":""}
 {"file":"functools__partial.py","tags":["cpython"],"status":"pass","reason":""}
@@ -370,7 +370,7 @@
 {"file":"iter__not_iterable.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"iter__reentrant.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"iter__sentinel.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"iter__user_class.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: NameError: name 'locals' is not defined","category":"missing builtin"}
+{"file":"iter__user_class.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"itertools__adaptors.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"itertools__combinatoric.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"itertools__count_repeat.py","tags":["cpython"],"status":"pass","reason":""}

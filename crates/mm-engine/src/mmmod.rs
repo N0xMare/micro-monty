@@ -320,6 +320,72 @@ pub(crate) fn mm_caller(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.alloc_tuple(&parts)
 }
 
+/// `_mm.locals()`: the guest scope behind the prelude's `_locals` frame.
+pub(crate) fn mm_locals(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
+    let mut base = vm.frame_base;
+    let mut sp = vm.specials.len();
+    for _ in 0..vm.depth {
+        let Some(f) =
+            crate::interp::caller_frame(&vm.stack, &vm.specials, &vm.codes, &mut base, &mut sp)
+        else {
+            break;
+        };
+        vm.burn(1);
+        let c = vm.codes[f.code as usize].clone();
+        if c.prelude {
+            continue;
+        }
+        let code = &c.code;
+        let in_comp = |n: &mm_compile::bytecode::RegName| n.start <= f.call_pc && f.call_pc < n.end;
+        let comp = code.reg_names.iter().any(in_comp);
+        let class = code.varnames.first().is_some_and(|n| &**n == ".ns");
+        vm.burn(code.reg_names.len() as u64);
+        if !comp && (code.is_module || class) {
+            let ns = if class {
+                vm.stack[base]
+            } else {
+                vm.globals_of(&c)
+            };
+            return vm.prelude_request("_GlobalsView", vec![ns], crate::cont::Cont::None);
+        }
+        let d = vm.new_dict()?;
+        let dead = code.dead_at(f.call_pc);
+        let vars = if class {
+            &[][..]
+        } else {
+            code.varnames.as_slice()
+        };
+        if !class {
+            vm.burn(vars.len() as u64);
+        }
+        let vars = vars.iter().map(|n| &**n).enumerate();
+        // Walk outer comprehensions first so the inner binding wins.
+        let regs = code
+            .reg_names
+            .iter()
+            .rev()
+            .filter(|n| in_comp(n))
+            .map(|n| (n.reg as usize, n.name.as_str()));
+        for (i, n) in vars.chain(regs) {
+            if dead[i / 64] >> (i % 64) & 1 == 0
+                && let Some(&v) = vm.stack.get(base + i)
+            {
+                let v = if v.is_obj_kind(ty::CELL as u8) {
+                    vm.vslot(v, 0)
+                } else {
+                    v
+                };
+                if v != Value::UNDEFINED && v != crate::interp::DEAD {
+                    let k = vm.intern(n)?;
+                    vm.dict_set(d, k, v)?;
+                }
+            }
+        }
+        return Ok(d);
+    }
+    Err(vm.err(T::RuntimeError, "locals() has no guest caller"))
+}
+
 /// `_mm.code_kind(f)`: 0 for anything but a Python function, else 1, or
 /// 2 for a generator function, 3 for a coroutine function, 4 for an async
 /// generator function (`types.coroutine` reads it).

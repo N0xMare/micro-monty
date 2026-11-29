@@ -6095,6 +6095,11 @@ def globals():
     return _GlobalsView(c[2] if c is not None else {})
 
 
+def _locals():
+    from _mm import locals as caller_locals
+    return caller_locals()
+
+
 def _globals_ro(*args):
     raise TypeError('micro-monty: globals() is a read-only view; '
                     'assign or del the name itself (or use a dict of your own)')

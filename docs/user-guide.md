@@ -1745,6 +1745,11 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
   `__import__(name, globals, locals, fromlist, level)` works over the same
   modules as `import`. **`globals()`** is a read-only view, not a `dict`:
   reads and iteration work as on CPython, and any write raises `TypeError`.
+  **`locals()`** and **`vars()` with no argument** use the same live,
+  read-only view at module level and in a class body. In a function they
+  return a fresh dict of that caller's bound names, including captured
+  variables. Writing to it does not change the variables. Its key order
+  follows the engine's registers and may differ from CPython's.
 - **Imports** are limited to bundled and host-defined modules. `sys.path` is
   an empty list that imports never search; there are no packages on disk,
   no relative imports and no C extensions. A first import of a native
@@ -1773,9 +1778,8 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
 
 ### Not supported
 
-- PEP 695 `type` aliases (a compile error); `locals()`, and `vars()` without
-  an argument; `memoryview`; `inspect`; a metaclass with `__prepare__`
-  (other metaclasses work).
+- PEP 695 `type` aliases (a compile error); `memoryview`; `inspect`;
+  a metaclass with `__prepare__` (other metaclasses work).
 - The builtin `type` methods `__subclasses__`, `__prepare__`,
   `__instancecheck__`, `__subclasscheck__` and `__sizeof__` are not provided.
   `type.__new__` is callable with an explicit metaclass, but has no `__self__`.

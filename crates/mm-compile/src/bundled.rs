@@ -84,11 +84,14 @@ impl Natives {
             }
             n -= DATETIME.len();
         }
-        if self.asyncio && n < ASYNCIO.len() {
-            Some(ASYNCIO[n])
-        } else {
-            None
+        if self.asyncio {
+            if n < ASYNCIO.len() {
+                return Some(ASYNCIO[n]);
+            }
+            n -= ASYNCIO.len();
         }
+        // Leave existing bundled imports at their packed indices.
+        if n == 0 { Some("locals") } else { None }
     }
 
     #[cfg(feature = "bundled")]

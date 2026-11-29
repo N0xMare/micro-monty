@@ -27,7 +27,7 @@ include!(concat!(env!("OUT_DIR"), "/prelude_units.rs"));
 
 /// Prelude functions that are builtins: put in the builtins on their first
 /// lookup.
-pub(crate) const AS_BUILTINS: [&str; 11] = [
+pub(crate) const AS_BUILTINS: [&str; 12] = [
     "__import__",
     "map",
     "filter",
@@ -37,6 +37,7 @@ pub(crate) const AS_BUILTINS: [&str; 11] = [
     "quit",
     "input",
     "globals",
+    "locals",
     "BaseExceptionGroup",
     "ExceptionGroup",
 ];
@@ -412,6 +413,7 @@ impl Vm {
                 "Task" => self.type_obj(T::Task),
                 "_AioFuture" => self.type_obj(T::Future),
                 "coroutine" => self.type_obj(T::coroutine),
+                "locals" => Value::native(crate::builtins::LOCALS),
                 "_class_slot" => Value::native(crate::builtins::CLASS_SLOT),
                 "_index_callable" => Value::native(crate::builtins::INDEX_CALLABLE),
                 _ => return Ok(None),
