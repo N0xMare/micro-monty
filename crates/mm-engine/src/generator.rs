@@ -276,13 +276,21 @@ impl Vm {
         {
             return Ok(false);
         }
-        let (Some(func), Some(regs), Some(handled)) = (
-            Value::from_bits(w[g::FUNC as usize]),
-            Value::from_bits(w[g::REGS as usize]),
-            Value::from_bits(w[g::HANDLED as usize]),
-        ) else {
+        // FUNC and REGS are exact references. Compare their tag and kind
+        // together, rather than decoding all value kinds and testing REGS again.
+        let (f, regs) = (w[g::FUNC as usize], w[g::REGS as usize]);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "low 32 bits are the reference"
+        )]
+        let (func, b) = (
+            Value::from_ref(mm_core::Ref::from_raw(f as u32), ty::FUNC as u8),
+            mm_core::Ref::from_raw(regs as u32),
+        );
+        if f != func.to_bits() || regs != Value::from_ref(b, ty::BUF as u8).to_bits() {
             return Ok(false);
-        };
+        }
+        let handled = w[g::HANDLED as usize];
         let cidx = u32::try_from(w[g::CODE as usize]).unwrap_or(u32::MAX);
         let Some(code) = self.codes.get(cidx as usize) else {
             return Ok(false);
@@ -307,7 +315,11 @@ impl Vm {
             debug_assert_eq!(instr_len(op_of(code.code.bytecode[at])), 1);
             at + 1
         };
-        let Some(b) = regs.as_obj() else {
+        let handled = if handled == Value::NONE.to_bits() {
+            Value::NONE
+        } else if let Some(v) = Value::from_bits(handled) {
+            v
+        } else {
             return Ok(false);
         };
         let new_base = st.base + self.codes[st.ci as usize].code.nregs as usize + HDR;
