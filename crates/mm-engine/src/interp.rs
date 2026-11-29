@@ -4729,7 +4729,7 @@ impl Vm {
                     }
                     _ => {
                         sync!();
-                        let r = self.dispatch_rare(st, opcode);
+                        let r = self.dispatch_rare(st, opcode, code);
                         pc = st.pc;
                         base = st.base;
                         acc = st.acc;
@@ -4755,12 +4755,13 @@ impl Vm {
 
     /// The rarely executed opcodes, kept out of [`Self::dispatch`] so its
     /// hot arms keep their registers. Runs one instruction at `st.pc`.
+    /// The dispatch loop's copy of the code table keeps `code` alive.
     #[allow(
         clippy::too_many_lines,
         reason = "the cold half of the dispatch loop: one arm per opcode"
     )]
     #[inline(never)]
-    fn dispatch_rare(&mut self, st: &mut State, opcode: u8) -> Result<Rare, Fault> {
+    fn dispatch_rare(&mut self, st: &mut State, opcode: u8, code: &CodeObj) -> Result<Rare, Fault> {
         let mut pc = st.pc;
         let mut base = st.base;
         let mut acc = st.acc;
@@ -4781,7 +4782,6 @@ impl Vm {
                 }
             };
         }
-        let code = self.codes[st.ci as usize].clone();
         let bc: &[u32] = &code.code.bytecode;
         // Operand `k` of the instruction at `pc`, in format order.
         macro_rules! opd {
@@ -4952,7 +4952,7 @@ impl Vm {
             }
             op::DEL_GLOBAL => {
                 let name = code.names[opd!(0)];
-                let g = self.globals_of(&code);
+                let g = self.globals_of(code);
                 if tri!(self.dict_del(g, name)).is_none() {
                     let s = String::from(self.str_ref_hot(name));
                     let e = self.err(T::NameError, &format!("name '{s}' is not defined"));
@@ -5178,7 +5178,7 @@ impl Vm {
             }
             op::DEL_ATTR => {
                 let name = code.names[opd!(0)];
-                let del = if self.writes_shared(&code) {
+                let del = if self.writes_shared(code) {
                     self.delattr(acc, name)
                 } else {
                     self.guest_delattr(acc, name)
@@ -5552,7 +5552,7 @@ impl Vm {
             op::IMPORT_FROM => {
                 let m = reg!(opd!(0));
                 let name = code.names[opd!(1)];
-                let g = self.globals_of(&code);
+                let g = self.globals_of(code);
                 op_result!(self.import_from(m, name, g), 4, Cont::None, ("", &[]));
             }
             op::ASSERT_FAIL => {
