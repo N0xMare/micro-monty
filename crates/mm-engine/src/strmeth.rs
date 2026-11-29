@@ -1266,6 +1266,9 @@ fn pred(
     let v = this_value(vm, a, name)?;
     // One look at the text: short ones are tested at once.
     let b = vm.str_bytes_hot(v);
+    if let [c @ 0..=127] = *b {
+        return Ok(Value::from_bool(f(char::from(c))));
+    }
     let n = b.len();
     if (n / CHAR_UNIT) as u64 >= BIG {
         return scan_big(vm, v, v, kind, 0, n);
