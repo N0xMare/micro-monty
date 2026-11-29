@@ -361,7 +361,16 @@ impl Vm {
     /// are ints or strs, as an `OrdSeq` frame decides it, visit for visit.
     /// `Err` is the first item it leaves to that frame.
     fn ord_flat(&self, a: Value, b: Value, left: &mut u32) -> Result<Option<Ordering>, u32> {
-        let (xa, xb) = (self.seq_words(a), self.seq_words(b));
+        let (xa, xb) = if a.is_obj_kind(ty::TUPLE as u8) && b.is_obj_kind(ty::TUPLE as u8) {
+            let words = |v: Value| {
+                v.as_obj()
+                    .and_then(|r| self.heap.slot_words(r).ok())
+                    .unwrap_or(&[])
+            };
+            (words(a), words(b))
+        } else {
+            (self.seq_words(a), self.seq_words(b))
+        };
         let mut i = 0;
         while let (Some(&x), Some(&y)) = (xa.get(i as usize), xb.get(i as usize)) {
             if x == y {
