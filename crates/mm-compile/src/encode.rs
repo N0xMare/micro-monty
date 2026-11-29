@@ -231,7 +231,7 @@ impl<P: Strings> Out<'_, P> {
         }
     }
 
-    fn code(&mut self, c: &Code, derived_qualname: Option<usize>) {
+    fn code(&mut self, c: &Code, derived_qualname: Option<usize>, locations: bool) {
         self.str(&c.name);
         if derived_qualname.is_none() {
             self.str(&c.qualname);
@@ -263,7 +263,9 @@ impl<P: Strings> Out<'_, P> {
         if let Some(derived) = derived_qualname {
             self.len(derived);
         }
-        self.u32(c.first_line);
+        if locations {
+            self.u32(c.first_line);
+        }
         self.words(&c.bytecode);
         self.len(c.consts.len());
         for k in &c.consts {
@@ -316,7 +318,7 @@ impl<P: Strings> Out<'_, P> {
         self.u32(p.posonly);
         self.u32(p.kwonly);
         if extras {
-            self.extras(c);
+            self.extras(c, locations);
         }
         self.u32(c.n_ics);
         if let Some(d) = &c.doc {
@@ -325,7 +327,7 @@ impl<P: Strings> Out<'_, P> {
     }
 
     /// The tables engine code has none of.
-    fn extras(&mut self, c: &Code) {
+    fn extras(&mut self, c: &Code, locations: bool) {
         self.bytes(&c.freevars);
         self.strs(&c.freenames);
         self.len(c.exc_table.len());
@@ -334,16 +336,18 @@ impl<P: Strings> Out<'_, P> {
                 self.u32(x);
             }
         }
-        self.len(c.positions.len());
-        for e in &c.positions {
-            self.u32(e.pc);
-            self.pos(e.pos);
-            let a = e.anchor;
-            self.byte(a.kind);
-            for x in [a.left_line, a.left_col, a.right_line, a.right_col] {
-                self.u32(x);
+        if locations {
+            self.len(c.positions.len());
+            for e in &c.positions {
+                self.u32(e.pc);
+                self.pos(e.pos);
+                let a = e.anchor;
+                self.byte(a.kind);
+                for x in [a.left_line, a.left_col, a.right_line, a.right_col] {
+                    self.u32(x);
+                }
+                self.bool(e.no_carets);
             }
-            self.bool(e.no_carets);
         }
         self.len(c.live.len());
         for e in &c.live {
@@ -817,7 +821,7 @@ impl<'a> In<'a> {
         for k in 0..TABLES {
             self.spares[k] = usize::try_from(self.u64()?).ok()?;
         }
-        self.code(&[])
+        self.code(&[], true)
     }
 
     fn derived_qualname(&mut self, name: &Arc<str>, previous: &[Arc<Code>]) -> Option<Arc<str>> {
@@ -842,7 +846,7 @@ impl<'a> In<'a> {
         core::str::from_utf8(&buf[..n]).ok().map(Arc::from)
     }
 
-    fn code(&mut self, previous: &[Arc<Code>]) -> Option<Code> {
+    fn code(&mut self, previous: &[Arc<Code>], locations: bool) -> Option<Code> {
         let name = self.shared()?;
         let inline_qualname = if self.split {
             None
@@ -861,7 +865,7 @@ impl<'a> In<'a> {
         } else {
             self.shared()?
         };
-        let first_line = self.u32()?;
+        let first_line = if locations { self.u32()? } else { 0 };
         let [bytecode, consts, names, varnames, ..] = self.spares;
         self.spare = bytecode;
         let bytecode = self.words()?;
@@ -903,7 +907,7 @@ impl<'a> In<'a> {
             doc: None,
         };
         if flag(6) {
-            self.extras(&mut code)?;
+            self.extras(&mut code, locations)?;
         } else if self.spares[4..] != [0; TABLES - 4] {
             // Empty tables that keep room.
             let [
@@ -941,7 +945,7 @@ impl<'a> In<'a> {
         Some(code)
     }
 
-    fn extras(&mut self, c: &mut Code) -> Option<()> {
+    fn extras(&mut self, c: &mut Code, locations: bool) -> Option<()> {
         let [
             _,
             _,
@@ -968,21 +972,23 @@ impl<'a> In<'a> {
                 depth: r.u32()?,
             })
         })?;
-        self.spare = positions;
-        c.positions = self.list(|r| {
-            Some(PosEntry {
-                pc: r.u32()?,
-                pos: r.pos()?,
-                anchor: Anchor {
-                    kind: r.byte()?,
-                    left_line: r.u32()?,
-                    left_col: r.u32()?,
-                    right_line: r.u32()?,
-                    right_col: r.u32()?,
-                },
-                no_carets: r.bool()?,
-            })
-        })?;
+        if locations {
+            self.spare = positions;
+            c.positions = self.list(|r| {
+                Some(PosEntry {
+                    pc: r.u32()?,
+                    pos: r.pos()?,
+                    anchor: Anchor {
+                        kind: r.byte()?,
+                        left_line: r.u32()?,
+                        left_col: r.u32()?,
+                        right_line: r.u32()?,
+                        right_col: r.u32()?,
+                    },
+                    no_carets: r.bool()?,
+                })
+            })?;
+        }
         self.spare = live;
         c.live = self.list(|r| {
             Some(LiveEntry {
@@ -1049,13 +1055,13 @@ impl Code {
         for spare in self.spare() {
             o.len(spare);
         }
-        o.code(self, None);
+        o.code(self, None, true);
     }
 
     /// Streams the code alone, without its tables' spare room (a hash of
     /// what the code is), allocating no output buffer.
     pub fn encode_to(&self, out: &mut dyn FnMut(&[u8])) {
-        Out(&mut |_, b| out(b), Inline, section::META).code(self, None);
+        Out(&mut |_, b| out(b), Inline, section::META).code(self, None, true);
     }
 
     /// Reads one code object [`Code::encode_into`] wrote from the front of
@@ -1107,7 +1113,7 @@ impl Program {
     pub fn strings(&self) -> Vec<String> {
         let mut body = Out(&mut |_, _| {}, Pool::default(), section::META);
         for (i, c) in self.codes.iter().enumerate() {
-            body.code(c, derived_qualname(c, &self.codes[..i]));
+            body.code(c, derived_qualname(c, &self.codes[..i]), true);
         }
         body.1.0.into_keys().collect()
     }
@@ -1128,15 +1134,27 @@ impl Program {
                 body.extend_from_slice(b);
             }
         };
+        // Bundled builds strip locations. The sectioned count carries one
+        // bit for the whole program instead of writing each absent field.
+        let locations = !split
+            || self
+                .codes
+                .iter()
+                .any(|c| c.first_line != 0 || !c.positions.is_empty());
+        let n = self.codes.len();
         let mut out = Out(&mut write, pool, section::META);
-        out.len(self.codes.len());
+        out.len(if split {
+            n * 2 + usize::from(locations)
+        } else {
+            n
+        });
         for (i, c) in self.codes.iter().enumerate() {
             let derived = if split {
                 derived_qualname(c, &self.codes[..i])
             } else {
                 None
             };
-            out.code(c, derived);
+            out.code(c, derived, locations);
         }
         out.u32(self.entry);
         out.bool(self.returns_last_expr);
@@ -1240,11 +1258,16 @@ impl In<'_> {
     /// The code objects, entry and flag of a program, after its pool.
     fn program(&mut self) -> Option<Program> {
         let n = self.len()?;
+        let (n, locations) = if self.split {
+            (n >> 1, n & 1 != 0)
+        } else {
+            (n, true)
+        };
         let mut codes = self.room(n)?;
         for _ in 0..n {
             // The shared allocation each code object now lives in.
             self.charge(size_of::<Code>() as u64 + 2 * size_of::<usize>() as u64)?;
-            codes.push(Arc::new(self.code(&codes)?));
+            codes.push(Arc::new(self.code(&codes, locations)?));
         }
         let entry = self.u32()?;
         let returns_last_expr = self.bool()?;

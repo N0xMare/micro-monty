@@ -1294,9 +1294,11 @@ module as its own record of nine byte streams: own strings, string
 references, other metadata, opcodes, registers, `u` operands (inline-cache
 slots predicted), and `b`, `i` and `j` operands. A qualified name can reuse
 the code's name or extend an earlier code's qualified name; the encoder
-stores the full string when neither form fits. Strings that three or
-more modules use are stored once, raw, and made `Arc`s only when a decode
-uses them. Each stream is packed against one set of Huffman codes for every
+stores the full string when neither form fits. One bit in the program's
+code count lets the sectioned form omit all first-line and position fields
+when they are zero and empty. Strings that three or more modules use are
+stored once, raw, and made `Arc`s only when a decode uses them. Each stream
+is packed against one set of Huffman codes for every
 module (`pack_shared`). The decoder tables of each header (nine for the
 modules, ten for the prelude's parts) are built once and kept in the
 facade `Engine`'s cache (`pack::Tables`, about 90 KB for all of them [M]),

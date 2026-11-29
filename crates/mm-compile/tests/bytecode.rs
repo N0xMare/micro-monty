@@ -149,6 +149,33 @@ class ClassWithAVeryLongNameSoThatItsMethodQualifiedNameDoesNotFitInTheBuffer:
 }
 
 #[test]
+fn sectioned_program_omits_empty_locations_but_keeps_exception_tables() {
+    use mm_compile::{SharedStrings, bytecode::Program, section};
+    use std::sync::Arc;
+
+    let module = mm_parse::parse("try:\n    f()\nexcept ValueError:\n    g()\n").expect("parses");
+    let mut program = compile(&module, Options::default()).expect("compiles");
+    for code in &mut program.codes {
+        let code = Arc::make_mut(code);
+        code.first_line = 0;
+        code.positions.clear();
+    }
+    assert!(program.codes.iter().any(|code| !code.exc_table.is_empty()));
+    let decode = |encoded: &[Vec<u8>; section::COUNT]| {
+        let sections = encoded.each_ref().map(Vec::as_slice);
+        Program::decode_sections(&sections, SharedStrings::default(), &mut { u64::MAX })
+            .expect("decodes")
+    };
+
+    let compact = program.encode_sections(&[]);
+    assert_eq!(decode(&compact).codes, program.codes);
+    Arc::make_mut(&mut program.codes[0]).first_line = 17;
+    let located = program.encode_sections(&[]);
+    assert_eq!(decode(&located).codes, program.codes);
+    assert!(compact[section::META].len() < located[section::META].len());
+}
+
+#[test]
 fn the_live_table_names_the_registers_a_collection_clears() {
     // While `load()` runs, the slot its result goes to and both call
     // windows' reserved registers hold nothing; `len`'s window is live from
