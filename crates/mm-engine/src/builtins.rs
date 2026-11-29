@@ -2020,10 +2020,11 @@ const fn function_index(module: &str, name: &str) -> u32 {
     let mut i = 0;
     while i < *functions {
         let d = &DEFS[order[i] as usize];
-        if let Some(m) = d.module
-            && str_eq(m, module)
-            && str_eq(d.name, name)
-        {
+        let m = match d.module {
+            Some(m) => m,
+            None => "",
+        };
+        if str_eq(m, module) && str_eq(d.name, name) {
             #[allow(
                 clippy::cast_possible_truncation,
                 reason = "pack checks the table bound"
@@ -2033,6 +2034,13 @@ const fn function_index(module: &str, name: &str) -> u32 {
         i += 1;
     }
     u32::MAX
+}
+
+// Dispatch-only lookups into the existing packed table, not snapshot layout.
+const fn builtin_index(name: &str) -> u32 {
+    let idx = function_index("", name);
+    assert!(idx != u32::MAX, "no native builtin with this name");
+    idx
 }
 
 /// `_mm.rec_new`, a host record class's `__new__` (`Vm::record_class`).
@@ -2747,6 +2755,9 @@ impl Vm {
             }
             return r;
         }
+        if idx == const { builtin_index("enumerate") } {
+            self.check_enumerate_keywords(npos, nkw, kwnames)?;
+        }
         if n.params().iter().all(str::is_empty) && n.kwonly().is_empty() {
             // bytearray shares bytes' methods.
             let q = if n.owner == Some(T::bytes)
@@ -2792,6 +2803,12 @@ impl Vm {
                 npos + nkw - recv
             );
             return Err(self.err(T::TypeError, &msg));
+        }
+        if npos == 0 && idx == const { builtin_index("sum") } {
+            return Err(self.err(
+                T::TypeError,
+                "sum() takes at least 1 positional argument (0 given)",
+            ));
         }
         if n.params().iter().all(str::is_empty) {
             // Positional-only parameters are counted before keywords match.
@@ -2853,9 +2870,7 @@ impl Vm {
                 let q = qualname(n);
                 // CPython's argument-clinic builtins say "unexpected"; the
                 // few still parsed by `PyArg_ParseTupleAndKeywords` do not.
-                let msg = if n.name() == "enumerate" {
-                    format!("'{key}' is an invalid keyword argument for {q}()")
-                } else if q == "dir" {
+                let msg = if q == "dir" {
                     // Its one keyword is the compiler's hidden `<scope>`.
                     String::from("dir() takes no keyword arguments")
                 } else {
@@ -2884,7 +2899,7 @@ impl Vm {
                 let q = clinic_name(n);
                 let pname = n.params().get(i as usize).unwrap_or("");
                 // A class method's position does not count its class.
-                let pos = clinic_pos(n, i - u32::from(is_classmethod(n)));
+                let pos = clinic_pos(i - u32::from(is_classmethod(n)));
                 return Err(self.err(
                     T::TypeError,
                     &format!("{q}() missing required argument '{pname}'{pos}"),
@@ -2914,6 +2929,42 @@ impl Vm {
             return Err(Raised);
         }
         r
+    }
+
+    /// `enumerate_vectorcall` validates shapes, not individual named slots.
+    #[inline(never)]
+    fn check_enumerate_keywords(
+        &mut self,
+        npos: u32,
+        nkw: u32,
+        names: Value,
+    ) -> Result<(), Raised> {
+        let got = npos + nkw;
+        if got > 2 {
+            let message = if npos == 0 {
+                "enumerate() missing required argument 'iterable'".into()
+            } else {
+                format!("enumerate() takes at most 2 arguments ({got} given)")
+            };
+            return Err(self.err(T::TypeError, &message));
+        }
+        let first = self.str_ref(self.vslot(names, 0));
+        let mut invalid = first;
+        if nkw == 2 {
+            if matches!(first, "iterable" | "start") {
+                let second = self.str_ref(self.vslot(names, 1));
+                if (first == "iterable" && second == "start")
+                    || (first == "start" && second == "iterable")
+                {
+                    return Ok(());
+                }
+                invalid = second;
+            }
+        } else if first == if npos == 0 { "iterable" } else { "start" } {
+            return Ok(());
+        }
+        let msg = format!("'{invalid}' is an invalid keyword argument for enumerate()");
+        Err(self.err(T::TypeError, &msg))
     }
 
     /// A builtin met user objects or generators it cannot handle without
@@ -3059,7 +3110,13 @@ impl Vm {
             .params()
             .get(got as usize + usize::from(method))
             .unwrap_or("");
-        let msg = if n.module() == Some("asyncio") {
+        let msg = if n.name() == "enumerate" {
+            if got == 0 {
+                "enumerate() missing required argument 'iterable'".into()
+            } else {
+                format!("enumerate() takes at most 2 arguments ({got} given)")
+            }
+        } else if n.module() == Some("asyncio") {
             // asyncio's functions are Python `def`s in CPython, each with
             // at most one required parameter.
             let s = if max == 1 { "" } else { "s" };
@@ -3084,7 +3141,7 @@ impl Vm {
                 n.name()
             )
         } else if got < min && !named.is_empty() {
-            let pos = clinic_pos(n, got);
+            let pos = clinic_pos(got);
             format!(
                 "{}() missing required argument '{named}'{pos}",
                 clinic_name(n)
@@ -3094,7 +3151,7 @@ impl Vm {
             // parameters count the positional ones.
             let s = if min == 1 { "" } else { "s" };
             format!("{q}() takes exactly {min} positional argument{s} ({got} given)")
-        } else if min == 1 && max == 1 && n.name() != "sorted" {
+        } else if min == 1 && max == 1 && !matches!(n.name(), "sorted" | "reversed") {
             // METH_O functions of modules are named with their module.
             match (n.owner, n.module()) {
                 (None, Some(m)) if m != "_mm" => {
@@ -3186,12 +3243,8 @@ fn to_module_twin(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
 /// The argument clinic's " (pos N)" after a missing argument `i` (0-based,
 /// after any receiver) of a builtin taking keywords.
 #[cfg_attr(mm_shipped, optimize(size))]
-fn clinic_pos(n: &Native, i: u32) -> String {
-    if n.name() == "enumerate" {
-        String::new()
-    } else {
-        format!(" (pos {})", i + 1)
-    }
+fn clinic_pos(i: u32) -> String {
+    format!(" (pos {})", i + 1)
 }
 
 /// The name a missing-argument message gives: class methods, which the

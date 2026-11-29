@@ -2186,10 +2186,29 @@ differs:
     without its qualifier: `cannot use 'P' as a set element (unhashable
     type: 'P')` (CPython: `'f.<locals>.P'`).
   - `object(1)` raises `object() takes no arguments (1 given)` (CPython:
-    `object() takes no arguments`), `filter(None)` `filter() missing 1
+    `object() takes no arguments`), and `filter(None)` `filter() missing 1
     required positional argument: 'iterable'` (CPython: `filter expected
-    2 arguments, got 1`), and `reversed()` `reversed() takes exactly one
-    argument (0 given)` (CPython: `reversed expected 1 argument, got 0`).
+    2 arguments, got 1`).
+  - In Monty's `args__macro_errors.py`, 28 calls to the bundled Python
+    wrappers in `bisect` and `datetime` raise `TypeError` on both engines
+    but get different messages \[M\]:
+    - `bisect_left`, `bisect_right`, `insort_left`, and `insort_right`
+      (20 calls): with neither required argument or only `a`, with five
+      positional arguments, or with `a` or `lo` passed twice, the Python
+      binder uses different missing, excess, or duplicate argument wording.
+    - `datetime.date` and `datetime.datetime` constructors (5 calls): a
+      non-integer `year` can lose to a missing `month` or duplicate `hour`,
+      and a non-integer `month` to a missing `day`. An unknown keyword can
+      win over a duplicate `year`, and the first duplicate in keyword
+      order can win over an earlier parameter in the signature. CPython
+      converts slots in parameter order as it binds them, so `__index__`
+      can run before a later duplicate or unknown keyword is rejected.
+      The bundled wrappers finish binding before converting, and check
+      leftover keywords in the order the caller supplied them.
+    - Bound `date.isoformat` (3 calls): an extra keyword, an extra
+      positional argument plus a keyword, or an extra positional argument
+      alone gets a Python argument error instead of the C method's `takes
+      no keyword arguments` or `takes no arguments` wording.
   - An unknown format code for a `bool` or an `int` subclass names
     `'int'`: `format(True, 's')` raises `Unknown format code 's' for
     object of type 'int'` (CPython: `'bool'`, or the subclass's name). A
