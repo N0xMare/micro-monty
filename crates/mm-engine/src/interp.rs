@@ -5255,12 +5255,14 @@ impl Vm {
                 landed!(r);
             }
             op::SEND => {
-                let it = reg!(opd!(0));
-                let exit = u32::try_from(opd!(1)).unwrap_or(0);
+                // SEND's `rj` layout puts the register in the first word
+                // and the 24-bit exit pc in the second.
+                let it = reg!(((bc[pc] >> 8) & 0xff) as usize);
+                let exit = bc[pc + 1] & 0xff_ffff;
+                let ret = pc + 2;
                 let cont = Cont::Send(exit);
                 sync!();
                 if it.is_obj_kind(ty::GEN as u8) {
-                    let ret = pc + ilen!();
                     let r = if tri!(self.gen_enter_fast(st, it, cont, pc, ret)) {
                         Ok(Resumed::Frame)
                     } else {
@@ -5271,7 +5273,7 @@ impl Vm {
                 if Vm::is_native_iter(it) && acc == Value::NONE {
                     if let Some(v) = tri!(self.iter_next(it)) {
                         acc = v;
-                        pc += ilen!();
+                        pc = ret;
                     } else {
                         acc = Value::NONE;
                         pc = exit as usize;
@@ -5308,7 +5310,7 @@ impl Vm {
                         return Ok(Rare::Next);
                     }
                 }
-                landed!(self.land(st, pc, pc + ilen!(), Cont::None));
+                landed!(self.land(st, pc, ret, Cont::None));
             }
             op::GET_YIELD_FROM_ITER => {
                 if acc.is_obj_kind(ty::GEN as u8) {
