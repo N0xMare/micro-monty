@@ -1818,19 +1818,55 @@ impl Vm {
         {
             return r.map(Fmt::Str);
         }
+        // A fraction separator ('.6_n') is refused only with 'n'.
+        let grouping = s.grouping.or(s.frac_grouping.filter(|_| s.ty == Some('n')));
+        if let (Some(g), Some(c)) = (grouping, s.ty)
+            && matches!(t, T::int | T::bool | T::float | T::complex)
+            && !matches!(c, 'd' | 'e' | 'f' | 'g' | 'E' | 'G' | '%' | 'F')
+            && (g == ',' || !matches!(c, 'b' | 'o' | 'x' | 'X'))
+        {
+            return Err(self.err(T::ValueError, &format!("Cannot specify '{g}' with '{c}'.")));
+        }
+        // A small int in a plain integer presentation: digits on the
+        // stack, no bigint. The str-producing caller can keep padding
+        // there too instead of making an intermediate String.
+        if let Some(n) = v.as_int()
+            && s.precision.is_none()
+            && s.grouping.is_none()
+            && !s.zflag
+            && let Some((radix, upper, prefix)) = int_radix(s.ty)
+        {
+            let mut buf = [0; 64];
+            let room = buf.len();
+            let digits = small_digits(n.unsigned_abs(), radix, upper, &mut buf);
+            let prefix = if s.alt { prefix } else { "" };
+            let sign = sign_str(n < 0, s.sign);
+            let len = s.width.max(digits.len());
+            if steps
+                && len <= room
+                && sign.is_empty()
+                && prefix.is_empty()
+                && matches!(s.align, None | Some('>' | '='))
+                && let Ok(fill) = u8::try_from(s.fill)
+                && fill.is_ascii()
+            {
+                // The digits are right-aligned in the buffer already.
+                // Keep NativeText's admission through the arena copy.
+                let at = room - digits.len();
+                let start = room - len;
+                let capacity = crate::scratch::grown(0, len, 8, self.heap.available_bytes());
+                let res = self.heap.reserve_scratch(capacity);
+                let _charge = self.hx_hot(res)?;
+                buf[start..at].fill(fill);
+                let text = core::str::from_utf8(&buf[start..]).unwrap_or("");
+                return self.new_str(text).map(Fmt::Str);
+            }
+            return s.pad_number(self, sign, prefix, digits, '>').map(Fmt::Text);
+        }
         // A str the spec leaves as it is: no copy (`Fmt::Str` of it).
         let mut same = false;
         // The text, in a closure so its returns are native text.
         let text = (|| -> Result<NativeText, Raised> {
-            // A fraction separator ('.6_n') is refused only with 'n'.
-            let grouping = s.grouping.or(s.frac_grouping.filter(|_| s.ty == Some('n')));
-            if let (Some(g), Some(c)) = (grouping, s.ty)
-                && matches!(t, T::int | T::bool | T::float | T::complex)
-                && !matches!(c, 'd' | 'e' | 'f' | 'g' | 'E' | 'G' | '%' | 'F')
-                && (g == ',' || !matches!(c, 'b' | 'o' | 'x' | 'X'))
-            {
-                return Err(self.err(T::ValueError, &format!("Cannot specify '{g}' with '{c}'.")));
-            }
             match t {
                 T::str => {
                     // A bare `0` before the width left-aligns a string with '0's.
@@ -1891,19 +1927,6 @@ impl Vm {
                     s.pad(self, &text, '<')
                 }
                 T::int | T::bool => {
-                    // A small int in a plain integer presentation: digits on
-                    // the stack, no bigint.
-                    if let Some(n) = v.as_int()
-                        && s.precision.is_none()
-                        && s.grouping.is_none()
-                        && !s.zflag
-                        && let Some((radix, upper, prefix)) = int_radix(s.ty)
-                    {
-                        let mut buf = [0; 64];
-                        let digits = small_digits(n.unsigned_abs(), radix, upper, &mut buf);
-                        let prefix = if s.alt { prefix } else { "" };
-                        return s.pad_number(self, sign_str(n < 0, s.sign), prefix, digits, '>');
-                    }
                     let i = self.big_of(v).unwrap_or_default();
                     match s.ty {
                         Some('e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%') => {
