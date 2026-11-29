@@ -167,12 +167,17 @@ untrusted sandbox, and size comes from the rules in §5, not from the language.
 Why 3.14: Monty's corpus is written against CPython 3.14, so it is the oracle
 that makes the corpus usable (on 3.14.7, 645 of 649 non-`monty-specific`
 cases pass; on 3.12.14, 443 [M]), and 3.14's error messages and tracebacks
-are the most helpful to models (§8.4). 3.14 syntax additions are either
-rejected (t-strings) or need no evaluation (annotations are parsed and never
-evaluated, matching deferred annotations). On class-syntax `TypedDict`
-fields, `Required`, `NotRequired` and `ReadOnly` recognized from the class
-or module namespace raise `TypeError`; use the functional form instead.
-The check does not consult function-local bindings.
+are the most helpful to models (§8.4). T-strings are rejected.
+
+Annotations are parsed but never evaluated, even on access. Function
+annotations written in source do not create `__annotations__`. Class-body
+annotations for simple names are stored as source strings in
+`__annotations__`. `typing.get_type_hints` returns `{}` for functions
+without `__annotations__` and leaves those class annotation strings as-is.
+
+On class-syntax `TypedDict` fields, `Required`, `NotRequired` and `ReadOnly`
+recognized from the class or module namespace raise `TypeError`; use the
+functional form instead. The check does not consult function-local bindings.
 
 - Literals: `int` (arbitrary precision), `float`, `complex`, `str`, `bytes`,
   `bytearray` (§7.4), f-strings, `list`, `tuple`, `dict`, `set`, `None`,
