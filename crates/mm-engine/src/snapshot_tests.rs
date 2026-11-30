@@ -418,6 +418,33 @@ fn a_reference_names_an_object_of_its_kind() {
     );
 }
 
+/// A value slot holds a valid value: each word that decodes to none
+/// (a tag past `ByteRef`, a reference with bits above its kind, a NaN
+/// that is not canonical) is refused. A range's raw slots hold negative
+/// bounds, which are no values, and restore: raw words are not values.
+#[test]
+fn a_value_slot_holds_a_valid_value() {
+    let src = "r = range(-1, -9, -2)\nxs = ('a', r)\n";
+    for bits in [
+        0xFFFE_0000_0000_0000,
+        0xFFFA_0100_0000_0001,
+        0x7FF8_0000_0000_0001,
+    ] {
+        refuses(
+            src,
+            |_| false,
+            "references",
+            |vm| {
+                let tuple = objects(vm, ty::TUPLE)
+                    .into_iter()
+                    .find(|&t| vm.heap.header(t).is_ok_and(|h| h.nvals() == 2))
+                    .expect("the tuple");
+                vm.heap.set_raw_guarded(tuple, 0, bits);
+            },
+        );
+    }
+}
+
 #[test]
 fn a_shape_transition_leads_to_a_later_shape() {
     refuses(

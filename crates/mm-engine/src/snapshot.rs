@@ -1001,14 +1001,19 @@ fn ref_ok(heap: &Heap, v: Value) -> bool {
     }
 }
 
-/// Every reference in the arena's value slots names an object of its kind.
+/// Every word in the arena's value slots is a valid value, and every
+/// reference among them names an object of its kind: the engine reads
+/// value slots as values without decoding them again. Only value slots
+/// are values. Raw slots (past `nvals`: lengths, counts, a range's
+/// bounds, a sleep's wake time) and `RAW` buffers (a dict's index, a
+/// set's hashes) hold any words, and byte blocks are bytes; the intern
+/// table's entries are weak, and mm-core checks each when it reads the
+/// heap.
 #[cfg_attr(mm_shipped, optimize(size))]
 fn check_refs(heap: &Heap) -> Res<()> {
     let mut ok = true;
     let mut waiters_ok = true;
     heap.for_each_object(&mut |r, h| {
-        // The intern table holds untagged string references; mm-core
-        // checks it when it reads the heap.
         if !ok || h.type_id() == mm_core::types::INTERN_TABLE {
             return;
         }
@@ -1019,7 +1024,7 @@ fn check_refs(heap: &Heap) -> Res<()> {
         let n = (h.nvals() as usize).min(w.len());
         ok = w[..n]
             .iter()
-            .all(|&b| Value::from_bits(b).is_none_or(|v| ref_ok(heap, v)));
+            .all(|&b| Value::from_bits(b).is_some_and(|v| ref_ok(heap, v)));
         if matches!(h.type_id(), ty::TASK | ty::GATHER | ty::FUTURE | ty::SLEEP)
             && let Ok(v) = heap.get(r, crate::aio::aw::WAITERS)
             && v.is_obj_kind(ty::BUF as u8)

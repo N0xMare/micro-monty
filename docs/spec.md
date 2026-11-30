@@ -2628,9 +2628,11 @@ so a finished state is marked done (`nstep::op::DONE`), which no step runs
 and restore does not check. Other words are checked by the steps, with
 checked arithmetic (`SystemError`) in every build profile; a long sort's
 positions must follow from its pass, and its two arrays differ from each
-other and from the list sorted. Every reference, in the VM part and in every
-arena value slot, must name an object of its kind (`check_refs`,
-`Corrupt("references")`). The stop the facade's header names (idle, a host
+other and from the list sorted. Every arena value slot holds a valid value
+encoding, and every reference, in the VM part and in every arena value
+slot, must name an object of its kind (`check_refs`,
+`Corrupt("references")`); raw slots, byte payloads and the weak intern
+table keep their own layouts and checks. The stop the facade's header names (idle, a host
 call and its id, a wait on host futures, a park) must match the state the VM
 holds (`Corrupt("stop")`), and a waiting image must hold an answer or a
 future status, a cancelled one included, for every pending call; the intern
