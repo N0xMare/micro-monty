@@ -1552,6 +1552,68 @@ mod tests {
         );
     }
 
+    /// A heap whose last collection left segments to its lazy sweep.
+    fn sweeping() -> Heap {
+        let mut heap = Heap::new(HeapConfig {
+            memory_limit: 96 << 20,
+            ..HeapConfig::default()
+        });
+        heap.set_incremental(1024, 0);
+        let mut keep = Vec::new();
+        for i in 0..5000 {
+            let r = heap.alloc(types::FIRST_ENGINE, 0, 0, 512).unwrap_or(Ref(0));
+            if i % 2 == 0 {
+                keep.push(Value::from_ref(r, 0));
+            }
+        }
+        heap.collect(&mut |t| t.values(&keep));
+        assert!(heap.sweeping());
+        heap
+    }
+
+    /// The lazy sweep's table of pending segments is charged as the other
+    /// segment tables are, live and restored alike: a heap restores within
+    /// the bytes it is charged, its tables with it, and not within less.
+    #[test]
+    fn the_pending_table_is_charged_live_and_restored() {
+        let heap = sweeping();
+        let words = &heap.words;
+        assert!(words.pending.capacity() >= words.segs.len());
+        let tables = words.segs.capacity() * size_of::<space::Seg<Vec<u64>>>()
+            + words.marks.capacity() * size_of::<alloc::boxed::Box<[u64]>>()
+            + (words.vacant.capacity() + words.pending.capacity()) * 8;
+        assert_eq!(words.metadata_bytes(), tables as u64);
+        let charged = heap.committed_bytes()
+            + words.metadata_bytes()
+            + heap.bytes.metadata_bytes()
+            + heap.mark_stack.capacity() as u64 * 4;
+        assert!(heap.memory_limit() - heap.available_bytes() >= charged);
+        assert_eq!(least(&heap, true), charged);
+        assert_eq!(least(&heap, false), charged);
+    }
+
+    /// A collection leaves to its lazy sweep only segments with a marked
+    /// (live) block; it releases the others. A pending segment without one
+    /// is refused.
+    #[test]
+    fn a_pending_segment_holds_a_marked_block() {
+        let mut heap = sweeping();
+        assert!(restore(&heap, u64::MAX, true).is_ok());
+        let p = heap.words.pending[0];
+        let live: u32 = heap.words.marks[p]
+            .iter()
+            .zip(heap.words.segs[p].starts.iter())
+            .map(|(m, s)| (m & s).count_ones())
+            .sum();
+        heap.words.marks[p].fill(0);
+        heap.objects -= live as usize;
+        heap.objects_at_gc = heap.objects;
+        assert_eq!(
+            restore(&heap, u64::MAX, true).err(),
+            Some(Error::BadSnapshot)
+        );
+    }
+
     /// A heap whose incremental mark has marked its roots, 100 small
     /// objects and one of 200 value slots, which are on the mark stack;
     /// and the wide one's address.

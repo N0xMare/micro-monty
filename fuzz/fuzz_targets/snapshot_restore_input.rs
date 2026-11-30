@@ -5,7 +5,8 @@
 
 use micro_monty::{
     Engine, EngineConfig, HostClass, HostErrorKind, HostException, HostModule, HostParam,
-    HostSignature, HostValue, Limits, ParamKind, Progress, Resume, Session, SnapshotError,
+    HostSignature, HostValue, Limits, ParamKind, Progress, Resume, Session, SessionTemplate,
+    SnapshotError,
 };
 use std::sync::OnceLock;
 
@@ -463,7 +464,7 @@ pub fn run(data: &[u8]) {
             );
         }
     }
-    let Ok(mut s) = restored else {
+    let Ok(s) = restored else {
         return;
     };
     // Bit 7: the restored session writes its own image, whose restore
@@ -473,10 +474,27 @@ pub fn run(data: &[u8]) {
         drive(e, s);
         return;
     }
+    own_image_goes_on(e, bytes, s);
+}
+
+/// Bit 7 of [`run`]: `s`, restored checked from `bytes`, writes its own
+/// image, which a trusted restore of `bytes` writes too and whose restore
+/// goes on as `s` does.
+fn own_image_goes_on(e: &Engine, bytes: Vec<u8>, mut s: Session) {
     let Ok(own) = s.snapshot() else {
         drive(e, s);
         return;
     };
+    // Checked restore leaves nothing of its checks in the session (the
+    // header bits they borrow are cleared): a template of the same bytes,
+    // checked once and then restored trusted, writes the same image.
+    match SessionTemplate::from_image(e, bytes).and_then(|t| t.instantiate()?.snapshot()) {
+        Ok(trusted) => assert!(
+            trusted == own,
+            "a trusted restore's image differs from the checked restore's"
+        ),
+        Err(err) => panic!("an accepted image is refused as a template: {err:?}"),
+    }
     let again = match e.restore(&own) {
         Ok(again) => again,
         Err(err) => panic!("an accepted image's session writes an image it refuses: {err:?}"),

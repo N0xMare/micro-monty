@@ -56,6 +56,12 @@ fn fuzzed_images_restore_to_errors_not_panics() {
             seeds.push((format!("tail of program {pick}: {data:02x?}"), data));
         }
     }
+    // Each program's image unedited, restored checked and as a template:
+    // the incremental mark's and the lazy sweep's among them, whose checks
+    // borrow header bits, must write the trusted restore's image.
+    for pick in (0..6).chain([0xFE, 0xF0, 0xF1, 0xF2]) {
+        seeds.push((format!("program {pick} unedited"), vec![0x81, pick]));
+    }
     assert!(n_seeds >= 9, "seeds: {n_seeds}");
     // The facade contains panics (an unwinding build turns them into
     // errors), so the hook is what sees them, as an aborting fuzz build would.

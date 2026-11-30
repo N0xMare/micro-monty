@@ -1114,11 +1114,16 @@ impl<S: Store> Space<S> {
         };
         let npending = input.count(4).ok_or(e)?;
         // Unswept segments: each once, partly live, not the bump segment
-        // (a lazy sweep leaves that one swept).
+        // (a lazy sweep leaves that one swept). A sweep releases a segment
+        // with no marked block instead of leaving it to a lazy one.
         seen.fill(0);
         for _ in 0..npending {
             let p = input.u32().ok_or(e)? as usize;
-            if p == bump || self.segs.get(p).is_none_or(|s| !normal(s)) || !see(&mut seen, p) {
+            if p == bump
+                || self.segs.get(p).is_none_or(|s| !normal(s))
+                || !see(&mut seen, p)
+                || (check && self.marks.get(p).is_none_or(|m| m.iter().all(|&w| w == 0)))
+            {
                 return bad();
             }
             self.segs[p].unswept = true;

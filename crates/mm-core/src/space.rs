@@ -737,10 +737,15 @@ impl<S: Store> Space<S> {
         }
     }
 
+    /// The segment tables' charge. `pending` is sized with `vacant`, to the
+    /// same capacity (`reserve_tables`), and grows nowhere else, so one
+    /// term charges both: the budget read on every admission stays as it
+    /// was before the pending table was charged (fmt +0.12% Ir otherwise).
     pub(crate) fn metadata_bytes(&self) -> u64 {
+        debug_assert!(self.pending.capacity() <= self.vacant.capacity());
         (self.segs.capacity() * size_of::<Seg<S>>()
             + self.marks.capacity() * size_of::<Box<[u64]>>()
-            + self.vacant.capacity() * size_of::<usize>()) as u64
+            + self.vacant.capacity() * 2 * size_of::<usize>()) as u64
     }
 
     /// Reserve all tables together, including every index GC could release.
@@ -748,7 +753,7 @@ impl<S: Store> Space<S> {
         let capacity = len.checked_next_power_of_two().ok_or(Error::OutOfMemory)?;
         let extra = (capacity.saturating_sub(self.segs.capacity()) * size_of::<Seg<S>>()
             + capacity.saturating_sub(self.marks.capacity()) * size_of::<Box<[u64]>>()
-            + capacity.saturating_sub(self.vacant.capacity()) * size_of::<usize>())
+            + capacity.saturating_sub(self.vacant.capacity()) * 2 * size_of::<usize>())
             as u64;
         if extra > avail {
             return Err(Error::OutOfMemory);

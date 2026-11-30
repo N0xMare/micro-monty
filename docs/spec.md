@@ -2645,7 +2645,8 @@ state the image holds is checked as well, so a damaged image ends in
 blocks tile each segment up to its top and a free block is a typed free
 header, whose body the image does not hold and the restore zero-fills; start bits and used counts are derived from the blocks; marks sit
 on block starts only, and outside a mark only in segments the sweep has
-not reached, which are present, distinct and not the bump segment; every
+not reached, which are present, distinct, not the bump segment and each
+hold a marked block; every
 free-list and run entry is a free block of its list's size class, each
 taken once (told by start bits the read gives free blocks and clears)
 and outside those segments, and the free counts and masks are
@@ -3183,8 +3184,9 @@ bound owned capacities, not an allocator's transient peak or process RSS.
   entry, so the mark stack (one `u32` per allocated object) never grows
   during marking. GC recounts survivors and releases excess capacity with
   hysteresis.
-- **Segment metadata.** Segment and bitmap descriptors and vacant-index
-  capacity. Table growth reserves slots for every possible segment release,
+- **Segment metadata.** Segment and bitmap descriptors, vacant-index
+  capacity and the lazy sweep's pending table, live and before a restore
+  allocates it. Table growth reserves slots for every possible segment release,
   so GC need not allocate at memory pressure.
 - **Bundled-module workspace.** Import admits unpacked bytes, Huffman
   tables, the decoder's string pool and the decoded program before copying
