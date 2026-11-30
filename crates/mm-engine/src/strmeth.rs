@@ -3106,6 +3106,18 @@ pub(crate) fn repeat(
     if top && (bytes / UNIT) as u64 >= FILL {
         return fill_parts(vm, &[(s, 0, bytes)]);
     }
+    // Keep the same constructor and allocation order without a native
+    // staging allocation for short results.
+    let mut small = [0; 32];
+    if bytes != 0
+        && let Some(out) = small.get_mut(..bytes)
+    {
+        let src = vm.str_bytes_hot(s);
+        for chunk in out.chunks_exact_mut(src.len()) {
+            chunk.copy_from_slice(src);
+        }
+        return vm.new_str(core::str::from_utf8(out).unwrap_or(""));
+    }
     let t = vm.str_ref_hot(s).repeat(k);
     vm.new_str(&t)
 }
