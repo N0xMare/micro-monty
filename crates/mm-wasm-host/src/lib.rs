@@ -330,8 +330,8 @@ pub struct Ctx {
     /// The current export call's start and its count of ticks toward a
     /// requested park's grace.
     clock: ParkClock,
-    /// False during a call that cannot park (a snapshot): a park request
-    /// does not interrupt it.
+    /// False during a call that cannot park (a snapshot) and the read of
+    /// its result: a park request does not interrupt them.
     parkable: bool,
     rng: (RandomState, u64),
     /// The bundle guest's custom sections, served to
@@ -1057,6 +1057,17 @@ impl Instance {
             .map_err(abi)
     }
 
+    /// Runs `f`, a call that cannot park and the read of its result, with
+    /// a pending park request not counted (`Ctx::parkable`). The read is
+    /// an export call of its own: the ticker can move the epoch between the
+    /// two, and the read's first epoch check would count the request.
+    fn unparkable<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        self.store.data_mut().parkable = false;
+        let result = f(self);
+        self.store.data_mut().parkable = true;
+        result
+    }
+
     fn read(&mut self) -> Result<Vec<u8>, Error> {
         let packed = self.call(|s| s.f.output.call(&mut s.store, ()))?;
         let (at, len) = ((packed >> 32) as usize, (packed & 0xffff_ffff) as usize);
@@ -1179,10 +1190,10 @@ impl SessionTemplate {
     /// Captures the session's state between cells (otherwise `SnapshotError::Busy`).
     pub fn capture(session: &mut Session) -> Result<Self, Error> {
         let id = session.with(|inst, sid| {
-            inst.store.data_mut().parkable = false;
-            let result = inst.call(|s| s.f.template_capture.call(&mut s.store, sid));
-            inst.store.data_mut().parkable = true;
-            inst.created(result?, true)
+            inst.unparkable(|inst| {
+                let id = inst.call(|s| s.f.template_capture.call(&mut s.store, sid))?;
+                inst.created(id, true)
+            })
         })?;
         Ok(Self {
             id,
@@ -1325,13 +1336,12 @@ impl Session {
             return Err(Error::Snapshot(SnapshotError::Mismatch));
         }
         self.with(|inst, id| {
-            inst.store.data_mut().parkable = false;
-            let result = inst.call(|s| s.f.reset_to.call(&mut s.store, (id, template.id)));
-            inst.store.data_mut().parkable = true;
-            match result? {
-                status::OK => Ok(()),
-                code => Err(inst.failure(code)),
-            }
+            inst.unparkable(|inst| {
+                match inst.call(|s| s.f.reset_to.call(&mut s.store, (id, template.id)))? {
+                    status::OK => Ok(()),
+                    code => Err(inst.failure(code)),
+                }
+            })
         })
     }
 
@@ -1366,13 +1376,12 @@ impl Session {
         self.with(|inst, sid| {
             let (id, max) = (sid, max_bytes.unwrap_or(u64::MAX));
             // A snapshot cannot park: a request waits for the next call.
-            inst.store.data_mut().parkable = false;
-            let r = inst.call(|s| s.f.snapshot.call(&mut s.store, (id, max)));
-            inst.store.data_mut().parkable = true;
-            match r? {
-                status::OK => inst.read(),
-                code => Err(inst.failure(code)),
-            }
+            inst.unparkable(|inst| {
+                match inst.call(|s| s.f.snapshot.call(&mut s.store, (id, max)))? {
+                    status::OK => inst.read(),
+                    code => Err(inst.failure(code)),
+                }
+            })
         })
     }
 

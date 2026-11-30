@@ -892,26 +892,63 @@ fn the_call_budget_counts_from_the_call_not_the_session() {
 /// A snapshot cannot park partway through writing an image. A park
 /// request pending during it (the cell had parked for fuel when a
 /// supervisor asked it to stop) waits for the next call instead of costing
-/// the instance and its image. With no grace, this trapped every time.
+/// the instance and its image, and so does the read of the result that
+/// follows a call that cannot park (the image, or a capture's, reset's or
+/// snapshot's error). The ticker spins, so the epoch moves between each
+/// such call and its read: with no grace, a read that counted the request
+/// trapped every time.
 #[test]
 fn a_park_request_pending_during_a_snapshot_does_not_trap() {
     let config = RuntimeConfig {
+        epoch_tick: std::time::Duration::ZERO,
         park_grace: std::time::Duration::ZERO,
         park_grace_per_mib: std::time::Duration::ZERO,
         ..RuntimeConfig::default()
     };
     let rt = Runtime::new(&guest(), config).expect("guest");
     let mut s = rt.session(&SessionOptions::default()).expect("session");
-    let fill = "big = [[i, i + 1] for i in range(600_000)]";
+    let fill = "big = [[i, i + 1] for i in range(1_000)]";
     assert!(matches!(s.start(fill, "<f>"), Ok(Progress::Complete(_))));
+    let saved = SessionTemplate::capture(&mut s).expect("captures");
+    let mut sibling = saved.instantiate().expect("instantiates");
+    sibling.define(&module()).expect("defines");
+    s.set_fuel(Some(1_000)).expect("fuel");
+    let p = s.start("for i in range(10_000): pass\nlen(big)", "<l>");
+    assert!(
+        matches!(
+            p,
+            Ok(Progress::Parked {
+                reason: ParkReason::Fuel,
+                ..
+            })
+        ),
+        "{p:?}"
+    );
     s.park_handle().request();
+    sibling.park_handle().request();
+    assert!(matches!(
+        SessionTemplate::capture(&mut s),
+        Err(Error::Snapshot(SnapshotError::Busy))
+    ));
+    // The sibling's definitions differ from the template's, so the guest
+    // refuses the reset and the host reads its error.
+    let reset = sibling.reset_to(&saved);
+    assert!(
+        matches!(reset, Err(ref e) if !matches!(e, Error::Trap(_))),
+        "{reset:?}"
+    );
+    assert!(matches!(
+        s.snapshot(Some(1)),
+        Err(Error::Snapshot(SnapshotError::TooLarge))
+    ));
     let image = s.snapshot(None).expect("no trap");
     let mut r = rt
         .restore(&image, &SessionOptions::default())
         .expect("restores");
-    let p = r.start("len(big)", "<n>").expect("starts");
+    r.set_fuel(None).expect("fuel");
+    let p = r.resume(&Resume::Continue).expect("resumes");
     assert!(
-        matches!(p, Progress::Complete(Some(ref v)) if v.repr == "600000"),
+        matches!(p, Progress::Complete(Some(ref v)) if v.repr == "1000"),
         "{p:?}"
     );
 }
