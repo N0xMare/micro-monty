@@ -45,34 +45,6 @@ impl Sink<'_> {
     }
 }
 
-/// Sorts `v` ascending (heapsort: far smaller than the standard library's
-/// sorts, and the codec sorts only what a check or a write lists). Not
-/// stable.
-fn heap_sort<X: Ord>(v: &mut [X]) {
-    let sift = |v: &mut [X], mut root: usize, end: usize| loop {
-        let mut child = 2 * root + 1;
-        if child >= end {
-            break;
-        }
-        if child + 1 < end && v[child] < v[child + 1] {
-            child += 1;
-        }
-        if v[root] >= v[child] {
-            break;
-        }
-        v.swap(root, child);
-        root = child;
-    };
-    let n = v.len();
-    for i in (0..n / 2).rev() {
-        sift(v, i, n);
-    }
-    for end in (1..n).rev() {
-        v.swap(0, end);
-        sift(v, 0, end);
-    }
-}
-
 /// Appends `v`.
 #[inline(never)]
 pub fn put_u8(out: &mut Sink<'_>, v: u8) {
@@ -287,6 +259,12 @@ pub fn xxh64(data: &[u8], seed: u64) -> u64 {
     h ^ (h >> 32)
 }
 
+/// Header bits no writer sets, as a header's length is under 2^24 slots
+/// (`MAX_OBJECT_BYTES`): a checked restore tags the objects on the mark
+/// stack and in the partial list with them while it checks a mark.
+const GREY: u64 = 1 << 63;
+const PARTIAL: u64 = 1 << 62;
+
 #[cfg_attr(mm_shipped, optimize(size))]
 fn bad<T>() -> Result<T, Error> {
     Err(Error::BadSnapshot)
@@ -421,7 +399,7 @@ impl Heap {
             .read_snapshot(r, &mut avail, |h| h & 0xFFFF == 1, check)?;
         heap.objects = r.u32().ok_or(e)? as usize;
         heap.objects_at_gc = r.u32().ok_or(e)? as usize;
-        heap.read_mark_state(r, avail, check)?;
+        heap.read_mark_state(r, &mut avail, check)?;
         let ns = r.count(12).ok_or(e)?;
         if ns > POS_WAYS {
             return bad();
@@ -476,12 +454,13 @@ impl Heap {
 
     /// Reads the collector's mark state: the mark stack and its reserved
     /// capacity, the incremental mark and its partly scanned objects, each
-    /// checked against the marks the segments hold.
+    /// checked against the marks the segments hold. Both lists are admitted
+    /// within `avail` before they are allocated, and taken from it.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn read_mark_state(
         &mut self,
         r: &mut Reader<'_>,
-        avail: u64,
+        avail: &mut u64,
         check: bool,
     ) -> Result<(), Error> {
         let e = Error::BadSnapshot;
@@ -496,9 +475,9 @@ impl Heap {
         {
             return bad();
         }
-        if cap as u64 * 4 > avail {
-            return Err(Error::OutOfMemory);
-        }
+        *avail = avail
+            .checked_sub(cap as u64 * 4)
+            .ok_or(Error::OutOfMemory)?;
         self.mark_stack
             .try_reserve_exact(cap)
             .map_err(|_| Error::OutOfMemory)?;
@@ -536,13 +515,18 @@ impl Heap {
         }
         inc.forced = r.bool().ok_or(e)?;
         let np = r.count(8).ok_or(e)?;
+        *avail = avail.checked_sub(np as u64 * 8).ok_or(Error::OutOfMemory)?;
         inc.partial
             .try_reserve_exact(np)
             .map_err(|_| Error::OutOfMemory)?;
         for _ in 0..np {
             let a = r.u32().ok_or(e)?;
             let from = r.u32().ok_or(e)?;
-            if !self.words.marked_start(a) {
+            // A scan in chunks leaves an object here with the next of its
+            // value slots, past the first chunk and short of its end
+            // (`gc::scan`).
+            let nvals = self.header(Ref::from_raw(a)).map_or(0, Header::nvals);
+            if !self.words.marked_start(a) || from == 0 || from >= nvals {
                 return bad();
             }
             self.inc.partial.push((a, from));
@@ -550,8 +534,11 @@ impl Heap {
         // A mark holds marks in no segment the last sweep left pending (a
         // mark starts once that sweep is done); between marks, only those
         // segments keep marks, the last collection's.
+        // A mark's rescan pass starts at segment 1 (`Heap::collect_step`);
+        // between marks the cursor is the last mark's, or 0 before any.
         let idle = self.inc.mark == Mark::Idle;
         if self.inc.cursor > self.words.segs.len()
+            || (!idle && self.inc.cursor == 0)
             || self.inc.backoff > MAX_BACKOFF
             || self.inc.penalty > MAX_BACKOFF
             || (idle && (n != 0 || np != 0))
@@ -738,27 +725,79 @@ impl Heap {
     /// waiting on the mark stack (or, for its slots not scanned yet, in the
     /// partial list) holds no reference to an unmarked block: the remark
     /// rescans only the roots and the dirty segments, so a restored mark
-    /// that broke this would free a reachable object.
+    /// that broke this would free a reachable object. Each list names an
+    /// object once (an object is pushed as it is marked; one is scanned in
+    /// chunks at a time), so the stack never outgrows the capacity its
+    /// objects reserved; an object may be in both. The lists' objects are
+    /// told apart by bits in their headers ([`GREY`], [`PARTIAL`]) while
+    /// the check runs, not by sorted copies beside the heap.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn check_mark(&self) -> Result<(), Error> {
+    fn check_mark(&mut self) -> Result<(), Error> {
         if self.inc.mark == Mark::Idle {
             return Ok(());
         }
-        let mut grey = self.mark_stack.clone();
-        heap_sort(&mut grey);
-        let mut partial = self.inc.partial.clone();
-        heap_sort(&mut partial);
-        let unmarked = |w: u64| {
+        let once = self.tag_lists(true);
+        let clean = once && self.marks_closed();
+        if once {
+            self.tag_lists(false);
+        }
+        if clean { Ok(()) } else { bad() }
+    }
+
+    /// Sets (`tag`) or clears [`GREY`] in the header of each object on the
+    /// mark stack and [`PARTIAL`] in each partly scanned one's. Setting
+    /// them, whether no list names an object twice.
+    fn tag_lists(&mut self, tag: bool) -> bool {
+        let grey = self.mark_stack.iter().map(|&a| (a, GREY));
+        let partial = self.inc.partial.iter().map(|&(a, _)| (a, PARTIAL));
+        for (a, bit) in grey.chain(partial) {
+            let (i, o) = split(a);
+            let Some(s) = self.words.segs.get_mut(i) else {
+                return false;
+            };
+            let h = s.data.read(o).unwrap_or(0);
+            if tag && h & bit != 0 {
+                return false;
+            }
+            s.data.write(o, h & !bit | if tag { bit } else { 0 });
+        }
+        true
+    }
+
+    /// [`Heap::check_mark`]'s walk, with the lists tagged.
+    fn marks_closed(&self) -> bool {
+        let unmarked = |w: &u64| {
             #[allow(
                 clippy::cast_possible_truncation,
                 reason = "low 32 bits are the reference"
             )]
-            let a = w as u32;
+            let a = *w as u32;
             match w >> 48 {
                 HI_REF => self.words.unmarked_start(a),
                 HI_BYTES => self.bytes.unmarked_start(a),
                 _ => false,
             }
+        };
+        // The value slots of `a` up to `upto` (`None`: all) reach no
+        // unmarked block, where `a`'s segment is clean and `a` is no
+        // grey object; nor the weak intern table, whose own mark traces
+        // none of its strings.
+        let closed = |a: u32, upto: Option<u32>| {
+            let (i, off) = split(a);
+            let Some(s) = self.words.segs.get(i) else {
+                return false;
+            };
+            let h = s.data.read(off).unwrap_or(0);
+            if s.dirty & DIRTY_REFS != 0
+                || h & GREY != 0
+                || self.intern_table == Some(Ref::from_raw(a))
+            {
+                return true;
+            }
+            let n = Header::nvals_of(h & !(GREY | PARTIAL)).min(upto.unwrap_or(u32::MAX));
+            s.data
+                .get(off + 1..off + 1 + n as usize)
+                .is_some_and(|slots| !slots.iter().any(unmarked))
         };
         for (idx, s) in self.words.segs.iter().enumerate() {
             if !s.present || s.dirty & DIRTY_REFS != 0 {
@@ -770,29 +809,17 @@ impl Heap {
                 while bits != 0 {
                     let off = w * 64 + bits.trailing_zeros() as usize;
                     bits &= bits - 1;
-                    let a = addr_of(idx, off);
-                    // The intern table is weak: its own mark traces none
-                    // of its strings.
-                    if grey.binary_search(&a).is_ok() || self.intern_table == Some(Ref::from_raw(a))
-                    {
-                        continue;
-                    }
-                    let h = s.data.read(off).ok_or(Error::BadSnapshot)?;
-                    let mut n = Header::nvals_of(h) as usize;
-                    let at = partial.partition_point(|&(p, _)| p < a);
-                    if let Some(&(p, from)) = partial.get(at)
-                        && p == a
-                    {
-                        n = n.min(from as usize);
-                    }
-                    let slots = s.data.get(off + 1..off + 1 + n).ok_or(Error::BadSnapshot)?;
-                    if slots.iter().any(|&v| unmarked(v)) {
-                        return bad();
+                    let partly = s.data.read(off).is_some_and(|h| h & PARTIAL != 0);
+                    if !partly && !closed(addr_of(idx, off), None) {
+                        return false;
                     }
                 }
             }
         }
-        Ok(())
+        self.inc
+            .partial
+            .iter()
+            .all(|&(a, from)| closed(a, Some(from)))
     }
 }
 

@@ -1442,7 +1442,9 @@ mod tests {
             Heap::read_snapshot(&mut crate::Reader::new(&image), u64::MAX).is_ok()
         };
         let mut heap = Heap::default();
+        assert!(heap.alloc(types::FIRST_ENGINE, 0, 1, 0).is_ok());
         heap.inc.mark = crate::gc::Mark::Running;
+        heap.inc.cursor = 1;
         heap.stats.allocated_since_gc = 8;
         heap.inc.began = 3;
         for (paced, valid) in [(2, false), (3, true), (8, true), (9, false)] {
@@ -1452,6 +1454,123 @@ mod tests {
         heap.inc.paced = 3;
         heap.bytes.lazily_freed = 1;
         assert!(!restores(&heap));
+    }
+
+    fn restore(heap: &Heap, max_commit: u64, check: bool) -> Result<Heap, Error> {
+        let mut image = Vec::new();
+        heap.write_snapshot(&mut image);
+        let r = &mut crate::Reader::new(&image);
+        if check {
+            Heap::read_snapshot(r, max_commit)
+        } else {
+            Heap::read_snapshot_trusted(r, max_commit)
+        }
+    }
+
+    /// A heap whose incremental mark has marked its roots, 100 small
+    /// objects and one of 200 value slots, which are on the mark stack;
+    /// and the wide one's address.
+    fn marking() -> (Heap, u32) {
+        let mut heap = Heap::new(HeapConfig::default());
+        let wide = heap.alloc(types::FIRST_ENGINE, 0, 200, 0).unwrap_or(Ref(0));
+        let mut roots = alloc::vec![Value::from_ref(wide, 0)];
+        for _ in 0..100 {
+            let r = heap.alloc(types::FIRST_ENGINE, 0, 1, 0).unwrap_or(Ref(0));
+            roots.push(Value::from_ref(r, 0));
+        }
+        heap.set_incremental(4, 0);
+        heap.force_collection();
+        assert!(
+            heap.collect_step(&mut |t| t.values(&roots), &mut |_| {})
+                .is_none()
+        );
+        assert!(heap.marking());
+        assert_eq!(heap.mark_stack.len(), 101);
+        (heap, wide.0)
+    }
+
+    /// A restored mark's lists name each object once each, as the
+    /// collector pushes them (an object may be in both); a partly scanned
+    /// object's next slot is past its first chunk and short of its end;
+    /// and the rescan cursor of a mark in progress starts at segment 1.
+    #[test]
+    fn a_restored_mark_keeps_its_lists_and_cursor_as_the_collector_does() {
+        let refused = |heap: &Heap| restore(heap, u64::MAX, true).err();
+        let (mut heap, wide) = marking();
+        assert_eq!(refused(&heap), None);
+        for (from, ok) in [(0, false), (64, true), (199, true), (200, false)] {
+            heap.inc.partial = alloc::vec![(wide, from)];
+            assert_eq!(refused(&heap).is_none(), ok, "next slot {from} of 200");
+        }
+        heap.inc.partial = alloc::vec![(wide, 64), (wide, 128)];
+        assert_eq!(refused(&heap), Some(Error::BadSnapshot));
+        heap.inc.partial.pop();
+        let top = heap.mark_stack.last().copied().unwrap_or(0);
+        heap.mark_stack.insert(0, top);
+        assert_eq!(refused(&heap), Some(Error::BadSnapshot));
+        heap.mark_stack.remove(0);
+        assert_eq!(refused(&heap), None);
+        heap.inc.cursor = 0;
+        assert_eq!(refused(&heap), Some(Error::BadSnapshot));
+        // Before a heap's first mark, its cursor is 0.
+        assert_eq!(refused(&Heap::default()), None);
+    }
+
+    /// A marked object of a clean segment reaches no unmarked block unless
+    /// it waits on the mark stack, or, for the slots not scanned yet, in
+    /// the partial list: the remark would not rescan it.
+    #[test]
+    fn a_restored_marks_scanned_objects_reach_only_marked_ones() {
+        let refused = |heap: &Heap| restore(heap, u64::MAX, true).err();
+        let (mut heap, wide) = marking();
+        let fresh = heap.alloc(types::FIRST_ENGINE, 0, 1, 0).unwrap_or(Ref(0));
+        let clean = |heap: &mut Heap| heap.words.segs.iter_mut().for_each(|s| s.dirty = 0);
+        let to_fresh = Value::from_ref(fresh, 0);
+        // A grey object may reach it; once scanned (off the stack), not.
+        let grey = heap.mark_stack[1];
+        assert!(heap.set(Ref(grey), 0, to_fresh).is_ok());
+        clean(&mut heap);
+        assert_eq!(refused(&heap), None);
+        heap.mark_stack.remove(1);
+        assert_eq!(refused(&heap), Some(Error::BadSnapshot));
+        heap.mark_stack.insert(1, grey);
+        // The wide object scanned up to slot 64, off the stack.
+        heap.mark_stack.retain(|&a| a != wide);
+        heap.inc.partial = alloc::vec![(wide, 64)];
+        assert!(heap.set(Ref(wide), 100, to_fresh).is_ok());
+        clean(&mut heap);
+        assert_eq!(refused(&heap), None);
+        assert!(heap.set(Ref(wide), 10, to_fresh).is_ok());
+        clean(&mut heap);
+        assert_eq!(refused(&heap), Some(Error::BadSnapshot));
+    }
+
+    /// The partial list is admitted within the limit before it is
+    /// allocated, and a checked restore's mark check takes no copies of
+    /// the lists: it fits the limit a trusted restore does.
+    #[test]
+    fn a_restored_marks_lists_fit_the_limit_and_their_check_takes_no_room() {
+        let (mut heap, wide) = marking();
+        heap.inc.partial = alloc::vec![(wide, 64)];
+        let least = |heap: &Heap, check: bool| {
+            let (mut lo, mut hi) = (0, 64 << 20);
+            while lo + 1 < hi {
+                let mid = u64::midpoint(lo, hi);
+                match restore(heap, mid, check) {
+                    Ok(_) => hi = mid,
+                    Err(e) => {
+                        assert_eq!(e, Error::OutOfMemory);
+                        lo = mid;
+                    }
+                }
+            }
+            hi
+        };
+        let limit = least(&heap, false);
+        assert_eq!(least(&heap, true), limit);
+        heap.inc.partial = alloc::vec![(wide, 64); 1 << 17];
+        assert_eq!(restore(&heap, limit, false).err(), Some(Error::OutOfMemory));
+        assert_eq!(restore(&heap, limit, true).err(), Some(Error::OutOfMemory));
     }
 
     /// A mark in flight has entries on the stack: growing it then must

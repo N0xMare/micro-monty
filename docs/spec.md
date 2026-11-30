@@ -2646,9 +2646,15 @@ not reached, which are present, distinct and not the bump segment; every
 free-list and run entry is a free block of its list's size class, each
 taken once and outside those segments, and the free counts and masks are
 recomputed from them; mark-stack and partial-scan entries are marked
-objects; during a mark, a marked object that is in no dirty segment and on
+objects, each once in its list (an object may be in both, and both keep
+their order), and both lists are admitted against the budget before they
+are allocated; a partly scanned object's next slot is past its first
+chunk and short of its end, and a mark in progress has a nonzero rescan
+cursor; during a mark, a marked object that is in no dirty segment and on
 neither list references nothing unmarked (the intern table, which is weak,
-aside); the object counts match; char positions name strs of their length.
+aside), which the check tells by two header-word bits no writer sets on
+the listed objects, cleared after, so it takes no room beside the heap;
+the object counts match; char positions name strs of their length.
 Every arena access is also bounds- and start-bitmap-checked and fails with
 an error.
 
