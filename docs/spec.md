@@ -2586,7 +2586,8 @@ the input are checked against the remaining bytes. Reserved capacity and
 free-block bodies need not have corresponding bytes in the input: their
 admission is bounded by the memory limit (`TooLarge`, §11 "Restore admission").
 
-Validated on restore: segment indices, run tiling, every block header, every
+Validated on restore: segment indices, run tiling, every block header (an
+object's value extent within its slots, the all-values sentinel aside), every
 `str` (UTF-8, char count, flags, a data block no other `str` has, each read
 once), the intern table (identity, count, load,
 every entry within `INTERN_WALK_CAP` slots of its hash's with no free slot

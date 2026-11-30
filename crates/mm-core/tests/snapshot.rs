@@ -427,6 +427,36 @@ fn restore_refuses_each_inconsistent_field() {
     }
 }
 
+/// The collector traces an object's value slots from its header, so a
+/// header whose value-slot count is past its slots is refused; a count of
+/// all its slots, written out or as the all-slots sentinel (255), is its
+/// own and restores.
+#[test]
+fn a_value_extent_past_the_objects_slots_is_refused() {
+    let (heap, keep) = sample();
+    let bytes = image(&heap);
+    let r = keep
+        .iter()
+        .filter_map(|v| v.as_obj())
+        .find(|&r| heap.header(r).unwrap().type_id() == T)
+        .unwrap();
+    let h = heap.header(r).unwrap();
+    assert_eq!((h.nvals(), h.len()), (2, 3));
+    // The header's value-slot count is its fourth byte.
+    let at = word_at(&bytes, r.raw())(0) + 3;
+    let restore = |n: u8| {
+        let mut b = bytes.clone();
+        b[at] = n;
+        Heap::read_snapshot(&mut Reader::new(&b), u64::MAX).err()
+    };
+    for n in [4, 254] {
+        assert_eq!(restore(n), Some(Error::BadSnapshot), "{n} value slots of 3");
+    }
+    for n in [2, 3, 255] {
+        assert_eq!(restore(n), None, "{n} value slots of 3");
+    }
+}
+
 /// The entries of intern table `table`, sorted.
 fn interned_entries(heap: &Heap, table: Ref) -> Vec<u64> {
     let cap = heap.header(table).unwrap().len() - 1;

@@ -621,6 +621,11 @@ impl Heap {
         let mut bad_str = false;
         let mut tables = Ok(());
         self.for_each_object(&mut |r, h| match h.type_id() {
+            // The collector traces `nvals` words after the header
+            // (`gc::scan`), so they must be the object's own slots: a
+            // value-slot count of at most `len`, or 255 for all of them.
+            // (Byte blocks, in the other space, have no value slots.)
+            _ if h.nvals() > h.len() => bad_str = true,
             types::STR => {
                 bad_str = bad_str
                     || !self.get(r, 0).is_ok_and(&mut claim)
