@@ -1071,8 +1071,9 @@ pub(crate) fn pow(x: f64, y: f64) -> f64 {
     if x < 0.0 && !yint {
         return f64::NAN;
     }
+    // `y` is integral here when `x < 0.0`.
     let odd =
-        yint && fabs(y) < 9.007_199_254_740_992e15 && crate::ops::float_divmod(y, 2.0).1 != 0.0;
+        x < 0.0 && fabs(y) < 9.007_199_254_740_992e15 && crate::ops::float_divmod(y, 2.0).1 != 0.0;
     let ax = fabs(x);
     let r = if yint && fabs(y) < 4_294_967_296.0 {
         let n = fabs(y) as u64;
@@ -1093,7 +1094,7 @@ pub(crate) fn pow(x: f64, y: f64) -> f64 {
     } else {
         pow_log(ax, y)
     };
-    if x < 0.0 && odd { -r } else { r }
+    if odd { -r } else { r }
 }
 
 /// `base ** n` by square and multiply in double-double; `None` once a
