@@ -266,7 +266,9 @@ struct Unit<'a> {
     raw_exc: Vec<(u32, u32, Label, u32)>,
     fblocks: Vec<FBlock<'a>>,
     comps: Vec<ScopeId>,
+    /// Locals proven initialized at the current emission point.
     bound: Vec<u8>,
+    /// Nested regions whose stores do not establish new definite bindings.
     block_depth: u32,
     str_consts: BTreeMap<String, usize>,
     int_consts: BTreeMap<i64, u16>,
@@ -1375,12 +1377,19 @@ impl<'a> Compiler<'a> {
                 orelse,
                 finalbody,
                 star,
-            } => self.try_stmt(body, handlers, orelse, finalbody, *star),
+            } => {
+                self.u().block_depth += 1;
+                self.try_stmt(body, handlers, orelse, finalbody, *star)?;
+                self.u().block_depth -= 1;
+                Ok(())
+            }
             StmtKind::Assert(test, msg) => {
                 let ok = self.label();
                 self.cond_jump(test, true, ok)?;
                 let has_msg = if let Some(m) = msg {
+                    self.u().block_depth += 1;
                     self.expr(m)?;
+                    self.u().block_depth -= 1;
                     1
                 } else {
                     0
@@ -1845,7 +1854,12 @@ impl<'a> Compiler<'a> {
         let depth = self.ur().handlers.len();
         self.push_handler(h);
         if let Some(t) = &first.target {
+            // A suppressible failure during unpacking or target evaluation
+            // can skip stores. A plain name target cannot fail that way.
+            let conditional = u32::from(!matches!(t.kind, ExprKind::Name(_)));
+            self.u().block_depth += conditional;
             self.store(t)?;
+            self.u().block_depth -= conditional;
         }
         self.u().fblocks.push(FBlock::With {
             exit,
@@ -2552,8 +2566,12 @@ impl<'a> Compiler<'a> {
                     self.expr(v)?;
                     if i + 1 < values.len() {
                         self.jump(jump, end);
+                        if i == 0 {
+                            self.u().block_depth += 1;
+                        }
                     }
                 }
+                self.u().block_depth -= u32::from(values.len() > 1);
                 self.bind(end);
                 Ok(())
             }
@@ -2562,16 +2580,19 @@ impl<'a> Compiler<'a> {
                 // `a if x else b if y else c` in a loop: a conditional in
                 // an `else` is part of the chain, not a nested level.
                 let end = self.label();
+                let depth = self.ur().block_depth;
                 let mut cur = e;
                 while let ExprKind::IfExp(test, body, orelse) = &cur.kind {
                     let els = self.label();
                     self.cond_jump(test, false, els)?;
+                    self.u().block_depth = depth + 1;
                     self.expr(body)?;
                     self.jump(op::JUMP, end);
                     self.bind(els);
                     cur = orelse;
                 }
                 self.expr(cur)?;
+                self.u().block_depth = depth;
                 self.bind(end);
                 Ok(())
             }
@@ -2737,9 +2758,13 @@ impl<'a> Compiler<'a> {
             self.emit_r(cmp_opcode(*cop), left);
             if let Some(t) = saved {
                 self.jump(op::JUMP_IF_FALSE, end);
+                if i == 0 {
+                    self.u().block_depth += 1;
+                }
                 left = t;
             }
         }
+        self.u().block_depth -= u32::from(rest.len() > 1);
         self.bind(end);
         Ok(())
     }
@@ -2783,7 +2808,9 @@ impl<'a> Compiler<'a> {
                 if is_and == when {
                     let skip = self.label();
                     let n = values.len();
-                    for (i, v) in values.iter().enumerate() {
+                    self.cond_jump(&values[0], !when, skip)?;
+                    self.u().block_depth += 1;
+                    for (i, v) in values.iter().enumerate().skip(1) {
                         if i + 1 < n {
                             self.cond_jump(v, !when, skip)?;
                         } else {
@@ -2792,10 +2819,13 @@ impl<'a> Compiler<'a> {
                     }
                     self.bind(skip);
                 } else {
-                    for v in values {
+                    self.cond_jump(&values[0], when, target)?;
+                    self.u().block_depth += 1;
+                    for v in &values[1..] {
                         self.cond_jump(v, when, target)?;
                     }
                 }
+                self.u().block_depth -= 1;
                 self.depth -= 1;
                 Ok(())
             }

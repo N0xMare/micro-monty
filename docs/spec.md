@@ -1563,6 +1563,9 @@ template restore replace the heap, and the table with it.
   callee in `R[r]`, `R[r+1]` reserved, arguments from `R[r+2]` (`R[r+3]`
   after `LOAD_METHOD`, `self` in `R[r+2]`), so arguments are passed in
   place, not copied.
+- **Local reads:** use an unchecked register read only when every path to
+  the read has bound the local. Where the compiler cannot prove that, read
+  with `LDA_LOCAL`, which raises `UnboundLocalError` for an unbound slot.
 - **Dispatch: one `match` loop** with pc, frame base and the accumulator in
   locals; handlers `#[inline(always)]`. Rust has no computed goto and `become`
   is unstable (rustc 1.100.0 rejects it, `E0658` [M]).
