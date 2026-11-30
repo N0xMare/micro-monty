@@ -1,0 +1,21 @@
+# [M] machine: Intel(R) Xeon(R) Processor @ 2.60GHz, nproc 8, Linux 6.1.189+; 2026-11-30; pinned with taskset -c 2
+# engine: qjs QuickJS version 2026-06-04
+# wall clock per process (spawn to exit), 20 timed reps after 1 warm-up
+# program median_ms min_ms
+startup 2.9 2.7
+fib 21.9 21.4
+loop 70.2 67.5
+dict 139.8 129.3
+str 39.6 38.4
+json 227.0 218.4
+closure 39.1 37.7
+classes 87.5 84.9
+generators 110.7 107.1
+exceptions 65.0 62.9
+fmt 91.5 89.0
+sort 304.1 282.2
+interp 182.8 175.3
+held 201.9 194.3
+aio 135.1 130.6
+bytearray 115.3 105.9
+floats 57.5 55.7

@@ -1,0 +1,47 @@
+# [M] machine: Intel(R) Xeon(R) Processor @ 2.60GHz, nproc 8, Linux 6.1.189+; 2026-11-30; pinned with taskset -c 2
+# engine: monty-runtime 1.4.0
+# wall clock per process (spawn to exit), 20 timed reps after 1 warm-up
+# program median_ms min_ms
+startup 3.6 3.4
+fib 107.6 105.2
+loop 246.3 240.7
+dict 200.9 188.4
+str 72.8 71.6
+json 239.3 232.4
+closure 192.5 189.8
+classes 485.5 455.8
+fmt 197.2 190.5
+sort 439.3 406.7
+interp 490.5 471.6
+floats 188.3 183.2
+# failed generators: generators on monty-runtime 1.4.0: expected `67499550000 138450000 299995 100`, got `` (exit status: 1): error:
+Traceback (most recent call last):
+  File "/home/user/workspace/repo/xtask/../bench/generators.py", line 6, in <module>
+    yield i
+    ~~~~~~~
+NotImplementedError: The monty syntax parser does not yet support yield expressions
+# failed exceptions: exceptions on monty-runtime 1.4.0: expected `33334 99995 25063333 100000 50000`, got `` (exit status: 1): error:
+Traceback (most recent call last):
+  File "/home/user/workspace/repo/xtask/../bench/exceptions.py", line 4, in <module>
+    class Invalid(ValueError):
+    ...<2 lines>...
+            self.code = code
+NotImplementedError: The monty syntax parser does not yet support class inheritance and metaclasses
+# failed held: held on monty-runtime 1.4.0: expected `421680 150310554`, got `` (exit status: 1): error:
+Traceback (most recent call last):
+  File "/home/user/workspace/repo/xtask/../bench/held.py", line 11, in <module>
+    yield n
+    ~~~~~~~
+NotImplementedError: The monty syntax parser does not yet support yield expressions
+# failed aio: aio on monty-runtime 1.4.0: expected `449999 44999 224904`, got `` (exit status: 1): 59.183ms ❯ error: Traceback (most recent call last):
+  File "/home/user/workspace/repo/xtask/../bench/aio.py", line 38, in <module>
+    asyncio.run(main())
+    ~~~~~~~~~~~~~~~~~~~
+  File "/home/user/workspace/repo/xtask/../bench/aio.py", line 31, in main
+    tasks = [asyncio.create_task(worker(k, 1_500)) for k in range(20)]
+AttributeError: module 'asyncio' has no attribute 'create_task'
+# failed bytearray: bytearray on monty-runtime 1.4.0: expected `600000 25499616 640000 8725753`, got `` (exit status: 1): 69.339μs ❯ error: Traceback (most recent call last):
+  File "/home/user/workspace/repo/xtask/../bench/bytearray.py", line 3, in <module>
+    buf = bytearray()
+          ~~~~~~~~~
+NameError: name 'bytearray' is not defined

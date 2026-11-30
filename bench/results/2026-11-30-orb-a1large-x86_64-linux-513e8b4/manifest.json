@@ -1,0 +1,45 @@
+{
+  "boundary": "spawn to exit; taskset and optional GNU timeout overhead included",
+  "engines": [
+    {
+      "binary": "/home/user/.local/bin/python3.14",
+      "name": "cpython",
+      "sha256": "241bf774a81580bb760adf960b48df7e6b23b1de026c9c912d4ca6be1a08241e  /home/user/.local/bin/python3.14",
+      "version": "CPython 3.14.7"
+    },
+    {
+      "binary": "/home/user/workspace/repo/.amp/in/orb-backup/dquickts/qjs",
+      "name": "qjs",
+      "sha256": "208f91c05f48581e87b34710cfd890eeb7285997a51a1063a9ba3ccdaff60e4f  /home/user/workspace/repo/.amp/in/orb-backup/dquickts/qjs",
+      "version": "qjs QuickJS version 2026-06-04"
+    },
+    {
+      "binary": "/home/user/workspace/repo/.amp/in/orb-backup/monty-cli/bin/monty",
+      "name": "monty",
+      "sha256": "4479e7306fdf0c6a2a567aa139150ac47c75ab3c0138ec2c4efa010c382a87e0  /home/user/workspace/repo/.amp/in/orb-backup/monty-cli/bin/monty",
+      "version": "monty-runtime 1.4.0"
+    },
+    {
+      "binary": "/home/user/workspace/repo/xtask/../target/x86_64-unknown-linux-gnu/release/mm",
+      "name": "micro-monty",
+      "sha256": "f9951c4128d3cedecaf96ee9deff1e07aac71128711d6148cd109f88739751fb  /home/user/workspace/repo/xtask/../target/x86_64-unknown-linux-gnu/release/mm",
+      "version": "micro-monty 0.0.3"
+    },
+    {
+      "binary": "/home/user/workspace/repo/.amp/in/orb-backup/mm-v0.0.3/xtask/../target/x86_64-unknown-linux-gnu/release/mm",
+      "name": "micro-monty-main",
+      "sha256": "8aa0cd6b9e9653d129fdb07f8a5740a315c426a8ca238952c4e913e907e7f6dd  /home/user/workspace/repo/.amp/in/orb-backup/mm-v0.0.3/xtask/../target/x86_64-unknown-linux-gnu/release/mm",
+      "version": "micro-monty-main 0.0.3"
+    }
+  ],
+  "head": "513e8b4a638069dcb12cc7cd175017a075b036b2",
+  "machine": "Intel(R) Xeon(R) Processor @ 2.60GHz, nproc 8, Linux 6.1.189+; 2026-11-30; pinned with taskset -c 2",
+  "order": "program blocks; balanced rotating engine order each round",
+  "reps": 20,
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+  "schema": 1,
+  "status": "",
+  "timeout_secs": null,
+  "unix_time_ns": "1796059833011451563",
+  "warmups": 1
+}

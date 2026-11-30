@@ -1,0 +1,21 @@
+# [M] machine: Intel(R) Xeon(R) Processor @ 2.60GHz, nproc 8, Linux 6.1.189+; 2026-11-30; pinned with taskset -c 2
+# engine: CPython 3.14.7
+# wall clock per process (spawn to exit), 20 timed reps after 1 warm-up
+# program median_ms min_ms
+startup 13.3 12.4
+fib 35.1 34.2
+loop 223.1 196.1
+dict 148.8 138.7
+str 48.1 46.7
+json 200.9 189.5
+closure 90.4 84.2
+classes 102.1 95.4
+generators 91.6 88.5
+exceptions 81.9 79.5
+fmt 107.3 104.0
+sort 157.8 144.7
+interp 101.2 95.9
+held 142.0 135.4
+aio 171.7 166.5
+bytearray 92.1 81.8
+floats 124.4 115.3

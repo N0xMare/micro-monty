@@ -1,0 +1,21 @@
+# [M] machine: Intel(R) Xeon(R) Processor @ 2.60GHz, nproc 8, Linux 6.1.189+; 2026-11-30; pinned with taskset -c 2
+# engine: micro-monty-main 0.0.3
+# wall clock per process (spawn to exit), 20 timed reps after 1 warm-up
+# program median_ms min_ms
+startup 2.5 2.3
+fib 25.4 24.8
+loop 77.5 76.2
+dict 134.3 126.7
+str 52.2 50.7
+json 111.0 107.9
+closure 49.3 48.4
+classes 107.9 102.7
+generators 190.5 185.0
+exceptions 109.4 104.0
+fmt 217.8 199.6
+sort 206.8 176.8
+interp 209.4 196.5
+held 269.2 252.9
+aio 67.8 66.3
+bytearray 142.5 130.0
+floats 156.7 145.4
