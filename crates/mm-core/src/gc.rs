@@ -850,11 +850,11 @@ impl Heap {
         self.words.lazily_freed = 0;
         self.bytes.lazily_freed = 0;
         let freed = (w.freed_units + b.freed_units) * 8;
-        self.stats.collections += 1;
+        self.stats.collections = self.stats.collections.saturating_add(1);
         self.objects_at_gc = self.objects;
         self.stats.live_bytes = (w.live_units + b.live_units) * 8;
         self.stats.freed_bytes = freed;
-        self.stats.total_freed_bytes += freed;
+        self.stats.total_freed_bytes = self.stats.total_freed_bytes.saturating_add(freed);
         self.stats.allocated_since_gc = 0;
         self.kept_since_gc = 0;
         self.stats()

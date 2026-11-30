@@ -2654,7 +2654,10 @@ cursor; during a mark, a marked object that is in no dirty segment and on
 neither list references nothing unmarked (the intern table, which is weak,
 aside), which the check tells by two header-word bits no writer sets on
 the listed objects, cleared after, so it takes no room beside the heap;
-the object counts match; char positions name strs of their length.
+the object counts match; the collector's pacing counters (collections,
+live bytes, bytes allocated since the last collection) are at most 2^62,
+so later additions cannot overflow (a trusted restore checks them too),
+and its cumulative statistics saturate; char positions name strs of their length.
 Every arena access is also bounds- and start-bitmap-checked and fails with
 an error.
 

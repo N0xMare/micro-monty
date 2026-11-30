@@ -265,6 +265,9 @@ pub fn xxh64(data: &[u8], seed: u64) -> u64 {
 const GREY: u64 = 1 << 63;
 const PARTIAL: u64 = 1 << 62;
 
+/// The most a restored heap's pacing counters may hold.
+pub(crate) const MAX_PACED: u64 = 1 << 62;
+
 #[cfg_attr(mm_shipped, optimize(size))]
 fn bad<T>() -> Result<T, Error> {
     Err(Error::BadSnapshot)
@@ -389,6 +392,15 @@ impl Heap {
             *x = r.u64().ok_or(e)?;
         }
         let kept = r.u64().ok_or(e)?;
+        // The counters the collector paces by and adds to as it goes:
+        // collections (which the engine waits on), live bytes and bytes
+        // allocated since the last collection. A live heap's stay far
+        // below `MAX_PACED` (its arena spans 2^36 bytes), so a restored
+        // one's later additions cannot overflow. The other statistics
+        // only accumulate, saturating (`Heap::finish_collection`).
+        if [st[0], st[1], st[4]].iter().any(|&x| x > MAX_PACED) {
+            return bad();
+        }
         let intern = r.u32().ok_or(e)?;
         let mut heap = Heap::new(config);
         heap.kept_since_gc = kept;

@@ -1456,6 +1456,41 @@ mod tests {
         assert!(!restores(&heap));
     }
 
+    /// The counters the collector paces by restore up to their bound and
+    /// no further, as a live heap's never get near it; the statistics that
+    /// only accumulate saturate instead.
+    #[test]
+    fn restored_pacing_counters_are_bounded_and_statistics_saturate() {
+        let max = crate::snapshot::MAX_PACED;
+        let refused = |heap: &Heap| restore(heap, u64::MAX, true).err();
+        let mut heap = Heap::default();
+        assert!(heap.alloc(types::FIRST_ENGINE, 0, 1, 0).is_ok());
+        for k in 0..3 {
+            for (n, ok) in [(max, true), (max + 1, false)] {
+                let mut h = restore(&heap, u64::MAX, true).unwrap_or_default();
+                let s = &mut h.stats;
+                *[
+                    &mut s.collections,
+                    &mut s.live_bytes,
+                    &mut s.allocated_since_gc,
+                ][k] = n;
+                assert_eq!(refused(&h).is_none(), ok, "counter {k} at {n}");
+            }
+        }
+        heap.stats.total_freed_bytes = u64::MAX;
+        heap.stats.freed_bytes = u64::MAX;
+        heap.kept_since_gc = u64::MAX;
+        let mut copy = restore(&heap, u64::MAX, true).unwrap_or_default();
+        copy.stats.collections = u64::MAX;
+        assert_eq!(copy.allocated_since_own_gc(), u64::MAX);
+        assert!(copy.alloc(types::FIRST_ENGINE, 0, 1, 0).is_ok());
+        let stats = copy.collect(&mut |_| {});
+        assert_eq!(
+            (stats.collections, stats.total_freed_bytes),
+            (u64::MAX, u64::MAX)
+        );
+    }
+
     fn restore(heap: &Heap, max_commit: u64, check: bool) -> Result<Heap, Error> {
         let mut image = Vec::new();
         heap.write_snapshot(&mut image);
