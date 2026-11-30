@@ -921,12 +921,25 @@ fn check(args: &[String]) -> Result<(), String> {
     }
     // The step-time oracle: its fuel half beside the other stages (fuel is
     // deterministic), its wall-time half in release and alone.
-    let timed = ["--", "--skip", "slice_charges", "--test-threads=1"];
+    // `check::step_tests` verifies the named libtest results, not just
+    // cargo's exit code (an ignored test is not a failing test to cargo).
+    let timed = [
+        "--",
+        "--format=pretty",
+        "--color=never",
+        "--skip",
+        "slice_charges",
+        "--test-threads=1",
+    ];
     stages.push(
         Stage::new("steps-fuel")
             .after(&["steps-build"])
             .run(steps_cargo(
-                &[&steps[..], &["--", "slice_charges"]].concat(),
+                &[
+                    &steps[..],
+                    &["--", "--format=pretty", "--color=never", "slice_charges"],
+                ]
+                .concat(),
             )),
     );
     stages.push(
@@ -951,16 +964,6 @@ fn check(args: &[String]) -> Result<(), String> {
             .map(|&a| if a == host { musl.as_str() } else { a })
             .collect();
         let musl_dir = root.join("target/check/steps-musl");
-        let mut both = musl_steps.clone();
-        both.extend(["--test", "steps_mimalloc"]);
-        stages.push(
-            Stage::new("steps-musl-build")
-                .after(&["steps-build"])
-                .run(steps_cargo_in(
-                    &musl_dir,
-                    &[&both[..], &["--no-run"]].concat(),
-                )),
-        );
         if pilot.is_some() {
             for (name, test) in [
                 ("steps-musl-malloc", "steps"),
@@ -973,6 +976,11 @@ fn check(args: &[String]) -> Result<(), String> {
                 )));
             }
         } else {
+            let mut both = musl_steps;
+            both.extend(["--test", "steps_mimalloc"]);
+            stages.push(Stage::new("steps-musl-build").after(&["steps-build"]).run(
+                steps_cargo_in(&musl_dir, &[&both[..], &["--no-run"]].concat()),
+            ));
             stages.push(
                 Stage::new("steps-musl")
                     .after(&["steps-musl-build"])
@@ -995,7 +1003,7 @@ fn check(args: &[String]) -> Result<(), String> {
         kept.retain(|name| cfg!(target_os = "linux") || !["native-ir", "musl"].contains(name));
         stages = check::keep(stages, &kept)?;
     }
-    check::run(stages, &root, serial, None)
+    check::run(stages, &root.join("target/check/logs"), serial, None)
 }
 
 /// The dev tier's stages (`cargo xtask check` before a push): what failed

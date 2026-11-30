@@ -2,7 +2,7 @@
 //!
 //! A stage is one or more commands run in order. It starts once the stages
 //! it comes `after` have passed, so independent stages run at the same
-//! time; its output goes to `target/check/logs/<stage>.log`. A stage
+//! time; its output goes to `<stage>.log` in the gate's log directory. A stage
 //! marked `alone` (a wall-clock measurement) starts only after every other
 //! stage has passed, with the machine to itself. The first failure stops
 //! every running stage (each process the gate started), prints the end of
@@ -12,7 +12,7 @@
 //! too, so their wall bounds do not starve.
 //!
 //! `--serial` runs one stage at a time, in list order, with the output on
-//! the terminal.
+//! the terminal except for oracles whose named test results are read back.
 
 use std::{
     collections::BTreeSet,
@@ -20,10 +20,13 @@ use std::{
     io::{BufRead, BufReader, Write as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
 
 /// One node of the gate graph.
 pub(crate) struct Stage {
@@ -121,7 +124,7 @@ enum State {
 #[allow(clippy::too_many_lines, reason = "the scheduling loop and its report")]
 pub(crate) fn run(
     stages: Vec<Stage>,
-    root: &Path,
+    logs: &Path,
     serial: bool,
     report: Option<&mut serde_json::Value>,
 ) -> Result<(), String> {
@@ -146,12 +149,13 @@ pub(crate) fn run(
         .collect();
     let mut pending: Vec<Option<Vec<Command>>> =
         stages.into_iter().map(|s| Some(s.commands)).collect();
-    let logs = root.join("target/check/logs");
-    fs::create_dir_all(&logs).map_err(|e| format!("cannot create {}: {e}", logs.display()))?;
+    fs::create_dir_all(logs).map_err(|e| format!("cannot create {}: {e}", logs.display()))?;
     let began = Instant::now();
     let mut state = vec![State::Waiting; names.len()];
     let mut times = vec![Duration::ZERO; names.len()];
-    let (done, finished) = mpsc::channel::<(usize, Result<(), String>, Duration)>();
+    let mut tests = vec![Vec::new(); names.len()];
+    let groups = Arc::new(Mutex::new(Some(BTreeSet::new())));
+    let (done, finished) = mpsc::channel();
     let mut failure: Option<(usize, String)> = None;
     loop {
         if failure.is_none() {
@@ -172,15 +176,24 @@ pub(crate) fn run(
                 }
                 state[i] = State::Running;
                 let commands = pending[i].take().unwrap_or_default();
-                let log = (!serial).then(|| logs.join(format!("{}.log", names[i])));
                 let (done, name, nice) = (done.clone(), names[i], niced[i]);
+                let expected = step_tests(name);
+                let log =
+                    (!serial || !expected.is_empty()).then(|| logs.join(format!("{name}.log")));
+                let groups = Arc::clone(&groups);
                 println!(
                     "check: {name} started ({} since start)",
                     clock(began.elapsed())
                 );
                 thread::spawn(move || {
                     let start = Instant::now();
-                    let result = run_stage(commands, log.as_deref(), nice);
+                    let result =
+                        run_stage(commands, log.as_deref(), nice, &groups).and_then(|()| {
+                            if let Some(log) = log.filter(|_| !expected.is_empty()) {
+                                return verify_tests(&log, &expected);
+                            }
+                            Ok(Vec::new())
+                        });
                     let _ = done.send((i, result, start.elapsed()));
                 });
             }
@@ -193,8 +206,9 @@ pub(crate) fn run(
         };
         times[i] = took;
         match result {
-            Ok(()) => {
+            Ok(passed) => {
                 state[i] = State::Passed;
+                tests[i] = passed;
                 println!(
                     "check: {} passed in {} ({} since start)",
                     names[i],
@@ -207,7 +221,12 @@ pub(crate) fn run(
                 state[i] = State::Failed;
                 println!("check: {} FAILED after {}", names[i], clock(took));
                 failure = Some((i, error));
-                stop_descendants();
+                let active = groups
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .unwrap_or_default();
+                stop_groups(&active);
             }
         }
     }
@@ -228,14 +247,15 @@ pub(crate) fn run(
             .iter()
             .zip(state.iter())
             .zip(&times)
-            .map(|((&name, &state), time)| {
+            .zip(&tests)
+            .map(|(((&name, &state), time), tests)| {
                 let status = match state {
                     State::Passed => "passed",
                     State::Failed => "failed",
                     State::Stopped => "stopped",
                     State::Waiting | State::Running => "not run",
                 };
-                serde_json::json!({"stage": name, "status": status, "ms": time.as_millis()})
+                serde_json::json!({"stage": name, "status": status, "ms": time.as_millis(), "tests": tests})
             })
             .collect();
         *report = serde_json::json!({"elapsed_ms": elapsed.as_millis(), "rows": rows});
@@ -246,7 +266,9 @@ pub(crate) fn run(
             Ok(())
         }
         None => Err("check: no more stages can run".into()),
-        Some((i, error)) if serial => Err(format!("{}: {error}", names[i])),
+        Some((i, error)) if serial && step_tests(names[i]).is_empty() => {
+            Err(format!("{}: {error}", names[i]))
+        }
         Some((i, error)) => {
             let log = logs.join(format!("{}.log", names[i]));
             print_tail(&log, 60);
@@ -255,8 +277,71 @@ pub(crate) fn run(
     }
 }
 
+/// The libtest rows the stage must actually pass. Cargo exits successfully
+/// even when debug assertions make every test in `steps.rs` ignored.
+pub(crate) fn step_tests(stage: &str) -> Vec<String> {
+    let wall = [
+        "no_first_run_of_restored_bundled_code_runs_longer_than_the_limit",
+        "no_native_step_runs_longer_than_the_limit",
+        "no_opt_in_module_step_runs_longer_than_the_limit",
+        "queue_loops_run_at_cpython_speed",
+    ];
+    let prefixes = match stage {
+        "steps" | "steps-musl-malloc" => &[""][..],
+        "steps-musl-mimalloc" => &["rows::"],
+        "steps-musl" => &["", "rows::"],
+        "steps-fuel" => {
+            return [
+                "no_opt_in_module_slice_charges_more_than_one_step_past_its_fuel",
+                "no_slice_charges_more_than_one_step_past_its_fuel",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+        }
+        _ => return Vec::new(),
+    };
+    prefixes
+        .iter()
+        .flat_map(|prefix| wall.map(|name| format!("{prefix}{name}")))
+        .collect()
+}
+
+fn verify_tests(log: &Path, expected: &[String]) -> Result<Vec<String>, String> {
+    let read_error = |e| format!("cannot read {}: {e}", log.display());
+    let file = File::open(log).map_err(read_error)?;
+    let mut passed = Vec::new();
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(read_error)?;
+        if let Some((name, status)) = line
+            .strip_prefix("test ")
+            .and_then(|s| s.split_once(" ... "))
+        {
+            if status != "ok" {
+                return Err(format!("step oracle did not pass {name}: {status}"));
+            }
+            passed.push(name.to_owned());
+        }
+    }
+    passed.sort_unstable();
+    if passed != expected {
+        return Err(format!(
+            "expected step oracle tests {expected:?}, passed {passed:?}"
+        ));
+    }
+    Ok(passed)
+}
+
+// The lock covers spawning and registering a child, so cancellation can
+// take all active groups at once and prevent a stage starting another.
+type Groups = Mutex<Option<BTreeSet<u32>>>;
+
 /// Runs one stage's commands in order, its output to `log` if given.
-fn run_stage(commands: Vec<Command>, log: Option<&Path>, nice: bool) -> Result<(), String> {
+fn run_stage(
+    commands: Vec<Command>,
+    log: Option<&Path>,
+    nice: bool,
+    groups: &Groups,
+) -> Result<(), String> {
     let file = log
         .map(|log| File::create(log).map_err(|e| format!("cannot create {}: {e}", log.display())))
         .transpose()?;
@@ -271,10 +356,35 @@ fn run_stage(commands: Vec<Command>, log: Option<&Path>, nice: bool) -> Result<(
         } else {
             println!("check: {shown}");
         }
-        let status = command
-            .stdin(Stdio::null())
-            .status()
-            .map_err(|e| format!("cannot run {shown}: {e}"))?;
+        let mut child = {
+            let mut active = groups
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let active = active.as_mut().ok_or("check: stage cancelled")?;
+            #[cfg(unix)]
+            command.process_group(0);
+            let child = command
+                .stdin(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("cannot run {shown}: {e}"))?;
+            active.insert(child.id());
+            child
+        };
+        let status = child
+            .wait()
+            .map_err(|e| format!("cannot wait for {shown}: {e}"))?;
+        let mut active = groups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = active.as_mut().ok_or("check: stage cancelled")?;
+        active.remove(&child.id());
+        // Even if the group leader exited, its children still have the
+        // group's ID. Do not leave orphans from the command that failed.
+        let group = BTreeSet::from([child.id()]);
+        if signal_groups("0", &group) {
+            stop_groups(&group);
+            return Err(format!("gate command left running descendants: {shown}"));
+        }
         if !status.success() {
             return Err(format!("gate failed: {shown}"));
         }
@@ -301,43 +411,29 @@ fn niced(command: &Command) -> Command {
     niced
 }
 
-/// Sends SIGTERM to every process this one started, however deep (the
-/// stages' cargo, test binaries, oracles and `mm` processes), a few times
-/// so that workers starting a next process between two passes stop too.
-fn stop_descendants() {
-    let me = std::process::id();
-    for _ in 0..5 {
-        let Ok(out) = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output() else {
-            return;
-        };
-        let pairs: Vec<(u32, u32)> = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|line| {
-                let mut it = line.split_whitespace().map(str::parse::<u32>);
-                Some((it.next()?.ok()?, it.next()?.ok()?))
-            })
-            .collect();
-        let mut tree = BTreeSet::from([me]);
-        let mut grew = true;
-        while grew {
-            grew = false;
-            for &(pid, ppid) in &pairs {
-                if tree.contains(&ppid) && tree.insert(pid) {
-                    grew = true;
-                }
-            }
-        }
-        tree.remove(&me);
-        if tree.is_empty() {
-            return;
-        }
-        let _ = Command::new("kill")
-            .arg("-TERM")
-            .args(tree.iter().map(u32::to_string))
-            .stderr(Stdio::null())
-            .status();
+fn stop_groups(groups: &BTreeSet<u32>) {
+    if !groups.is_empty() {
+        signal_groups("TERM", groups);
         thread::sleep(Duration::from_millis(500));
+        signal_groups("KILL", groups);
     }
+}
+
+#[cfg(unix)]
+fn signal_groups(signal: &str, groups: &BTreeSet<u32>) -> bool {
+    Command::new("kill")
+        .arg(format!("-{signal}"))
+        .arg("--")
+        .args(groups.iter().map(|id| format!("-{id}")))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(not(unix))]
+fn signal_groups(_: &str, _: &BTreeSet<u32>) -> bool {
+    false
 }
 
 fn print_tail(log: &Path, lines: usize) {
