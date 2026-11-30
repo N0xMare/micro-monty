@@ -413,7 +413,7 @@ pub(crate) fn set_bit(map: &mut [u64], off: usize) {
 }
 
 #[inline]
-fn clear_bit(map: &mut [u64], off: usize) {
+pub(crate) fn clear_bit(map: &mut [u64], off: usize) {
     if let Some(w) = map.get_mut(off >> 6) {
         *w &= !(1 << (off & 63));
     }

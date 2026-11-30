@@ -2589,7 +2589,7 @@ admission is bounded by the memory limit (`TooLarge`, §11 "Restore admission").
 Validated on restore: segment indices, run tiling, every block header (an
 object's value extent within its slots, the all-values sentinel aside), every
 `str` (UTF-8, char count, flags, a data block no other `str` has, each read
-once), the intern table (identity, count, load,
+once, claimed by a byte-block header bit cleared after), the intern table (identity, count, load,
 every entry within `INTERN_WALK_CAP` slots of its hash's with no free slot
 between and with its hash's byte; a template's own image, restored unchecked,
 was written by this build from a table that held all of it),
@@ -2602,7 +2602,10 @@ walked once for all the pcs it holds), frame bounds
 (every call id the image holds below the next one), every
 dict's index (entry bits, duplicates, slots naming live entries, tags, probe
 reachability, length; in time linear in its table however its probes
-collide, with a scratch bit per entry and per slot),
+collide, with scratch bits per entry and per slot of the largest index:
+at most 768 KiB, as an index fits in `MAX_OBJECT_BYTES`, and under 1/42 of
+the index, which the budget charges; this scratch alone is not metered, so
+a checked restore needs no more room than a trusted one),
 continuation targets and registers, shape transitions, class size hints and
 bundled-module entries. Each code-table entry is the one the writer makes of
 its code: the trampoline at its index, every code of a loaded bundled
@@ -2644,7 +2647,8 @@ header, whose body the image does not hold and the restore zero-fills; start bit
 on block starts only, and outside a mark only in segments the sweep has
 not reached, which are present, distinct and not the bump segment; every
 free-list and run entry is a free block of its list's size class, each
-taken once and outside those segments, and the free counts and masks are
+taken once (told by start bits the read gives free blocks and clears)
+and outside those segments, and the free counts and masks are
 recomputed from them; mark-stack and partial-scan entries are marked
 objects, each once in its list (an object may be in both, and both keep
 their order), and both lists are admitted against the budget before they
@@ -3206,11 +3210,14 @@ charged before it is built to a budget of its own, the memory limit; the
 live call's charge is the reference, and a restore charges no more than
 it, so an image restores at its writer's limit: record and host-object
 class names and opaque values' type names count by their UTF-8 byte
-length; the call's name, its keyword keys and the single lenient
-`Unconverted::TooLarge` marker's type name are not charged; `TooLarge`
-past the budget), the decoded modules the Engine's cache shares, and the
+length, as is the single lenient `Unconverted::TooLarge` marker's type
+name, which the restore builds (a str of the heap, so within the room the
+live call had); the call's name and its keyword keys are not charged;
+`TooLarge` past the budget), the decoded modules the Engine's cache shares, and the
 allocator's transient peaks. A host module's constants and spec are host
-definitions: their names are charged, as `define_host_module` counts them.
+definitions: their names are charged, as `define_host_module` counts them,
+and a module's recipe strings are charged while the lookup of its code
+holds them.
 
 ### Admission: native work buffers
 

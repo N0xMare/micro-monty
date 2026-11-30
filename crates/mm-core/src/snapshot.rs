@@ -265,6 +265,11 @@ pub fn xxh64(data: &[u8], seed: u64) -> u64 {
 const GREY: u64 = 1 << 63;
 const PARTIAL: u64 = 1 << 62;
 
+/// A byte block's header bit that marks its block claimed by a `str`
+/// while a checked restore checks them. No writer sets it: a byte block's
+/// header is its type, 1, and its length (`Heap::alloc_bytes`).
+const CLAIMED: u64 = 1 << 16;
+
 /// The most a restored heap's pacing counters may hold.
 pub(crate) const MAX_PACED: u64 = 1 << 62;
 
@@ -591,32 +596,10 @@ impl Heap {
     /// made over a block of its own), so the check reads each block once;
     /// each intern table entry is an interned `str`.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn check_objects(&self) -> Result<(), Error> {
-        // A bit for each byte-space unit, laid out as the segments' start
-        // bitmaps: set where a `str`'s data block starts.
-        let mut at = Vec::with_capacity(self.bytes.segs.len());
-        let mut words = 0;
-        for s in &self.bytes.segs {
-            at.push(words);
-            words += s.starts.len();
-        }
-        let mut owned = Vec::new();
-        owned
-            .try_reserve_exact(words)
-            .map_err(|_| Error::OutOfMemory)?;
-        owned.resize(words, 0u64);
-        let mut claim = |v: Value| {
-            let Some((i, o)) = v.as_byte_ref().map(|b| split(b.raw())) else {
-                return false;
-            };
-            let Some(w) = at.get(i).and_then(|&k| owned.get_mut(k + o / 64)) else {
-                return false;
-            };
-            let bit = 1 << (o % 64);
-            let first = *w & bit == 0;
-            *w |= bit;
-            first
-        };
+    fn check_objects(&mut self) -> Result<(), Error> {
+        // Claimed without a table, which would take a bit per byte-space
+        // unit beside a heap that may fill its limit.
+        let claimed = self.claim_str_data(true);
         let mut bad_str = false;
         let mut tables = Ok(());
         self.for_each_object(&mut |r, h| match h.type_id() {
@@ -625,11 +608,7 @@ impl Heap {
             // value-slot count of at most `len`, or 255 for all of them.
             // (Byte blocks, in the other space, have no value slots.)
             _ if h.nvals() > h.len() => bad_str = true,
-            types::STR => {
-                bad_str = bad_str
-                    || !self.get(r, 0).is_ok_and(&mut claim)
-                    || self.check_str(r, h).is_err();
-            }
+            types::STR => bad_str |= self.check_str(r, h).is_err(),
             types::INTERN_TABLE => {
                 if tables.is_ok() {
                     tables = self.check_intern_table(r, h);
@@ -646,10 +625,55 @@ impl Heap {
                     });
             }
         });
-        if bad_str {
+        if !claimed || bad_str {
             return bad();
         }
+        self.claim_str_data(false);
         tables
+    }
+
+    /// Sets (`claim`) or clears [`CLAIMED`] in the header of the data block
+    /// of each `str` the collector counts live. Setting it, whether each
+    /// such `str` holds a live byte block that none before it claimed.
+    fn claim_str_data(&mut self, claim: bool) -> bool {
+        let (words, bytes) = (&self.words, &mut self.bytes);
+        for (idx, seg) in words.segs.iter().enumerate() {
+            let marks = words.marks.get(idx).map_or(&[][..], |m| &m[..]);
+            for (w, &starts) in seg.starts.iter().enumerate() {
+                let live = if seg.unswept {
+                    marks.get(w).copied().unwrap_or(0)
+                } else {
+                    !0
+                };
+                let mut bits = starts & live;
+                while bits != 0 {
+                    let off = w * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let header = seg.data.read(off).unwrap_or(0);
+                    if Header::from_word(header).type_id() != types::STR || header_len(header) == 0
+                    {
+                        continue;
+                    }
+                    let data = seg.data.read(off + 1).unwrap_or(0);
+                    #[allow(clippy::cast_possible_truncation, reason = "the reference's bits")]
+                    let block = data as u32;
+                    if data >> 48 != HI_BYTES || !bytes.live_start(block) {
+                        return false;
+                    }
+                    let (i, at) = split(block);
+                    let Some(owner) = bytes.segs.get_mut(i) else {
+                        return false;
+                    };
+                    let word = owner.data.read(at).unwrap_or(0);
+                    if claim && word & CLAIMED != 0 {
+                        return false;
+                    }
+                    let tag = if claim { CLAIMED } else { 0 };
+                    owner.data.write(at, word & !CLAIMED | tag);
+                }
+            }
+        }
+        true
     }
 
     #[cfg_attr(mm_shipped, optimize(size))]
@@ -963,8 +987,6 @@ impl<S: Store> Space<S> {
             }
             self.vacant.push(v);
         }
-        // Free blocks, by address (ascending): what the lists may name.
-        let mut free = Vec::new();
         let present = input.count(15).ok_or(e)?;
         if present + nvacant + 1 != nsegs && nsegs > 1 || (nsegs == 1 && present != 0) {
             return bad();
@@ -1024,9 +1046,12 @@ impl<S: Store> Space<S> {
                         if large {
                             return bad();
                         }
+                        // A checked read gives a free block a start bit
+                        // too, until the lists have taken it or the read
+                        // ends (`Space::unmark_free`): what the lists may
+                        // name, without a table beside the segments.
                         if check {
-                            free.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
-                            free.push(addr_of(idx, at));
+                            crate::space::set_bit(&mut seg.starts, at);
                         }
                         if size > 1 {
                             seg.data
@@ -1106,19 +1131,20 @@ impl<S: Store> Space<S> {
         // `seen` now holds the pending segments.
         let unswept = |a: u32| crate::space::bit(&seen, split(a).0);
         // A free block of `units` at `a` taken once: by the run, or a list.
-        // A trusted read (`check` off) takes the lists as the checked read
-        // of the same bytes found them, and keeps no table of free blocks.
-        let mut listed = alloc::vec![0u64; free.len().div_ceil(64)];
-        let mut take = |segs: &[crate::space::Seg<S>], a: u32| -> Option<usize> {
+        // A checked read takes its start bit, a free block's while the read
+        // lasts; a trusted read (`check` off) takes the lists as the
+        // checked read of the same bytes found them.
+        let take = |segs: &mut [crate::space::Seg<S>], a: u32| -> Option<usize> {
+            let (s, o) = split(a);
+            let seg = segs.get_mut(s)?;
+            let h = seg.data.read(o)?;
             if check {
-                let i = free.binary_search(&a).ok()?;
-                if crate::space::bit(&listed, i) || unswept(a) {
+                if !crate::space::bit(&seg.starts, o) || h.trailing_zeros() < 32 || unswept(a) {
                     return None;
                 }
-                crate::space::set_bit(&mut listed, i);
+                crate::space::clear_bit(&mut seg.starts, o);
             }
-            let (s, o) = split(a);
-            Some(S::units_for(header_len(segs.get(s)?.data.read(o)?)))
+            Some(S::units_for(header_len(h)))
         };
         let (rs, rc, re) = run;
         if rs == 0 {
@@ -1128,7 +1154,7 @@ impl<S: Store> Space<S> {
         } else {
             let top = self.segs.get(rs).filter(|s| normal(s)).map(|s| s.top);
             if top.is_none_or(|t| rc > re || re > t)
-                || (rc < re && take(&self.segs, addr_of(rs, rc)) != Some(re - rc))
+                || (rc < re && take(&mut self.segs, addr_of(rs, rc)) != Some(re - rc))
             {
                 return bad();
             }
@@ -1138,7 +1164,7 @@ impl<S: Store> Space<S> {
         for (n, &head) in small.iter().enumerate() {
             let mut cur = head;
             while cur != crate::space::NIL {
-                if n < 2 || take(&self.segs, cur) != Some(n) {
+                if n < 2 || take(&mut self.segs, cur) != Some(n) {
                     return bad();
                 }
                 units += n as u64;
@@ -1157,7 +1183,7 @@ impl<S: Store> Space<S> {
         for (c, &head) in medium.iter().enumerate() {
             let mut cur = head;
             while cur != crate::space::NIL {
-                let m = take(&self.segs, cur).ok_or(e)?;
+                let m = take(&mut self.segs, cur).ok_or(e)?;
                 if m <= SMALL_MAX || med_class(m) != c {
                     return bad();
                 }
@@ -1179,7 +1205,32 @@ impl<S: Store> Space<S> {
         self.lists.small = small;
         self.lists.medium = medium;
         self.lists.free_units = units;
+        if check && !self.unmark_free() {
+            return bad();
+        }
         Ok(())
+    }
+
+    /// After a checked read: clears the start bits of the free blocks no
+    /// list took, so only allocated blocks have one again, and whether
+    /// the marks sit on those alone.
+    fn unmark_free(&mut self) -> bool {
+        for (s, m) in self.segs.iter_mut().zip(&self.marks) {
+            for w in 0..s.starts.len() {
+                let mut bits = s.starts[w];
+                while bits != 0 {
+                    let off = w * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    if s.data.read(off).is_none_or(|h| h.trailing_zeros() >= 32) {
+                        crate::space::clear_bit(&mut s.starts, off);
+                    }
+                }
+                if m.get(w).is_some_and(|&mk| mk & !s.starts[w] != 0) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Whether `a` starts a block of this space.
@@ -1231,5 +1282,66 @@ impl<S: Store> Space<S> {
             .iter()
             .zip(&self.segs)
             .all(|(m, s)| s.unswept || m.iter().all(|&w| w == 0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A checked read of a space tells its free blocks, which the lists
+    /// and the run may name, by start bits it gives them while it reads,
+    /// not by a table beside the segments: it needs the room a trusted
+    /// read does. Each is taken once, so a run over a listed block is
+    /// refused.
+    #[test]
+    fn a_checked_space_read_takes_each_free_block_once_without_a_table() {
+        let mut heap = Heap::new(HeapConfig::default());
+        let objects: Vec<Value> = (0..20_000)
+            .filter_map(|_| heap.alloc(types::FIRST_ENGINE, 0, 1, 0).ok())
+            .map(|r| Value::from_ref(r, 0))
+            .collect();
+        let keep: Vec<Value> = objects.iter().step_by(2).copied().collect();
+        heap.collect(&mut |t| t.values(&keep));
+        let mut image = Vec::new();
+        heap.words.write_snapshot(&mut Sink::Buf(&mut image));
+        let least = |check: bool| {
+            let (mut lo, mut hi) = (0, 64 << 20);
+            while lo + 1 < hi {
+                let mid = u64::midpoint(lo, hi);
+                let mut avail = mid;
+                let read = Space::<Vec<u64>>::new().read_snapshot(
+                    &mut Reader::new(&image),
+                    &mut avail,
+                    |h| h & 0xFFFF != 0,
+                    check,
+                );
+                match read {
+                    Ok(()) => hi = mid,
+                    Err(e) => {
+                        assert_eq!(e, Error::OutOfMemory);
+                        lo = mid;
+                    }
+                }
+            }
+            hi
+        };
+        assert_eq!(least(true), least(false));
+        let read = |space: &Space<Vec<u64>>| {
+            let mut image = Vec::new();
+            space.write_snapshot(&mut Sink::Buf(&mut image));
+            let mut avail = u64::MAX;
+            Space::<Vec<u64>>::new().read_snapshot(
+                &mut Reader::new(&image),
+                &mut avail,
+                |h| h & 0xFFFF != 0,
+                true,
+            )
+        };
+        assert_eq!(read(&heap.words), Ok(()));
+        let listed = heap.words.lists.small[2];
+        let (seg, off) = split(listed);
+        heap.words.run = (seg, off, off + 2);
+        assert_eq!(read(&heap.words), Err(Error::BadSnapshot));
     }
 }

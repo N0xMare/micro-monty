@@ -445,6 +445,45 @@ fn a_value_slot_holds_a_valid_value() {
     }
 }
 
+/// A restore builds the type name of a host value's too-large marker,
+/// which the live conversion does not charge, so it charges it as it
+/// does any string: short of its bytes, the read is `TooLarge`.
+#[test]
+fn a_too_large_markers_type_name_is_charged() {
+    let mut image = Vec::new();
+    put_host_value(
+        &mut image,
+        &HostValue::Unconverted(Unconverted::TooLarge {
+            type_name: "T".repeat(300),
+        }),
+    );
+    let read =
+        |mut budget: u64| read_host_value(&mut Reader::new(&image), &mut budget).map(|_| budget);
+    let used = u64::MAX - read(u64::MAX).expect("reads");
+    assert!(used >= 300, "{used}");
+    assert_eq!(read(used), Ok(0));
+    assert_eq!(read(used - 1).err(), Some(SnapError::TooLarge));
+}
+
+/// A host module's recipe is charged, its table and its strings, as it
+/// is read for the lookup of its code, which gives it back.
+#[test]
+fn a_host_modules_recipe_is_charged_while_it_is_read() {
+    let lines = ["files.Entry", &"x".repeat(1000)];
+    let mut image = Vec::new();
+    put_len(&mut Sink::Buf(&mut image), lines.len());
+    for line in lines {
+        put_bytes(&mut Sink::Buf(&mut image), line.as_bytes());
+    }
+    let held = (2 * size_of::<String>() + 1011) as u64;
+    let read = |mut budget: u64| {
+        read_recipe(&mut Reader::new(&image), &mut budget).map(|(recipe, n)| (recipe, n, budget))
+    };
+    let (recipe, n, left) = read(held).expect("reads");
+    assert_eq!((recipe.len(), n, left), (2, held, 0));
+    assert_eq!(read(held - 1).err(), Some(SnapError::TooLarge));
+}
+
 #[test]
 fn a_shape_transition_leads_to_a_later_shape() {
     refuses(

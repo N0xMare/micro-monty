@@ -1100,6 +1100,23 @@ fn read_host_string(r: &mut Reader<'_>, budget: &mut u64) -> Res<String> {
     Ok(String::from(s))
 }
 
+/// A host module's recipe, for the lookup of its code: its table and
+/// its strings are charged as they are built, and the bytes charged
+/// returned, for the caller to give back once it drops the recipe.
+fn read_recipe(r: &mut Reader<'_>, budget: &mut u64) -> Res<(Vec<String>, u64)> {
+    let n = need(r.count(1), "host code")?;
+    let mut held = n as u64 * size_of::<String>() as u64;
+    charge(budget, held)?;
+    let mut recipe = Vec::with_capacity(n);
+    for _ in 0..n {
+        let line = need(r.str(), "host code")?;
+        charge(budget, line.len() as u64)?;
+        held += line.len() as u64;
+        recipe.push(String::from(line));
+    }
+    Ok((recipe, held))
+}
+
 #[cfg_attr(mm_shipped, optimize(size))]
 fn read_index(r: &mut Rd<'_, '_>, what: &'static str) -> Res<usize> {
     need(r.u32(), what).map(|n| n as usize)
@@ -1292,15 +1309,11 @@ struct HostFrame {
 pub(crate) const HOST_FRAME_BYTES: u64 = size_of::<HostFrame>() as u64;
 
 /// Reads a host value as live conversion or host-definition cloning
-/// charges it. Live conversion does not charge the marker it returns
-/// when it runs out of room; a host `definition` counts it like any value.
+/// charges it. Live conversion does not charge the type name of the
+/// marker it returns when it runs out of room; the restore builds that
+/// name here, so it charges it like any string.
 #[cfg_attr(mm_shipped, optimize(size))]
-fn read_host(
-    r: &mut Reader<'_>,
-    budget: &mut u64,
-    scratch: &mut u64,
-    definition: bool,
-) -> Res<(HostValue, u64)> {
+fn read_host(r: &mut Reader<'_>, budget: &mut u64, scratch: &mut u64) -> Res<(HostValue, u64)> {
     let mut stack: Vec<HostFrame> = Vec::new();
     let value = 'read: loop {
         let mut key = match stack.last() {
@@ -1375,11 +1388,7 @@ fn read_host(
             11 => HostValue::Unconverted(Unconverted::KeyNotStr),
             12 => HostValue::Unconverted(Unconverted::TooDeep),
             13 => HostValue::Unconverted(Unconverted::TooLarge {
-                type_name: if definition {
-                    read_host_string(r, budget)?
-                } else {
-                    String::from(need(r.str(), "host value")?)
-                },
+                type_name: read_host_string(r, budget)?,
             }),
             _ => return Err(SnapError::Corrupt("host value")),
         };
@@ -1416,7 +1425,7 @@ pub fn put_host_value(out: &mut Vec<u8>, v: &HostValue) {
 #[cfg_attr(mm_shipped, optimize(size))]
 pub fn read_host_value(r: &mut Reader<'_>, budget: &mut u64) -> Res<HostValue> {
     let mut scratch = 0;
-    let (v, _) = read_host(r, budget, &mut scratch, false)?;
+    let (v, _) = read_host(r, budget, &mut scratch)?;
     *budget = budget.saturating_add(scratch);
     Ok(v)
 }
@@ -1796,12 +1805,12 @@ impl Vm {
             let mut constants = Vec::with_capacity(nc);
             for _ in 0..nc {
                 let k = read_host_string(r, &mut budget)?;
-                let (value, workspace) = read_host(r, &mut budget, &mut host_scratch, true)?;
+                let (value, workspace) = read_host(r, &mut budget, &mut host_scratch)?;
                 scratch = scratch.max(workspace);
                 constants.push((k, value));
             }
             let encoded = *r.rest_mut();
-            let (spec, workspace) = read_host(r, &mut budget, &mut host_scratch, true)?;
+            let (spec, workspace) = read_host(r, &mut budget, &mut host_scratch)?;
             let encoded = &encoded[..encoded.len() - r.remaining()];
             scratch = scratch.max(workspace);
             // Its shared code: the cached program, if it was built from
@@ -1810,12 +1819,7 @@ impl Vm {
             let program = if need(r.bool(), "host modules")? {
                 let key: [u8; 16] = need(r.take(16).and_then(|k| k.try_into().ok()), "host code")?;
                 let code = need(r.u64(), "host code")?;
-                let n = need(r.count(1), "host code")?;
-                charge(&mut budget, n as u64 * size_of::<String>() as u64)?;
-                let mut recipe = Vec::with_capacity(n);
-                for _ in 0..n {
-                    recipe.push(String::from(need(r.str(), "host code")?));
-                }
+                let (recipe, held) = read_recipe(r, &mut budget)?;
                 let definition = crate::host::definition_hash_of(&name, encoded, &recipe);
                 let p = need(
                     module_cache
@@ -1830,7 +1834,7 @@ impl Vm {
                 // lookup's and not the module's: `bytes` is then what
                 // `Vm::define_host_module` counts for the same definition.
                 drop(recipe);
-                budget += n as u64 * size_of::<String>() as u64;
+                budget += held;
                 Some(p)
             } else {
                 None

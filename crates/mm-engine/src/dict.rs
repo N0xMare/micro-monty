@@ -251,9 +251,12 @@ impl Geo {
 /// probe is followed while its hash still perturbs it (at most 13 steps),
 /// then it walks the `5i + 1` cycle, which reaches its slot first exactly
 /// when both lie in one run of nonzero slots, the slot later along it.
-/// The scratch is a bit per entry and per slot, as the restored heap is
-/// charged to the limit and the check is not. `None` when it cannot be
-/// allocated.
+/// The scratch is a bit per entry and per slot of the largest index, and
+/// the session's budget does not meter it, so a checked restore needs no
+/// more room than a trusted one: an index fits in `MAX_OBJECT_BYTES`, so
+/// it has at most 2^21 slots and the scratch at most 768 KiB, under 1/42
+/// of the index it checks, which the budget charges. `None` when it cannot
+/// be allocated.
 pub(crate) fn check_indexes(heap: &mm_core::Heap) -> Option<bool> {
     let (mut ok, mut room) = (true, true);
     // A bit for each entry, set once a slot names it, then one for each

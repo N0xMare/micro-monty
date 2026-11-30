@@ -1502,6 +1502,56 @@ mod tests {
         }
     }
 
+    /// The least limit `heap`'s image restores within.
+    fn least(heap: &Heap, check: bool) -> u64 {
+        let (mut lo, mut hi) = (0, 64 << 20);
+        while lo + 1 < hi {
+            let mid = u64::midpoint(lo, hi);
+            match restore(heap, mid, check) {
+                Ok(_) => hi = mid,
+                Err(e) => {
+                    assert_eq!(e, Error::OutOfMemory);
+                    lo = mid;
+                }
+            }
+        }
+        hi
+    }
+
+    /// A checked restore claims each `str`'s data block by a bit in the
+    /// block's header, which no writer sets, and takes no table for it: a
+    /// heap of strs that fills its limit restores checked where it restores
+    /// trusted, and as it was. A block already marked claimed is refused.
+    #[test]
+    fn a_checked_restore_claims_str_data_without_a_table() {
+        let mut heap = Heap::new(HeapConfig::default());
+        let texts: Vec<Value> = (0..40_000)
+            .filter_map(|i| heap.new_str(&alloc::format!("{i:0100}")).ok())
+            .map(|r| Value::from_ref(r, 0))
+            .collect();
+        heap.collect(&mut |t| t.values(&texts));
+        assert_eq!(least(&heap, true), least(&heap, false));
+        let mut image = Vec::new();
+        heap.write_snapshot(&mut image);
+        let copy = restore(&heap, u64::MAX, true).unwrap_or_default();
+        let mut again = Vec::new();
+        copy.write_snapshot(&mut again);
+        assert!(again == image);
+        let data = texts
+            .first()
+            .and_then(|v| v.as_obj())
+            .and_then(|r| heap.get(r, 0).ok())
+            .and_then(Value::as_byte_ref)
+            .unwrap_or(ByteRef(0));
+        let (seg, off) = space::split(data.0);
+        let word = heap.bytes.segs[seg].data.read(off).unwrap_or(0);
+        heap.bytes.segs[seg].data.write(off, word | 1 << 16);
+        assert_eq!(
+            restore(&heap, u64::MAX, true).err(),
+            Some(Error::BadSnapshot)
+        );
+    }
+
     /// A heap whose incremental mark has marked its roots, 100 small
     /// objects and one of 200 value slots, which are on the mark stack;
     /// and the wide one's address.
@@ -1587,20 +1637,6 @@ mod tests {
     fn a_restored_marks_lists_fit_the_limit_and_their_check_takes_no_room() {
         let (mut heap, wide) = marking();
         heap.inc.partial = alloc::vec![(wide, 64)];
-        let least = |heap: &Heap, check: bool| {
-            let (mut lo, mut hi) = (0, 64 << 20);
-            while lo + 1 < hi {
-                let mid = u64::midpoint(lo, hi);
-                match restore(heap, mid, check) {
-                    Ok(_) => hi = mid,
-                    Err(e) => {
-                        assert_eq!(e, Error::OutOfMemory);
-                        lo = mid;
-                    }
-                }
-            }
-            hi
-        };
         let limit = least(&heap, false);
         assert_eq!(least(&heap, true), limit);
         heap.inc.partial = alloc::vec![(wide, 64); 1 << 17];
