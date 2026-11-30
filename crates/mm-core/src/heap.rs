@@ -487,10 +487,9 @@ impl Heap {
                 .place_slow(units, avail)
                 .map_err(|e| self.refuse_if(e, units as u64 * 8))?
         };
-        let (data, off) = self.words.start(a, units, header.0)?;
+        let slots = self.words.start(a, units, header.0)?;
         self.objects += 1;
         self.stats.allocated_since_gc += units as u64 * 8;
-        let slots = data.get_mut(off + 1..off + units).ok_or(Error::BadSlot)?;
         Ok((a, slots))
     }
 
@@ -977,24 +976,22 @@ impl Heap {
                 .place_slow(units, avail)
                 .map_err(|e| self.refuse_if(e, units as u64 * 8))?
         };
-        let (store, off) = self.bytes.start(a, units, 1 | u64::from(len32) << 32)?;
+        let body = self.bytes.start(a, units, 1 | u64::from(len32) << 32)?;
         self.stats.allocated_since_gc += units as u64 * 8;
-        if let Some(body) = store.get_mut((off + 1) * 8..(off + units) * 8) {
-            match data {
-                Some(src) if src.len() == len => {
-                    // Zero the last unit (the padding) as one word, then
-                    // copy: no separate fill of the 0..7 padding bytes.
-                    let n = body.len();
-                    if let Some(last) = body.get_mut(n.saturating_sub(8)..) {
-                        last.fill(0);
-                    }
-                    if let Some(d) = body.get_mut(..len) {
-                        d.copy_from_slice(src);
-                    }
+        match data {
+            Some(src) if src.len() == len => {
+                // Zero the last unit (the padding) as one word, then
+                // copy: no separate fill of the 0..7 padding bytes.
+                let n = body.len();
+                if let Some(last) = body.get_mut(n.saturating_sub(8)..) {
+                    last.fill(0);
                 }
-                _ if Self::fresh_zeroed(units) => {}
-                _ => body.fill(0),
+                if let Some(d) = body.get_mut(..len) {
+                    d.copy_from_slice(src);
+                }
             }
+            _ if Self::fresh_zeroed(units) => {}
+            _ => body.fill(0),
         }
         Ok(ByteRef(a))
     }

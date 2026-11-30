@@ -96,6 +96,7 @@ pub(crate) const NIL: u32 = 0;
 /// initializes only up to `top`, so the image's units are written once and
 /// only the gaps between them are zeroed.
 pub(crate) trait Store {
+    type Item;
     /// `units` zero units.
     fn zeroed(units: usize) -> Self;
     /// Empty storage with room for `units` units.
@@ -117,6 +118,8 @@ pub(crate) trait Store {
     fn units(&self) -> usize;
     fn read(&self, unit: usize) -> Option<u64>;
     fn write(&mut self, unit: usize, w: u64);
+    /// Writes the first unit's header and returns the rest of the placed block.
+    fn init(&mut self, off: usize, units: usize, header: u64) -> Option<&mut [Self::Item]>;
     /// Units of a block whose header length field is `len`, header included.
     fn units_for(len: u32) -> usize;
     /// Header length field of a free block of `units` units.
@@ -129,6 +132,7 @@ pub(crate) trait Store {
 }
 
 impl Store for Vec<u64> {
+    type Item = u64;
     // 64 KiB: a session's startup objects take about 32 KiB (4,019 units
     // after the prelude's comparison twins [M]); a 32 KiB start grew, and
     // copied, once in every `Session::new`.
@@ -169,6 +173,12 @@ impl Store for Vec<u64> {
         }
     }
     #[inline]
+    fn init(&mut self, off: usize, units: usize, header: u64) -> Option<&mut [u64]> {
+        let (slot, body) = self.get_mut(off..off + units)?.split_first_mut()?;
+        *slot = header;
+        Some(body)
+    }
+    #[inline]
     fn units_for(len: u32) -> usize {
         (len as usize).checked_add(1).unwrap_or(0)
     }
@@ -206,6 +216,7 @@ impl Store for Vec<u64> {
 }
 
 impl Store for Vec<u8> {
+    type Item = u8;
     const FIRST: usize = FIRST_UNITS;
     fn zeroed(units: usize) -> Self {
         vec![0; units.saturating_mul(8)]
@@ -242,6 +253,14 @@ impl Store for Vec<u8> {
         if let Some(bytes) = self.get_mut(unit * 8..unit * 8 + 8) {
             bytes.copy_from_slice(&w.to_le_bytes());
         }
+    }
+    #[inline]
+    fn init(&mut self, off: usize, units: usize, header: u64) -> Option<&mut [u8]> {
+        let (slot, body) = self
+            .get_mut(off * 8..(off + units) * 8)?
+            .split_first_chunk_mut()?;
+        *slot = header.to_le_bytes();
+        Some(body)
     }
     #[inline]
     fn units_for(len: u32) -> usize {
@@ -981,23 +1000,16 @@ impl<S: Store> Space<S> {
         Ok(())
     }
 
-    /// Makes the `n` units placed at `a` an allocated block with header
-    /// `header`. Only the header is written. Returns the segment's storage
-    /// and the unit offset so the caller can fill the block without looking
-    /// it up again.
+    /// Makes the `n` units placed at `a` an allocated block. Writes only
+    /// the header, returning the checked payload for the caller to fill.
     #[inline]
-    pub(crate) fn start(
-        &mut self,
-        a: u32,
-        n: usize,
-        header: u64,
-    ) -> Result<(&mut S, usize), Error> {
+    pub(crate) fn start(&mut self, a: u32, n: usize, header: u64) -> Result<&mut [S::Item], Error> {
         let (idx, off) = split(a);
         let s = self.segs.get_mut(idx).ok_or(Error::OutOfMemory)?;
+        let body = s.data.init(off, n, header).ok_or(Error::BadSlot)?;
         set_bit(&mut s.starts, off);
-        s.data.write(off, header);
         s.used += n;
-        Ok((&mut s.data, off))
+        Ok(body)
     }
 
     /// The next `n` units of the run, if it has them.
