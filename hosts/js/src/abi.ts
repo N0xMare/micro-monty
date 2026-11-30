@@ -28,7 +28,28 @@ export const IMPORT_MODULE = "mm_host";
 /** What the deadline import is compared against when no deadline is set. */
 export const ARMED = (1n << 63n) - 2n;
 export const MAX_DEPTH = 1000;
-const U64_MAX = (1n << 64n) - 1n;
+export const U64_MAX = (1n << 64n) - 1n;
+const U32_MAX = 0xffffffff;
+
+/** Validates a wire length before a buffer allocation or i32 conversion. */
+export function transferLength(n: number): number {
+	if (!Number.isInteger(n) || n < 0 || n > U32_MAX) throw new RangeError("length does not fit a u32");
+	return n;
+}
+
+/** Unsigned wire argument, without implicit coercion or truncation. */
+function uint64(v: number | bigint): bigint {
+	if (typeof v === "number" && Number.isSafeInteger(v)) v = BigInt(v);
+	if (typeof v !== "bigint" || v < 0n || v > U64_MAX) throw new RangeError("expected an unsigned 64-bit integer");
+	return v;
+}
+
+export function optionalU64(v: number | bigint | null): bigint {
+	if (v === null) return U64_MAX;
+	const n = uint64(v);
+	if (n === U64_MAX) throw new RangeError("u64::MAX is reserved; use null");
+	return n;
+}
 
 export const exportName = {
 	ABI_VERSION: "mm_abi_version",
@@ -114,7 +135,11 @@ export function phaseFromCode(code: number): Phase {
 }
 
 export type TextCut = "head" | "head-tail";
-export const textCutCode = (cut: TextCut): number => (cut === "head-tail" ? 1 : 0);
+export function textCutCode(cut: TextCut): number {
+	if (cut === "head") return 0;
+	if (cut === "head-tail") return 1;
+	throw new Bad("text cut");
+}
 
 /** Undecodable input; the message says what was wrong. */
 export class Bad extends Error {
@@ -210,7 +235,9 @@ export function toJs(v: HostValue): unknown {
 
 function mapToObject(m: Map<string, HostValue>): Record<string, unknown> {
 	const o: Record<string, unknown> = {};
-	for (const [k, x] of m) o[k] = toJs(x);
+	for (const [k, x] of m) {
+		Object.defineProperty(o, k, { value: toJs(x), enumerable: true, writable: true, configurable: true });
+	}
 	return o;
 }
 
@@ -225,7 +252,7 @@ export class Writer {
 	view: DataView;
 	len = 0;
 	constructor(capacity = 256) {
-		this.buf = new Uint8Array(capacity);
+		this.buf = new Uint8Array(transferLength(capacity));
 		this.view = new DataView(this.buf.buffer);
 	}
 	reset(): this {
@@ -236,9 +263,9 @@ export class Writer {
 		return this.buf.subarray(0, this.len);
 	}
 	private room(n: number): void {
-		if (this.len + n <= this.buf.length) return;
-		let cap = this.buf.length * 2;
-		while (cap < this.len + n) cap *= 2;
+		const need = transferLength(this.len + n);
+		if (need <= this.buf.length) return;
+		const cap = Math.min(U32_MAX, Math.max(need, this.buf.length * 2));
 		const next = new Uint8Array(cap);
 		next.set(this.buf.subarray(0, this.len));
 		this.buf = next;
@@ -249,16 +276,19 @@ export class Writer {
 		this.buf[this.len++] = v;
 	}
 	bool(b: boolean): void {
+		if (typeof b !== "boolean") throw new Bad("expected a boolean");
 		this.u8(b ? 1 : 0);
 	}
 	u32(v: number): void {
+		if (!Number.isInteger(v) || v < 0 || v > U32_MAX) throw new RangeError("expected an unsigned 32-bit integer");
 		this.room(4);
 		this.view.setUint32(this.len, v, true);
 		this.len += 4;
 	}
-	u64(v: bigint): void {
+	u64(v: number | bigint): void {
+		const n = uint64(v);
 		this.room(8);
-		this.view.setBigUint64(this.len, BigInt.asUintN(64, v), true);
+		this.view.setBigUint64(this.len, n, true);
 		this.len += 8;
 	}
 	i64(v: bigint): void {
@@ -272,10 +302,11 @@ export class Writer {
 		this.len += 8;
 	}
 	/** An optional `u64`, `null` as `u64::MAX`. */
-	optU64(v: bigint | number | null | undefined): void {
-		this.u64(v === null || v === undefined ? U64_MAX : BigInt(v));
+	optU64(v: bigint | number | null): void {
+		this.u64(optionalU64(v));
 	}
 	raw(b: Uint8Array): void {
+		if (!(b instanceof Uint8Array)) throw new Bad("expected bytes");
 		this.room(b.length);
 		this.buf.set(b, this.len);
 		this.len += b.length;
@@ -285,6 +316,7 @@ export class Writer {
 		this.raw(b);
 	}
 	str(s: string): void {
+		if (typeof s !== "string") throw new Bad("expected a string");
 		// Up to 3 bytes per UTF-16 unit.
 		this.room(4 + s.length * 3);
 		const at = this.len + 4;
@@ -679,15 +711,15 @@ export function putOptions(w: Writer, o: SessionOptions): void {
 		e.u8(tag);
 		e.byteString(p.bytes());
 	};
-	if (o.limits.memory !== d.limits.memory) entry(option.MEMORY, (p) => p.u64(BigInt(o.limits.memory)));
+	if (o.limits.memory !== d.limits.memory) entry(option.MEMORY, (p) => p.u64(o.limits.memory));
 	if (o.limits.recursionDepth !== d.limits.recursionDepth) {
 		entry(option.RECURSION_DEPTH, (p) => p.u32(o.limits.recursionDepth));
 	}
 	if (o.limits.fuel !== null) entry(option.FUEL, (p) => p.optU64(o.limits.fuel));
-	if (o.textLimit !== null) entry(option.TEXT_LIMIT, (p) => p.u64(BigInt(o.textLimit as number)));
+	if (o.textLimit !== null) entry(option.TEXT_LIMIT, (p) => p.u64(o.textLimit as number));
 	if (o.lastExprValue !== d.lastExprValue) entry(option.LAST_EXPR_VALUE, (p) => p.bool(o.lastExprValue));
 	if (o.hostArgs.maxBytes !== d.hostArgs.maxBytes) {
-		entry(option.HOST_ARGS_MAX_BYTES, (p) => p.u64(BigInt(o.hostArgs.maxBytes)));
+		entry(option.HOST_ARGS_MAX_BYTES, (p) => p.u64(o.hostArgs.maxBytes));
 	}
 	if (o.hostArgs.maxDepth !== d.hostArgs.maxDepth) entry(option.HOST_ARGS_MAX_DEPTH, (p) => p.u32(o.hostArgs.maxDepth));
 	if (o.hostArgs.lenient !== d.hostArgs.lenient) entry(option.HOST_ARGS_LENIENT, (p) => p.bool(o.hostArgs.lenient));
@@ -939,7 +971,8 @@ export function putResume(w: Writer, resume: Resume): void {
 			w.u8(4);
 			w.u32(resume.items.length);
 			for (const [call, o] of resume.items) {
-				w.u64(BigInt(call));
+				if (!Number.isSafeInteger(call) || call < 0) throw new RangeError("expected a nonnegative safe call id");
+				w.u64(call);
 				if (o.ok) {
 					w.u8(0);
 					putValue(w, o.value);

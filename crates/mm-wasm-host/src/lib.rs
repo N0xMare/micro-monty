@@ -47,7 +47,7 @@ pub use micro_monty::{
 };
 pub use mm_wasm_abi::SessionOptions;
 use mm_wasm_abi::{
-    ABI_VERSION, Reader, event, export, get_call_log, get_compile_error, get_define_error,
+    ABI_VERSION, ARMED, Reader, event, export, get_call_log, get_compile_error, get_define_error,
     get_exception, get_function_refs, get_modules, get_progress, get_resume_error,
     get_snapshot_error, get_stubs, import, phase_from_code, put_module, put_opt_bytes, put_opt_str,
     put_options, put_resume, put_str, status, text_cut_code,
@@ -428,6 +428,20 @@ fn guest(data: &[u8], ptr: u32, len: u32) -> Option<&[u8]> {
     data.get(ptr as usize..(ptr as usize).checked_add(len as usize)?)
 }
 
+// The imported clock is signed and stays below the guest's no-deadline marker.
+const MAX_CLOCK_NS: u64 = ARMED - 1;
+
+fn deadline_ns(elapsed: Duration, after: Duration) -> u64 {
+    (elapsed.as_nanos() + after.as_nanos()).min(u128::from(MAX_CLOCK_NS)) as u64
+}
+
+fn transfer_len(payload: usize, overhead: usize) -> Result<u32, Error> {
+    payload
+        .checked_add(overhead)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| abi("input length does not fit a u32"))
+}
+
 /// One loaded guest module.
 struct Guest {
     pre: InstancePre<Ctx>,
@@ -466,7 +480,7 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
     wasmtime_wasi::p1::add_to_linker_sync(&mut l, |c: &mut Ctx| &mut c.wasi).map_err(abi)?;
     let m = mm_wasm_abi::IMPORT_MODULE;
     l.func_wrap(m, import::NOW_NS, |c: Caller<'_, Ctx>, _s: u32| -> i64 {
-        i64::try_from(c.data().active.park.0.base.elapsed().as_nanos()).unwrap_or(i64::MAX - 2)
+        deadline_ns(c.data().active.park.0.base.elapsed(), Duration::ZERO).cast_signed()
     })
     .map_err(abi)?;
     l.func_wrap(
@@ -1022,8 +1036,9 @@ struct Instance {
 
 impl Instance {
     fn restore(&mut self, image: &[u8], options: &SessionOptions) -> Result<u32, Error> {
-        let mut input = Vec::with_capacity(64 + image.len());
+        let mut input = Vec::new();
         put_options(&mut input, options);
+        transfer_len(image.len(), input.len())?;
         input.extend_from_slice(image);
         self.write(&input)?;
         let id = self.call(|s| s.f.session_restore.call(&mut s.store, ()))?;
@@ -1050,7 +1065,7 @@ impl Instance {
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        let len = u32::try_from(bytes.len()).map_err(abi)?;
+        let len = transfer_len(bytes.len(), 0)?;
         let at = self.call(|s| s.f.input.call(&mut s.store, len))?;
         self.memory
             .write(&mut self.store, at as usize, bytes)
@@ -1104,6 +1119,14 @@ impl Instance {
             _ => r.string().map(Error::Abi),
         };
         decoded.unwrap_or_else(|e| abi(e.0))
+    }
+
+    fn check_status(&mut self, code: u32) -> Result<(), Error> {
+        if code == status::OK {
+            Ok(())
+        } else {
+            Err(self.failure(code))
+        }
     }
 
     fn progress(&mut self, code: u32) -> Result<Progress, Error> {
@@ -1294,7 +1317,8 @@ impl Session {
     /// Compiles `source` in the guest and starts it (compile + `start`).
     pub fn start(&mut self, source: &str, filename: &str) -> Result<Progress, Error> {
         self.with(|inst, id| {
-            let mut input = Vec::with_capacity(source.len() + filename.len() + 8);
+            let header = transfer_len(filename.len(), 8)? as usize;
+            let mut input = Vec::with_capacity(transfer_len(source.len(), header)? as usize);
             put_str(&mut input, filename);
             put_str(&mut input, source);
             inst.write(&input)?;
@@ -1316,7 +1340,13 @@ impl Session {
 
     /// `Session::cancel`.
     pub fn cancel(&mut self) -> Result<bool, Error> {
-        self.with(|inst, id| Ok(inst.call(|s| s.f.cancel.call(&mut s.store, id))? != 0))
+        self.with(
+            |inst, id| match inst.call(|s| s.f.cancel.call(&mut s.store, id))? {
+                0 => Ok(false),
+                1 => Ok(true),
+                code => Err(inst.failure(code)),
+            },
+        )
     }
 
     /// `Session::reset`.
@@ -1366,8 +1396,8 @@ impl Session {
     /// [`Runtime::restore`] of an image taken after the call needs none.
     pub fn setup_done(&mut self) -> Result<(), Error> {
         self.with(|inst, id| {
-            inst.call(|s| s.f.setup_done.call(&mut s.store, id))?;
-            Ok(())
+            let code = inst.call(|s| s.f.setup_done.call(&mut s.store, id))?;
+            inst.check_status(code)
         })
     }
 
@@ -1389,8 +1419,8 @@ impl Session {
     pub fn set_fuel(&mut self, fuel: Option<u64>) -> Result<(), Error> {
         self.with(|inst, sid| {
             let (id, f) = (sid, fuel.unwrap_or(u64::MAX));
-            inst.call(|s| s.f.set_fuel.call(&mut s.store, (id, f)))?;
-            Ok(())
+            let code = inst.call(|s| s.f.set_fuel.call(&mut s.store, (id, f)))?;
+            inst.check_status(code)
         })
     }
 
@@ -1413,8 +1443,8 @@ impl Session {
     pub fn set_fuel_total(&mut self, total: Option<u64>) -> Result<(), Error> {
         self.with(|inst, sid| {
             let (id, t) = (sid, total.unwrap_or(u64::MAX));
-            inst.call(|s| s.f.set_fuel_total.call(&mut s.store, (id, t)))?;
-            Ok(())
+            let code = inst.call(|s| s.f.set_fuel_total.call(&mut s.store, (id, t)))?;
+            inst.check_status(code)
         })
     }
 
@@ -1463,20 +1493,23 @@ impl Session {
     /// `Session::set_text_cut`.
     pub fn set_text_cut(&mut self, cut: TextCut) -> Result<(), Error> {
         self.with(|inst, sid| {
-            let (id, code) = (sid, text_cut_code(cut));
-            inst.call(|s| s.f.set_text_cut.call(&mut s.store, (id, code)))?;
-            Ok(())
+            let cut = text_cut_code(cut);
+            let code = inst.call(|s| s.f.set_text_cut.call(&mut s.store, (sid, cut)))?;
+            inst.check_status(code)
         })
     }
 
     /// `Session::set_local_timezone` (session state: snapshots carry it).
     pub fn set_local_timezone(&mut self, tzif: Option<&[u8]>) -> Result<(), Error> {
         self.with(|inst, id| {
+            if let Some(bytes) = tzif {
+                transfer_len(bytes.len(), 5)?;
+            }
             let mut input = Vec::new();
             put_opt_bytes(&mut input, tzif);
             inst.write(&input)?;
-            inst.call(|s| s.f.set_local_timezone.call(&mut s.store, id))?;
-            Ok(())
+            let code = inst.call(|s| s.f.set_local_timezone.call(&mut s.store, id))?;
+            inst.check_status(code)
         })
     }
 
@@ -1545,8 +1578,8 @@ impl Session {
     pub fn set_int_bits_text(&mut self, on: bool) -> Result<(), Error> {
         self.with(|inst, sid| {
             let (id, on) = (sid, u32::from(on));
-            inst.call(|s| s.f.set_int_bits_text.call(&mut s.store, (id, on)))?;
-            Ok(())
+            let code = inst.call(|s| s.f.set_int_bits_text.call(&mut s.store, (id, on)))?;
+            inst.check_status(code)
         })
     }
 
@@ -1554,8 +1587,8 @@ impl Session {
     pub fn set_gc_stress(&mut self, on: bool) -> Result<(), Error> {
         self.with(|inst, sid| {
             let (id, on) = (sid, u32::from(on));
-            inst.call(|s| s.f.set_gc_stress.call(&mut s.store, (id, on)))?;
-            Ok(())
+            let code = inst.call(|s| s.f.set_gc_stress.call(&mut s.store, (id, on)))?;
+            inst.check_status(code)
         })
     }
 
@@ -1567,21 +1600,22 @@ impl Session {
                 return Ok(false);
             };
             let (id, on) = (sid, u32::from(on));
-            inst.call(|s| f.call(&mut s.store, (id, on)))?;
+            let code = inst.call(|s| f.call(&mut s.store, (id, on)))?;
+            inst.check_status(code)?;
             Ok(true)
         })
     }
 
     /// Parks with `Deadline` at the first safepoint `after` from now
-    /// (`None` clears it). One-shot, as `Session::set_deadline`.
+    /// (`None` clears it). Delays beyond the clock range clamp to its last
+    /// finite tick. One-shot, as `Session::set_deadline`.
     pub fn set_deadline(&mut self, after: Option<Duration>) -> Result<(), Error> {
         self.with(|inst, id| {
             let at = after.map_or(u64::MAX, |d| {
-                let now = inst.store.data().active.park.0.base.elapsed() + d;
-                u64::try_from(now.as_nanos()).unwrap_or(u64::MAX - 1)
+                deadline_ns(inst.store.data().active.park.0.base.elapsed(), d)
             });
-            inst.call(|s| s.f.set_deadline.call(&mut s.store, (id, at)))?;
-            Ok(())
+            let code = inst.call(|s| s.f.set_deadline.call(&mut s.store, (id, at)))?;
+            inst.check_status(code)
         })
     }
 
@@ -1626,7 +1660,77 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{Grace, ParkClock};
+    use super::{
+        Duration, Error, Grace, MAX_CLOCK_NS, ParkClock, ParkReason, Progress, Resume, Runtime,
+        RuntimeConfig, SessionOptions, TextCut, deadline_ns, transfer_len,
+    };
+
+    #[test]
+    fn deadline_addition_and_clock_saturate_to_the_same_finite_tick() {
+        let n = Duration::from_nanos;
+        assert_eq!(deadline_ns(n(42), Duration::ZERO), 42);
+        assert_eq!(deadline_ns(n(MAX_CLOCK_NS - 7), n(6)), MAX_CLOCK_NS - 1);
+        assert_eq!(deadline_ns(n(MAX_CLOCK_NS - 7), n(8)), MAX_CLOCK_NS);
+        assert_eq!(deadline_ns(n(42), Duration::MAX), MAX_CLOCK_NS);
+        assert_eq!(deadline_ns(Duration::MAX, Duration::ZERO), MAX_CLOCK_NS);
+    }
+
+    #[test]
+    fn oversized_transfer_is_refused_before_narrowing() {
+        let limit = u32::MAX as usize;
+        assert_eq!(transfer_len(limit - 5, 5), Ok(u32::MAX));
+        assert!(matches!(transfer_len(limit - 4, 5), Err(Error::Abi(_))));
+        assert!(matches!(transfer_len(usize::MAX, 1), Err(Error::Abi(_))));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "tests")]
+    fn deadlines_and_existing_failure_statuses_cross_the_guest_boundary() {
+        let Some(path) = std::env::var_os("MM_WASM_GUEST") else {
+            return;
+        };
+        let rt = Runtime::new(std::path::Path::new(&path), RuntimeConfig::default()).unwrap();
+        let mut s = rt.session(&SessionOptions::new()).unwrap();
+        let source = "for i in range(2000): pass";
+        s.set_deadline(Some(Duration::MAX)).unwrap();
+        assert!(matches!(
+            s.start(source, "cell.py"),
+            Ok(Progress::Complete(_))
+        ));
+        s.set_deadline(Some(Duration::ZERO)).unwrap();
+        assert!(matches!(
+            s.start(source, "cell.py"),
+            Ok(Progress::Parked {
+                reason: ParkReason::Deadline
+            })
+        ));
+        s.set_deadline(None).unwrap();
+        assert!(matches!(
+            s.resume(&Resume::Continue),
+            Ok(Progress::Complete(_))
+        ));
+        assert_eq!(s.cancel(), Ok(false));
+
+        // Inject the guest's existing bad-request branch without dropping a live handle.
+        let id = std::mem::replace(&mut s.id, u32::MAX);
+        let want = Err(Error::Abi("no such session".into()));
+        assert_eq!(s.cancel(), Err(Error::Abi("no such session".into())));
+        assert_eq!(s.setup_done(), want);
+        assert_eq!(s.set_fuel(Some(10)), want);
+        assert_eq!(s.set_fuel_total(None), want);
+        assert_eq!(s.set_deadline(None), want);
+        assert_eq!(s.set_text_cut(TextCut::Head), want);
+        assert_eq!(s.set_local_timezone(None), want);
+        assert_eq!(s.set_int_bits_text(true), want);
+        assert_eq!(s.set_gc_stress(false), want);
+        assert_eq!(
+            s.set_gc_yield(true),
+            Err(Error::Abi("no such session".into()))
+        );
+        s.id = id;
+        assert!(!s.is_dead());
+        assert_eq!(s.cancel(), Ok(false));
+    }
 
     const MS: u64 = 1_000_000;
 

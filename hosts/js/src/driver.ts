@@ -16,12 +16,12 @@
  *   the cell before it starts (the reference host's advice). The budget counts what
  *   the engine charged, overdrafts included: a native that charges after it runs
  *   (`str.replace`, `json.loads`, ...) can take more than the slice in one step, and
- *   the next slice is then refused. One such step is the most a cell runs past its
- *   budget. While it slices, it turns on `setGcYield` (when the guest has it), so a
- *   garbage collection step ends a slice too, without fuel charged for it.
+ *   the next slice is then refused. While it slices, it turns on `setGcYield`
+ *   (when the guest has it), so a collection step ends a slice too, without fuel
+ *   charged for it.
  */
 
-import { type HostError, type HostValue, MmError, type Outcome, type Progress, type Session } from "./host.ts";
+import { type HostError, type HostValue, MmError, type Outcome, type Progress, type Resume, type Session, U64_MAX } from "./host.ts";
 
 export interface ToolCall {
 	call: number;
@@ -38,9 +38,9 @@ export interface RunOptions {
 	/** Tools answered synchronously. */
 	sync?: ReadonlySet<string>;
 	filename?: string;
-	/** Fuel per slice; `undefined` runs without slices (unlimited unless the session has fuel). */
+	/** Positive safe integer fuel per slice; `undefined` uses the session's per-cell fuel. */
 	fuelSlice?: number;
-	/** Fuel the whole cell may use; past it the cell is cancelled and `run` returns `budget`. */
+	/** Nonnegative safe integer fuel for the whole cell, with or without slicing. */
 	fuelBudget?: number;
 	/** Yields between slices; default a macrotask (`setTimeout(0)`), which lets other requests run. */
 	yieldEvery?: () => Promise<void>;
@@ -52,7 +52,7 @@ export interface RunOptions {
 	onStop?: (p: Progress) => import("./abi.ts").Resume | undefined;
 }
 
-/** How a run ended; with `fuelSlice`, `fuel` is the fuel the cell used (else 0). */
+/** How a run ended; `fuel` is the metered charge (0 if unmetered). */
 export type RunResult = { slices: number; fuel: number } & (
 	| { kind: "complete"; progress: Extract<Progress, { kind: "complete" }> }
 	| { kind: "error"; progress: Extract<Progress, { kind: "error" }> }
@@ -82,54 +82,94 @@ interface Open {
 	promise: Promise<void>;
 }
 
-/** The fuel total the driver sets for a run when the session has none (2^52). */
-const UNCAPPED = 2 ** 52;
+const METER = U64_MAX - 1n; // Largest finite wire total; only the slice grants authorize work.
+const min = (a: bigint, b: bigint) => (a < b ? a : b);
 
 /** Runs one cell to its end (or a stop `onStop` declines) and returns how it ended. */
 export async function run(session: Session, source: string, o: RunOptions): Promise<RunResult> {
+	const { fuelSlice, fuelBudget } = o;
+	if (fuelSlice !== undefined && (!Number.isSafeInteger(fuelSlice) || fuelSlice <= 0)) {
+		throw new RangeError("fuelSlice must be a positive safe integer");
+	}
+	if (fuelBudget !== undefined && (!Number.isSafeInteger(fuelBudget) || fuelBudget < 0)) {
+		throw new RangeError("fuelBudget must be a nonnegative safe integer");
+	}
+	if (o.yieldEvery !== undefined && typeof o.yieldEvery !== "function") throw new TypeError("yieldEvery must be callable");
+	return session.runExclusive((call) => drive(
+		session, source, o, call,
+		fuelSlice === undefined ? undefined : BigInt(fuelSlice),
+		fuelBudget === undefined ? null : BigInt(fuelBudget),
+	));
+}
+
+async function drive(
+	session: Session, source: string, o: RunOptions, call: <T>(op: () => T) => T,
+	slice: bigint | undefined, budget: bigint | null,
+): Promise<RunResult> {
 	const open = new Map<number, Open>();
-	const slice = o.fuelSlice;
+	const original = call(() => session.fuelTotal(true));
+	const cap = original === null ? budget : budget === null ? original : min(original, budget);
+	if (cap === 0n) return { kind: "budget", slices: 0, fuel: 0 };
+	// Without a slice, the guest must choose the initial grant: only it knows the
+	// queued next-cell override. Its total then both authorizes and meters work.
+	const meter = slice === undefined ? cap : METER;
+	const replaceTotal = meter !== original;
+	let used = 0n;
 	let slices = 1;
-	// Fuel is counted as the engine charged it, from the session's fuel total: a native
-	// that charges after it runs can overdraw a slice, and `fuel()` stops at 0, so what
-	// was granted undercounts it. Without a total of the host's own, the run sets one
-	// and clears it again when it returns.
-	const ownTotal = slice !== undefined && session.fuelTotal() === null;
-	if (ownTotal) session.setFuelTotal(UNCAPPED);
-	const gcYield = slice !== undefined && session.setGcYield(true);
+	let gcYield = false;
+	let queuedSlice = false;
+	let started = false;
+	const resume = (r: Resume) => call(() => session.resume(r));
 	try {
-		const total0 = session.fuelTotal() ?? 0;
-		const fuel = () => (slice === undefined ? 0 : total0 - (session.fuelTotal() ?? total0));
-		if (slice !== undefined) session.setFuel(Math.min(slice, o.fuelBudget ?? slice));
-		let p = session.start(source, o.filename ?? "cell.py");
+		if (replaceTotal) call(() => session.setFuelTotal(meter));
+		if (slice !== undefined) {
+			gcYield = !session.gcYield && call(() => session.setGcYield(true));
+			call(() => session.setFuel(cap === null ? slice : min(slice, cap)));
+			queuedSlice = true;
+		}
+		const filename = o.filename ?? "cell.py";
+		let p = call(() => session.start(source, filename));
+		started = true;
+		queuedSlice = false;
 		for (;;) {
+			if (meter !== null) used = meter - call(() => session.fuelTotal(true))!;
+			const fuel = Number(used);
+			if (!Number.isSafeInteger(fuel)) throw new RangeError("fuel charge is not a safe integer");
+			if (p.kind === "complete") return { kind: "complete", progress: p, slices, fuel };
+			if (p.kind === "error") return { kind: "error", progress: p, slices, fuel };
+			const left = cap === null ? METER - used : cap - used;
+			// A request can park a native operation again before it runs; its quoted
+			// cost still applies, even though the new stop is not a fuel park.
+			const wanted = p.kind === "parked" && meter !== null ? call(() => session.fuelWanted(true)) : 0n;
+			if (left <= 0n || wanted > left) {
+				call(() => session.cancel());
+				return { kind: "budget", slices, fuel };
+			}
 			switch (p.kind) {
-				case "complete":
-					return { kind: "complete", progress: p, slices, fuel: fuel() };
-				case "error":
-					return { kind: "error", progress: p, slices, fuel: fuel() };
 				case "host-call": {
-					const tool = o.tools[p.name];
-					const call: ToolCall = { call: p.call, name: p.name, args: p.args, kwargs: p.kwargs };
-					if (!tool) {
-						p = session.resume({ kind: "error", error: { kind: "NameError", message: `no tool ${p.name}` } });
+					const tools = o.tools;
+					const tool = Object.hasOwn(tools, p.name) ? tools[p.name] : undefined;
+					const args: ToolCall = { call: p.call, name: p.name, args: p.args, kwargs: p.kwargs };
+					if (typeof tool !== "function") {
+						p = resume({ kind: "error", error: { kind: "NameError", message: `no tool ${p.name}` } });
 					} else if (o.sync?.has(p.name)) {
 						try {
-							p = session.resume({ kind: "value", value: (tool(call) ?? null) as HostValue });
+							p = resume({ kind: "value", value: (tool(args) ?? null) as HostValue });
 						} catch (e) {
-							p = session.resume({ kind: "error", error: hostError(e) });
+							if (session.isDead) throw e;
+							p = resume({ kind: "error", error: hostError(e) });
 						}
 					} else {
 						const entry: Open = { done: undefined, promise: Promise.resolve() };
 						entry.promise = (async () => {
 							try {
-								entry.done = { ok: true, value: ((await tool(call)) ?? null) as HostValue };
+								entry.done = { ok: true, value: ((await tool(args)) ?? null) as HostValue };
 							} catch (e) {
 								entry.done = { ok: false, error: hostError(e) };
 							}
 						})();
 						open.set(p.call, entry);
-						p = session.resume({ kind: "future" });
+						p = resume({ kind: "future" });
 					}
 					break;
 				}
@@ -137,8 +177,8 @@ export async function run(session: Session, source: string, o: RunOptions): Prom
 					const mine = p.calls.filter((c) => open.has(c));
 					if (mine.length === 0) {
 						const r = o.onStop?.(p);
-						if (!r) return { kind: "stopped", progress: p, slices, fuel: fuel() };
-						p = session.resume(r);
+						if (!r) return { kind: "stopped", progress: p, slices, fuel };
+						p = resume(r);
 						break;
 					}
 					if (!mine.some((c) => open.get(c)?.done)) {
@@ -152,35 +192,43 @@ export async function run(session: Session, source: string, o: RunOptions): Prom
 							open.delete(c);
 						}
 					}
-					p = session.resume({ kind: "batch", items });
+					p = resume({ kind: "batch", items });
 					break;
 				}
 				case "parked": {
 					if (p.reason !== "fuel" || slice === undefined) {
 						const r = o.onStop?.(p);
-						if (!r) return { kind: "stopped", progress: p, slices, fuel: fuel() };
-						p = session.resume(r);
+						if (!r) return { kind: "stopped", progress: p, slices, fuel };
+						p = resume(r);
 						break;
 					}
-					const used = fuel();
-					const left = (o.fuelBudget ?? Number.POSITIVE_INFINITY) - used;
-					const wanted = session.fuelWanted();
-					if (left <= 0 || wanted > left) {
-						session.cancel();
-						return { kind: "budget", slices, fuel: used };
-					}
-					session.setFuel(Math.min(Math.max(slice, wanted), left));
 					await (o.yieldEvery ?? macrotask)();
+					call(() => session.setFuel(min(slice > wanted ? slice : wanted, left)));
 					slices++;
-					p = session.resume({ kind: "continue" });
+					p = resume({ kind: "continue" });
 					break;
 				}
 				default:
 					throw new MmError("abi", "unknown progress");
 			}
 		}
+	} catch (e) {
+		if (started && !session.isDead) call(() => session.cancel());
+		throw e;
 	} finally {
-		if (ownTotal && !session.isDead) session.setFuelTotal(null);
-		if (gcYield && !session.isDead) session.setGcYield(false);
+		try {
+			if (replaceTotal && !session.isDead) {
+				// A saturated temporary cap hides any excess charge. Do not authorize
+				// later cells against a session balance we can no longer account for.
+				const rest = original === null ? null : used === meter ? 0n : original - min(original, used);
+				call(() => session.setFuelTotal(rest));
+			}
+		} finally {
+			try {
+				if (queuedSlice && !session.isDead) call(() => session.setFuel(session.cellFuel));
+			} finally {
+				if (gcYield && !session.isDead) call(() => session.setGcYield(false));
+			}
+		}
 	}
 }

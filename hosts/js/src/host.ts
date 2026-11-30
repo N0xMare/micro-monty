@@ -34,6 +34,7 @@
 
 import {
 	ABI_VERSION,
+	ARMED,
 	Bad,
 	bundleSections,
 	type CompileError,
@@ -57,6 +58,7 @@ import {
 	IMPORT_MODULE,
 	imageBuildId,
 	importName,
+	optionalU64,
 	type Phase,
 	type Progress,
 	type PyException,
@@ -74,6 +76,8 @@ import {
 	status,
 	type TextCut,
 	textCutCode,
+	transferLength,
+	U64_MAX,
 	Writer,
 } from "./abi.ts";
 
@@ -85,7 +89,7 @@ export type MmErrorKind = "trap" | "compile" | "resume" | "py" | "define" | "sna
 export class MmError extends Error {
 	readonly kind: MmErrorKind;
 	/** The decoded detail: a `CompileError`, `ResumeError`, `PyException`, `DefineError`, `SnapshotError` or build id. */
-	readonly detail: CompileError | ResumeError | PyException | DefineError | SnapshotError | Uint8Array | undefined;
+	readonly detail: CompileError | ResumeError | PyException | DefineError | SnapshotError | { kind: "mismatch" } | Uint8Array | undefined;
 	constructor(kind: MmErrorKind, message: string, detail?: MmError["detail"]) {
 		super(message);
 		this.name = "MmError";
@@ -146,15 +150,37 @@ interface Guest {
 	key: string;
 }
 
-const U64_MAX = (1n << 64n) - 1n;
-const u64 = (v: number | bigint | null | undefined): bigint => (v === null || v === undefined ? U64_MAX : BigInt(v));
 // The guest's u64 results arrive as signed i64 BigInts: u64::MAX is -1n.
 const unsigned = (v: bigint): bigint => BigInt.asUintN(64, v);
-const optNumber = (v: bigint): number | null => (unsigned(v) === U64_MAX ? null : Number(unsigned(v)));
+function safeNumber(v: bigint): number {
+	const n = Number(v);
+	if (!Number.isSafeInteger(n)) throw new RangeError("fuel is not a safe integer");
+	return n;
+}
 // Pointers, lengths and offsets are wasm32 `u32`s, but V8 hands every i32 to
 // JavaScript as a signed number: past 2 GiB of linear memory a pointer would read
 // as negative, pass `ptr + len <= m.length`, and index the wrong bytes.
 const u32 = (v: number): number => v >>> 0;
+
+const MAX_CLOCK_NS = ARMED - 1n;
+
+function clockMs(config: RuntimeConfig): number {
+	const ms = (config.now ?? (() => performance.now()))();
+	if (!Number.isFinite(ms)) throw new RangeError("the monotonic clock must return a finite number");
+	return ms;
+}
+
+function elapsedNs(config: RuntimeConfig, base: number): bigint {
+	const ns = Math.max(0, Math.round((clockMs(config) - base) * 1e6));
+	return ns >= Number(MAX_CLOCK_NS) ? MAX_CLOCK_NS : BigInt(ns);
+}
+
+function sessionInput(options: SessionOptions, image?: Uint8Array): Uint8Array {
+	const w = new Writer(64);
+	putOptions(w, options);
+	if (image !== undefined) w.raw(image);
+	return w.bytes();
+}
 
 /**
  * The loaded guest modules, keyed by build id; shared by all sessions. New sessions
@@ -165,7 +191,7 @@ const u32 = (v: number): number => v >>> 0;
 export class Runtime {
 	readonly config: RuntimeConfig;
 	private guests: Guest[] = [];
-	/** Instances that hold sessions. */
+	/** Live instances that hold sessions or templates. */
 	private live = new Set<Instance>();
 	/** Instances with a free session slot, by build (only with `sessionsPerInstance` above 1). */
 	private open = new Map<string, Instance[]>();
@@ -256,10 +282,7 @@ export class Runtime {
 	 * with a free slot.
 	 */
 	session(options: SessionOptions = sessionOptions()): Session {
-		const inst = this.slot(this.current());
-		const w = new Writer();
-		putOptions(w, options);
-		return inst.open(w.bytes(), () => inst.f.mm_session_new() as number, false);
+		return this.openSession(this.current(), options);
 	}
 
 	/**
@@ -269,6 +292,7 @@ export class Runtime {
 	 * apply; the text limit, `lastExprValue` and `hostArgs` come from the image.
 	 */
 	restore(image: Uint8Array, options: SessionOptions = sessionOptions()): Session {
+		if (!(image instanceof Uint8Array)) throw new Bad("expected image bytes");
 		const id = imageBuildId(image);
 		let guest = this.current();
 		if (id) {
@@ -283,10 +307,10 @@ export class Runtime {
 			}
 			guest = found;
 		}
-		return this.slot(guest).restore(image, options);
+		return this.openSession(guest, options, image);
 	}
 
-	/** Live instances, their sessions and their linear memory in bytes. */
+	/** Live instances (including template-only instances), live sessions, and live linear memory. */
 	stats(): { instances: number; sessions: number; memoryBytes: number } {
 		let sessions = 0;
 		let memoryBytes = 0;
@@ -301,26 +325,28 @@ export class Runtime {
 		return Math.max(1, Math.floor(this.config.sessionsPerInstance ?? 1));
 	}
 
-	/** An instance of `guest` with a free slot, or a new one. */
-	private slot(guest: Guest): Instance {
-		if (this.perInstance > 1) {
-			for (const inst of this.open.get(guest.key) ?? []) {
-				if (inst.dead === undefined && inst.sessions.size < this.perInstance) return inst;
-			}
-		}
-		return new Instance(guest, this.config, (inst) => this.track(inst));
+	private openSession(guest: Guest, options: SessionOptions, image?: Uint8Array): Session {
+		const available = this.perInstance > 1
+			? this.open.get(guest.key)?.find((inst) => inst.sessions.size < this.perInstance)
+			: undefined;
+		const prepare = () => ({ input: sessionInput(options, image), fuel: options.limits.fuel });
+		const { input, fuel } = available ? available.prepare(prepare) : prepare();
+		const inst = available ?? new Instance(guest, this.config, (inst) => this.track(inst));
+		const restore = image !== undefined;
+		const create = restore ? inst.f.mm_session_restore : inst.f.mm_session_new;
+		return inst.open(input, () => create() as number, restore, fuel);
 	}
 
-	/** Keeps the live set and the free slots current after `inst` gained or lost a session. */
+	/** Keeps ownership and new-session eligibility current after a handle change or trap. */
 	private track(inst: Instance): void {
 		const open = this.open.get(inst.guest.key) ?? [];
 		const at = open.indexOf(inst);
-		const free = this.perInstance > 1 && inst.dead === undefined && inst.sessions.size > 0 && inst.sessions.size < this.perInstance;
+		const free = inst.dead === undefined && this.perInstance > 1 && inst.sessions.size > 0 && inst.sessions.size < this.perInstance;
 		if (free && at < 0) open.push(inst);
 		if (!free && at >= 0) open.splice(at, 1);
 		if (open.length > 0) this.open.set(inst.guest.key, open);
 		else this.open.delete(inst.guest.key);
-		if (inst.sessions.size > 0) this.live.add(inst);
+		if (inst.dead === undefined && (inst.sessions.size > 0 || inst.templates > 0)) this.live.add(inst);
 		else this.live.delete(inst);
 	}
 }
@@ -358,27 +384,28 @@ class Instance {
 	private readonly memory: WebAssembly.Memory;
 	private bytes: Uint8Array;
 	dead: string | undefined;
+	private busy = false;
 	/** Live sessions by id. */
 	readonly sessions = new Map<number, Session>();
+	templates = 0;
 	/** The session `mm_session_new`/`mm_session_restore` is creating, before its id is known. */
 	creating: Session | undefined;
-	readonly w = new Writer();
+	private readonly w = new Writer();
 	private readonly config: RuntimeConfig;
-	readonly changed?: (inst: Instance) => void;
+	readonly changed: ((inst: Instance) => void) | undefined;
 
 	constructor(guest: Guest, config: RuntimeConfig, changed?: (inst: Instance) => void) {
 		this.guest = guest;
 		this.config = config;
 		this.changed = changed;
 		const module = guest.module;
-		const now = config.now ?? (() => performance.now());
 		const wall = config.wallClock ?? (() => Date.now() / 1000);
 		const entropy =
 			config.entropy ??
 			((buf: Uint8Array) => {
 				for (let at = 0; at < buf.length; at += 65536) crypto.getRandomValues(buf.subarray(at, at + 65536) as Uint8Array<ArrayBuffer>);
 			});
-		const base = now();
+		const base = clockMs(config);
 		const of = (sid: number): Session | undefined => this.sessions.get(sid) ?? this.creating;
 		const host = {
 			[importName.BUNDLE_READ]: (region: number, offset: number, ptr: number, len: number): number => {
@@ -390,7 +417,7 @@ class Instance {
 				return 1;
 			},
 			[importName.NOW_NS]: (sid: number): bigint =>
-				BigInt(Math.max(0, Math.round((now() - (of(sid)?.base ?? base)) * 1e6))),
+				elapsedNs(config, of(sid)?.base ?? base),
 			[importName.PARK]: (sid: number, clear: number): number => {
 				const s = of(sid);
 				const sig = config.parkSignal;
@@ -465,27 +492,58 @@ class Instance {
 		return this.memory.buffer.byteLength;
 	}
 
-	/** Runs one export call; any exception from the instance is a trap that ends every session in it. */
-	call<T>(f: () => T): T {
+	checkNotBusy(): void {
+		if (this.busy) throw new MmError("abi", "the instance is already running");
+	}
+
+	checkReady(): void {
+		this.checkNotBusy();
 		if (this.dead !== undefined) throw new MmError("trap", this.dead);
+	}
+
+	/** Runs synchronous host preparation or an export without re-entry. */
+	prepare<T>(f: () => T): T {
+		this.checkReady();
+		this.busy = true;
 		try {
 			return f();
-		} catch (e) {
-			if (e instanceof MmError) throw e;
-			const message = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
-			this.dead = message;
-			throw new MmError("trap", message);
+		} finally {
+			this.busy = false;
 		}
 	}
 
-	/** Sizes the guest's input buffer and fills it; a bad address is a trap, as a fault in the guest is. */
-	write(bytes: Uint8Array): void {
-		this.call(() => {
-			const at = u32(this.f.mm_input(bytes.length as never) as number);
-			const m = this.mem();
-			if (at + bytes.length > m.length) throw new RangeError(`mm_input returned ${at}, out of bounds for ${bytes.length} bytes`);
-			m.set(bytes, at);
+	/** Runs just an export; an exception unwound through Wasm ends the instance. */
+	call<T>(f: () => T): T {
+		return this.prepare(() => {
+			try {
+				return f();
+			} catch (e) {
+				this.dead = "an export threw";
+				this.sessions.clear();
+				this.changed?.(this);
+				try {
+					this.dead = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+				} catch {
+					// Even a thrown object without a usable string ends the instance.
+				}
+				throw new MmError("trap", this.dead);
+			}
 		});
+	}
+
+	/** Encodes input without letting getters re-enter and overwrite the shared writer. */
+	input(fill: (w: Writer) => void): void {
+		this.prepare(() => fill(this.w.reset()));
+		this.write(this.w.bytes());
+	}
+
+	/** Sizes the guest's input buffer and fills it. */
+	write(bytes: Uint8Array): void {
+		const len = transferLength(bytes.length);
+		const at = u32(this.call(() => this.f.mm_input(len as never) as number));
+		const m = this.mem();
+		if (at + len > m.length) throw new MmError("abi", `mm_input returned ${at}, out of bounds for ${len} bytes`);
+		m.set(bytes, at);
 	}
 
 	/** The output buffer as a reader over linear memory (valid until the next call). */
@@ -512,19 +570,12 @@ class Instance {
 		return this.output().take(32).slice();
 	}
 
-	restore(image: Uint8Array, options: SessionOptions): Session {
-		const w = new Writer(64 + image.length);
-		putOptions(w, options);
-		w.raw(image);
-		return this.open(w.bytes(), () => this.f.mm_session_restore() as number, true);
-	}
-
 	/**
 	 * Writes the options (and image for a restore), calls `create`, and registers the new session.
 	 */
-	open(input: Uint8Array, create: () => number, restore: boolean): Session {
+	open(input: Uint8Array, create: () => number, restore: boolean, cellFuel: number | null): Session {
+		const session = this.prepare(() => new Session(this, this.config, cellFuel));
 		this.write(input);
-		const session = new Session(this, this.config);
 		this.creating = session;
 		let id: number;
 		try {
@@ -554,9 +605,11 @@ class Instance {
 export class SessionTemplate {
 	private inst: Instance | undefined;
 	private readonly id: number;
-	private constructor(inst: Instance, id: number) {
+	private readonly cellFuel: number | null;
+	private constructor(inst: Instance, id: number, cellFuel: number | null) {
 		this.inst = inst;
 		this.id = id;
+		this.cellFuel = cellFuel;
 	}
 
 	static capture(session: Session): SessionTemplate {
@@ -567,16 +620,17 @@ export class SessionTemplate {
 			throw new MmError("snapshot", snapshotMessage(e), e);
 		}
 		if (id < 0) throw new MmError("abi", inst.decode((r) => r.string()));
-		return new SessionTemplate(inst, id);
+		inst.templates++;
+		inst.changed?.(inst);
+		return new SessionTemplate(inst, id, session.cellFuel);
 	}
 
 	/** Restores the saved state in the same instance, with new host-side settings. */
 	instantiate(options: SessionOptions = sessionOptions()): Session {
 		const inst = this.inst;
 		if (!inst) throw new MmError("abi", "the template was disposed");
-		const w = new Writer();
-		putOptions(w, options);
-		return inst.open(w.bytes(), () => inst.f.mm_template_instantiate(this.id as never) as number, true);
+		const input = inst.prepare(() => sessionInput(options));
+		return inst.open(input, () => inst.f.mm_template_instantiate(this.id as never) as number, true, this.cellFuel);
 	}
 
 	/** @internal */
@@ -588,8 +642,15 @@ export class SessionTemplate {
 
 	dispose(): void {
 		const inst = this.inst;
-		this.inst = undefined;
-		if (inst && inst.dead === undefined) inst.call(() => inst.f.mm_template_drop(this.id as never));
+		if (!inst) return;
+		inst.checkNotBusy();
+		try {
+			if (inst.dead === undefined) inst.call(() => inst.f.mm_template_drop(this.id as never));
+		} finally {
+			this.inst = undefined;
+			inst.templates--;
+			inst.changed?.(inst);
+		}
 	}
 }
 
@@ -604,16 +665,44 @@ export class Session {
 	/** @internal */ parked = false;
 	/** @internal */ readonly base: number;
 	/** @internal */ out: Output | undefined;
+	/** @internal */ readonly cellFuel: number | null;
+	/** @internal */ gcYield = false;
 	private disposed = false;
+	private driving = false;
+	private driverCall = false;
 	private readonly config: RuntimeConfig;
 	private zones: ZoneSource | undefined;
 	private zoneCache: [string, Uint8Array | undefined] | undefined;
 
 	/** @internal Use {@link Runtime.session} or {@link Runtime.restore}. */
-	constructor(inst: Instance, config: RuntimeConfig) {
+	constructor(inst: Instance, config: RuntimeConfig, cellFuel: number | null) {
 		this.inst = inst;
 		this.config = config;
-		this.base = (config.now ?? (() => performance.now()))();
+		this.cellFuel = cellFuel;
+		this.base = clockMs(config);
+	}
+
+	/** @internal Exclusively drives this idle session; only synchronous driver calls enter it. */
+	async runExclusive<T>(run: (call: <U>(op: () => U) => U) => Promise<T>): Promise<T> {
+		if (this.driving || this.phase() !== "idle") throw new MmError("abi", "run requires an idle, unowned session");
+		this.driving = true;
+		try {
+			return await run((op) => {
+				this.driverCall = true;
+				try {
+					return op();
+				} finally {
+					this.driverCall = false;
+				}
+			});
+		} finally {
+			this.driving = false;
+		}
+	}
+
+	private checkAccess(): void {
+		if (this.disposed) throw new MmError("abi", "the session was disposed");
+		if (this.driving && !this.driverCall) throw new MmError("abi", "the session is owned by run");
 	}
 
 	/** @internal The zone source's answer for `key`, cached for the last key. */
@@ -626,7 +715,7 @@ export class Session {
 
 	/** @internal Runs one export call of this session. */
 	call<T>(f: () => T): T {
-		if (this.disposed) throw new MmError("abi", "the session was disposed");
+		this.checkAccess();
 		return this.inst.call(f);
 	}
 
@@ -654,6 +743,10 @@ export class Session {
 		}
 	}
 
+	private checkStatus(code: number): void {
+		if (code !== status.OK) throw this.failure(code);
+	}
+
 	private progress(code: number): Progress {
 		return this.inst.decode((r) => {
 			switch (code) {
@@ -674,9 +767,8 @@ export class Session {
 	}
 
 	private input(fill: (w: Writer) => void): void {
-		if (this.disposed) throw new MmError("abi", "the session was disposed");
-		fill(this.inst.w.reset());
-		this.inst.write(this.inst.w.bytes());
+		this.checkAccess();
+		this.inst.input(fill);
 	}
 
 	private get f(): Exports {
@@ -690,6 +782,7 @@ export class Session {
 
 	/** The guest's snapshot build id. */
 	buildId(): Uint8Array {
+		this.checkAccess();
 		return this.inst.buildId();
 	}
 
@@ -723,7 +816,9 @@ export class Session {
 
 	/** `Session::cancel`: whether a cell was stopped. */
 	cancel(): boolean {
-		return this.call(() => this.f.mm_cancel(this.sid as never) as number) !== 0;
+		const code = this.call(() => this.f.mm_cancel(this.sid as never) as number);
+		if (code === 0 || code === 1) return code === 1;
+		throw this.failure(code);
 	}
 
 	/** `Session::reset`. */
@@ -741,9 +836,13 @@ export class Session {
 
 	/** Disposes this session, then restores a same-build image in its instance. */
 	restore(image: Uint8Array, options: SessionOptions = sessionOptions()): Session {
-		if (this.disposed) throw new MmError("abi", "the session was disposed");
+		this.checkAccess();
+		const { input, fuel } = this.inst.prepare(() => {
+			if (!(image instanceof Uint8Array)) throw new Bad("expected image bytes");
+			return { input: sessionInput(options, image), fuel: options.limits.fuel };
+		});
 		this.dispose();
-		return this.inst.restore(image, options);
+		return this.inst.open(input, () => this.f.mm_session_restore() as number, true, fuel);
 	}
 
 	/**
@@ -754,7 +853,7 @@ export class Session {
 	 * needs none.
 	 */
 	setupDone(): void {
-		this.call(() => this.f.mm_setup_done(this.sid as never));
+		this.checkStatus(this.call(() => this.f.mm_setup_done(this.sid as never) as number));
 	}
 
 	/**
@@ -763,7 +862,8 @@ export class Session {
 	 * (README, "Differences from the wasmtime host").
 	 */
 	snapshot(maxBytes?: number): Uint8Array {
-		const code = this.call(() => this.f.mm_snapshot(this.sid as never, u64(maxBytes) as never) as number);
+		const max = optionalU64(maxBytes === undefined ? null : maxBytes);
+		const code = this.call(() => this.f.mm_snapshot(this.sid as never, max as never) as number);
 		if (code !== status.OK) throw this.failure(code);
 		const r = this.inst.output();
 		return r.data.slice();
@@ -771,12 +871,14 @@ export class Session {
 
 	/** `Session::set_fuel`; `null` is unlimited. */
 	setFuel(fuel: number | bigint | null): void {
-		this.call(() => this.f.mm_set_fuel(this.sid as never, u64(fuel) as never));
+		const n = optionalU64(fuel);
+		this.checkStatus(this.call(() => this.f.mm_set_fuel(this.sid as never, n as never) as number));
 	}
 
 	/** `Session::fuel`; `null` is unlimited. */
 	fuel(): number | null {
-		return optNumber(this.call(() => this.f.mm_fuel(this.sid as never) as bigint));
+		const value = unsigned(this.call(() => this.f.mm_fuel(this.sid as never) as bigint));
+		return value === U64_MAX ? null : safeNumber(value);
 	}
 
 	/**
@@ -784,18 +886,25 @@ export class Session {
 	 * will charge when that is more than was left (0 after an ordinary fuel park).
 	 * Check it before granting another slice.
 	 */
-	fuelWanted(): number {
-		return Number(unsigned(this.call(() => this.f.mm_fuel_wanted(this.sid as never) as bigint)));
+	fuelWanted(): number;
+	/** @internal */ fuelWanted(exact: true): bigint;
+	fuelWanted(exact?: true): number | bigint {
+		const value = unsigned(this.call(() => this.f.mm_fuel_wanted(this.sid as never) as bigint));
+		return exact ? value : safeNumber(value);
 	}
 
 	/** `Session::set_fuel_total`; `null` is no cap. */
 	setFuelTotal(total: number | bigint | null): void {
-		this.call(() => this.f.mm_set_fuel_total(this.sid as never, u64(total) as never));
+		const n = optionalU64(total);
+		this.checkStatus(this.call(() => this.f.mm_set_fuel_total(this.sid as never, n as never) as number));
 	}
 
 	/** `Session::fuel_total`; `null` is no cap. */
-	fuelTotal(): number | null {
-		return optNumber(this.call(() => this.f.mm_fuel_total(this.sid as never) as bigint));
+	fuelTotal(): number | null;
+	/** @internal */ fuelTotal(exact: true): bigint | null;
+	fuelTotal(exact?: true): number | bigint | null {
+		const value = unsigned(this.call(() => this.f.mm_fuel_total(this.sid as never) as bigint));
+		return value === U64_MAX ? null : exact ? value : safeNumber(value);
 	}
 
 	/**
@@ -829,13 +938,14 @@ export class Session {
 
 	/** `Session::set_text_cut`. */
 	setTextCut(cut: TextCut): void {
-		this.call(() => this.f.mm_set_text_cut(this.sid as never, textCutCode(cut) as never));
+		const code = textCutCode(cut);
+		this.checkStatus(this.call(() => this.f.mm_set_text_cut(this.sid as never, code as never) as number));
 	}
 
 	/** `Session::set_local_timezone` (session state: snapshots carry it). */
 	setLocalTimezone(tzif: Uint8Array | null): void {
 		this.input((w) => w.optBytes(tzif));
-		this.call(() => this.f.mm_set_local_timezone(this.sid as never));
+		this.checkStatus(this.call(() => this.f.mm_set_local_timezone(this.sid as never) as number));
 	}
 
 	/** `Session::set_zone_source`. Host-side: set it again after a restore; answers only with `zoneSource` on. */
@@ -880,12 +990,14 @@ export class Session {
 
 	/** `Session::set_int_bits_text`. */
 	setIntBitsText(on: boolean): void {
-		this.call(() => this.f.mm_set_int_bits_text(this.sid as never, (on ? 1 : 0) as never));
+		if (typeof on !== "boolean") throw new Bad("expected a boolean");
+		this.checkStatus(this.call(() => this.f.mm_set_int_bits_text(this.sid as never, (on ? 1 : 0) as never) as number));
 	}
 
 	/** `Session::set_gc_stress` (engine testing). */
 	setGcStress(on: boolean): void {
-		this.call(() => this.f.mm_set_gc_stress(this.sid as never, (on ? 1 : 0) as never));
+		if (typeof on !== "boolean") throw new Bad("expected a boolean");
+		this.checkStatus(this.call(() => this.f.mm_set_gc_stress(this.sid as never, (on ? 1 : 0) as never) as number));
 	}
 
 	/**
@@ -894,9 +1006,13 @@ export class Session {
 	 * whether the guest has the optional export (a guest that predates it does not).
 	 */
 	setGcYield(on: boolean): boolean {
+		this.checkAccess();
+		this.inst.checkReady();
+		if (typeof on !== "boolean") throw new Bad("expected a boolean");
 		const f = this.f.mm_set_gc_yield;
 		if (!f) return false;
-		this.call(() => f(this.sid as never, (on ? 1 : 0) as never));
+		this.checkStatus(this.call(() => f(this.sid as never, (on ? 1 : 0) as never) as number));
+		this.gcYield = on;
 		return true;
 	}
 
@@ -905,9 +1021,20 @@ export class Session {
 	 * it). One-shot. On Workers the clock stands still during synchronous execution.
 	 */
 	setDeadline(afterMs: number | null): void {
-		const now = this.config.now ?? (() => performance.now());
-		const at = afterMs === null ? U64_MAX : BigInt(Math.round((now() - this.base + afterMs) * 1e6));
-		this.call(() => this.f.mm_set_deadline(this.sid as never, at as never));
+		this.checkAccess();
+		this.inst.checkReady();
+		let at = U64_MAX;
+		if (afterMs !== null) {
+			if (!Number.isFinite(afterMs)) throw new RangeError("deadline delay must be finite");
+			at = 0n;
+			if (afterMs > 0) {
+				const ns = Math.round(afterMs * 1e6);
+				if (ns >= Number(MAX_CLOCK_NS)) throw new RangeError("deadline is outside the clock range");
+				at = this.inst.prepare(() => elapsedNs(this.config, this.base)) + BigInt(ns);
+				if (at > MAX_CLOCK_NS) throw new RangeError("deadline is outside the clock range");
+			}
+		}
+		this.checkStatus(this.call(() => this.f.mm_set_deadline(this.sid as never, at as never) as number));
 	}
 
 	/**
@@ -929,6 +1056,7 @@ export class Session {
 	testPanic(op: number): void {
 		const f = this.f.mm_test_panic;
 		if (!f) throw new MmError("abi", "guest built without test-hooks");
+		transferLength(op);
 		this.call(() => f(op as never));
 	}
 
@@ -939,6 +1067,8 @@ export class Session {
 	 */
 	dispose(): void {
 		if (this.disposed) return;
+		this.checkAccess();
+		this.inst.checkNotBusy();
 		if (this.inst.dead === undefined) {
 			try {
 				this.inst.call(() => this.inst.f.mm_session_drop(this.sid as never));

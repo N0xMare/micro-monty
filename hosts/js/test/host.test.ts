@@ -29,7 +29,9 @@ import {
 	type SessionOptions,
 	sessionOptions,
 	SessionTemplate,
+	toJs,
 	Tuple,
+	U64_MAX,
 	Unconverted,
 	untypedModule,
 	Writer,
@@ -722,6 +724,110 @@ test("the driver: fuel slices yield, and a budget stops a big operation before i
 	assert.equal(s.fuelTotal(), null, "the driver leaves no fuel total behind");
 });
 
+test("the driver honors session and cell totals across resumes, even unsliced", async () => {
+	const s = rt.session(options);
+	s.define(untypedModule("", ["lookup"]));
+	const tools = { lookup: () => { s.requestPark(); return 1; } };
+	const source = "lookup()\nfor i in range(4_000):\n    pass\ni";
+	try {
+		for (const slice of [{}, { fuelSlice: 40 }]) {
+			let parks = 0;
+			s.setFuelTotal(110);
+			const result = await run(s, source, {
+				...slice, tools, sync: new Set(["lookup"]), fuelBudget: 500, yieldEvery: async () => {},
+				onStop: (p) => {
+					assert.deepEqual(p, { kind: "parked", reason: "requested" });
+					parks++;
+					return { kind: "continue" };
+				},
+			});
+			assert.equal(parks, 1);
+			assert.equal(result.kind, "budget");
+			assert.equal(s.phase(), "idle");
+			assert.equal(s.fuelTotal(), 0);
+			assert.deepEqual(await run(s, "should_not_start = True", { ...slice, tools }), { kind: "budget", slices: 0, fuel: 0 });
+		}
+		s.setFuelTotal(null);
+		const b = await run(s, "x = 7 ** 300000", { tools: {}, fuelBudget: 50_000 });
+		assert.equal(b.kind, "budget", "unsliced code may not resume a native that wants more than the total");
+		assert.equal(s.phase(), "idle");
+		assert.equal(s.fuelTotal(), null);
+		s.setFuel(12);
+		const ownGrant = await run(s, source, { tools, sync: new Set(["lookup"]), fuelBudget: 500, onStop: (p) =>
+			p.kind === "parked" && p.reason === "requested" ? { kind: "continue" } : undefined,
+		});
+		assert.equal(ownGrant.kind, "stopped", "unsliced mode did not replace the queued per-cell grant");
+		s.cancel();
+	} finally {
+		s.dispose();
+	}
+});
+
+test("the driver returns a completion at the exact total, but does not dispatch a stop at it", async () => {
+	const s = rt.session(options);
+	s.define(untypedModule("", ["lookup"]));
+	try {
+		const source = "x = 9 ** 300"; // The final native charge can exhaust fuel without a subsequent safepoint.
+		const whole = await run(s, source, { tools: {}, fuelBudget: 1_000 });
+		assert.equal(whole.kind, "complete");
+		assert.ok(whole.fuel > 0);
+		for (const slice of [{}, { fuelSlice: 10 }]) {
+			s.setFuelTotal(whole.fuel);
+			const exact = await run(s, source, { ...slice, tools: {}, yieldEvery: async () => {} });
+			assert.equal(exact.kind, "complete");
+			assert.equal(exact.fuel, whole.fuel);
+			assert.equal(s.fuelTotal(), 0);
+		}
+		const stopped = "for i in range(30):\n    pass\nlookup()";
+		s.setFuelTotal(1_000);
+		assert.equal(s.start(stopped).kind, "host-call");
+		const charge = 1_000 - s.fuelTotal()!;
+		s.cancel();
+		s.setFuelTotal(null);
+		let calls = 0;
+		assert.equal((await run(s, stopped, { fuelBudget: charge, tools: { lookup: () => calls++ } })).kind, "budget");
+		assert.equal(calls, 0);
+	} finally {
+		s.dispose();
+	}
+});
+
+test("the driver validates options, owns one idle session and cleans up after exceptions", async () => {
+	const s = rt.session(sessionOptions({ limits: { ...LIMITS, fuel: 2_000 } }));
+	try {
+		for (const fuelSlice of [0, -1, 2.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+			await assert.rejects(run(s, "pass", { tools: {}, fuelSlice }), /fuelSlice/);
+		}
+		await assert.rejects(run(s, "pass", { tools: {}, fuelBudget: -1 }), /fuelBudget/);
+		await assert.rejects(run(s, "pass", { tools: {}, fuelSlice: 3, yieldEvery: 0 as never }), /yieldEvery/);
+		s.setFuelTotal(10_000);
+		await assert.rejects(run(s, "def", { tools: {}, fuelSlice: 3 }), { kind: "compile" });
+		assert.equal(s.fuelTotal(), 10_000);
+		assert.equal(s.start("for i in range(90):\n    pass").kind, "complete", "the failed compile did not leave its slice queued");
+
+		s.requestPark();
+		assert.deepEqual(s.start("for i in range(1_000):\n    pass"), { kind: "parked", reason: "requested" });
+		await assert.rejects(run(s, "pass", { tools: {} }), /idle/);
+		assert.deepEqual(s.pending(), { kind: "parked", reason: "requested" });
+		s.cancel();
+
+		await assert.rejects(run(s, "for i in range(90):\n    pass", {
+			tools: {}, fuelSlice: 3,
+			yieldEvery: async () => {
+				await assert.rejects(run(s, "pass", { tools: {} }), /unowned session/);
+				assert.throws(() => s.setFuel(null), /owned by run/);
+				assert.throws(() => s.dispose(), /owned by run/);
+				throw new Error("yield failed");
+			},
+		}), /yield failed/);
+		assert.equal(s.phase(), "idle");
+		assert.ok(s.fuelTotal()! < 10_000);
+		assert.equal((await run(s, "1", { tools: {} })).kind, "complete");
+	} finally {
+		s.dispose();
+	}
+});
+
 test("the driver: a collection step ends a slice too, without fuel charged for it", async () => {
 	const src =
 		"keep = [[i] for i in range(50_000)]\nt = 0\nfor i in range(100_000):\n    b = [i, (i, str(i)), {'x': [i]}]\n    t += len(b)\nt + len(keep)";
@@ -795,10 +901,11 @@ test("K sessions per instance: a trap loses every session of that instance and n
 	const saved = SessionTemplate.capture(a);
 	// A host callback that throws unwinds through the guest: a trap.
 	a.setOutput(() => {
-		throw new Error("host bug");
+		throw new MmError("abi", "host bug");
 	});
 	assert.throws(() => a.start("print('boom')"), (e: unknown) => e instanceof MmError && e.kind === "trap");
 	assert.deepEqual([a.isDead, b.isDead, c.isDead], [true, true, false]);
+	assert.deepEqual(krt.stats(), { instances: 1, sessions: 1, memoryBytes: c.memoryBytes() });
 	assert.throws(() => b.start("x"), (e: unknown) => e instanceof MmError && e.kind === "trap");
 	assert.throws(() => b.resetTo(saved), { kind: "trap" });
 	assert.throws(() => saved.instantiate(), { kind: "trap" });
@@ -811,6 +918,144 @@ test("K sessions per instance: a trap loses every session of that instance and n
 	assert.equal(d.isDead, false);
 	for (const s of [a, b, c, d]) s.dispose();
 	assert.deepEqual(krt.stats(), { instances: 0, sessions: 0, memoryBytes: 0 });
+});
+
+test("same-instance callback re-entry fails before staging or disposal; a park request still works", () => {
+	const krt = Runtime.fromModule(new WebAssembly.Module(guest(main)), { sessionsPerInstance: 3 });
+	const a = krt.session(options);
+	const b = krt.session(options);
+	const template = SessionTemplate.capture(b);
+	const image = b.snapshot();
+	const invalidIfStaged: SessionOptions = { ...options, get limits(): never { throw new Error("staged busy input"); } };
+	a.setOutput(() => {
+		for (const enter of [
+			() => a.fuel(), () => b.start("bad input"), () => b.dispose(), () => b.restore(image, invalidIfStaged),
+			() => template.dispose(), () => template.instantiate(invalidIfStaged),
+			() => krt.session(invalidIfStaged), () => krt.restore(image, invalidIfStaged),
+		]) assert.throws(enter, { kind: "abi", message: "the instance is already running" });
+		a.requestPark();
+	});
+	try {
+		assert.deepEqual(a.start("print('park')\nfor i in range(1_000): pass"), { kind: "parked", reason: "requested" });
+		assert.ok(!a.isDead && !b.isDead);
+		assert.equal(b.start("42").kind, "complete");
+		a.dispose();
+		b.dispose();
+		const memoryBytes = krt.stats().memoryBytes;
+		assert.ok(memoryBytes > 0);
+		assert.deepEqual(krt.stats(), { instances: 1, sessions: 0, memoryBytes });
+		const separate = krt.session(options);
+		assert.equal(krt.stats().instances, 2, "template-only ownership is not a pool slot");
+		separate.dispose();
+		const clone = template.instantiate();
+		assert.equal(clone.start("42").kind, "complete");
+		clone.dispose();
+	} finally {
+		a.dispose();
+		b.dispose();
+		template.dispose();
+	}
+	assert.deepEqual(krt.stats(), { instances: 0, sessions: 0, memoryBytes: 0 });
+});
+
+test("JS rejects out-of-domain inputs before Wasm and the driver accounts large fuel totals exactly", async () => {
+	let now = 25;
+	let clockReads = 0;
+	const local = Runtime.fromModule(new WebAssembly.Module(guest(main)), { now: () => { clockReads++; return now; } });
+	const before = clockReads;
+	assert.throws(() => local.session(sessionOptions({ limits: { recursionDepth: 2 ** 32 } })), /32-bit/);
+	assert.throws(() => local.session(sessionOptions({ limits: { fuel: -1 } })), /64-bit/);
+	assert.equal(clockReads, before, "invalid options did not instantiate a guest");
+
+	const s = local.session(options);
+	try {
+		const big = BigInt(Number.MAX_SAFE_INTEGER) + 7n;
+		s.setFuelTotal(big);
+		for (const invalid of [-1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1, -1n, U64_MAX, U64_MAX + 1n]) {
+			assert.throws(() => s.setFuelTotal(invalid), RangeError);
+			assert.throws(() => s.setFuel(invalid), RangeError);
+		}
+		assert.throws(() => s.fuelTotal(), /safe integer/);
+		assert.throws(() => s.snapshot(-1), RangeError);
+		assert.throws(() => s.setTextCut("invalid" as never), /text cut/);
+		assert.throws(() => s.resume({ kind: "batch", items: [[-1, { ok: true, value: null }]] }), /safe call id/);
+		assert.throws(() => s.restore(s.snapshot(), sessionOptions({ limits: { memory: -1 } })), RangeError);
+		const r = await run(s, "x = 9 ** 300", { tools: {}, fuelSlice: 512 });
+		assert.equal(r.kind, "complete");
+		assert.ok(r.fuel > 7);
+		assert.equal(s.fuelTotal(), Number(big - BigInt(r.fuel)));
+
+		s.setFuelTotal(null);
+		const loop = "while True: pass";
+		for (const delay of [0, -100]) {
+			s.setDeadline(delay);
+			for (const invalid of [NaN, Infinity, 1e20]) assert.throws(() => s.setDeadline(invalid), /deadline/);
+			assert.deepEqual(s.start(loop), { kind: "parked", reason: "deadline" });
+			s.cancel();
+		}
+		s.setDeadline(0);
+		s.setDeadline(null);
+		assert.equal(s.start("for i in range(1_000): pass").kind, "complete");
+		s.setDeadline(10);
+		now = 1e20;
+		assert.throws(() => s.setDeadline(1), /clock range/);
+		assert.deepEqual(s.start(loop), { kind: "parked", reason: "deadline" });
+		assert.ok(!s.isDead);
+	} finally {
+		s.dispose();
+	}
+});
+
+test("guest records produce own data fields and tools must be own callables", async () => {
+	const s = rt.session(options);
+	try {
+		const p = s.start("{'__proto__': {'tag': 'mine'}, 'constructor': 42}");
+		assert.ok(p.kind === "complete" && p.completion?.value instanceof Map);
+		const object = toJs(p.completion.value) as Record<string, unknown>;
+		assert.equal(Object.getPrototypeOf(object), Object.prototype);
+		assert.deepEqual(Object.getOwnPropertyDescriptor(object, "__proto__"), {
+			value: { tag: "mine" }, enumerable: true, writable: true, configurable: true,
+		});
+		assert.equal(object.constructor, 42);
+		s.define(untypedModule("", ["lookup"]));
+		let calls = 0;
+		const lookup = () => ++calls;
+		for (const tools of [Object.create({ lookup }), { lookup: true }]) {
+			const result = await run(s, "lookup()", { tools, sync: new Set(["lookup"]) });
+			assert.ok(result.kind === "error" && result.progress.error.typeName === "NameError");
+		}
+		assert.equal(calls, 0);
+		assert.equal((await run(s, "lookup()", { tools: { lookup }, sync: new Set(["lookup"]) })).kind, "complete");
+		assert.equal(calls, 1);
+	} finally {
+		s.dispose();
+	}
+});
+
+test("existing cancel and setter failures are ABI errors, and oversized transfers never stage", () => {
+	const s = rt.session(options);
+	const id = s.sid;
+	try {
+		assert.throws(() => new Writer(2 ** 32), /length does not fit a u32/);
+		const image = s.snapshot();
+		const tooWide = new class extends Uint8Array { override get length(): number { return 2 ** 32; } }(1);
+		assert.throws(() => s.restore(tooWide, options), /length does not fit a u32/);
+		assert.equal(s.phase(), "idle", "the invalid transfer did not dispose the old session");
+		s.sid = -1; // Inject the guest's existing bad-request status without dropping a live handle.
+		for (const call of [
+			() => s.cancel(), () => s.setupDone(), () => s.setFuel(10), () => s.setFuelTotal(null),
+			() => s.setDeadline(null), () => s.setTextCut("head"), () => s.setLocalTimezone(null),
+			() => s.setIntBitsText(false), () => s.setGcStress(false), () => s.setGcYield(true),
+		]) assert.throws(call, { kind: "abi", message: "no such session" });
+		s.sid = id;
+		assert.equal(s.cancel(), false);
+		const restored = s.restore(image, options);
+		assert.equal(restored.phase(), "idle");
+		restored.dispose();
+	} finally {
+		s.sid = id;
+		s.dispose();
+	}
 });
 
 test("past 2 GiB of linear memory, pointers stay unsigned: each session's bytes, entropy and output stay its own", async () => {

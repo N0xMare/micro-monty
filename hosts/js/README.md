@@ -44,6 +44,24 @@ const image = s.snapshot(); // park a stopped session: store the image, drop the
 const again = rt.restore(image); // later, in any isolate with the same build loaded
 ```
 
+`run` starts only on an idle session and owns it across tools, stops and yields.
+Do not call guest operations on that session until the run settles; `requestPark()`
+is safe. Use the low-level `pending()`/`resume()` API to continue a stopped run
+or a restored cell. The driver accepts only own callable tool entries.
+
+`fuelSlice` must be a positive safe integer; `fuelBudget` must be nonnegative
+and safe. The smaller of the cell budget and the session's remaining fuel total
+limits what the driver authorizes, also without slicing. A stopped cell is
+cancelled with `budget` when the total is exhausted or the next quoted native
+charge does not fit. A cell that finished keeps its result even when it used the
+last fuel. An operation that charges afterward can overdraw its grant; this is
+not a wall-time bound. Sliced runs count that overdraft. Unsliced runs preserve
+the guest's configured or queued per-cell fuel, so they use the guest's
+saturating total: at exhaustion the reported charge is a lower bound, and any
+larger pre-existing session total is exhausted conservatively rather than
+restored with unaccounted fuel. A sliced run replaces the queued per-cell grant;
+if it cannot start, the subsequent cell uses the configured per-cell limit.
+
 A restore takes the session's host-side settings from its options as a new
 session does (the limits, the clock, entropy and zone switches, `textCut`,
 `intBitsText`, `gcStress`): pass the options the parked session had. The
@@ -96,6 +114,10 @@ The low-level API is the reference host's: `define`, `start`, `resume`
 call log, stubs, host modules, module dunders and the rest. Errors are
 `MmError` with `kind` `trap` (the instance is gone: restore the last image),
 `compile`, `resume`, `py`, `define`, `snapshot`, `abi` or `unknown-build`.
+Invalid JavaScript argument widths or types are rejected before entering Wasm.
+Number-valued fuel inputs must be safe integers. Fuel setters also accept
+unsigned `bigint` values in range except the reserved `u64::MAX`: pass `null`
+for unlimited fuel. Fuel getters return numbers and reject unsafe results.
 
 ### K sessions per instance
 
@@ -103,8 +125,11 @@ By default every session has a wasm instance of its own, as the reference
 host does: a trap loses one session. `RuntimeConfig.sessionsPerInstance`
 (K, default 1) lets one instance hold up to K sessions. A new or restored
 session takes a free slot in a live instance of its build, and a new instance
-starts only when none has one. An instance is let go when its last session is
-disposed, and `rt.stats()` reports live instances, sessions and linear memory.
+starts only when none has one. A template can keep an instance live after its
+last session is disposed, but that instance is not a pool slot until the
+template instantiates a session. `rt.stats()` includes template-only instances
+and their linear memory; trapped instances, sessions and bytes are excluded
+immediately, even if their handles have not been disposed.
 
 ```ts
 const rt = await Runtime.create(bytes, { sessionsPerInstance: 16 });
@@ -126,13 +151,18 @@ one more session in a shared one [M]. What it costs:
   idle.
 - Sessions of one instance run one at a time, which JavaScript does anyway.
   Output, time zones, park requests and deadlines stay per session: the guest
-  passes the session id to every import.
+  passes the session id to every import. A callback into an active instance
+  gets an ABI error before calling an export, staging input or dropping a
+  handle. Catch that error in the callback if execution should continue;
+  an exception escaping through Wasm traps the instance. `requestPark()`
+  does not call an export and remains safe from a callback.
 
 Values follow Pyodide's mapping: `int` is a `number` when safe, else a
 `bigint`; an integral `float` decodes as `Float` (so `2.0` stays a float);
 `dict` decodes as a `Map` (Python's order and keys) and encodes from a `Map` or
 a plain object; `tuple` is `Tuple`. `toJs()` turns a decoded value into plain
-JSON-like data.
+JSON-like data, defining record and mapping keys as own data properties even
+when a key is named `__proto__` or `constructor`.
 
 ### Which guest
 
@@ -167,9 +197,12 @@ V8 has no epoch interruption and no store limits, so:
   host's own timeout must not cover a `snapshot()` or `restore()` call: cutting
   one loses the instance and the image. On Workers the platform's CPU limit is
   the remaining bound, so leave room for the largest image a session can make.
-- **Deadlines** read `performance.now()`. On deployed Workers that clock stands
-  still while JavaScript or wasm runs synchronously, so a deadline only fires
-  after I/O; use fuel there. Local workerd's clock does advance.
+- **Deadlines** read `performance.now()`. `setDeadline(null)` clears the deadline;
+  a zero or negative delay requests an immediate one. Non-finite delays and
+  deadlines beyond the reachable clock range are rejected. On deployed Workers
+  that clock stands still while JavaScript or wasm runs synchronously, so a
+  future deadline only fires after I/O; use fuel there. Local workerd's clock
+  does advance.
 - **Pointers are read as `u32`.** V8 passes every wasm `i32` to JavaScript as
   a signed number, so the host reads each pointer, length and offset the guest
   hands over with `>>> 0`; otherwise one at or above 2 GiB of linear memory

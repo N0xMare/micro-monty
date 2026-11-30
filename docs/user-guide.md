@@ -1524,6 +1524,8 @@ so a sink slower than about 2.3 ms a call can still trap a cell that
 prints in a loop (64 MiB limit, 65 `print` calls to the next park check
 \[M\]).
 After `Error::Trap`, restore the last image into a new session.
+`set_deadline(None)` clears a deadline; a zero delay requests an immediate
+one, and a delay past the host clock's range clamps to its last finite tick.
 `SessionOptions`' default host-argument depth is 1000, where the native
 `HostArgs` default is 100.
 
@@ -1552,15 +1554,34 @@ const image = s.snapshot(); // store the image, drop the session
 const again = rt.restore(image); // later, in any isolate with the same build loaded
 ```
 
+The driver starts only on an idle session and owns it until the run settles,
+including while it awaits tools or yields. Only own callable tool entries
+are used. `fuelBudget` applies with or without slicing, and never supersedes
+a smaller remaining session total. Exhaustion ends a stopped cell but does
+not replace a completed result. In unsliced mode the guest chooses the
+per-cell grant and its saturating total may hide an overdraft at exhaustion;
+if so, the driver does not restore an unverified session balance.
+
 V8 has no epoch interruption and no store limits: one native operation that
 reaches no safepoint cannot be stopped from JavaScript, so bound CPU with
 fuel slices and `fuelWanted()` (the driver does), and rely on the platform
-as the last resort. On deployed Workers, `performance.now()` stands still
-while wasm runs, so deadlines fire only after I/O; use fuel there.
+as the last resort. In JS, `setDeadline(null)` clears a deadline, zero or a
+negative delay requests an immediate one, and a delay outside the clock's
+range is rejected. On deployed Workers, `performance.now()` stands still
+while wasm runs, so future deadlines fire only after I/O; use fuel there.
+The JS host rejects invalid input widths and reserved values before Wasm
+calls, checks cancel and setter failures, and refuses fuel reads that would
+round to an unsafe JavaScript number. `toJs()` makes mapping keys own data
+properties, not prototype setters.
 `RuntimeConfig.sessionsPerInstance` lets one instance hold several sessions
 (an idle session costs about 1.57 MB of linear memory alone in an instance,
 about 0.1 MB as one more in a shared one \[M\]), but a trap then loses all
 of them, and the instance's memory must hold the sum of their bounds.
+A callback cannot re-enter an active instance, including for input or
+dispose; it can still request a park. An exception escaping from a guest
+export invalidates all affected handles. `Runtime.stats()` includes live
+template-only instances and excludes trapped instances and their sessions
+and memory immediately.
 
 **Session templates in wasm.** Define host modules and run the bootstrap once,
 then, between cells, capture the setup with `SessionTemplate::capture(&mut s)`
