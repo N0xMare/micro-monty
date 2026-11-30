@@ -93,7 +93,8 @@ three shadow runs agreed with stock on every stage). Stock `cargo xtask
 check --release-gate` stays the gate before a tag and wherever the four
 orbs cannot run. Take `HEAD_SHA` and `BASE` from the push's after and
 before revisions (or use an explicit base). Use clean checkouts of
-`HEAD_SHA` with the same full history, tags and toolchain. Add the same
+`HEAD_SHA` with the same full history, tags, Cargo/rustc toolchain and
+effective Cargo build configuration, including profile overrides. Add the same
 `--ir-base <rev>` to all commands when the push needs one. Leave
 `MM_IR_ACCEPT`, `MM_WASM_IR_ACCEPT`, `MM_V8_IR_ACCEPT` and `MM_BLESS`
 unset.
@@ -106,11 +107,12 @@ unset.
   `cargo xtask check --release-gate --base "$BASE" --pilot-run "$DIR/plan.json" "$DIR/$LANE.json" "$(jq -er --argjson i "$LANE" '.lanes[$i] | join(",")' "$DIR/plan.json")"`.
   Set `LANE` to `0` for untimed, `1` for glibc `steps`, `2` for musl malloc,
   and `3` for musl mimalloc. Do not run other jobs on the timed orbs. Keep
-  the command status and stage logs, and collect the result even on failure.
+  the command status and `target/check/pilot-$RUN_ID/lane-$LANE/` logs,
+  and collect the result even on failure.
 - Back on the untimed orb, collect the result files and run
   `cargo xtask check --release-gate --base "$BASE" --pilot-join "$DIR/plan.json" "$DIR"/{0,1,2,3}.json`.
-  Its exit status is the gate's verdict. A missing receipt or a lane that
-  did not finish is a failure, not a pass.
+  Its exit status is the gate's verdict. A missing or failed receipt,
+  mismatched build, or skipped step test fails the join.
 
 ## Working agreements
 
@@ -159,13 +161,12 @@ unset.
   `crates/mm-core/src/gc*` or `snapshot.rs`,
   `crates/micro-monty/src/image.rs` or `tests/golden/`,
   `crates/mm-compile/src/encode.rs`) adds durability at `1:1000` and
-  cross-target; the dispatch loop and park state (in
-  `crates/mm-engine/src/` `interp.rs`, `nstep.rs`, `cont.rs`, `vm.rs`,
-  `generator.rs` or `aio.rs`) adds the step oracle's fuel half, as do
-  the files of the copies and compares that take another path on musl
-  (`crates/mm-core/src/heap.rs` or `string.rs`,
-  `crates/mm-engine/src/strmeth.rs`), whose timed half, on musl too,
-  stays in the release gate; parser, compiler, core, engine and facade
+  cross-target; dispatch, park state, and chunked operations with step
+  rows add the step oracle's fuel half, as do the copies and compares
+  that take another path on musl. The timed half, on musl too, stays in
+  the release gate. Changes to the Wasmtime Ir gate and floors, glibc
+  loader smoke test, overflow gate, package gate or synthetic code-mode
+  inputs add their own stages. Parser, compiler, core, engine and facade
   sources, the bundled prelude and stdlib inputs, and the probes themselves
   add `memory-probes` (compile, run, snapshot and restore heap bounds); a
   `crates/mm-wasm-*` crate adds `wasm` and `wasm-host`;

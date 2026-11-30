@@ -3816,12 +3816,13 @@ opens a draft release.
   answering each nested call with its recorded result, and fails if any
   cell's outcome, output, exception, value or nested-call sequence moves
   from `results/gate.jsonl`.
-  `conformance/codemode/run.py --check` (release gate) runs the synthetic
-  code-mode tasks on CPython and mm.
+  `conformance/codemode/run.py --check` runs the synthetic code-mode tasks
+  on CPython and mm, in the release gate and for changes to its inputs.
 - **Memory and steps:** the memory probes (§11) and the step-time oracle
   (`crates/micro-monty/tests/steps.rs`, §5.1, built fully as shipped in
   `target/check/steps`: its fuel half beside the
-  other stages, its wall-time half last, alone).
+  other stages, its wall-time half last, alone). A stage passes only when
+  libtest reports each named oracle test passed, not skipped.
 - **musl** (Linux; the release gate, and the dev tier for a change under
   `crates/mm-cell-worker/`): the `musl` stage builds `mm` as shipped for
   `<arch>-unknown-linux-musl`, runs the own cases and Monty's corpus on
@@ -3850,7 +3851,7 @@ opens a draft release.
   when a program's gated count rises past 0.5% (`startup` past 300
   instructions) over the base's or its floor; `cargo xtask replay-ir`
   (release gate) gates the recorded real sessions against the base.
-- **wasm-ir** (in both tiers, Linux only, since it needs valgrind):
+- **wasm-ir** (Linux only; the release gate and changes to its code or floors):
   `cargo xtask wasm-ir` builds the working tree (or `--head REV`) and the
   base (`--base REV`, default `origin/main`), the base in a worktree
   outside the checkout with its own toolchain and, when its xtask has

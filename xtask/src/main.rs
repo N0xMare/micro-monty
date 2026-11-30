@@ -482,6 +482,10 @@ fn check(args: &[String]) -> Result<(), String> {
     let debug_cargo = |args: &[&str]| command(cargo, args, Some(&debug));
     let release_cargo = |args: &[&str]| command(cargo, args, None);
     let host = host_target()?;
+    let glibc_host = matches!(
+        host.as_str(),
+        "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu"
+    );
     let musl = host.replace("-linux-gnu", "-linux-musl");
     let shipped_mm = root.join(format!("target/{host}/release/mm"));
     // The step-time oracle times the shipped native code: built as
@@ -735,12 +739,7 @@ fn check(args: &[String]) -> Result<(), String> {
             .after(&["mm"])
             .run(steps_cargo(&[&steps[..], &["--no-run"]].concat())),
     ];
-    if release_gate
-        && matches!(
-            host.as_str(),
-            "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu"
-        )
-    {
+    if glibc_host {
         stages.push(Stage::new("glibc-loader").after(&["shipped-mm"]).run({
             let mut smoke = command(&python(), &["xtask/glibc_loader.py"], None);
             smoke.arg(&shipped_mm);
@@ -998,9 +997,11 @@ fn check(args: &[String]) -> Result<(), String> {
     if !release_gate {
         let mut kept = DEV_STAGES.to_vec();
         kept.extend(adds.iter().flat_map(|(stages, _)| stages.iter().copied()));
-        // The Ir gates count under valgrind and musl is a Linux target:
-        // Linux only.
-        kept.retain(|name| cfg!(target_os = "linux") || !["native-ir", "musl"].contains(name));
+        kept.retain(|name| match *name {
+            "native-ir" | "wasm-ir" | "musl" | "codemode" => cfg!(target_os = "linux"),
+            "glibc-loader" => glibc_host,
+            _ => true,
+        });
         stages = check::keep(stages, &kept)?;
     }
     check::run(stages, &root.join("target/check/logs"), serial, None)
@@ -1029,10 +1030,8 @@ const DEV_STAGES: &[&str] = &[
 ];
 
 /// Paths (prefixes) and the stages a change to one adds to the dev tier,
-/// the ones that guard it: what an image holds (durability at its fine
-/// setting too, `check`), what allocates (memory probes), the dispatch loop
-/// and the park state (the step oracle's fuel half; its timed half needs
-/// the machine alone), the wasm crates, and the worker (its musl build).
+/// the ones that guard it. The step oracle's timed half stays in the
+/// release gate; it needs the machine alone.
 const DEV_ADDS: &[(&[&str], &[&str])] = &[
     (
         &[
@@ -1045,6 +1044,8 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
         ],
         &["durability-cross"],
     ),
+    // Dispatch, park state, and the native operations with chunked-step
+    // rows (steps.rs), including their prelude loop.
     (
         &[
             "crates/mm-engine/src/interp.rs",
@@ -1053,20 +1054,58 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
             "crates/mm-engine/src/vm.rs",
             "crates/mm-engine/src/generator.rs",
             "crates/mm-engine/src/aio.rs",
+            "crates/mm-engine/src/bigint.rs",
+            "crates/mm-engine/src/binascii.rs",
+            "crates/mm-engine/src/builtins.rs",
+            "crates/mm-engine/src/bytearray.rs",
+            "crates/mm-engine/src/bytes.rs",
+            "crates/mm-engine/src/complex.rs",
+            "crates/mm-engine/src/datetimemod.rs",
+            "crates/mm-engine/src/dict.rs",
+            "crates/mm-engine/src/hashlib.rs",
+            "crates/mm-engine/src/intops.rs",
+            "crates/mm-engine/src/json.rs",
+            "crates/mm-engine/src/math.rs",
+            "crates/mm-engine/src/ops.rs",
+            "crates/mm-engine/src/percent.rs",
+            "crates/mm-engine/src/prelude.py",
+            "crates/mm-engine/src/re.rs",
+            "crates/mm-engine/src/set.rs",
+            "crates/mm-engine/src/strmeth.rs",
+            "crates/mm-engine/src/structmod.rs",
+            "crates/mm-engine/src/text.rs",
+            "crates/mm-engine/src/unicodedata.rs",
+            // Copies and compares that take another path on musl.
+            "crates/mm-core/src/heap.rs",
+            "crates/mm-core/src/string.rs",
         ],
         &["steps-build", "steps-fuel"],
     ),
-    // The copies and compares that take another path on musl, where the
-    // libc's are slow (`move_values`, `copy_bytes`, `bytes_eq`,
-    // `push_char`). Their timed half, on musl too (`steps-musl`), stays in
-    // the release gate.
+    (
+        &["xtask/src/wasm_ir.rs", "xtask/ir-floors/wasm-ir.txt"],
+        &["wasm-ir"],
+    ),
+    (&["xtask/glibc_loader.py"], &["glibc-loader"]),
+    (&["xtask/src/overflow.rs"], &["overflow-wasip1"]),
     (
         &[
-            "crates/mm-core/src/heap.rs",
-            "crates/mm-core/src/string.rs",
-            "crates/mm-engine/src/strmeth.rs",
+            "xtask/src/package.rs",
+            "crates/micro-monty/examples/build_id.rs",
         ],
-        &["steps-build", "steps-fuel"],
+        &["package"],
+    ),
+    (
+        &[
+            "conformance/codemode/run.py",
+            "conformance/codemode/ptc.py",
+            "conformance/codemode/shim.py",
+            "conformance/codemode/summary.py",
+            "conformance/codemode/runner/",
+            "conformance/codemode/solutions/",
+            "conformance/codemode/tasks/",
+            "conformance/codemode/results/runs.jsonl",
+        ],
+        &["codemode"],
     ),
     (&["crates/mm-wasm-"], &["wasm", "wasm-host"]),
     // The worker's seccomp rules for musl's and mimalloc's system calls
@@ -1528,7 +1567,6 @@ mod tests {
             stages("docs/spec.md\nxtask/src/durability.rs\ncrates/mm-cli/src/main.rs\n"),
             [] as [&str; 0]
         );
-        assert_eq!(stages("crates/mm-engine/src/dict.rs\n"), ["memory-probes"]);
         assert_eq!(
             stages("crates/mm-engine/src/interp.rs\n"),
             ["steps-build", "steps-fuel", "memory-probes"]
@@ -1564,6 +1602,81 @@ mod tests {
             dev_adds("a\ncrates/mm-wasm-abi/x.rs\ncrates/mm-wasm-host/y.rs\n")[0].1,
             "crates/mm-wasm-abi/x.rs"
         );
+    }
+
+    #[test]
+    fn isolated_gate_code_and_inputs_run_their_own_stage() {
+        for (path, stage) in [
+            ("xtask/src/wasm_ir.rs", "wasm-ir"),
+            ("xtask/ir-floors/wasm-ir.txt", "wasm-ir"),
+            ("xtask/glibc_loader.py", "glibc-loader"),
+            ("xtask/src/overflow.rs", "overflow-wasip1"),
+            ("xtask/src/package.rs", "package"),
+            ("crates/micro-monty/examples/build_id.rs", "package"),
+            ("conformance/codemode/run.py", "codemode"),
+            ("conformance/codemode/ptc.py", "codemode"),
+            ("conformance/codemode/shim.py", "codemode"),
+            ("conformance/codemode/summary.py", "codemode"),
+            ("conformance/codemode/runner/src/main.rs", "codemode"),
+            ("conformance/codemode/tasks/regex.py", "codemode"),
+            (
+                "conformance/codemode/solutions/b/par-weather-conditions.py",
+                "codemode",
+            ),
+            ("conformance/codemode/results/runs.jsonl", "codemode"),
+        ] {
+            assert_eq!(dev_adds(path), [(&[stage][..], path)], "{path}");
+            assert!(
+                !super::RELEASE_GATE_PATHS
+                    .iter()
+                    .any(|p| path.starts_with(p)),
+                "{path}"
+            );
+        }
+        // These are not inputs to the synthetic gate's --check.
+        for path in [
+            "conformance/codemode/timing.py",
+            "conformance/codemode/results/summary.md",
+            "conformance/codemode/real/gate.py",
+        ] {
+            assert!(dev_adds(path).is_empty(), "{path}");
+        }
+    }
+
+    #[test]
+    fn chunked_operations_select_the_step_fuel_oracle() {
+        for module in [
+            "bigint.rs",
+            "binascii.rs",
+            "builtins.rs",
+            "bytearray.rs",
+            "bytes.rs",
+            "complex.rs",
+            "datetimemod.rs",
+            "dict.rs",
+            "hashlib.rs",
+            "intops.rs",
+            "json.rs",
+            "math.rs",
+            "ops.rs",
+            "percent.rs",
+            "prelude.py",
+            "re.rs",
+            "set.rs",
+            "structmod.rs",
+            "text.rs",
+            "unicodedata.rs",
+        ] {
+            let path = format!("crates/mm-engine/src/{module}");
+            assert_eq!(
+                dev_adds(&path),
+                [
+                    (&["steps-build", "steps-fuel"][..], path.as_str()),
+                    (&["memory-probes"][..], path.as_str())
+                ],
+                "{path}"
+            );
+        }
     }
 
     #[test]
