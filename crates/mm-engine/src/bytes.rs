@@ -1487,8 +1487,17 @@ fn byte_set(bytes: &[u8]) -> [u64; 4] {
     } else {
         // Repeated bytes would serialize read-modify-write operations
         // on the same word. Mark membership before packing the bitset.
+        // Sixteen marks a round: a loop of one mark is bound by the front
+        // end, and ran 1.7 times as long when its 17 bytes crossed a
+        // 64-byte line; this body is bound by its stores wherever it lands.
         let mut seen = [0u8; 256];
-        for &c in bytes {
+        let (chunks, rest) = bytes.as_chunks::<16>();
+        for chunk in chunks {
+            for &c in chunk {
+                seen[usize::from(c)] = 1;
+            }
+        }
+        for &c in rest {
             seen[usize::from(c)] = 1;
         }
         for (word, group) in bits.iter_mut().zip(seen.as_chunks::<64>().0) {
