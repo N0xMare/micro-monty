@@ -2612,8 +2612,10 @@ pub(crate) fn install(vm: &mut Vm) -> Result<(), Raised> {
     }
     for t in crate::types::ALL {
         if t.is_builtin_name() {
-            let k = vm.intern_hot(t.name())?;
+            // The type object's name, interned when it was made (`Vm::init`):
+            // the string interning would find again, without the lookup.
             let v = vm.type_obj(t);
+            let k = v.as_obj().map_or(Value::NONE, |r| vm.slot(r, 0));
             vm.dict_set(b, k, v)?;
         }
     }
