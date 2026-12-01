@@ -930,17 +930,22 @@ fn check_names(module: &HostModule) -> Result<(), DefineError> {
         .chain(module.classes.iter().map(|c| c.name.as_str()))
         .chain(module.exceptions.iter().map(|e| e.name.as_str()))
         .collect();
-    let names = attrs
+    let names: Vec<&str> = attrs
         .iter()
         .copied()
-        .chain(module.constants.iter().map(|(k, _)| k.as_str()));
-    for (i, n) in names.clone().enumerate() {
-        if names.clone().take(i).any(|m| m == n) {
+        .chain(module.constants.iter().map(|(k, _)| k.as_str()))
+        .collect();
+    // The first name an earlier one equals, through an index of those seen.
+    let mut seen = mm_core::name_index(names.len());
+    for (i, n) in names.iter().enumerate() {
+        let slot = mm_core::name_slot(&seen, n, &|j| names.get(j as usize).copied());
+        if seen[slot] != u32::MAX {
             return Err(value_error(&format!(
                 "{} is defined twice",
                 debug_quoted(n)
             )));
         }
+        seen[slot] = u32::try_from(i).unwrap_or(u32::MAX);
     }
     for c in &module.classes {
         check_ident("class", &c.name)?;

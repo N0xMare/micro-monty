@@ -90,6 +90,33 @@ pub fn hash_bytes(data: &[u8]) -> u64 {
     folded_mul(h ^ data.len() as u64, K.rotate_left(32))
 }
 
+/// An empty index for [`name_slot`] with room for `n` names: open
+/// addressing by [`hash_bytes`], each slot a position or `u32::MAX`, at
+/// most half full. A set or map type costs the wasm guest 1.7 to 17.5 KB
+/// of code \[M\].
+#[must_use]
+pub fn name_index(n: usize) -> Vec<u32> {
+    alloc::vec![u32::MAX; n.next_power_of_two() * 2]
+}
+
+/// The slot of `name` in `index` ([`name_index`]), whose positions
+/// `name_at` names: the one holding a position named `name`, else the
+/// empty one where its position goes.
+#[must_use]
+#[inline(never)]
+pub fn name_slot<'a>(index: &[u32], name: &str, name_at: &dyn Fn(u32) -> Option<&'a str>) -> usize {
+    let mask = index.len() - 1;
+    #[allow(clippy::cast_possible_truncation, reason = "a hash, masked")]
+    let mut slot = hash_bytes(name.as_bytes()) as usize & mask;
+    while let Some(&at) = index.get(slot).filter(|&&at| at != u32::MAX) {
+        if name_at(at) == Some(name) {
+            break;
+        }
+        slot = (slot + 1) & mask;
+    }
+    slot
+}
+
 /// [`hash_bytes`] as a `const fn`, for tables built at compile time (a
 /// slower loop; the tests check both agree).
 #[must_use]

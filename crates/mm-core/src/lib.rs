@@ -53,5 +53,8 @@ pub use heap::{
     ObjectCursor, Ref, SEGMENT_BYTES, Scratch, copy_vec, encoding_samples, flags, types,
 };
 pub use snapshot::{Reader, Sink, put_bytes, put_len, put_u8, put_u32, put_u64, xxh64};
-pub use string::{INTERN_WALK_CAP, StrBuf, bytes_eq, hash_bytes, hash_bytes_const, hash_tag};
+pub use string::{
+    INTERN_WALK_CAP, StrBuf, bytes_eq, hash_bytes, hash_bytes_const, hash_tag, name_index,
+    name_slot,
+};
 pub use value::{Special, Value};
