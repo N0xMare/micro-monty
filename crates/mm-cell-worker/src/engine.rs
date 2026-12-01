@@ -251,14 +251,16 @@ mod tests {
     #![allow(clippy::expect_used, reason = "tests")]
 
     use micro_monty::{
-        Engine, EngineConfig, HostArgs, HostModule, HostParam, HostSignature, Limits, Session,
+        Engine, EngineConfig, HostArgs, HostException, HostModule, HostParam, HostSignature,
+        Limits, Session,
     };
 
     use super::{CellEngine, NativeEngine, SessionSettings};
     use crate::lock;
 
     /// An image of a session of `native`'s engine (its limits `memory`)
-    /// with one typed host function defined.
+    /// with one typed host function and a host exception (generated code)
+    /// defined.
     fn typed_image(native: &NativeEngine, memory: u64) -> Vec<u8> {
         let settings = SessionSettings {
             limits: Limits::new().with_memory(memory),
@@ -278,6 +280,10 @@ mod tests {
                     ..HostParam::default()
                 }],
                 ..HostSignature::default()
+            }],
+            exceptions: vec![HostException {
+                name: "ToolError".into(),
+                ..HostException::default()
             }],
             ..HostModule::default()
         })

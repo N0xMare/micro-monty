@@ -3629,7 +3629,11 @@ impl Vm {
             // What a host definition's defaults hold is the next cell's
             // too ([`Vm::refuse_shared_change`]): it has none to read, as
             // a builtin function.
-            (T::function, "__defaults__" | "__kwdefaults__") if self.is_host_fn(obj) => None,
+            (T::function, "__defaults__" | "__kwdefaults__")
+                if self.is_host_fn(obj) || obj.is_obj_kind(ty::HOSTFN as u8) =>
+            {
+                None
+            }
             (T::function, "__defaults__") => Some(self.vslot_hot(obj, fn_slot::DEFAULTS)),
             (T::function, "__kwdefaults__") if obj.is_obj_kind(ty::FUNC as u8) => {
                 let d = self.vslot_hot(obj, fn_slot::KWDEFAULTS);
@@ -3793,8 +3797,9 @@ impl Vm {
     /// a builtin function and an immutable type, the same for a deletion.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn refuse_shared_change(&mut self, obj: Value, name: Value) -> Result<(), Raised> {
-        if obj.is_obj_kind(ty::FUNC as u8) {
-            if self.is_shared_fn(obj) {
+        let typed_host = obj.is_obj_kind(ty::HOSTFN as u8) && self.is_marked_shared(obj);
+        if obj.is_obj_kind(ty::FUNC as u8) || typed_host {
+            if typed_host || self.is_shared_fn(obj) {
                 let msg = format!(
                     "'builtin_function_or_method' object has no attribute '{}' and no __dict__ for setting new attributes",
                     self.str_ref_hot(name)

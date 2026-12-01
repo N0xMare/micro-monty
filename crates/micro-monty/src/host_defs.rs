@@ -2,21 +2,23 @@
 //! constants ([`Session::define`]), and their `.pyi` stubs ([Host functions
 //! and host modules](crate#host-functions-and-host-modules)).
 //!
-//! Typed functions and classes are Python the facade generates, one
+//! A typed function or method is a host function with a binding table
+//! ([`mm_engine::HostBinding`]): its call binds the arguments in the engine
+//! as a Python function of its parameters would (CPython's rules and
+//! messages), checks them against the annotations the boundary can see, and
+//! reports every parameter in order, all without running Python. Host
+//! classes and exception classes are Python the facade generates, one
 //! program per module, and the engine runs once, between cells, in the
 //! prelude's globals ([`mm_engine::Vm::run_host_defs`]): hidden from
-//! tracebacks, kept across `reset`, saved in snapshots. A typed function is
-//! an `_mm.signature` function, so arguments bind (and fail) as CPython's
-//! do, and then its parameters are checked against the annotations the
-//! boundary can see before the plain host function is called with them in
-//! parameter order. A host class is a tuple subclass with named fields,
-//! which crosses the boundary as [`HostValue::Object`]. The engine keeps
+//! tracebacks, kept across `reset`, saved in snapshots. A host class is a
+//! tuple subclass with named fields, which crosses the boundary as
+//! [`HostValue::Object`]. The engine keeps
 //! each module's definition as a plain value, for [`Session::stubs`] and
 //! [`Session::host_modules`].
 
 use crate::{PyException, Session};
 use mm_engine::text::debug_quoted;
-use mm_engine::{HostErrorKind, HostProgram, HostValue};
+use mm_engine::{HostBindParam, HostBinding, HostCheck, HostErrorKind, HostProgram, HostValue};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -263,36 +265,43 @@ fn union_parts(annotation: &str) -> Vec<&str> {
     parts
 }
 
-/// A Python condition that holds when `var` matches `annotation`, or
-/// `None` when the annotation is not checked. `class` maps a host class
-/// name to a Python expression for the class.
-fn check_expr(
-    annotation: &str,
-    var: &str,
-    class: &dyn Fn(&str) -> Option<String>,
-) -> Option<String> {
+/// What a parameter annotated `annotation` accepts at the call, or
+/// nothing (no check) when some `|` part is not checkable. `class` gives a
+/// host class name's `_host_defs` key.
+fn checks(annotation: &str, class: &dyn Fn(&str) -> Option<String>) -> Vec<HostCheck> {
     if annotation.trim().is_empty() {
-        return None;
+        return Vec::new();
     }
     let mut alternatives = Vec::new();
     for part in union_parts(annotation) {
         let base = part.split('[').next().unwrap_or(part).trim();
         alternatives.push(match base {
-            "None" => format!("{var} is None"),
-            "str" | "bytes" | "bool" | "int" | "dict" => format!("isinstance({var}, {base})"),
-            "float" => format!("isinstance({var}, (int, float))"),
-            "list" | "tuple" => format!("isinstance({var}, (list, tuple))"),
-            other => format!("isinstance({var}, {})", class(other)?),
+            "None" => HostCheck::None,
+            "str" => HostCheck::Str,
+            "bytes" => HostCheck::Bytes,
+            "bool" => HostCheck::Bool,
+            "int" => HostCheck::Int,
+            "dict" => HostCheck::Dict,
+            "float" => HostCheck::Float,
+            "list" | "tuple" => HostCheck::Sequence,
+            other => match class(other) {
+                Some(key) => HostCheck::Class(key),
+                None => return Vec::new(),
+            },
         });
     }
-    Some(alternatives.join(" or "))
+    alternatives
 }
 
-/// Python source and binds for one typed callable: defines
-/// `_host_impl{i}` (the checks, then `raw(*params)`) inside the enclosing
-/// generated function, and returns the expression building the
-/// `_mm.signature` function. Messages, defaults and docs are bound values,
-/// never source text.
+/// Python's keywords (not the soft ones, which are names).
+const KEYWORDS: [&str; 35] = [
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
+
+/// One typed callable: its checks, binding table and stub.
 struct Callable<'a> {
     sig: &'a HostSignature,
     /// What error messages call it (`read`, `Entry.read`).
@@ -307,6 +316,14 @@ impl Callable<'_> {
         let mut seen_kwonly = false;
         for p in &self.sig.params {
             check_ident("parameter", &p.name)?;
+            // No Python function could have it: `def f(import)` does not
+            // compile.
+            if KEYWORDS.contains(&p.name.as_str()) {
+                return Err(value_error(&format!(
+                    "invalid parameter name {}: a Python keyword",
+                    debug_quoted(&p.name)
+                )));
+            }
             if self.receiver == Some(p.name.as_str()) {
                 return Err(value_error(&format!(
                     "parameter {} is the receiver",
@@ -339,107 +356,39 @@ impl Callable<'_> {
         Ok(())
     }
 
-    /// Appends `_host_impl{i}` to `src` at `indent`; pushes its messages.
-    fn write_impl(
+    /// The engine's binding table, called `call`; `method_of` is the
+    /// class key of a method.
+    fn binding(
         &self,
-        src: &mut String,
-        indent: &str,
-        i: usize,
-        raw: &str,
-        messages: &mut Vec<HostValue>,
+        call: String,
+        method_of: Option<String>,
         class: &dyn Fn(&str) -> Option<String>,
-    ) {
-        let names: Vec<&str> = self
-            .receiver
+    ) -> HostBinding {
+        let receiver = self.receiver.map(|r| HostBindParam {
+            name: r.to_owned(),
+            keyword_only: false,
+            default: None,
+            annotation: String::new(),
+            checks: Vec::new(),
+        });
+        let params = receiver
             .into_iter()
-            .chain(self.sig.params.iter().map(|p| p.name.as_str()))
+            .chain(self.sig.params.iter().map(|p| HostBindParam {
+                name: p.name.clone(),
+                keyword_only: p.kind == ParamKind::KeywordOnly,
+                default: p.default.clone(),
+                annotation: p.annotation.clone(),
+                checks: checks(&p.annotation, class),
+            }))
             .collect();
-        let _ = writeln!(src, "{indent}def _host_impl{i}({}):", names.join(", "));
-        for p in &self.sig.params {
-            if let Some(cond) = check_expr(&p.annotation, &p.name, class) {
-                let _ = writeln!(src, "{indent}    if not ({cond}):");
-                let _ = writeln!(
-                    src,
-                    "{indent}        raise TypeError(_host_msgs[{}] + type({}).__name__)",
-                    messages.len(),
-                    p.name
-                );
-                messages.push(HostValue::Str(format!(
-                    "{}() argument '{}' must be {}, not ",
-                    self.shown, p.name, p.annotation
-                )));
-            }
+        HostBinding {
+            call,
+            name: self.sig.name.clone(),
+            qualname: self.shown.clone(),
+            method_of,
+            params,
+            dict_as_kwargs: self.sig.dict_as_kwargs,
         }
-        let _ = writeln!(src, "{indent}    return {raw}({})", names.join(", "));
-    }
-
-    /// The `_host_signature(...)` call for `_host_impl{i}`; defaults and the
-    /// docstring are `_host_data[i]`: `[defaults, kwdefaults, doc]`.
-    fn signature_call(&self, i: usize, qualname: &str) -> String {
-        let quote = |names: Vec<&str>| {
-            let mut t = names
-                .iter()
-                .map(|n| format!("'{n}'"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            if names.len() == 1 {
-                t.push(',');
-            }
-            format!("({t})")
-        };
-        let positional: Vec<&str> = self
-            .receiver
-            .into_iter()
-            .chain(
-                self.sig
-                    .params
-                    .iter()
-                    .filter(|p| p.kind == ParamKind::PositionalOrKeyword)
-                    .map(|p| p.name.as_str()),
-            )
-            .collect();
-        let kwonly: Vec<&str> = self
-            .sig
-            .params
-            .iter()
-            .filter(|p| p.kind == ParamKind::KeywordOnly)
-            .map(|p| p.name.as_str())
-            .collect();
-        let f = format!(
-            "_host_doc(_host_signature('{}', '{qualname}', {}, {}, tuple(_host_data[{i}][0]) or None, \
-             _host_data[{i}][1] or None, _host_impl{i}), _host_data[{i}][2], _host_module)",
-            self.sig.name,
-            quote(positional),
-            quote(kwonly)
-        );
-        if self.sig.dict_as_kwargs {
-            format!("_host_kw({f}, {})", usize::from(self.receiver.is_some()))
-        } else {
-            f
-        }
-    }
-
-    /// `[defaults, kwdefaults, doc]` for [`Callable::signature_call`].
-    fn data(&self) -> HostValue {
-        let defaults = self
-            .sig
-            .params
-            .iter()
-            .filter(|p| p.kind == ParamKind::PositionalOrKeyword)
-            .filter_map(|p| p.default.clone())
-            .collect();
-        let kwdefaults = self
-            .sig
-            .params
-            .iter()
-            .filter(|p| p.kind == ParamKind::KeywordOnly)
-            .filter_map(|p| Some((p.name.clone(), p.default.clone()?)))
-            .collect();
-        HostValue::List(vec![
-            HostValue::List(defaults),
-            HostValue::Dict(kwdefaults),
-            HostValue::Str(self.sig.doc.clone()),
-        ])
     }
 
     /// The `def` line of the stub, at `indent`.
@@ -497,25 +446,6 @@ fn docstring(doc: &str) -> String {
     let escaped = doc.replace('\\', "\\\\").replace("\"\"\"", "\\\"\\\"\\\"");
     format!("\"\"\"{escaped}\"\"\"")
 }
-
-/// The helpers every generated program starts with.
-const PRELUDE: &str = concat!(
-    "def _host_doc(f, doc, module):\n",
-    "    f.__doc__ = doc or None\n",
-    "    f.__module__ = module\n",
-    "    return f\n",
-    // `dict_as_kwargs`: one dict after the receiver binds as keywords.
-    "def _host_kw(f, skip):\n",
-    "    def call(*args, **kwargs):\n",
-    "        if len(args) == skip + 1 and not kwargs and isinstance(args[skip], dict):\n",
-    "            return f(*args[:skip], **args[skip])\n",
-    "        return f(*args, **kwargs)\n",
-    "    call.__name__ = f.__name__\n",
-    "    call.__qualname__ = f.__qualname__\n",
-    "    call.__doc__ = f.__doc__\n",
-    "    call.__module__ = f.__module__\n",
-    "    return call\n",
-);
 
 /// A host function [`Session::define`] defined: its call name (what
 /// [`crate::Progress::HostCall`] reports as `name`) and its id (`function`).
@@ -632,7 +562,7 @@ pub(crate) fn rebuild_host_program(
 /// spec codec, the generator or the compiler change the probe's code, the
 /// test `the_codegen_probe_matches_its_recorded_hash` fails and prints the
 /// new value to set here, which changes the build id.
-pub(crate) const CODEGEN_PROBE: u64 = 0xb5ce_ad43_e8c4_33cc;
+pub(crate) const CODEGEN_PROBE: u64 = 0x1ea5_08fe_5ed1_0932;
 
 /// What [`CODEGEN_PROBE`] hashes, or why the probe definition does not
 /// generate or compile (a bug).
@@ -777,29 +707,27 @@ impl Session {
         check_names(module)?;
         let Generated {
             src,
-            raws,
-            messages,
+            typed,
             data,
             recipe,
         } = generate(module, &|| self.other_classes(name))?;
         // The spec (what `help` and stubs read, kept with snapshots), made
         // before the code only if the code is compiled now.
         let spec = std::cell::OnceCell::new();
-        let program =
-            if raws.is_empty() && module.classes.is_empty() && module.exceptions.is_empty() {
-                None
-            } else {
-                Some(host_program(
-                    self.vm.module_cache(),
-                    name,
-                    &src,
-                    recipe,
-                    &|recipe| {
-                        let spec = spec.get_or_init(|| encode_module(module));
-                        HostProgram::definition_hash(name, spec, recipe)
-                    },
-                )?)
-            };
+        let program = if module.classes.is_empty() && module.exceptions.is_empty() {
+            None
+        } else {
+            Some(host_program(
+                self.vm.module_cache(),
+                name,
+                &src,
+                recipe,
+                &|recipe| {
+                    let spec = spec.get_or_init(|| encode_module(module));
+                    HostProgram::definition_hash(name, spec, recipe)
+                },
+            )?)
+        };
         let spec = spec.into_inner().unwrap_or_else(|| encode_module(module));
         let attrs: Vec<&str> = module
             .functions
@@ -826,15 +754,7 @@ impl Session {
         self.guarded(|s| {
             let vm = &mut s.vm;
             let defined = (|| {
-                let raws: Vec<(&str, &str)> =
-                    raws.iter().map(|(c, n)| (c.as_str(), n.as_str())).collect();
-                vm.run_host_defs(
-                    name,
-                    program.as_ref(),
-                    &raws,
-                    &HostValue::List(messages),
-                    &HostValue::List(data),
-                )?;
+                vm.run_host_defs(name, program.as_ref(), &typed, &HostValue::List(data))?;
                 vm.define_host_module(name, &attrs, &constants, &spec, program.as_ref())?;
                 let mut ids = Vec::with_capacity(calls.len());
                 for c in calls {
@@ -935,7 +855,7 @@ fn write_exceptions(
         let _ = writeln!(src, "        __module__ = _host_module");
         let _ = writeln!(src, "        __qualname__ = '{}'", e.name);
         src.push_str("        tool = None\n        data = None\n");
-        let _ = writeln!(src, "    {}.__doc__ = _host_docs[{j}] or None", e.name);
+        let _ = writeln!(src, "    {}.__doc__ = _host_data[{j}] or None", e.name);
         let _ = writeln!(src, "    return {}", e.name);
         let _ = writeln!(
             make,
@@ -1034,9 +954,9 @@ fn check_names(module: &HostModule) -> Result<(), DefineError> {
 /// The program [`Session::define`] runs and what it binds.
 struct Generated {
     src: String,
-    /// `(call name, name)` of each plain host function it wraps.
-    raws: Vec<(String, String)>,
-    messages: Vec<HostValue>,
+    /// The typed functions and methods, methods first.
+    typed: Vec<HostBinding>,
+    /// The docstrings of the classes, then of the exceptions.
     data: Vec<HostValue>,
     /// The other modules' classes `src` refers to, in order of first use:
     /// with the module, all [`generate`] needs to write `src` again.
@@ -1386,48 +1306,25 @@ fn generate(
     module: &HostModule,
     others: &dyn Fn() -> Vec<String>,
 ) -> Result<Generated, DefineError> {
-    const ARGS: &str = "(_host_raw, _host_msgs, _host_data, _host_new)";
+    const ARGS: &str = "(_host_data, _host_new)";
     let name = module.name.as_str();
     let classes: Vec<String> = module.classes.iter().map(|c| key(name, &c.name)).collect();
-    // The other modules' classes it refers to: the recipe.
-    let used = std::cell::RefCell::new(Vec::new());
     let others_once = std::cell::OnceCell::new();
     let others = || others_once.get_or_init(others).as_slice();
-    let class_expr = |annotation: &str| class_expr(annotation, name, &classes, &others, &used);
+    let class_key = |annotation: &str| class_key(annotation, name, &classes, &others);
 
-    let mut src = String::from(PRELUDE);
+    let mut src = String::new();
     let shown_module = if name.is_empty() { "builtins" } else { name };
     let _ = writeln!(src, "_host_module = '{shown_module}'");
     // The body of `_host_make`.
-    let mut make =
-        String::from("def _host_make(_host_raw, _host_msgs, _host_data):\n    _host_new = {}\n");
-    let mut raws: Vec<(String, String)> = Vec::new();
-    let mut messages = Vec::new();
-    let mut data = Vec::new();
+    let mut make = String::from("def _host_make(_host_data):\n    _host_new = {}\n");
+    let mut typed = Vec::new();
     let mut docs = Vec::new();
-    // `def _host_fn{i}`: builds callable `i`.
-    let mut write_fn = |src: &mut String, c: &Callable<'_>, raws: &mut Vec<(String, String)>| {
-        let i = raws.len();
-        let _ = writeln!(src, "def _host_fn{i}{ARGS}:");
-        c.write_impl(
-            src,
-            "    ",
-            i,
-            &format!("_host_raw[{i}]"),
-            &mut messages,
-            &class_expr,
-        );
-        let _ = writeln!(src, "    return {}", c.signature_call(i, &c.shown));
-        raws.push((key(name, &c.shown), c.sig.name.clone()));
-        data.push(c.data());
-        i
-    };
     for (j, class) in module.classes.iter().enumerate() {
         let base = class.name.as_str();
         for (f, _) in &class.fields {
             check_ident("field", f)?;
         }
-        let mut methods = Vec::new();
         for m in &class.methods {
             check_ident("method", &m.name)?;
             if class.fields.iter().any(|(f, _)| *f == m.name) {
@@ -1442,14 +1339,15 @@ fn generate(
                 receiver: Some("self"),
             };
             callable.check()?;
-            methods.push(write_fn(&mut src, &callable, &mut raws));
+            typed.push(callable.binding(
+                key(name, &callable.shown),
+                Some(classes[j].clone()),
+                &class_key,
+            ));
         }
         let _ = writeln!(src, "def _host_class{j}{ARGS}:");
         src.push_str(&class_body_at(class, name, base));
-        for (m, i) in class.methods.iter().zip(methods) {
-            let _ = writeln!(src, "    {base}.{} = _host_fn{i}{ARGS}", m.name);
-        }
-        let _ = writeln!(src, "    {base}.__doc__ = _host_docs[{j}] or None");
+        let _ = writeln!(src, "    {base}.__doc__ = _host_data[{j}] or None");
         let _ = writeln!(src, "    return {base}");
         let _ = writeln!(
             make,
@@ -1469,54 +1367,37 @@ fn generate(
             receiver: None,
         };
         callable.check()?;
-        let i = write_fn(&mut src, &callable, &mut raws);
-        let _ = writeln!(
-            make,
-            "    _host_new['{}'] = _host_fn{i}{ARGS}",
-            key(name, &f.name)
-        );
+        typed.push(callable.binding(key(name, &f.name), None, &class_key));
     }
     src.push_str(&make);
-    src.push_str("    return _host_new\n_host_make(_host_raw, _host_msgs, _host_data)\n");
-    // `_host_data` is `[per callable..., class docs]`.
-    let src = src.replace("_host_docs[", &format!("_host_data[{} + ", data.len()));
-    data.extend(docs);
-    let recipe = used.into_inner();
+    src.push_str("    return _host_new\n_host_make(_host_data)\n");
     Ok(Generated {
         src,
-        raws,
-        messages,
-        data,
-        recipe,
+        typed,
+        data: docs,
+        recipe: Vec::new(),
     })
 }
 
-/// The Python expression for host class `annotation` inside generated
-/// code for module `module`, if one is defined: one of `own` (the module's
-/// classes, keyed as `_host_defs` keys them), else one of `others` (another
-/// module's), which goes in `used`.
-fn class_expr<'a>(
+/// The `_host_defs` key of host class `annotation` as module `module`
+/// names it, if one is defined: one of `own` (the module's classes), else
+/// one of `others` (another module's).
+fn class_key<'a>(
     annotation: &str,
     module: &str,
     own: &[String],
     others: &dyn Fn() -> &'a [String],
-    used: &std::cell::RefCell<Vec<String>>,
 ) -> Option<String> {
     let full = key(module, annotation);
-    if let Some(k) = [&full, annotation]
+    [&full, annotation]
         .into_iter()
         .find(|k| own.iter().any(|o| o == *k))
-    {
-        return Some(format!("_host_new['{k}']"));
-    }
-    let k = [&full, annotation]
-        .into_iter()
-        .find(|k| others().iter().any(|o| o == *k))?;
-    let mut used = used.borrow_mut();
-    if !used.iter().any(|u| u == k) {
-        used.push(k.to_owned());
-    }
-    Some(format!("_host_defs['{k}']"))
+        .or_else(|| {
+            [&full, annotation]
+                .into_iter()
+                .find(|k| others().iter().any(|o| o == *k))
+        })
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

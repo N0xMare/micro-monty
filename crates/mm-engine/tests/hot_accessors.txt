@@ -113,9 +113,11 @@ generator.rs::gen_over
 generator.rs::gen_raw
 generator.rs::gen_set_raw
 generator.rs::new_gen
+host.rs::host_bind
 host.rs::host_call
 interp.rs::attr_ic_fill
 interp.rs::bind_args
+interp.rs::bind_params
 interp.rs::bound_locals
 interp.rs::call_class
 interp.rs::call_value

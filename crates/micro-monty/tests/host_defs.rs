@@ -465,13 +465,13 @@ fn definitions_are_checked_before_anything_runs() {
             .to_string(),
         "invalid module name \"a-b\""
     );
-    // A keyword fails to compile: a SyntaxError, and nothing is defined.
+    // A keyword is no parameter name, and nothing is defined.
     let e = s
         .define(&module("", vec![bad], vec![]))
         .expect_err("refused");
-    assert!(
-        matches!(&e, DefineError::Invalid(m) if m.contains("SyntaxError")),
-        "{e:?}"
+    assert_eq!(
+        e,
+        DefineError::Invalid("invalid parameter name \"import\": a Python keyword".to_owned())
     );
     assert_eq!(s.host_modules(), []);
     // Not while a cell is stopped.
@@ -1096,12 +1096,14 @@ fn images_store_host_code_on_request_and_never_bind_to_other_code() {
         .position(|w| w == b"Read a fi")
         .expect("the spec is in the image");
     image[at..at + 4].copy_from_slice(b"READ");
-    // `read`'s parameter `path: str`, as the spec encodes it.
+    // `Entry`'s field `path: str`, as the spec encodes it (after `read`'s
+    // parameter of the same name and type). A typed function's binding is
+    // heap data, as any other object; the class is generated code.
     let param = b"\x04\0\0\0path\x05\x03\0\0\0str";
     let at = image
         .windows(param.len())
-        .position(|w| w == param)
-        .expect("a parameter in the spec")
+        .rposition(|w| w == param)
+        .expect("a field in the spec")
         + 4;
     image[at..at + 4].copy_from_slice(b"pxth");
     let n = image.len() - 8;

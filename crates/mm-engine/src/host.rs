@@ -440,6 +440,68 @@ impl HostProgram {
     }
 }
 
+/// One alternative a typed host function's parameter accepts
+/// ([`HostBindParam::checks`]): `isinstance` of the type (`Float` also
+/// takes `int`, `Sequence` is `list` or `tuple`), `None`, or a host class
+/// by its `_host_defs` key, looked up at each call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostCheck {
+    /// `None`.
+    None,
+    /// `str`.
+    Str,
+    /// `bytes`.
+    Bytes,
+    /// `bool`.
+    Bool,
+    /// `int`.
+    Int,
+    /// `int` or `float`.
+    Float,
+    /// `list` or `tuple`.
+    Sequence,
+    /// `dict`.
+    Dict,
+    /// A host class, by its `_host_defs` key.
+    Class(String),
+}
+
+/// A parameter of a [`HostBinding`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostBindParam {
+    /// The name.
+    pub name: String,
+    /// After `*`.
+    pub keyword_only: bool,
+    /// The default, if any.
+    pub default: Option<HostValue>,
+    /// The annotation as the `TypeError` names it.
+    pub annotation: String,
+    /// What the parameter accepts; empty: anything.
+    pub checks: Vec<HostCheck>,
+}
+
+/// A typed host function or method as [`Vm::run_host_defs`] makes it: a
+/// host function whose call binds its arguments as a Python function of
+/// `params` would (CPython's rules and messages), checks them, and reports
+/// every parameter positionally, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostBinding {
+    /// The call name, and the `_host_defs` key of a function.
+    pub call: String,
+    /// `__name__`.
+    pub name: String,
+    /// `__qualname__`, and the name its errors give.
+    pub qualname: String,
+    /// The `_host_defs` key of the class it is a method of; its receiver
+    /// is then the first parameter.
+    pub method_of: Option<String>,
+    /// The parameters, a method's receiver first, keyword-only ones last.
+    pub params: Vec<HostBindParam>,
+    /// One dict after the receiver binds as the keyword arguments.
+    pub dict_as_kwargs: bool,
+}
+
 /// [`HostProgram::definition_hash`] of a spec already encoded (`spec`, as
 /// a snapshot stores it).
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -474,6 +536,9 @@ pub(crate) mod hostfn_slot {
     pub const CALL_NAME: u32 = 3;
     /// The raw word with the function id.
     pub const ID: u32 = 4;
+    /// A typed host function's binding table ([`super::Vm::typed_hostfn`]),
+    /// else `None`.
+    pub const BINDING: u32 = 2;
 }
 
 impl Vm {
@@ -684,6 +749,220 @@ impl Vm {
         Ok(Value::from_ref(r, ty::HOSTFN as u8))
     }
 
+    /// The host function binding `b` describes. Its table is a tuple in
+    /// the `BINDING` slot, so images keep it as they keep any object:
+    /// `(names, argc, defaults, kwdefaults, checks, flags)`, `checks` one
+    /// item per parameter, `None` or `(annotation, alternative...)` (an
+    /// alternative is a [`HostCheck`] code or a class key), `flags` bit 0
+    /// `dict_as_kwargs`, bit 1 a method.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    pub(crate) fn typed_hostfn(&mut self, b: &HostBinding) -> Result<Value, Raised> {
+        let id = self.host_id(&b.call)?;
+        let mut names = Vec::with_capacity(b.params.len());
+        let mut checks = Vec::with_capacity(b.params.len());
+        let mut defaults = Vec::new();
+        let mut kwdefaults = Value::NONE;
+        for p in &b.params {
+            let name = self.intern(&p.name)?;
+            names.push(name);
+            if let Some(d) = &p.default {
+                let v = self.py_value(d)?;
+                if p.keyword_only {
+                    if kwdefaults == Value::NONE {
+                        kwdefaults = self.new_dict()?;
+                    }
+                    self.dict_set(kwdefaults, name, v)?;
+                } else {
+                    defaults.push(v);
+                }
+            }
+            if p.checks.is_empty() {
+                checks.push(Value::NONE);
+                continue;
+            }
+            let mut alts = Vec::with_capacity(p.checks.len() + 1);
+            alts.push(self.new_str(&p.annotation)?);
+            for c in &p.checks {
+                let code = match c {
+                    HostCheck::None => 0,
+                    HostCheck::Str => 1,
+                    HostCheck::Bytes => 2,
+                    HostCheck::Bool => 3,
+                    HostCheck::Int => 4,
+                    HostCheck::Float => 5,
+                    HostCheck::Sequence => 6,
+                    HostCheck::Dict => 7,
+                    HostCheck::Class(key) => {
+                        alts.push(self.intern(key)?);
+                        continue;
+                    }
+                };
+                alts.push(Value::int(code).unwrap_or(Value::NONE));
+            }
+            checks.push(self.alloc_tuple(&alts)?);
+        }
+        let argc = b.params.iter().filter(|p| !p.keyword_only).count();
+        let flags = i64::from(b.dict_as_kwargs) | (i64::from(b.method_of.is_some()) << 1);
+        let table = [
+            self.alloc_tuple(&names)?,
+            Value::int(i64::try_from(argc).unwrap_or(0)).unwrap_or(Value::NONE),
+            if defaults.is_empty() {
+                Value::NONE
+            } else {
+                self.alloc_tuple(&defaults)?
+            },
+            kwdefaults,
+            self.alloc_tuple(&checks)?,
+            Value::int(flags).unwrap_or(Value::NONE),
+        ];
+        let table = self.alloc_tuple(&table)?;
+        let n = self.intern(&b.name)?;
+        let q = self.intern(&b.qualname)?;
+        let c = self.intern(&b.call)?;
+        let r = {
+            let res = self
+                .heap
+                .alloc_init(ty::HOSTFN, 0, &[n, q, table, c], &[u64::from(id)]);
+            self.hx(res)
+        }?;
+        let f = Value::from_ref(r, ty::HOSTFN as u8);
+        // Named and refused as a builtin function in every message, as the
+        // `_mm.signature` functions it replaces were (`Vm::type_name`).
+        self.mark_shared(f);
+        Ok(f)
+    }
+
+    /// Binds a typed host function's arguments (`npos` from `args`, then
+    /// the keywords `kwnames` names) as [`Vm::bind_args`] does a Python
+    /// function's, from `scratch` up, and checks them: the parameters'
+    /// place and count, or `None` for an untyped host function.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn host_bind(
+        &mut self,
+        callee: Value,
+        args: usize,
+        npos: usize,
+        kwnames: Value,
+        scratch: usize,
+    ) -> Result<Option<(usize, usize)>, Raised> {
+        let table = self.vslot_hot(callee, hostfn_slot::BINDING);
+        if !table.is_obj_kind(ty::TUPLE as u8) {
+            return Ok(None);
+        }
+        let part = |vm: &Vm, i: u32| vm.vslot(table, i);
+        let names = part(self, 0);
+        let total = self.tuple_len(names);
+        let argc = usize::try_from(part(self, 1).as_int().unwrap_or(0)).unwrap_or(0);
+        let (defaults, kwdefaults) = (part(self, 2), part(self, 3));
+        let flags = part(self, 5).as_int().unwrap_or(0);
+        let nkw = if kwnames == Value::NONE {
+            0
+        } else {
+            self.tuple_len(kwnames)
+        };
+        let base = scratch.max(args + npos + nkw);
+        self.ensure_stack(base + total + 1)?;
+        // `dict_as_kwargs`: `f(d)` binds as `f(**d)`.
+        let skip = usize::from(flags & 2 != 0);
+        let dict = if flags & 1 != 0 && npos == skip + 1 && nkw == 0 {
+            let d = self.stack[args + skip];
+            if d.is_obj_kind(ty::DICT as u8) {
+                Some(d)
+            } else {
+                self.backing(d).filter(|b| b.is_obj_kind(ty::DICT as u8))
+            }
+        } else {
+            None
+        };
+        let ndef = if defaults == Value::NONE {
+            0
+        } else {
+            self.tuple_len(defaults)
+        };
+        if dict.is_none() && nkw == 0 && total == argc && npos <= argc && argc - npos <= ndef {
+            // Positional, the rest from the defaults: the binder's result
+            // without its bookkeeping, as for a Python function's call.
+            for i in 0..npos {
+                self.stack[base + i] = self.stack[args + i];
+            }
+            for i in npos..argc {
+                let j = u32::try_from(ndef - (argc - i)).unwrap_or(u32::MAX);
+                self.stack[base + i] = self.vslot(defaults, j);
+            }
+        } else {
+            let names: Vec<String> = self
+                .tuple_items(names)
+                .into_iter()
+                .map(|v| String::from(self.str_ref(v)))
+                .collect();
+            let spec = mm_compile::bytecode::ParamSpec {
+                argcount: u32::try_from(argc).unwrap_or(0),
+                kwonly: u32::try_from(total - argc).unwrap_or(0),
+                ..mm_compile::bytecode::ParamSpec::default()
+            };
+            let mut pos: Vec<Value> = self.stack[args..args + npos].to_vec();
+            let mut kws: Vec<(Value, Value)> = Vec::new();
+            if kwnames != Value::NONE {
+                for (k, n) in self.tuple_items(kwnames).into_iter().enumerate() {
+                    kws.push((n, self.stack[args + npos + k]));
+                }
+            }
+            if let Some(d) = dict {
+                pos.truncate(skip);
+                for (k, v) in self.dict_items_vec(d) {
+                    if !Vm::is_str(k) {
+                        return Err(self.err(T::TypeError, "keywords must be strings"));
+                    }
+                    kws.push((k, v));
+                }
+            }
+            let qualname = String::from(self.str_ref(self.vslot(callee, 1)));
+            self.bind_params(
+                &qualname, &names, &spec, defaults, kwdefaults, &pos, &kws, base, None,
+            )?;
+        }
+        let checks = part(self, 4);
+        for i in 0..total {
+            let c = self.vslot(checks, u32::try_from(i).unwrap_or(u32::MAX));
+            if c == Value::NONE {
+                continue;
+            }
+            let v = self.stack[base + i];
+            let n = self.tuple_len(c);
+            if (1..n).any(|j| self.host_check(v, self.vslot(c, u32::try_from(j).unwrap_or(0)))) {
+                continue;
+            }
+            let msg = format!(
+                "{}() argument '{}' must be {}, not {}",
+                self.str_ref(self.vslot(callee, 1)),
+                self.str_ref(self.vslot(names, u32::try_from(i).unwrap_or(0))),
+                self.str_ref(self.vslot(c, 0)),
+                self.type_name(v)
+            );
+            return Err(self.err(T::TypeError, &msg));
+        }
+        Ok(Some((base, total)))
+    }
+
+    /// Whether `v` is what alternative `a` of a binding's check accepts.
+    fn host_check(&self, v: Value, a: Value) -> bool {
+        let is = |t: T| self.instance_of(v, self.type_obj(t));
+        match a.as_int() {
+            Some(0) => v == Value::NONE,
+            Some(1) => is(T::str),
+            Some(2) => is(T::bytes),
+            Some(3) => is(T::bool),
+            Some(4) => is(T::int),
+            Some(5) => is(T::int) || is(T::float),
+            Some(6) => is(T::list) || is(T::tuple),
+            Some(_) => is(T::dict),
+            // A host class, as the module now defines it.
+            None => self
+                .host_def(self.str_ref(a))
+                .is_some_and(|c| Vm::is_class(c) && self.instance_of(v, c)),
+        }
+    }
+
     /// The host call for `callee(args...)`: converts the arguments or raises.
     /// After a lenient conversion stops, the remaining arguments are `None`
     /// placeholders, so the host still sees how many there were.
@@ -694,7 +973,12 @@ impl Vm {
         args: usize,
         npos: usize,
         kwnames: Value,
+        scratch: usize,
     ) -> Result<HostCall, Raised> {
+        let (args, npos, kwnames) = match self.host_bind(callee, args, npos, kwnames, scratch)? {
+            Some((base, n)) => (base, n, Value::NONE),
+            None => (args, npos, kwnames),
+        };
         let name = String::from(self.str_ref_hot(self.vslot_hot(callee, hostfn_slot::CALL_NAME)));
         let function =
             u32::try_from(self.vslot_raw_of(callee, hostfn_slot::ID)).unwrap_or(u32::MAX);
@@ -1402,17 +1686,16 @@ impl Vm {
         Ok(c)
     }
 
-    /// Replaces what generated Python defines for host module `module`
-    /// (`""` for the builtins): drops the `_host_defs` entries under it,
-    /// then, with `prog` (ending in an expression that evaluates to a dict
-    /// of `key: value`), loads its shared code, runs it in the prelude's
-    /// globals, hidden from tracebacks, with `_host_raw` (a list of plain
-    /// host functions made from `raws`, `(call name, name)` pairs),
-    /// `_host_msgs`, `_host_data` and `_host_signature` bound, and keeps
-    /// every entry. Then
-    /// [`Vm::define_host_module`] builds the module from them. Run it
-    /// between cells; the entries live in the heap, so they survive
-    /// `reset` and snapshots.
+    /// Replaces what host module `module` (`""` for the builtins) defines
+    /// in `_host_defs`: drops the entries under it, then, with `prog`
+    /// (ending in an expression that evaluates to a dict of `key: value`:
+    /// its classes and exception classes), loads its shared code and runs
+    /// it in the prelude's globals, hidden from tracebacks, with
+    /// `_host_data` bound, and adds the typed functions and methods
+    /// `typed` describes (`Vm::typed_hostfn`, in order, so their ids
+    /// follow it). Then [`Vm::define_host_module`] builds the module from
+    /// them. Run it between cells; the entries live in the heap, so they
+    /// survive `reset` and snapshots.
     ///
     /// # Errors
     ///
@@ -1422,8 +1705,7 @@ impl Vm {
         &mut self,
         module: &str,
         prog: Option<&Arc<HostProgram>>,
-        raws: &[(&str, &str)],
-        msgs: &HostValue,
+        typed: &[HostBinding],
         data: &HostValue,
     ) -> Result<(), Raised> {
         // First, so a heap the last cell left at its wall is collected
@@ -1452,61 +1734,69 @@ impl Vm {
                 self.dict_del(defs, k)?;
             }
         }
-        let Some(prog) = prog else {
-            return Ok(());
-        };
-        let mut fns = Vec::with_capacity(raws.len());
-        for (call, name) in raws {
-            fns.push(self.raw_hostfn(name, call)?);
+        let mut made = Vec::new();
+        if let Some(prog) = prog {
+            let dk = self.intern("_host_data")?;
+            let v = self.py_value(data)?;
+            self.dict_set(pg, dk, v)?;
+            self.set_want_completion_text(false);
+            // Shared code: its frames are hidden, so the session keeps no text.
+            let entry = self.load_in(&prog.program, "<host>", "", crate::vm::GSLOT_PRELUDE)?;
+            if let Some(s) = self
+                .codes
+                .get(entry as usize)
+                .and_then(|c| self.sources.get_mut(c.source as usize))
+            {
+                s.host = Some(Arc::clone(prog));
+            }
+            // The definition is the host's, not a cell's: it runs to its end
+            // off the session's fuel, deadline, clock and park flag, which come
+            // back as they were, so no park is due in it and a request made
+            // meanwhile (the flag is shared with other threads) lands on the
+            // session's flag, for the next cell. Its length is the
+            // definition's (no loop; a few calls per class, exception and
+            // field, into the prelude's globals and natives only: no cell can
+            // rebind what it names), so nothing a cell did makes it long.
+            let (fuel, overdraft) = (self.fuel, self.fuel_overdraft);
+            let (deadline, clock) = (self.deadline.take(), self.clock.take());
+            let park = core::mem::replace(&mut self.park, Arc::new(AtomicBool::new(false)));
+            self.set_fuel(None);
+            let exit = self.run(entry);
+            self.set_fuel(fuel);
+            self.fuel_overdraft = overdraft;
+            self.deadline = deadline;
+            self.clock = clock;
+            self.park = park;
+            let made_dict = match exit {
+                Exit::Complete(v) if v.is_obj_kind(ty::DICT as u8) => v,
+                Exit::Error => return Err(Raised),
+                _ => return Err(self.err(T::SystemError, "host definition code did not complete")),
+            };
+            self.dict_del(pg, dk)?;
+            made = self.dict_items_vec(made_dict);
         }
-        let binds = [
-            ("_host_raw", self.new_list(&fns)?),
-            ("_host_msgs", self.py_value(msgs)?),
-            ("_host_data", self.py_value(data)?),
-            ("_host_signature", Value::native(crate::builtins::SIGNATURE)),
-        ];
-        for (name, v) in binds {
-            let k = self.intern(name)?;
-            self.dict_set(pg, k, v)?;
+        // Typed functions and methods: host functions with a binding,
+        // made in `typed`'s order (the ids follow it).
+        for b in typed {
+            let f = self.typed_hostfn(b)?;
+            let Some(class) = &b.method_of else {
+                let k = self.intern(&b.call)?;
+                self.dict_set(defs, k, f)?;
+                continue;
+            };
+            let c = made
+                .iter()
+                .find(|(k, _)| Vm::is_str(*k) && self.str_ref(*k) == class.as_str())
+                .map(|&(_, c)| c);
+            let Some(c) = c.filter(|&c| Vm::is_class(c)) else {
+                return Err(self.err(T::SystemError, "host method of no class"));
+            };
+            let k = self.intern(&b.name)?;
+            self.class_setattr(c, k, f)?;
         }
-        self.set_want_completion_text(false);
-        // Shared code: its frames are hidden, so the session keeps no text.
-        let entry = self.load_in(&prog.program, "<host>", "", crate::vm::GSLOT_PRELUDE)?;
-        if let Some(s) = self
-            .codes
-            .get(entry as usize)
-            .and_then(|c| self.sources.get_mut(c.source as usize))
-        {
-            s.host = Some(Arc::clone(prog));
-        }
-        // The definition is the host's, not a cell's: it runs to its end
-        // off the session's fuel, deadline, clock and park flag, which come
-        // back as they were, so no park is due in it and a request made
-        // meanwhile (the flag is shared with other threads) lands on the
-        // session's flag, for the next cell. Its length is the
-        // definition's (no loop; a few calls per function, class and
-        // field, into the prelude's globals and natives only: no cell can
-        // rebind what it names), so nothing a cell did makes it long.
-        let (fuel, overdraft) = (self.fuel, self.fuel_overdraft);
-        let (deadline, clock) = (self.deadline.take(), self.clock.take());
-        let park = core::mem::replace(&mut self.park, Arc::new(AtomicBool::new(false)));
-        self.set_fuel(None);
-        let exit = self.run(entry);
-        self.set_fuel(fuel);
-        self.fuel_overdraft = overdraft;
-        self.deadline = deadline;
-        self.clock = clock;
-        self.park = park;
-        let made = match exit {
-            Exit::Complete(v) if v.is_obj_kind(ty::DICT as u8) => v,
-            Exit::Error => return Err(Raised),
-            _ => return Err(self.err(T::SystemError, "host definition code did not complete")),
-        };
-        for (name, _) in binds {
-            let k = self.intern(name)?;
-            self.dict_del(pg, k)?;
-        }
-        for (k, v) in self.dict_items_vec(made) {
+        for (k, v) in made {
+            // Interned: a typed function's check finds a class by its key.
+            let k = self.intern_value(k)?;
             self.dict_set(defs, k, v)?;
             self.share_host_def(v);
         }

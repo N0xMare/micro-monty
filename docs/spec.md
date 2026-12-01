@@ -2871,7 +2871,15 @@ prelude's globals (no `__globals__`, `__builtins__` or `builtins` module),
 and built-in types and the prelude's functions and classes are immutable.
 Collections it makes due still run at its safepoints.
 
-**Typed host functions and classes are generated Python.** The facade
+**Typed host functions bind natively; host classes are generated
+Python.** A typed function or method is a host function whose binding
+table (`HostBinding`: parameter names, defaults, keyword-only split,
+annotation checks, `dict_as_kwargs`) is a tuple in its own heap object, so
+images hold it as any other object. Its call binds the arguments with the
+binder of Python functions (`Vm::bind_params`, CPython's rules and
+messages), checks them, and reports every parameter in order, in the
+`CALL` that made it: no Python runs and no fuel is charged beyond an
+untyped call's. For host classes and exception classes the facade
 generates one program per module and the engine runs it once, between
 cells, in the prelude's globals (`Vm::run_host_defs`). The program is
 compiled once per Engine and shared (`HostProgram`, kept by the Engine's
@@ -2880,8 +2888,8 @@ key and carry the module's definition, from which a restoring Engine
 without it generates and compiles it again, refusing an image whose key it
 does not reproduce. They are hidden from tracebacks, survive `reset` and
 ride in snapshots, and the host-call path gains only a `_host_defs` lookup
-when a host function is built. Binding uses `_mm.signature`; annotation
-checks raise `TypeError` at the call; there is no static checker (§1).
+when a host function is built. Annotation checks raise `TypeError` at
+the call; there is no static checker (§1).
 `Session::stubs()` renders `.pyi` text. `SessionTemplate` is a snapshot
 taken after setup that instantiates by restore. Its image is read trusted:
 without the checksum and without the validation walks. `capture` wrote it

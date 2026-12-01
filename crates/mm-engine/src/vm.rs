@@ -3928,7 +3928,9 @@ impl Vm {
         }
         // A host's typed function is named as a builtin in every message,
         // as the refusal of a write to it is (`Vm::refuse_shared_change`).
-        if v.is_obj_kind(ty::FUNC as u8) && self.is_marked_shared(v) {
+        if (v.is_obj_kind(ty::FUNC as u8) || v.is_obj_kind(ty::HOSTFN as u8))
+            && self.is_marked_shared(v)
+        {
             return "builtin_function_or_method";
         }
         self.type_of(v).name()

@@ -18,8 +18,8 @@
 mod memory_meter;
 
 use micro_monty::{
-    Engine, EngineConfig, HostModule, HostParam, HostSignature, HostValue, Limits, ParamKind,
-    Progress, Resume, Session, SnapshotError,
+    Engine, EngineConfig, HostClass, HostModule, HostParam, HostSignature, HostValue, Limits,
+    ParamKind, Progress, Resume, Session, SnapshotError,
 };
 
 #[global_allocator]
@@ -133,10 +133,11 @@ fn restore_heaps() -> usize {
 
 /// Sessions under `COUNT_LIMIT`, stopped where their images hold
 /// frames, stacks, continuations, shapes, tasks, host futures, host
-/// values and bundled code. The last also defines a typed host module,
-/// whose image keeps its program's key and recipe: restored without the
-/// engine that built that program, it is refused at the host code, so its
-/// sweep covers the host modules.
+/// values and bundled code. The last also defines a typed host module
+/// with a class, whose image keeps its program's key and recipe (typed
+/// functions alone compile none): restored without the engine that built
+/// that program, it is refused at the host code, so its sweep covers the
+/// host modules.
 const SESSIONS: [&str; 7] = [
     // Idle, with classes, closures, bundled modules and host constants.
     "import bisect, h\n\
@@ -260,6 +261,12 @@ fn restore_counts() -> usize {
                     }],
                     returns: "str".into(),
                     ..HostSignature::default()
+                }],
+                classes: vec![HostClass {
+                    name: "Entry".into(),
+                    fields: vec![("path".into(), "str".into())],
+                    methods: Vec::new(),
+                    doc: String::new(),
                 }],
                 ..HostModule::untyped("files", &[])
             })

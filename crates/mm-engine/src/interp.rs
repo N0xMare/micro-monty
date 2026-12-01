@@ -1617,7 +1617,7 @@ impl Vm {
             };
         }
         if callee.is_obj_kind(ty::HOSTFN as u8) {
-            let call = self.host_call(callee, args, npos, kwnames)?;
+            let call = self.host_call(callee, args, npos, kwnames, top)?;
             self.request = Some(Request::Host(call));
             return Ok(Some(Value::UNDEFINED));
         }
@@ -2604,10 +2604,6 @@ impl Vm {
     /// keywords, defaults, `*args`, `**kwargs`, keyword-only (CPython's
     /// rules and messages). Writes the parameters from `base`. `rest`, when
     /// given, is `*args` already built from the arguments past `pos`.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "CPython's binding algorithm in one place"
-    )]
     fn bind_args(
         &mut self,
         func: Value,
@@ -2618,20 +2614,49 @@ impl Vm {
         rest: Option<Value>,
     ) -> Result<(), Raised> {
         let p = code.code.params.clone();
+        let names: Vec<String> = code
+            .code
+            .varnames
+            .iter()
+            .take((p.argcount + p.kwonly) as usize)
+            .map(|s| String::from(&**s))
+            .collect();
+        let name = self.func_qualname(func);
+        let defaults = self.vslot_hot(func, fn_slot::DEFAULTS);
+        let kwdefaults = self.vslot_hot(func, fn_slot::KWDEFAULTS);
+        self.bind_params(
+            &name, &names, &p, defaults, kwdefaults, pos, kws, base, rest,
+        )
+    }
+
+    /// [`Vm::bind_args`] for parameters `names` (`p`) of a callable shown
+    /// as `name`, with `defaults` (a tuple, else none) and `kwdefaults` (a
+    /// dict, else none): the one binder of Python functions and typed host
+    /// functions ([`Vm::host_bind`]).
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "CPython's binding algorithm in one place"
+    )]
+    pub(crate) fn bind_params(
+        &mut self,
+        name: &str,
+        names: &[String],
+        p: &mm_compile::bytecode::ParamSpec,
+        defaults: Value,
+        kwdefaults: Value,
+        pos: &[Value],
+        kws: &[(Value, Value)],
+        base: usize,
+        rest: Option<Value>,
+    ) -> Result<(), Raised> {
+        let p = p.clone();
         let argc = p.argcount as usize;
         let nkwonly = p.kwonly as usize;
         let total = p.total() as usize;
         for v in &mut self.stack[base..base + total] {
             *v = Value::UNDEFINED;
         }
-        let name = self.func_qualname(func);
-        let names: Vec<String> = code
-            .code
-            .varnames
-            .iter()
-            .take(argc + nkwonly)
-            .map(|s| String::from(&**s))
-            .collect();
         // Positional.
         let n = pos.len().min(argc);
         self.stack[base..base + n].copy_from_slice(&pos[..n]);
@@ -2649,7 +2674,6 @@ impl Vm {
                 None => self.alloc_tuple_hot(extra)?,
             };
         } else if pos.len() > argc {
-            let defaults = self.vslot_hot(func, fn_slot::DEFAULTS);
             let ndef = if defaults.is_obj_kind(ty::TUPLE as u8) {
                 self.tuple_len(defaults)
             } else {
@@ -2722,7 +2746,7 @@ impl Vm {
                         self.dict_set(d, k, v)?;
                     } else {
                         if let Some(e) =
-                            self.posonly_as_keyword(&name, &names[..p.posonly as usize], kws)
+                            self.posonly_as_keyword(name, &names[..p.posonly as usize], kws)
                         {
                             return Err(e);
                         }
@@ -2743,7 +2767,6 @@ impl Vm {
             return Err(self.err(T::TypeError, &msg));
         }
         // Defaults for positional parameters.
-        let defaults = self.vslot_hot(func, fn_slot::DEFAULTS);
         let nd = if defaults.is_obj_kind(ty::TUPLE as u8) {
             self.tuple_len(defaults)
         } else {
@@ -2765,10 +2788,9 @@ impl Vm {
             }
         }
         if !missing.is_empty() {
-            return Err(self.missing(&name, &missing, "positional"));
+            return Err(self.missing(name, &missing, "positional"));
         }
         // Keyword-only defaults.
-        let kwdefaults = self.vslot_hot(func, fn_slot::KWDEFAULTS);
         for (i, pname) in names.iter().enumerate().take(argc + nkwonly).skip(argc) {
             if self.stack[base + i] == Value::UNDEFINED {
                 let mut filled = false;
@@ -2785,7 +2807,7 @@ impl Vm {
             }
         }
         if !missing.is_empty() {
-            return Err(self.missing(&name, &missing, "keyword-only"));
+            return Err(self.missing(name, &missing, "keyword-only"));
         }
         Ok(())
     }
