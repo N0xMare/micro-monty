@@ -756,11 +756,12 @@ impl Session {
             let defined = (|| {
                 vm.run_host_defs(name, program.as_ref(), &typed, &HostValue::List(data))?;
                 vm.define_host_module(name, &attrs, &constants, spec, program.as_ref())?;
-                let mut ids = Vec::with_capacity(calls.len());
-                for c in calls {
-                    ids.push(HostFunctionRef::new(c.clone(), vm.host_id(&c)?));
-                }
-                Ok(ids)
+                let ids = vm.host_ids_of(&calls)?;
+                Ok(calls
+                    .into_iter()
+                    .zip(ids)
+                    .map(|(c, id)| HostFunctionRef::new(c, id))
+                    .collect())
             })();
             defined.map_err(|_: mm_engine::Raised| DefineError::Raised(s.exception()))
         })

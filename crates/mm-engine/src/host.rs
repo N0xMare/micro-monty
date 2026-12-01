@@ -552,6 +552,58 @@ impl Vm {
         if let Some(id) = self.find_host_id(call_name) {
             return Ok(id);
         }
+        self.new_host_id(call_name)
+    }
+
+    /// The ids of host functions `call_names`, in order, each given as
+    /// [`Vm::host_id`] gives it, through one `Vm::host_id_index` instead
+    /// of a scan of the id table per name, which made a large module's
+    /// define quadratic.
+    ///
+    /// # Errors
+    ///
+    /// A pending `MemoryError` if the id table cannot grow; the ids before
+    /// it are kept, as one [`Vm::host_id`] at a time keeps them.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    pub fn host_ids_of(&mut self, call_names: &[String]) -> Result<Vec<u32>, Raised> {
+        let mut index = self.host_id_index(call_names.len());
+        let mut ids = Vec::with_capacity(call_names.len());
+        for c in call_names {
+            ids.push(self.indexed_host_id(&mut index, c)?);
+        }
+        Ok(ids)
+    }
+
+    /// The id table indexed by name ([`mm_core::name_index`]) for a batch
+    /// of [`Vm::indexed_host_id`] lookups that add at most `more` names.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn host_id_index(&self, more: usize) -> Vec<u32> {
+        let mut index = mm_core::name_index(self.host_ids.len() + more);
+        for (i, name) in self.host_ids.iter().enumerate() {
+            let slot = mm_core::name_slot(&index, name, &|at| self.host_id_name(at));
+            if index[slot] == u32::MAX {
+                index[slot] = u32::try_from(i).unwrap_or(u32::MAX);
+            }
+        }
+        index
+    }
+
+    /// [`Vm::host_id`] of `call_name` through `index`
+    /// ([`Vm::host_id_index`]), which it keeps current.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn indexed_host_id(&mut self, index: &mut [u32], call_name: &str) -> Result<u32, Raised> {
+        let slot = mm_core::name_slot(index, call_name, &|at| self.host_id_name(at));
+        if index[slot] != u32::MAX {
+            return Ok(index[slot]);
+        }
+        let id = self.new_host_id(call_name)?;
+        index[slot] = id;
+        Ok(id)
+    }
+
+    /// The next id, for `call_name`, which has none.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn new_host_id(&mut self, call_name: &str) -> Result<u32, Raised> {
         let grow = if self.host_ids.len() == self.host_ids.capacity() {
             self.host_ids.len().max(4)
         } else {
@@ -756,8 +808,7 @@ impl Vm {
     /// alternative is a [`HostCheck`] code or a class key), `flags` bit 0
     /// `dict_as_kwargs`, bit 1 a method.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn typed_hostfn(&mut self, b: &HostBinding) -> Result<Value, Raised> {
-        let id = self.host_id(&b.call)?;
+    pub(crate) fn typed_hostfn(&mut self, b: &HostBinding, id: u32) -> Result<Value, Raised> {
         let mut names = Vec::with_capacity(b.params.len());
         let mut checks = Vec::with_capacity(b.params.len());
         let mut defaults = Vec::new();
@@ -1777,8 +1828,10 @@ impl Vm {
         }
         // Typed functions and methods: host functions with a binding,
         // made in `typed`'s order (the ids follow it).
+        let mut index = self.host_id_index(typed.len());
         for b in typed {
-            let f = self.typed_hostfn(b)?;
+            let id = self.indexed_host_id(&mut index, &b.call)?;
+            let f = self.typed_hostfn(b, id)?;
             let Some(class) = &b.method_of else {
                 let k = self.intern(&b.call)?;
                 self.dict_set(defs, k, f)?;
