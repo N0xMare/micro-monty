@@ -506,7 +506,7 @@ messages; copy wording where behaviour matches.
   inside a session (`Session::compile`, `ast.parse` with `mod-ast`;
   `docs/user-guide.md`, "Embedding guarantees"). The mm-wasm guest links an
   832 KiB shadow stack (`crates/mm-wasm-guest/build.rs`): its deepest legal
-  input, nested lambda defaults at the limit, takes 670 KB [M], every own
+  input, nested lambda defaults at the limit, takes 532 KB [M], every own
   case, corpus file and bench program at most 41 KB, and
   `crates/mm-wasm-host/tests/stack.rs` keeps the deepest inputs under 90%
   of it.

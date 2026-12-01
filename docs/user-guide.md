@@ -1382,6 +1382,10 @@ allocator; at 64 sessions a 128-slot pool took 15.3 ms per swap at a peak
 RSS of 1,153 MB, against 799 MB on demand \[M\]). Size the pool at about
 twice the sessions that swap; with every slot in use, a start or restore
 fails with `Error::Trap` before any guest code runs and can be retried.
+Every slot used keeps about 4.1 MiB resident after its session ends
+(wasmtime's `pool_keep_resident`, 4 MiB by default), and a reused slot
+starts with all its linear memory resident \[M\]; an on-demand instance
+faults in only the pages it touches.
 For swaps within one build, [reuse the current instance](#webassembly-hosts)
 with `Session::restore` instead.
 
@@ -1590,6 +1594,14 @@ properties, not prototype setters.
 (an idle session costs about 1.57 MB of linear memory alone in an instance,
 about 0.1 MB as one more in a shared one \[M\]), but a trap then loses all
 of them, and the instance's memory must hold the sum of their bounds.
+That linear memory is reserved, not resident. After a `print(0)` cell a
+solo instance of the default guest has about 240 KiB resident on wasmtime,
+about 100 KiB of it private when many instances share the module's memory
+image; on V8, which copies data segments into each instance, the bundle
+guest has 228 KiB resident and the default guest 564 KiB. At 16 sessions
+per instance on V8, a session's resident memory falls from 228 to 79 KiB
+after `print(0)` and from 856 to 372 KiB after a typical recorded session
+(bundle guest) \[M\].
 A callback cannot re-enter an active instance, including for input or
 dispose; it can still request a park. An exception escaping from a guest
 export invalidates all affected handles. `Runtime.stats()` includes live

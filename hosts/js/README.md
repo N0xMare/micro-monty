@@ -138,7 +138,10 @@ const rt = await Runtime.create(bytes, { sessionsPerInstance: 16 });
 What it buys: the instance's fixed part (the 832 KiB shadow stack, the data
 segments, the allocator's slack) is paid once per K sessions. An idle session
 costs about 1.57 MB of linear memory alone in an instance and about 0.1 MB as
-one more session in a shared one [M]. What it costs:
+one more session in a shared one [M]. That memory is reserved, not resident:
+on node, a solo bundle-guest instance has 228 KiB resident after `print(0)`
+and 856 KiB after a typical recorded session, and at K = 16 a session has
+79 KiB and 372 KiB [M]. What it costs:
 
 - **A trap loses all K sessions.** A host callback that throws, a guest
   bug or a stack overflow ends the instance; every session in it then reports
@@ -173,8 +176,9 @@ stdlib and prelude bytecode out of its data segments, in the custom sections
 (`WebAssembly.Module.customSections`) and serves through the import
 `mm_host.bundle_read`. V8 copies data segments into every instance, so the
 bundle guest takes about 300–340 KiB less RSS per idle session in Node and
-workerd [M]. A host without `mm_host.bundle_read` must use the default guest:
-the bundle guest fails to instantiate there. Snapshots cross between the two
+workerd [M]: 228 KiB of resident linear memory after `print(0)` against the
+default guest's 564 KiB [M, node 26]. A host without `mm_host.bundle_read`
+must use the default guest: the bundle guest fails to instantiate there. Snapshots cross between the two
 (same build id). `npm run guests` writes both to `guests/` (`default.wasm`,
 `bundle.wasm`); `MM_GUEST=bundle npm test` runs the tests on the bundle guest.
 `cargo xtask js-host` (in the release gate) runs the tests on both without
