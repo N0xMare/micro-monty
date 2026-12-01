@@ -3367,6 +3367,26 @@ fn setup_source(n: usize) -> String {
     src
 }
 
+/// A session reserves a prelude chunk's unpacking from its start, so its
+/// first unit lookup (here a chunked native's hand-off to `_steps`) adds
+/// only the unit's code to its charge, not the chunk's 10 KB of
+/// workspace: such a lookup at the memory limit once raised `MemoryError`
+/// for room the fill had taken (own case 622 on wasm32).
+#[test]
+fn a_first_prelude_lookup_needs_no_unpacking_room_beyond_the_start() {
+    use micro_monty::test_hooks::code_state;
+    let mut c = Cells::new();
+    assert_eq!(
+        c.start("b = bytearray(2 << 20)\nn = 0"),
+        Progress::Complete(None)
+    );
+    let (before, ..) = code_state(&c.session);
+    assert_eq!(c.start("n = b.count(0)"), Progress::Complete(None));
+    assert_eq!(c.value("n"), "2097152");
+    let (after, ..) = code_state(&c.session);
+    assert!(after - before < 4096, "{before} -> {after}");
+}
+
 /// `Session::setup_done`: a setup's code, which stays reachable, does not
 /// count toward the trigger that reclaims unreachable code at a cell's
 /// start, so a short session runs no collection for it; it stays charged

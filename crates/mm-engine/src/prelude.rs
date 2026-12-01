@@ -55,6 +55,20 @@ pub(crate) const PARTS: usize = COUNT + 1;
 /// The part holding a chunk's unit records.
 const RECORDS: usize = PARTS - 1;
 
+/// The most one chunk's unpacking holds at once: its parts, at most
+/// `CHUNK_BYTES` (the build's bound), and one part's decoder workspace
+/// (`unpack_parts`). A session reserves it from its start (`Vm::new`), so
+/// its first unit lookup, which may come at the memory limit (a chunked
+/// native's hand-off to `_steps`), is never refused for room it has not
+/// reserved: with nothing unpacked yet, a fill to the limit left under the
+/// 10 KB a chunk takes and refused `bytes.count` of 8 MiB on 3 of 280
+/// limits \[M\]. Almost every session reaches the prelude and so held this
+/// much anyway, from its first lookup on.
+#[must_use]
+pub(crate) fn unpack_bound() -> u64 {
+    CHUNK_BYTES as u64 + mm_compile::pack::workspace()
+}
+
 /// The packed prelude's hash, for the build fingerprint: the same with
 /// and without `host-bundle`.
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -877,5 +891,20 @@ impl Vm {
             }
             _ => return Ok(None),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every chunk unpacks within the room a session reserves for it.
+    #[test]
+    fn every_chunk_unpacks_within_the_reserved_bound() {
+        for c in 0..super::CHUNK_END.len() {
+            let mut budget = super::unpack_bound();
+            assert!(
+                super::unpack_parts(c, None, &mut None, &mut budget, super::ALL_PARTS).is_ok(),
+                "chunk {c}"
+            );
+        }
     }
 }

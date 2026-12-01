@@ -1854,7 +1854,7 @@ impl Vm {
         let prelude_unpack = need(r.u64(), "prelude unpacking workspace")?;
         // Recover program decode workspace from the referenced code on this
         // target. Only the width-independent prelude unpacking peak is saved.
-        let mut std_scratch = prelude_unpack;
+        let mut std_scratch = prelude_unpack.max(crate::prelude::unpack_bound());
         charge(&mut budget, std_scratch)?;
         let nstd = need(r.count(20), "bundled modules")?;
         if nstd != stdlib.len() {

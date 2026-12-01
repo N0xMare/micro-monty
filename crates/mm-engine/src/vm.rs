@@ -1257,8 +1257,9 @@ pub struct Vm {
     /// batch. It is width-independent and cannot be recovered from the code
     /// references in an image, which do not say how units were batched.
     pub(crate) prelude_unpack: u64,
-    /// Maximum of `prelude_unpack` and bundled program decode workspace on
-    /// this target, reserved for restore.
+    /// Maximum of `prelude_unpack`, bundled program decode workspace on
+    /// this target and `prelude::unpack_bound`, reserved from the
+    /// session's start and for restore.
     pub(crate) std_scratch: u64,
     /// Where decoded bundled modules are shared, if anywhere. Not in the
     /// image.
@@ -1519,7 +1520,7 @@ impl Vm {
             std_codes: vec![None; config.stdlib.len()],
             std_globals: vec![Value::NONE; config.stdlib.len()],
             prelude_unpack: 0,
-            std_scratch: 0,
+            std_scratch: crate::prelude::unpack_bound(),
             module_cache: None,
             host_code_in_snapshots: false,
             unpackers: None,

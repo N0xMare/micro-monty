@@ -1325,7 +1325,10 @@ top-level `def`, class, instance or literal binding). Top-level
 nonempty group is one chunk. The build rejects a group over 4,096 unpacked
 bytes [S] rather than moving units into the next chunk. A unit is built in
 a session on the first lookup of its name (`mm-engine/src/prelude.rs`); no
-prelude Python runs at session start. The stdlib and the prelude are
+prelude Python runs at session start. A session reserves one chunk's
+unpacking (the 4,096 bytes plus one part's decoder workspace) from its
+start, so a first lookup at the memory limit, such as a chunked native's
+hand-off to `_steps`, is refused only for its unit's own code. The stdlib and the prelude are
 part of the one engine module: a default build, the shipped guest
 included, carries their packed bytecode in its data segments. The bundle
 guest (`host-bundle`) keeps the same bytes in the custom sections
