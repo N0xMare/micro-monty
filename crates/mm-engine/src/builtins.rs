@@ -5025,13 +5025,14 @@ impl Vm {
             }
             waited = false;
         }
-        while (1u64 << pass) < n as u64 {
+        let mut room = TAIL_SLICE;
+        while (1u64 << pass) < n as u64 && visits < SORT_SLICE && room != 0 {
             let width = 1usize << pass;
             let (src, dst) = if pass % 2 == 0 { (a, b) } else { (b, a) };
             let (k0, start) = (at[3], at);
-            // Room for what a slice writes in the common case, at once.
+            // Admit this pass's output before doing any work on it.
             let mut out = NativeValues::default();
-            let res = out.reserve(&mut self.heap, (n - k0.min(n)).min(SORT_SLICE as usize));
+            let res = out.reserve(&mut self.heap, (n - k0).min(room));
             if let Err(e) = self.hx_hot(res) {
                 return self.sort_wait(st, waited, e, pass, at, visits);
             }
@@ -5049,6 +5050,7 @@ impl Vm {
                         width,
                         at,
                         out,
+                        room,
                         vs,
                         |v| key(v).as_int(),
                         |x, y, _| Ok(x < y),
@@ -5059,6 +5061,7 @@ impl Vm {
                         width,
                         at,
                         out,
+                        room,
                         vs,
                         |v| key(v).as_float(),
                         |x, y, _| Ok(x < y),
@@ -5069,6 +5072,7 @@ impl Vm {
                         width,
                         at,
                         out,
+                        room,
                         vs,
                         |v| vm.str_bytes_hot(key(v)),
                         |x, y, vs| {
@@ -5076,7 +5080,7 @@ impl Vm {
                             Ok(x < y)
                         },
                     ),
-                    _ => merge_slice(h, s, width, at, out, vs, key, |x, y, vs| {
+                    _ => merge_slice(h, s, width, at, out, room, vs, key, |x, y, vs| {
                         let mut left = crate::dict::WALK;
                         let r = vm.order_pure(*x, *y, 0, &mut left);
                         *vs += u64::from(crate::dict::WALK - left).saturating_sub(1);
@@ -5108,16 +5112,17 @@ impl Vm {
                     self.burn(visits);
                     return Ok(Sorted::Fail(e));
                 }
-                Merge::Paused => {
-                    // Out of visits part way through the pass: save where.
-                    let int = |x: usize| Value::int(x as i64).unwrap_or(Value::NONE);
-                    let state = [int(pass), int(at[0]), int(at[1]), int(at[2]), int(at[3])];
-                    return self.sort_pause(st, visits, &state);
-                }
+                Merge::Paused => break,
                 _ => {}
             }
+            room -= out.len();
             pass += 1;
             at = [0, 0, (1usize << pass).min(n), 0];
+        }
+        if (1u64 << pass) < n as u64 {
+            let int = |x: usize| Value::int(x as i64).unwrap_or(Value::NONE);
+            let state = [int(pass), int(at[0]), int(at[1]), int(at[2]), int(at[3])];
+            return self.sort_pause(st, visits, &state);
         }
         if pass < FINISH_A {
             pass = FINISH_A + pass % 2;
@@ -5135,7 +5140,7 @@ impl Vm {
         let (mut p, p0) = (at[0], at[0]);
         while p < end {
             // A slice of the merge, or of this pass, per step.
-            if visits >= SORT_SLICE || p >= p0 + TAIL_SLICE {
+            if visits >= SORT_SLICE || p >= p0 + room {
                 let int = |x: usize| Value::int(x as i64).unwrap_or(Value::NONE);
                 return self.sort_pause(st, visits, &[int(pass), int(p)]);
             }
@@ -5143,7 +5148,7 @@ impl Vm {
             // (`reverse`), mapped from indexes to items (`key=`), and the
             // other way round: read first, then written (where the halves
             // meet, both write the same middle item). A visit per 16.
-            let m = (end - p).min(256).min(p0 + TAIL_SLICE - p);
+            let m = (end - p).min(256).min(p0 + room - p);
             let (mut front, mut back) = ([Value::NONE; 256], [Value::NONE; 256]);
             {
                 let (dw, xw) = (self.seq_words(done), self.seq_words(xs));
@@ -5165,7 +5170,7 @@ impl Vm {
                 let res = self.heap.set_values(buf, p as u32, &front[..m]);
                 self.hx_hot(res)?;
             }
-            visits += (m / 16) as u64;
+            visits += ((p + m) / 16 - p / 16) as u64;
             p += m;
         }
         self.burn(visits);
@@ -5225,9 +5230,9 @@ enum Merge {
 /// Merges the run pairs of `width` items of one pass of a long sort, its
 /// source words `s`, from `at` (`[i, l, r, k]`: the pair's start, the read
 /// positions, the write position) into `out` until the pass ends or
-/// [`SORT_SLICE`] visits are spent. `key` prepares an item for `lt`, which
-/// counts visits past the one each comparison costs. Generic so that each
-/// key kind gets its own direct comparison loop.
+/// the step spends `room` output items or [`SORT_SLICE`] visits. `key`
+/// prepares an item for `lt`, which counts visits past the one each
+/// comparison costs. Generic so each key kind gets a direct comparison loop.
 #[allow(clippy::too_many_arguments, reason = "one merge step's state")]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn merge_slice<P>(
@@ -5236,6 +5241,7 @@ fn merge_slice<P>(
     width: usize,
     at: &mut [usize; 4],
     out: &mut NativeValues,
+    room: usize,
     visits: &mut u64,
     key: impl Fn(Value) -> P,
     lt: impl Fn(&P, &P, &mut u64) -> Result<bool, crate::ops::OrdErr>,
@@ -5247,27 +5253,41 @@ fn merge_slice<P>(
             .unwrap_or(Value::NONE)
     };
     let [mut i, mut l, mut r, mut k] = *at;
+    let end = k + room;
     let mut skips = Skips::default();
     let stop = 'pass: loop {
         if i >= n {
             break Merge::Pass;
         }
+        if *visits >= SORT_SLICE || k == end {
+            break Merge::Paused;
+        }
         let mid = (i + width).min(n);
         let hi = (i + 2 * width).min(n);
-        // Two runs already in order (sorted input) take one comparison.
-        if l == i && r == mid && mid < hi && skips.worth() {
+        // A fresh left run starts on a multiple of 16, so its tail-copy
+        // charge is one visit for each complete group of 16 items.
+        let copy = ((mid - i) / 16) as u64;
+        if l == i
+            && r == mid
+            && mid < hi
+            && mid <= end
+            && *visits + 1 + copy <= SORT_SLICE
+            && skips.worth()
+        {
             *visits += 1;
             match lt(&key(item(mid)), &key(item(mid - 1)), visits).map(|b| skips.hit(!b)) {
                 Err(e) => break Merge::Fail(e),
-                Ok(false) => {}
-                Ok(true) => {
+                // Nontrivial comparisons can add visits of their own.
+                Ok(true) if *visits + copy <= SORT_SLICE => {
                     for j in i..mid {
                         if out.push_shared(heap, item(j)).is_err() {
                             break 'pass Merge::Oom;
                         }
                     }
+                    *visits += copy;
                     (l, k) = (mid, mid);
                 }
+                Ok(_) => {}
             }
         }
         if l < mid && r < hi {
@@ -5275,7 +5295,7 @@ fn merge_slice<P>(
             let (mut xl, mut xr) = (item(l), item(r));
             let (mut kl, mut kr) = (key(xl), key(xr));
             loop {
-                if *visits >= SORT_SLICE {
+                if *visits >= SORT_SLICE || k == end {
                     break 'pass Merge::Paused;
                 }
                 *visits += 1;
@@ -5307,7 +5327,7 @@ fn merge_slice<P>(
         // The rest of the run left over, a visit per 16 items, at most a
         // slice's worth per step.
         while l < mid || r < hi {
-            if out.len() >= TAIL_SLICE {
+            if *visits >= SORT_SLICE || k == end {
                 break 'pass Merge::Paused;
             }
             let j = if l < mid { &mut l } else { &mut r };

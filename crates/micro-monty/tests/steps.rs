@@ -524,6 +524,14 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "xs.sort(reverse=True)",
         1,
     ),
+    // Aligned ascending runs fill a slice with the widest permitted copy,
+    // then leave even wider pairs for the ordinary merge.
+    (
+        Row::Bounded,
+        "xs = list(range(4_194_304))",
+        "ys = sorted(xs)\nassert ys == xs",
+        1,
+    ),
     (
         Row::Bounded,
         "xs = [(i * 7919) % 1_000_003 for i in range(2_000_000)]",

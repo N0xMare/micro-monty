@@ -542,8 +542,14 @@ messages; copy wording where behaviour matches.
   stable order (a mixed-type list may fail on another pair first). A last
   pass reverses the merged array (`reverse=True`) or maps indexes to items
   (`key=`), a slice per step. Keys that are all small ints, all strs or all floats
-  compare directly (CPython's pre-checked compares), and two runs already in
-  order take one comparison while that pays. 1M items, best of 5 [M]: strs
+  compare directly (CPython's pre-checked compares). When checking whether
+  two runs are already in order pays, the merge can copy the left run at one
+  visit per 16 items, but only if the copy fits the slice's remaining output
+  and visit budgets. Otherwise it continues with the ordinary stepped merge.
+  Inconsistent comparisons, such as floats containing NaN or a cyclic
+  `__lt__`, can produce a different order from CPython's. The merge stays
+  stable for equal keys; key functions still run in input order before merging.
+  1M items, best of 5 [M]: strs
   676 ms (CPython 270), sorted strs 130, ints 112, tuples 812, `key=len`
   247. A short sort, or a long sort's runs in one step, spends at most
   `SORT_CAP` (2^20) visits comparing str and other keys; past it the

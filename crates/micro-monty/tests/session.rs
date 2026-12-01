@@ -4470,9 +4470,12 @@ print(len(y), next(it, 'end'))
 /// sort's state, so in the image.
 #[test]
 fn a_sort_that_does_not_fit_raises_after_a_restore_at_every_park() {
-    let setup = "x = list(range(300_000, 0, -1))\nkeep = bytearray(58_000_000)";
+    // Leave room for the input and first merge array, but not the second.
+    let setup = "x = list(range(300_000, 0, -1))\nkeep = bytearray(60_500_000)";
     let src = "try:\n    y = sorted(x)\n    print('fit')\nexcept MemoryError:\n    print('MemoryError')\n";
-    let (_, _, unparked) = sliced(setup, src, 1 << 40, false);
+    let (p, out, unparked) = sliced(setup, src, 1 << 40, false);
+    assert_eq!(p, Progress::Complete(None));
+    assert_eq!(out, "MemoryError\n");
     for slice in [1_000, 100_000] {
         let (p, out, spent) = sliced(setup, src, slice, true);
         assert_eq!(p, Progress::Complete(None), "{slice}");

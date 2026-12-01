@@ -192,9 +192,10 @@ Fuel bounds work; bounded native steps bound latency. A native operation
 charges fuel in proportion to its work. One whose work a guest can make
 large runs in steps of at most 2^17 units, parking between them (spec §5.1).
 Large int operations and long sorts park before starting when the fuel left
-cannot pay their estimate. A forced `gc.collect()` is charged as a collection
-a retry after `MemoryError` waits for: a unit per 64 bytes of the memory
-limit, at most 2^20 units.
+cannot pay their estimate. When merging runs that are already in order, a
+long sort charges for the copy as well as the comparison. A forced
+`gc.collect()` is charged like the collection a retry after `MemoryError`
+waits for: a unit per 64 bytes of the memory limit, at most 2^20 units.
 
 Set lookups compare colliding keys in probe order, even when the exact object
 is already in the set. When a comparison deletes a slot the insertion probe
@@ -2056,7 +2057,10 @@ differs:
 - **Sorting.** `sorted` and `list.sort` are a stable merge sort that calls
   only `<`. For a total order the result is CPython's, but `__lt__` is
   called on other pairs and a different number of times, and a mixed-type
-  list can fail on another pair first.
+  list can fail on another pair first. Inconsistent comparisons, such as
+  floats containing NaN or a cyclic `__lt__`, can produce a different
+  order from CPython's. The sort stays stable for equal keys, and calls
+  the key function once per item in input order.
   If a callback inserts into the detached list, `list.sort` raises
   `ValueError: list modified during sort` when sorting completes, even if
   the callback removes the inserted items. A callback exception takes
