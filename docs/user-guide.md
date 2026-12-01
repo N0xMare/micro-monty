@@ -283,49 +283,55 @@ session.define(&HostModule::untyped("fs.meta", &["stat"]))?;      // also the at
   `json.decoder`, `builtins`, enabled in this build or not) is refused;
   names under a bundled package that are not its modules (`json.tools`)
   are the host's.
-- **Not a cell's work.** The Python a typed function, class or exception
-  is made of runs inside `define`, to its end: off the session's fuel
+- **Not a cell's work.** A typed function is a host function that
+  carries its signature as a table: `define` generates and runs no
+  Python for it. The Python a host class or exception is made of runs
+  inside `define`, to its end: off the session's fuel
   (`fuel()` and the total read the same after it, and a budget set with
   `set_fuel` is still the next cell's, whole), with no deadline, and
   through a park request, which stays for the next cell. Its length is the
-  definition's: a few calls per function, class and field, none into code
-  a cell wrote.
+  definition's: a few calls per class and field, none into code a cell
+  wrote.
 - **Runs to completion.** A `define` cannot be parked or timed out:
-  generating and compiling a module's code was never interruptible, and
-  its run is not either. One call on shipped builds \[M\], where a
-  function has two checked parameters, a class 10 fields and 3 such
-  methods, cold is an Engine's first define of the module and warm a later
-  session's (while the code fits the Engine's module cache, 8 MiB by
-  default; the wasm guest has no warm path):
+  generating and compiling a module's classes was never interruptible,
+  and their run is not either. One call \[M\] (native: a release build;
+  wasm: the shipped default guest), where a function has two checked
+  parameters, a class 10 fields and 3 such methods, cold is an Engine's
+  first define of the module and warm a later session's (while the
+  classes' code fits the Engine's module cache, 8 MiB by default; the
+  wasm guest has no warm path):
 
   | Module | Native, cold | Native, warm | wasm guest under Node |
   |---|---:|---:|---:|
-  | 100 functions | 8 ms | 1 ms | 13 ms |
-  | 1,000 functions | 122 ms | 19 ms | 137 ms |
-  | 10,000 functions | 1.8 s | 1.8 s | 2.0 s |
-  | 100 classes | 81 ms | 10 ms | 91 ms |
-  | 1,000 classes | 0.9 s | 0.9 s | 1.0 s |
+  | 100 functions | 0.4 ms | 0.4 ms | 1.5 ms |
+  | 1,000 functions | 5.2 ms | 5.2 ms | 11 ms |
+  | 10,000 functions | 0.10 s | 0.10 s | 0.12 s |
+  | 100 classes | 39 ms | 5.7 ms | 54 ms |
+  | 1,000 classes | 0.51 s | 0.47 s | 0.57 s |
 
-  A host that needs every define under about 50 ms (about 500 functions
-  or 70 classes, cold) splits its surface into modules of a few hundred
-  functions and checks its own deadline between `define` calls.
+  A host that needs every define under about 50 ms (about 4,000
+  functions or 90 classes on the wasm guest \[E\]) splits its surface
+  into modules and checks its own deadline between `define` calls.
 - **Size.** A module may have any number of functions, classes and
-  exceptions that fit the memory limit and the compiler's 65,535 code
-  objects a program: about 25,000 typed functions or 2,978 such classes
-  at the default limits \[M\]. The Python that typed functions and classes are made of is
-  compiled once per `Engine` and reused by later sessions of that Engine
-  and its clones: `Session::new` plus `define` of 100 typed functions takes
-  about 0.9 ms warm, against 6 ms cold \[M\].
+  exceptions that fit the memory limit and, for classes and exceptions,
+  the compiler's 65,535 code objects a program: at the default limits,
+  100,000 typed functions define (in 6.8 s; 150,000 raise `MemoryError`)
+  and 4,095 such classes \[M\]. The Python that classes and exceptions
+  are made of is compiled once per `Engine` and reused by later sessions
+  of that Engine and its clones: `Session::new` plus `define` of 100 such
+  classes takes about 5.9 ms warm, against 39 ms cold \[M\].
 - **Persistence.** Definitions survive `reset` and are part of snapshots and
-  templates; `session.host_modules()` returns them. An image refers to the
-  compiled host code by a hash of its source, and a restore takes it from
-  the Engine's cache or regenerates it from the definition, refusing the
+  templates; `session.host_modules()` returns them. A typed function's
+  table is part of the image. An image refers to the compiled code of
+  host classes and exceptions by a hash of its source, and a restore
+  takes it from the Engine's cache or regenerates it from the definition, refusing the
   image (`SnapshotError::Corrupt`) if the result differs: a restored session
   never runs other host code than it was saved with. Hosts that restore
   every image on a new Engine (one session per process or wasm instance)
   should use `engine.with_host_code_in_snapshots(true)`, which stores the
-  code in the image (restoring 100 typed functions: 0.87 ms stored, 6.6 ms
-  recompiled \[M\]). The mm-wasm guest and `mm-cell-worker` (a worker
+  code in the image (restoring 100 such classes: 7.8 ms stored, 37 ms
+  recompiled; 100 typed functions have no code to store and restore in
+  0.2 ms \[M\]). The mm-wasm guest and `mm-cell-worker` (a worker
   process for the cell protocol of the plak agent harness, spec §10.2) do.
 
 A call from any frame (a loop, a comprehension, a sort key, a dunder, a
@@ -406,6 +412,8 @@ made of `None`, `str`, `bytes`, `bool`, `int`, `float`, `list`, `tuple`,
 `dict` and host classes joined by `|` are checked (`list[str]` checks only
 `list`); others only appear in the stubs. A mismatch raises `TypeError:
 read() argument 'path' must be str, not int` at the caller's line.
+Binding and checking happen in the call itself, in Rust, with no Python
+run: a typed call spends the fuel an untyped one does.
 
 The host then receives every parameter positionally, in declaration order,
 with defaults filled and no `kwargs`: `fs.read('a')` arrives as
@@ -423,8 +431,9 @@ ambiguous for a function whose only parameter is itself a `dict`. On a
 method it applies after `self`.
 
 Host functions have `__name__`, `__qualname__`, `__module__` and `__doc__`,
-and `help(f)` prints the stub `stubs()` renders for it. `mm-cell-worker`'s
-cell protocol carries only untyped tool names; a host that wants typed
+and `help(f)` prints the stub `stubs()` renders for it, also for a host
+class's method (`help(files.Entry.read)`). `mm-cell-worker`'s cell
+protocol carries only untyped tool names; a host that wants typed
 functions or host classes embeds the crate.
 
 ### Host classes
@@ -461,8 +470,11 @@ in the class's order. `class` is the module-qualified name, or the bare name
 for a class of the builtins module. Methods are typed host functions:
 `e.read()` reports `HostCall { name: "files.Entry.read", args: [Object {..},
 ...], .. }`. An `Object` of an undefined class, or with other fields, raises
-`TypeError` where the host answer arrives. There are no proxy objects whose
-attribute access calls the host, so every value stays snapshot-safe: a
+`TypeError` where the host answer arrives. An annotation naming a class
+of another module that a later `define` removed matches no value, so the
+call raises the usual `TypeError`: `use() argument 'e' must be
+files.Entry, not Entry`. There are no proxy objects whose attribute
+access calls the host, so every value stays snapshot-safe: a
 handle (a job, a file revision) is a host class whose fields hold an id.
 
 ### Host errors
