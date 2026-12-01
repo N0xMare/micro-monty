@@ -165,7 +165,9 @@ fn invoke_main(wasmtime: &Path, module: &Path, what: &str) -> Result<(), String>
 /// host. Builds `crates/mm-wasm-guest` as shipped (no `test-hooks`) for
 /// both targets and optimizes it, then runs clippy and the release tests of
 /// `crates/mm-wasm-host` (its own workspace, so wasmtime stays out of the
-/// root lockfile and of `cargo xtask check`) once against each module:
+/// root lockfile and of `cargo xtask check`) once against each module, the
+/// bundle guest and the code-mode guest included (the host's native facade
+/// built with the `codemode` preset there, as the guest is):
 /// parity with the native facade on every export, images crossing
 /// between native and wasm, and the upgrade policy (one runtime draining
 /// an older build, here the guest built with `mod-uuid`, beside the new
@@ -219,6 +221,13 @@ pub(crate) fn host(size_head_built: bool) -> Result<(), String> {
             shipped_bundle_guest("wasm32-unknown-unknown")?
         },
     ));
+    let codemode = if size_head_built {
+        sizes
+            .remove("mm_wasm_guest_codemode.wasm")
+            .ok_or("no code-mode guest from size-head")?
+    } else {
+        crate::shipped::shipped_codemode_guest_in(&root, &root.join("target"))?
+    };
     // A second build for the upgrade test (tests/upgrade.rs): the same
     // source with the opt-in `uuid` module, so its build id differs. Its
     // own target directory keeps the main build cached.
@@ -235,24 +244,44 @@ pub(crate) fn host(size_head_built: bool) -> Result<(), String> {
         "wasm32-unknown-unknown",
         &alt.join("wasm32-unknown-unknown/release/mm_wasm_guest.wasm"),
     )?;
-    let status = host_cargo(&[
-        "clippy",
-        "--release",
-        "--locked",
-        "--all-targets",
-        "--",
-        "-D",
-        "warnings",
-    ])
-    .status()
-    .map_err(|error| format!("cannot run cargo: {error}"))?;
-    if !status.success() {
-        return Err("clippy on crates/mm-wasm-host failed".to_owned());
+    let guests = guests
+        .into_iter()
+        .map(|(target, guest)| (target, guest, &[][..]))
+        .chain([(
+            "wasm32-unknown-unknown (code-mode guest)",
+            codemode,
+            &CODEMODE[..],
+        )])
+        .collect();
+    host_tests(guests, &old)
+}
+
+/// The host's native facade with the code-mode guest's modules.
+const CODEMODE: [&str; 3] = ["--no-default-features", "--features", "codemode"];
+
+/// Clippy on `crates/mm-wasm-host` with each module set, then its release
+/// tests against each guest, its native facade built with the cargo
+/// features arguments given beside it, and `old` as the upgrade test's
+/// second build.
+fn host_tests(guests: Vec<(&str, PathBuf, &[&str])>, old: &Path) -> Result<(), String> {
+    for features in [&[][..], &CODEMODE] {
+        let status = host_cargo(&["clippy", "--release", "--locked", "--all-targets"])
+            .args(features)
+            .args(["--", "-D", "warnings"])
+            .status()
+            .map_err(|error| format!("cannot run cargo: {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "clippy on crates/mm-wasm-host {} failed",
+                features.join(" ")
+            ));
+        }
     }
-    for (target, guest) in guests {
+    for (target, guest, features) in guests {
         let status = host_cargo(&["test", "--release", "--locked"])
+            .args(features)
             .env("MM_WASM_GUEST", &guest)
-            .env("MM_WASM_GUEST_OLD", &old)
+            .env("MM_WASM_GUEST_OLD", old)
             .status()
             .map_err(|error| format!("cannot run cargo: {error}"))?;
         if !status.success() {

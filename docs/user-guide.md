@@ -1464,7 +1464,7 @@ none. The
 reference host has `Session::setup_done`, the JavaScript host
 `session.setupDone()`.
 
-Two guests are shipped:
+Three guests are shipped:
 
 - **`mm_wasm_guest.wasm`**, the default guest: the stdlib and prelude
   bytecode is in its data segments.
@@ -1480,20 +1480,32 @@ Two guests are shipped:
   instantiate. Both guests of a build have the same build id, so snapshots
   cross between them. **On V8 and Workers, use the bundle guest:** V8
   copies a module's data segments into every instance.
+- **`mm_wasm_guest_codemode.wasm`**, the code-mode guest: the default guest
+  with the `codemode` module preset (see "Smaller module sets for code-mode
+  agents") instead of the default modules. It is about 204 KB smaller
+  (185 KB after brotli) \[M\], and as its stdlib bytecode is in its data
+  segments, that is also about 183 KB less data in each instance \[M\]. It
+  is for hosts that run the plain guest, such as wasmtime without
+  `mm_host.bundle_read`; on V8 the bundle guest already keeps the stdlib out
+  of its instances. Its build id is the preset's, not the other two's, so
+  its snapshots restore only on it.
 
-Releases after v0.0.1 attach both guests
-(`mm_wasm_guest-wasm32-unknown-unknown.wasm` and
-`mm_wasm_guest_bundle-wasm32-unknown-unknown.wasm`); restore snapshots on
+Releases attach the guests (`mm_wasm_guest-wasm32-unknown-unknown.wasm`,
+`mm_wasm_guest_bundle-wasm32-unknown-unknown.wasm` and, from 0.0.4,
+`mm_wasm_guest_codemode-wasm32-unknown-unknown.wasm`); restore snapshots on
 the guests of the release that wrote them. `cargo xtask size` builds them
 as shipped (release, `panic=immediate-abort`, binaryen's `wasm-opt -Oz --converge`)
-under `target/wasm32-unknown-unknown/shipped/` and
-`target/mm-wasm-bundle/wasm32-unknown-unknown/shipped/`.
+under `target/wasm32-unknown-unknown/shipped/`,
+`target/mm-wasm-bundle/wasm32-unknown-unknown/shipped/` and
+`target/mm-wasm-codemode/wasm32-unknown-unknown/shipped/`.
 
 **wasmtime: `crates/mm-wasm-host`.** A synchronous reference host with an
 API close to `Session`: sessions start in their own wasmtime store and
 instance unless explicitly instantiated from a template. It is its own
 cargo workspace and not published; depend on it by path or git.
-`cargo xtask wasm-host` tests it against both shipped guests.
+`cargo xtask wasm-host` tests it against the shipped guests (the
+code-mode guest with the host's `codemode` feature, which builds its native
+facade with the same modules).
 
 ```rust ignore
 use mm_wasm_host::{Runtime, RuntimeConfig, SessionOptions};

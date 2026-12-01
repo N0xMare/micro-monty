@@ -94,6 +94,15 @@ fn the_deepest_legal_inputs_leave_a_tenth_of_the_stack() {
             "",
         ),
     ];
+    // The `codemode` preset has no `copy`.
+    let cases = cases.into_iter().map(|(what, src, want)| {
+        let src = if cfg!(feature = "codemode") {
+            src.replace(" copy.deepcopy,", "").replace(", copy", "")
+        } else {
+            src
+        };
+        (what, src, want)
+    });
     let config = RuntimeConfig {
         paint_stack: true,
         ..RuntimeConfig::default()

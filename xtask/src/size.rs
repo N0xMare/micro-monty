@@ -29,8 +29,12 @@
 //!   `<tag> <artifact> <±bytes> <why>` for that release and artifact in
 //!   [`BUDGET`] as the base holds it, 0 without one. The owner raises it by
 //!   appending a line.
-//! - The head's artifact names must be the base's and the release's, and a
-//!   checkout without a `v*` tag fails, naming the fetch.
+//! - The head must have every artifact the base and the release have, and
+//!   a checkout without a `v*` tag fails, naming the fetch. An artifact
+//!   the base or the release does not have is new there, and its whole size
+//!   is its growth past it: the commit that adds it needs a `Size:` trailer,
+//!   and the release cycle a budget line as large as it, which the owner
+//!   adds before it lands.
 //!
 //! The reference trees and their builds live outside the checkout
 //! ([`crate::shipped::refs_dir`]), so none reads its `.cargo/`. A shrink
@@ -371,13 +375,18 @@ fn judge(
     trailers: &[(String, i128)],
 ) -> Vec<String> {
     let mut failed = Vec::new();
-    // A renamed or dropped artifact would leave its rise unmeasured.
+    // A renamed or dropped artifact would leave its rise unmeasured. A new
+    // one is measured from nothing.
     for (against, sizes) in [Some(("the base", base)), release].into_iter().flatten() {
-        if head.keys().ne(sizes.keys()) {
+        let dropped: Vec<&str> = sizes
+            .keys()
+            .filter(|a| !head.contains_key(*a))
+            .map(String::as_str)
+            .collect();
+        if !dropped.is_empty() {
             failed.push(format!(
-                "the head's artifacts ({}) are not {against}'s ({})",
-                head.keys().cloned().collect::<Vec<_>>().join(", "),
-                sizes.keys().cloned().collect::<Vec<_>>().join(", ")
+                "the head has no {} of {against}'s artifacts",
+                dropped.join(", ")
             ));
         }
     }
@@ -394,19 +403,20 @@ fn judge(
     let named = |artifact: &str| trailers.iter().any(|(a, _)| a == artifact);
     for (artifact, &bytes) in head {
         let mut line = format!("size: {artifact} {bytes} bytes");
-        if let Some(&old) = base.get(artifact) {
-            let delta = i128::from(bytes) - i128::from(old);
-            let _ = write!(line, ", base {old} ({delta:+})");
-            if delta > 0 && !named(artifact) {
-                failed.push(format!(
-                    "{artifact} grew {delta:+} bytes past the base and no commit since it says \
-                     why: commit it with the trailer `Size: {artifact} {delta:+} <why>`"
-                ));
-            }
+        let old = base.get(artifact).copied();
+        let delta = i128::from(bytes) - i128::from(old.unwrap_or(0));
+        match old {
+            Some(old) => _ = write!(line, ", base {old} ({delta:+})"),
+            None => _ = write!(line, ", new since the base ({delta:+})"),
         }
-        if let Some((tag, sizes)) = release
-            && let Some(&old) = sizes.get(artifact)
-        {
+        if delta > 0 && !named(artifact) {
+            failed.push(format!(
+                "{artifact} grew {delta:+} bytes past the base and no commit since it says \
+                 why: commit it with the trailer `Size: {artifact} {delta:+} <why>`"
+            ));
+        }
+        if let Some((tag, sizes)) = release {
+            let old = sizes.get(artifact).copied().unwrap_or(0);
             let growth = i128::from(bytes) - i128::from(old);
             let allowed = budgets
                 .get(&(tag.to_owned(), artifact.clone()))
@@ -763,6 +773,18 @@ mod tests {
             2,
             "{failed:?}"
         );
+        // A new artifact is measured from nothing: its commit names it,
+        // and the release cycle needs a budget line as large as it.
+        let added = sizes(&[("hello.wasm", 900), ("hello", 5000), ("lean.wasm", 300)]);
+        let failed = judge(&added, &base, rel, &none, &[]);
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(failed[0].starts_with("lean.wasm grew +300"), "{failed:?}");
+        assert!(failed[1].contains("+300 bytes past v0.0.1"), "{failed:?}");
+        let new = t(&record("a", "", &["lean.wasm +300 a lean build"]));
+        let b = budgets("v0.0.1 lean.wasm 299 D5\n").expect("parses");
+        assert_eq!(judge(&added, &base, rel, &b, &new).len(), 1);
+        let b = budgets("v0.0.1 lean.wasm 300 D5\n").expect("parses");
+        assert_eq!(judge(&added, &base, rel, &b, &new), ok);
         // Past the release: over a missing (0) budget fails even with a
         // trailer, within the last budget line for that tag passes; a
         // budget may be signed.

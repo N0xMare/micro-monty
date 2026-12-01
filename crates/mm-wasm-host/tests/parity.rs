@@ -64,18 +64,33 @@ fn module() -> HostModule {
 
 const CELL: &str = "\
 import tools
-from zoneinfo import ZoneInfo
-from datetime import datetime
 r = tools.search({'query': 'q', 'limit': 2})
 try:
     tools.fetch('x')
 except tools.ToolError as e:
     print('caught', type(e).__name__, e.tool, e.data, isinstance(e, RuntimeError))
-paris = ZoneInfo('Europe/Paris')
-print(datetime(2026, 7, 1, 12, tzinfo=paris).utcoffset())
 x = 7 ** 100000
 list(range(300))
 ";
+
+/// [`CELL`]'s time zone lines; the `codemode` preset has no `zoneinfo` or
+/// `datetime`, so its run leaves them out.
+const ZONES: &str = "\
+from zoneinfo import ZoneInfo
+from datetime import datetime
+paris = ZoneInfo('Europe/Paris')
+print(datetime(2026, 7, 1, 12, tzinfo=paris).utcoffset())
+";
+
+/// [`CELL`], with [`ZONES`] where the build has them.
+fn cell() -> String {
+    let zones = if cfg!(feature = "codemode") {
+        ""
+    } else {
+        ZONES
+    };
+    CELL.replacen("x = 7", &format!("{zones}x = 7"), 1)
+}
 
 /// Everything a run reports, in order.
 fn transcript(steps: &mut Vec<String>, p: &Progress) -> Option<Resume> {
@@ -214,7 +229,7 @@ fn the_guest_matches_the_native_facade() {
     n.define(&module()).unwrap();
     n.set_fuel(Some(5_000));
     let mut native = Vec::new();
-    let mut p = n.start(&engine.compile(CELL, "cell.py").unwrap());
+    let mut p = n.start(&engine.compile(&cell(), "cell.py").unwrap());
     let mut native_wanted = Vec::new();
     loop {
         if let Some(r) = transcript(&mut native, &p) {
@@ -252,7 +267,7 @@ fn the_guest_matches_the_native_facade() {
     w.define(&module()).unwrap();
     w.set_fuel(Some(5_000)).unwrap();
     let mut wasm = Vec::new();
-    let mut p = w.start(CELL, "cell.py").unwrap();
+    let mut p = w.start(&cell(), "cell.py").unwrap();
     let mut wasm_wanted = Vec::new();
     loop {
         if let Some(r) = transcript(&mut wasm, &p) {
@@ -282,7 +297,10 @@ fn the_guest_matches_the_native_facade() {
         out.contains("caught ToolError tools.fetch {'code': 503} True"),
         "{out}"
     );
-    assert!(out.contains("2:00:00\n"), "{out}");
+    assert!(
+        cfg!(feature = "codemode") || out.contains("2:00:00\n"),
+        "{out}"
+    );
     assert!(
         native_wanted.iter().any(|w| *w > 5_000),
         "the big int parked before starting: {native_wanted:?}"
@@ -326,7 +344,11 @@ fn the_guest_matches_the_native_facade() {
     settings.text_cut = TextCut::HeadTail;
     let mut from_wasm = engine.restore_with(&wasm_image, settings).unwrap();
     assert_eq!(from_native.call_log().unwrap(), from_wasm.call_log());
-    let tail = "print(len(r), tools.VERSION, paris.key)\nr";
+    let tail = if cfg!(feature = "codemode") {
+        "print(len(r), tools.VERSION)\nr"
+    } else {
+        "print(len(r), tools.VERSION, paris.key)\nr"
+    };
     let a = from_native.start(tail, "tail.py").unwrap();
     let b = from_wasm.start(&engine.compile(tail, "tail.py").unwrap());
     assert_eq!(format!("{a:?}"), format!("{b:?}"));

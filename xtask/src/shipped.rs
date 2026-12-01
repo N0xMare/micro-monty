@@ -17,7 +17,8 @@ use crate::{host_target, micro_monty_binary, wasm, workspace_root};
 
 /// The shipped artifacts' sizes, built from the tree at `src` into the
 /// target directory `dir`: `hello` for `wasm32-unknown-unknown` and, on
-/// [`SIZE_TARGET_NATIVE`], natively, and both mm-wasm guests.
+/// [`SIZE_TARGET_NATIVE`], natively, both mm-wasm guests, and the
+/// code-mode guest.
 pub(crate) fn shipped_sizes(src: &Path, dir: &Path) -> Result<Vec<(&'static str, u64)>, String> {
     shipped_artifacts(src, dir)?
         .into_iter()
@@ -43,7 +44,31 @@ pub(crate) fn shipped_artifacts(
         );
     }
     measured.extend(shipped_guests(src, dir)?);
+    measured.push((
+        "mm_wasm_guest_codemode.wasm",
+        shipped_codemode_guest_in(src, dir)?,
+    ));
     Ok(measured)
+}
+
+/// The code-mode guest: the default guest with the facade's `codemode`
+/// preset instead of its default modules, in its own target directory so
+/// the default guest's build stays cached. Plain, not a bundle guest: the
+/// preset's 182 KB of stdlib bytecode [M] leave every instance's data
+/// here, where the bundle guest already keeps its stdlib out of instances
+/// and would shed 5.7 KB per instance [M]. Returns
+/// `shipped/mm_wasm_guest_codemode.wasm` beside the optimized module.
+pub(crate) fn shipped_codemode_guest_in(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let dir = dir.join("mm-wasm-codemode");
+    let shipped = shipped_guest_in(
+        src,
+        &dir,
+        &["--no-default-features", "--features", "codemode"],
+    )?;
+    let out = shipped.with_file_name("mm_wasm_guest_codemode.wasm");
+    std::fs::rename(&shipped, &out)
+        .map_err(|error| format!("cannot rename {}: {error}", shipped.display()))?;
+    Ok(out)
 }
 
 /// The two mm-wasm guests of [`shipped_artifacts`], built from the tree at
@@ -52,7 +77,7 @@ pub(crate) fn shipped_guests(
     src: &Path,
     dir: &Path,
 ) -> Result<Vec<(&'static str, PathBuf)>, String> {
-    let guest = shipped_guest_in(src, dir)?;
+    let guest = shipped_guest_in(src, dir, &[])?;
     let bundle = if src == workspace_root() {
         wasm::shipped_bundle_guest(SIZE_TARGET_WASM)?
     } else {
@@ -106,12 +131,14 @@ fn shipped_example_in(src: &Path, dir: &Path, target: &str, name: &str) -> Resul
 
 /// Builds the mm-wasm guest (`crates/mm-wasm-guest`) of the tree at `src`
 /// as shipped for `wasm32-unknown-unknown` into `dir`, without
-/// `test-hooks`, and returns the module `wasm-opt` wrote.
-fn shipped_guest_in(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+/// `test-hooks`, with the cargo `features` arguments, and returns the
+/// module `wasm-opt` wrote.
+fn shipped_guest_in(src: &Path, dir: &Path, features: &[&str]) -> Result<PathBuf, String> {
     let target = SIZE_TARGET_WASM;
     let status = shipped_build_in(target, src)
         .env("CARGO_TARGET_DIR", dir)
         .args(["--package", "mm-wasm-guest"])
+        .args(features)
         .status()
         .map_err(|error| format!("cannot run cargo: {error}"))?;
     if !status.success() {

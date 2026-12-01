@@ -180,7 +180,10 @@ the bundle guest fails to instantiate there. Snapshots cross between the two
 `cargo xtask js-host` (in the release gate) runs the tests on both without
 `npm run guests`: on the guests `cargo xtask size --head` built, with
 `cargo xtask wasm-host`'s `mod-uuid` guest (`MM_GUEST_OLD`) in place of
-`core35` as the upgrade test's second build.
+`core35` as the upgrade test's second build. The third shipped guest,
+`mm_wasm_guest_codemode.wasm`, is the default guest with the facade's
+`codemode` module preset: this host runs it as it runs the default guest,
+and `cargo xtask wasm-host`, not `js-host`, tests it.
 
 ### Differences from the wasmtime host
 

@@ -1246,6 +1246,7 @@ opt 3 (`cargo rustc -- -Copt-level=3`), as an embedder's binary is.
 | Secondary | native stripped `hello` (x86-64 Linux, PIE) | `hello` |
 | Guest | `wasm32-unknown-unknown` `mm_wasm_guest.wasm` (the mm-wasm guest, no `test-hooks`), after `wasm-opt -Oz --converge` | `mm_wasm_guest.wasm` |
 | Bundle guest | `wasm32-unknown-unknown` `mm_wasm_guest_bundle.wasm` (the guest built with `host-bundle`: its stdlib and prelude bytecode in the custom sections `mm.prelude` and `mm.stdlib`, served by the host through `mm_host.bundle_read`), after `wasm-opt -Oz --converge`, sections included | `mm_wasm_guest_bundle.wasm` |
+| Code-mode guest | `wasm32-unknown-unknown` `mm_wasm_guest_codemode.wasm` (the guest built with the facade's `codemode` preset instead of its default modules), after `wasm-opt -Oz --converge` | `mm_wasm_guest_codemode.wasm` |
 
 `cargo xtask size [--base REV]` builds each artifact as shipped, and the
 same for two more revisions built on the same host, each in a worktree
@@ -1256,8 +1257,11 @@ base descends from; with none reachable the gate fails and names the
 fetch). A revision whose xtask has `size --head` builds itself with its
 own recipe, so a change to the recipe, such as the `wasm-opt` flags, is
 charged like any other rise; an older one (v0.0.1) is built with this
-checkout's recipe and its own toolchain. The head's artifact names must
-be the base's and the release's. Any rise past the base, one byte or
+checkout's recipe and its own toolchain. The head must have every
+artifact the base and the release have; one they do not have is new and
+measured from nothing there, so the commit that adds it names it in a
+`Size:` trailer and its release cycle needs a budget line as large as it.
+Any rise past the base, one byte or
 more, needs a git trailer `Size: <artifact> <±bytes> <why>` naming the
 artifact in a commit since the base, as its reason; the measured net
 change is what is judged, so the trailers' bytes need not add up to it
