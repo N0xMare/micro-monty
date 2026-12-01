@@ -2581,6 +2581,7 @@ impl Vm {
     }
 
     /// The next step of the job in `state` (`nstep::op::BYTES`).
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn job_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
         use crate::nstep::{Step, op};

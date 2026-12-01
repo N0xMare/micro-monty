@@ -4298,6 +4298,7 @@ fn fold_start(
 }
 
 /// One step of a fold ([`fold_start`]).
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn fold_step(vm: &mut Vm, state: Value) -> Result<nstep::Step, Raised> {
     let Some(([it, acc, extra], [_, kind, stg, w0, w1, w2, w3])) =

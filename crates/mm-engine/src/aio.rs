@@ -3425,6 +3425,7 @@ impl Vm {
     /// visits charges less than the 64 units that force one (`Vm::burn`),
     /// so a deadline or a park request would wait for the tick period to
     /// end, hundreds of steps on.
+    #[inline(never)]
     pub(crate) fn cancel_step(
         &mut self,
         state: Value,

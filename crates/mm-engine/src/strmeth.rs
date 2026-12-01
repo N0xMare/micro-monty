@@ -2532,6 +2532,7 @@ fn walk(vm: &mut Vm, op: u8, v: [Value; 4], w: [u64; 7]) -> Result<Value, Raised
 
 impl Vm {
     /// One step of a chunked str operation (`nstep.rs`).
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn str_step(&mut self, op: u8, state: Value) -> Result<Step, Raised> {
         let (Some((v, w)), Some(r)) = (self.nstate_get::<4, 8>(op, state), state.as_obj()) else {

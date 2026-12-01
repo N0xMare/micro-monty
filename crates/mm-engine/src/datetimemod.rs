@@ -925,6 +925,7 @@ pub(crate) fn strptime_state(vm: &Vm, [s, f, index]: [Value; 3], left: u64) -> b
         })
 }
 
+#[inline(never)]
 pub(crate) fn strptime_step(vm: &mut Vm, st: Value) -> Result<NativeStep, Raised> {
     let Some((v @ [s, f, index], [_, left])) = vm.nstate_get::<3, 2>(op::STRPTIME, st) else {
         return Err(vm.bad_step());

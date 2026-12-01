@@ -590,6 +590,7 @@ fn move_text(
 impl Vm {
     /// One step of a long `json.dumps` ([`pl_json_encode`]): the text,
     /// `_MISSING`, a list of keys for `_json_steps` to sort, or `state`.
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn json_dump_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
         use crate::nstep::Step as S;
@@ -1725,6 +1726,7 @@ fn grow_step(
 
 impl Vm {
     /// One step of a long `json.loads` ([`pl_json_scan`]).
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn json_scan_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
         use crate::nstep::Step;

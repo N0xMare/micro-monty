@@ -777,6 +777,7 @@ fn norm_start(vm: &mut Vm, sv: Value, flags: u64) -> Result<Value, Raised> {
 
 impl Vm {
     /// One step of a long `normalize` or `is_normalized` ([`norm_start`]).
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn uni_norm_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
         use crate::nstep::Step;

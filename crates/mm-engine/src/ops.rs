@@ -1490,6 +1490,7 @@ impl Vm {
     }
 
     /// One step of a long `x in s` ([`Vm::seq_in_scan`]).
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn seq_in_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
         use crate::nstep::{Step, op};
@@ -1574,6 +1575,7 @@ impl Vm {
     }
 
     /// One step of a long `x in d.values()` ([`Vm::dv_in_scan`]).
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn dv_in_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
         use crate::nstep::{Step, op};
@@ -1625,6 +1627,7 @@ impl Vm {
     }
 
     /// One step of a [`Vm::seq_build`].
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn seq_build_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
         use crate::nstep::{Step, op};
@@ -1982,6 +1985,7 @@ impl Vm {
     }
 
     /// One step of a [`Vm::seq_scan`].
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn seq_scan_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
         use crate::nstep::{Step, op};

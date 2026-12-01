@@ -1431,6 +1431,7 @@ impl Vm {
     }
 
     /// One step of a bulk operation ([`Vm::bulk`]).
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn bulk_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
         use crate::nstep::{Step, op};
