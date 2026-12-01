@@ -1997,6 +1997,9 @@ impl Vm {
     /// Unreachable user code is reclaimed; host functions and modules stay.
     pub fn reset(&mut self) -> Result<(), Raised> {
         self.cancel();
+        // The log ends with the program it recorded; call ids go on.
+        // Released before the allocations below.
+        self.clear_call_log();
         // `sys.setrecursionlimit` is the session's program state too.
         self.recursion_limit = self.recursion_ceiling;
         self.handled = Value::NONE;

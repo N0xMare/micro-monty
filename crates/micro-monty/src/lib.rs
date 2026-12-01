@@ -1935,8 +1935,8 @@ impl Session {
     /// completed, raised or was cancelled, in call order: every call
     /// reported as [`Progress::HostCall`], with what became of it. Calls
     /// left unanswered when the cell ended are
-    /// [`CallStatus::Abandoned`]. [`Session::start`] begins a new log;
-    /// snapshots carry it.
+    /// [`CallStatus::Abandoned`]. [`Session::start`] and
+    /// [`Session::reset`] begin a new log; snapshots carry it.
     #[must_use]
     pub fn call_log(&self) -> Vec<HostCallRecord> {
         self.vm
@@ -2505,7 +2505,7 @@ impl Session {
     /// attribute writes); the recursion limit and the int-to-str digit
     /// limit are restored, and the builtins module's constants that are
     /// not scalars are built again from the host's definition. Host
-    /// call ids and task numbers continue.
+    /// call ids and task numbers continue; the call log starts empty.
     /// The session also keeps what it loaded for earlier cells: the bundled
     /// modules' code and the prelude's parts, charged to its memory limit,
     /// so importing a module again after a reset charges less fuel than its

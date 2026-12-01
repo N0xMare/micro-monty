@@ -1561,6 +1561,22 @@ asyncio.run(main())
     // The next cell starts a new log.
     assert!(matches!(start(&engine, &mut s, "1"), Progress::Complete(_)));
     assert_eq!(s.call_log(), []);
+    // A reset ends the log too, in the session and its images, and the
+    // call ids go on from the last one handed out.
+    let p = start(&engine, &mut s, "get(6)");
+    let p = answer(&mut s, &p, "get", Resume::Value(HostValue::None));
+    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
+    assert_eq!(s.call_log(), [record(6, get, CallStatus::Returned)]);
+    s.reset().expect("reset");
+    assert_eq!(s.call_log(), []);
+    let image = s.snapshot().expect("snapshot");
+    let mut s = engine.restore(&image).expect("restore");
+    assert_eq!(s.call_log(), []);
+    let p = start(&engine, &mut s, "get(7)");
+    let Progress::HostCall { call, .. } = p else {
+        panic!("{p:?}")
+    };
+    assert_eq!(call, 7);
 }
 
 #[test]

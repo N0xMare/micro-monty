@@ -812,8 +812,9 @@ finalizer, so it does not depend on GC timing.
 **What already ran.** `Session::call_log()` lists the host calls of the
 running cell, or of the last one, as `HostCallRecord { call, function,
 name, status }` in call order. `CallStatus` is `Returned`, `Raised`,
-`Pending` or `Abandoned` (the cell ended before an answer). `start` begins
-a new log, and snapshots carry it, so a host can tell the model which calls
+`Pending` or `Abandoned` (the cell ended before an answer). `start` and
+`reset` begin a new log, call ids keep counting up across both, and
+snapshots carry the log, so a host can tell the model which calls
 ran before a failure and are not undone.
 
 **Environment summary.** `Engine::environment()` returns a few lines for a
