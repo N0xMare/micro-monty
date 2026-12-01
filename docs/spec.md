@@ -2093,7 +2093,14 @@ timer deadlines.
   `frozenset`, `dict`, `bytes`, `bytearray`), called straight
   from a `CALL` that raises `MemoryError`, changed nothing and consumed no
   iterator, so the `CALL` runs again once a collection that started after
-  the failure has ended (`Vm::oom_retry`). That collection is a fresh one:
+  the failure has ended (`Vm::oom_retry`). A builtin whose hand-off to
+  its prelude twin is refused room for what the hand-off builds (the
+  twin's name, its arguments, its unit) ran nothing of the twin, so,
+  having consumed nothing, it runs again the same way: called straight
+  from a `CALL` (`Vm::oom_retry_hand_off`, which also takes `str`, `int`
+  and `float`, otherwise left out for the user code their twins run), or
+  called as a builtin type, from the `CALL`'s fault exit
+  (`Vm::hand_off_refused`). That collection is a fresh one:
   a mark in progress is dropped (`Heap::restart_collection`), so its work
   follows what is reachable when it starts. It waits as a held mark does
   (`Vm::gc_held`, below), and runs again once after the steps, also after

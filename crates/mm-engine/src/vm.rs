@@ -1208,6 +1208,13 @@ pub struct Vm {
     /// succeeded is followed by others in the same tick (`f(**d)`: the
     /// spread, then `CALL_EX`), which retry as their own.
     pub(crate) oom_rerun_at: u64,
+    /// The instruction tick ([`Vm::op_stamp`]) in which a builtin's
+    /// hand-off to its twin was refused room before the twin ran, with
+    /// nothing taken from its arguments (`Vm::hand_off`); `u64::MAX`:
+    /// none. A `CALL` of a builtin type that failed in that tick ran no
+    /// user code, so it runs again after a collection. Not in the image:
+    /// the fault exit of the same instruction reads it.
+    pub(crate) hand_off_refused: u64,
     /// The collection count a chunked step's deferred allocation waits for
     /// ([`Vm::oom_defer`]); 0: none. In the image. Whether the step has
     /// waited is in its own state (`set::WAITED`).
@@ -1497,6 +1504,7 @@ impl Vm {
             oom_wait: false,
             oom_rerun: u64::MAX,
             oom_rerun_at: u64::MAX,
+            hand_off_refused: u64::MAX,
             oom_defer_at: 0,
             consumed_at: u64::MAX,
             tick_epoch: 0,
@@ -1653,6 +1661,7 @@ impl Vm {
             oom_rerun,
             oom_rerun_at,
             oom_defer_at,
+            hand_off_refused,
             consumed_at,
             tick_epoch,
             gc_inc_stress,
@@ -1832,6 +1841,7 @@ impl Vm {
             oom_rerun: *oom_rerun,
             oom_rerun_at: *oom_rerun_at,
             oom_defer_at: *oom_defer_at,
+            hand_off_refused: *hand_off_refused,
             consumed_at: *consumed_at,
             tick_epoch: *tick_epoch,
             gc_inc_stress: *gc_inc_stress,
@@ -2357,6 +2367,18 @@ impl Vm {
         self.oom_retry_if(pure, u64::MAX)
     }
 
+    /// [`Vm::oom_retry`] for native `n` whose hand-off to its prelude twin
+    /// was refused room, before the twin ran. `str`, `int` and `float`
+    /// are left out of `oom_retry` for the user code (`__str__`,
+    /// `__int__`) their twins run; none ran, so they run again too.
+    pub(crate) fn oom_retry_hand_off(&mut self, n: &crate::builtins::Native, a: &CallArgs) -> bool {
+        if n.owner.is_none() && n.module().is_none() && matches!(n.name(), "str" | "int" | "float")
+        {
+            return self.oom_retry_if(true, u64::MAX);
+        }
+        self.oom_retry(n, a)
+    }
+
     /// Whether builtin `n` changes nothing before its result is allocated,
     /// so it may run again after a collection ([`Vm::oom_retry`]).
     #[cfg_attr(mm_shipped, optimize(size))]
@@ -2627,7 +2649,10 @@ impl Vm {
                         .or_else(|| self.type_of_typeobj(f).and_then(|t| self.ctor_of(t)))
                         .and_then(crate::native)
                         .is_some_and(Self::native_pure)
-                    || (o == op::CALL && self.call_only_allocates(f, args))
+                    || (o == op::CALL
+                        && (self.call_only_allocates(f, args)
+                            || (self.hand_off_refused == self.op_stamp()
+                                && self.type_of_typeobj(f).is_some())))
             }
             // A subscript read of a builtin container builds only its
             // result (a slice); a user `__getitem__` runs as a request.

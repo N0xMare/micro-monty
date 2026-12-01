@@ -2702,6 +2702,7 @@ impl Vm {
             oom_wait,
             oom_rerun: u64::MAX,
             oom_rerun_at: u64::MAX,
+            hand_off_refused: u64::MAX,
             oom_defer_at,
             consumed_at: u64::MAX,
             tick_epoch: 0,

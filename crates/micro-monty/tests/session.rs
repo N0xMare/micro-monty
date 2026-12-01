@@ -4773,6 +4773,47 @@ print(out, calls)
     assert_eq!(out, "[688890, 688890, 437780, 1126674, 688895] 1\n");
 }
 
+/// A builtin's first hand-off to its prelude twin beside garbage at the
+/// limit waits for a collection and runs again: refused the twin's name,
+/// its arguments or its unit, it ran nothing of the twin. Called directly
+/// (`repr`) and as a builtin type (`str`), with a user `__repr__` in the
+/// value, which runs once. Both raised `MemoryError` before [M].
+#[test]
+fn a_hand_off_refused_room_waits_for_a_collection() {
+    let fill = "\
+calls = 0
+class C:
+    def __repr__(self):
+        global calls
+        calls += 1
+        return 'C'
+x = [C()]
+keep = s = None
+def fill():
+    keep = []
+    for n in (1 << 20, 1 << 16, 1 << 12, 1 << 8, 1 << 4, 1):
+        try:
+            while True:
+                keep.append(bytearray(n))
+        except MemoryError:
+            pass
+    del keep[:8]
+    return keep
+keep = fill()
+";
+    for call in ["repr(x)", "str(x)"] {
+        for mib in [8, 16, 32] {
+            let src = format!("{fill}s = {call}\nkeep = None\nprint(s, calls)\n");
+            let (p, out) = run_with(Limits::new().with_memory(mib << 20), &src);
+            assert!(
+                matches!(p, Progress::Complete(_)),
+                "{call}, {mib} MiB: {p:?}"
+            );
+            assert_eq!(out, "[C] 1\n", "{call}, {mib} MiB");
+        }
+    }
+}
+
 /// A caught `MemoryError` leaves nothing behind that stops the next
 /// allocation's retry: after six 12 MB blocks raise and `y = None` drops
 /// the first ones, four more fit, as in Python 3.14. On ce3c049b the

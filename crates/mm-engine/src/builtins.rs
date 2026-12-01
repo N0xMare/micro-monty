@@ -2777,7 +2777,7 @@ impl Vm {
             let r = (n.f)(self, args);
             if r.is_err() && self.slow {
                 self.slow = false;
-                return self.hand_to_twin(idx, n, args);
+                return self.hand_off(idx, n, args, direct);
             }
             if r.is_err() && direct && self.oom_retry(n, &args) {
                 return Err(Raised);
@@ -2950,7 +2950,7 @@ impl Vm {
         let r = (n.f)(self, args);
         if r.is_err() && self.slow {
             self.slow = false;
-            return self.hand_to_twin(idx, n, args);
+            return self.hand_off(idx, n, args, direct);
         }
         // Out of memory that garbage may hold: called straight from `CALL`,
         // it may run again after a collection (`Vm::oom_retry`).
@@ -2994,6 +2994,39 @@ impl Vm {
         }
         let msg = format!("'{invalid}' is an invalid keyword argument for enumerate()");
         Err(self.err(T::TypeError, &msg))
+    }
+
+    /// [`Vm::hand_to_twin`] for a native that asked for Python code. A
+    /// hand-off refused room for what it builds first (the twin's name,
+    /// its arguments, its unit) ran nothing of the twin, so a native that
+    /// took nothing from its arguments runs again after a collection, as
+    /// when it was refused room itself (`Vm::oom_retry_hand_off`): the
+    /// first hand-off beside garbage at the limit raised `MemoryError`
+    /// (`repr` and `str` of a list holding a user `__repr__`). A builtin
+    /// type's call is not direct: its `CALL` runs again from the fault exit.
+    #[cold]
+    #[inline(never)]
+    fn hand_off(
+        &mut self,
+        idx: u32,
+        n: &Native,
+        a: CallArgs,
+        direct: bool,
+    ) -> Result<Value, Raised> {
+        let kept = self.consumed.is_empty() && self.partial.is_none();
+        let r = self.hand_to_twin(idx, n, a);
+        if r.is_err() && kept {
+            if direct {
+                if self.oom_retry_hand_off(n, &a) {
+                    return Err(Raised);
+                }
+            } else {
+                // A builtin type's call: the fault exit decides
+                // (`Vm::oom_retry_fault`).
+                self.hand_off_refused = self.op_stamp();
+            }
+        }
+        r
     }
 
     /// A builtin met user objects or generators it cannot handle without
