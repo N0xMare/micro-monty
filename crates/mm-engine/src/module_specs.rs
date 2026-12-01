@@ -368,12 +368,14 @@ impl Spec {
         start..start + usize::from(self.native_len)
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn entries(self) -> &'static [Entry] {
         let start = usize::from(self.start);
         &ENTRIES[start..start + usize::from(self.len)]
     }
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn find(s: &str) -> Option<Spec> {
     SPECS.iter().copied().find(|m| m.name() == s)
 }

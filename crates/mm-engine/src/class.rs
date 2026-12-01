@@ -512,6 +512,7 @@ impl Vm {
 
     /// The MRO entries [`Vm::subclass_of`] reads for class `c` at most: a
     /// user class's MRO; 1 for a builtin type, whose chain is a few.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn mro_depth(&self, c: Value) -> usize {
         if Vm::is_class(c) {
             self.tuple_len(self.vslot_hot(c, cls::MRO))
@@ -781,6 +782,7 @@ impl Vm {
     /// Gives `c` and every subclass new version tags and flags (after a
     /// change to `c`'s entry `name`). The flags are recomputed only when
     /// they depend on `name`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn class_changed(&mut self, c: Value, name: Value) {
         // A class every reset shares lists no subclasses (`Vm::new_class`),
         // so a change to one that has any would leave their versions and
@@ -1148,6 +1150,7 @@ impl Vm {
     }
 
     /// A `staticmethod` or `classmethod` around `func`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn wrap_descr(&mut self, kind: u16, func: Value) -> Result<Value, Raised> {
         let r = {
             let res = self.heap.alloc_init(kind, 0, &[func], &[]);
@@ -1184,6 +1187,7 @@ impl Vm {
     /// prelude to run `__set_name__` and `__init_subclass__`. A class
     /// statement (`cell` not `UNDEFINED`) with a base that is not a class
     /// first has the prelude resolve its `__mro_entries__` (PEP 560).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn build_class(
         &mut self,
         name: Value,
@@ -1633,6 +1637,7 @@ impl Vm {
     }
 
     /// Switches an instance to dict mode and returns its attribute dict.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn inst_dict(&mut self, o: Value) -> Result<Value, Raised> {
         let Some(r) = o.as_obj() else {
             return self.new_dict();
@@ -1674,6 +1679,7 @@ impl Vm {
     }
 
     /// Deletes an attribute stored on the instance; `false` if absent.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn inst_del(&mut self, o: Value, name: Value) -> Result<bool, Raised> {
         if o.is_obj_kind(ty::EXC as u8)
             && let Some(i) = crate::exc::UNICODE_ATTRS
@@ -1729,6 +1735,7 @@ impl Vm {
     // ----------------------------------------------------- attributes
 
     /// A bound method object.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn new_method(&mut self, func: Value, obj: Value) -> Result<Value, Raised> {
         let r = {
             let res = self.heap.alloc_init(ty::METHOD, 0, &[obj, func], &[]);
@@ -1782,6 +1789,7 @@ impl Vm {
     /// to call it with: bound as [`Vm::bind_attr`] binds it, or, for a
     /// descriptor written in Python (a `functools.partial`), the prelude's
     /// `_descr_call`, which binds it with its `__get__`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn bind_special(
         &mut self,
         d: Value,
@@ -1797,6 +1805,7 @@ impl Vm {
     }
 
     /// "property 'x' of 'C' object has no setter".
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn no_accessor(&mut self, prop: Value, obj: Value, what: &str) -> Raised {
         let g = self.vslot(prop, 0);
         let name = self.vslot(g, fn_slot::NAME);
@@ -2050,6 +2059,7 @@ impl Vm {
 
     /// `__isabstractmethod__` of a property or class/static method: whether
     /// one of its first `n` wrapped functions has a true one in its dict.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn any_abstract(&self, d: Value, n: u32) -> Value {
         let key = self.find_interned("__isabstractmethod__");
         let any = (0..n).any(|i| {
@@ -2146,6 +2156,7 @@ impl Vm {
     }
 
     /// Exception data attributes.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn exc_attr(&mut self, obj: Value, name: Value) -> Result<Option<Value>, Raised> {
         Ok(match self.str_ref(name) {
             "args" => Some(self.vslot(obj, exc_slot::ARGS)),
@@ -2351,6 +2362,7 @@ impl Vm {
     /// Two user classes laid out on different builtin bases differ in
     /// layout, as in CPython, except two exception bases: those may share
     /// CPython's layout, so they get micro-monty's message.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn assign_class(&mut self, obj: Value, v: Value) -> Result<(), Raised> {
         if v == Value::UNDEFINED {
             return Err(self.err(T::TypeError, "can't delete __class__ attribute"));
@@ -2417,6 +2429,7 @@ impl Vm {
     }
 
     /// `C.name = v` on a user class.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn class_setattr(&mut self, c: Value, name: Value, v: Value) -> Result<(), Raised> {
         let name = self.intern_value(name)?;
         match self.str_ref(name) {
@@ -2611,6 +2624,7 @@ impl Vm {
 
     /// The qualified name used in reports: `Outer.Name` (no module for
     /// `__main__` and builtins).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn class_report_name(&self, c: Value) -> String {
         if !Vm::is_class(c) {
             // Engine types CPython defines outside `builtins`

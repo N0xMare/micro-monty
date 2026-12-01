@@ -110,6 +110,7 @@ pub(crate) fn floor(x: f64) -> f64 {
 /// Correctly rounded square root (bit-by-bit on the mantissa).
 // Out of line: LLVM inlines it into each of its callers otherwise.
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn sqrt(x: f64) -> f64 {
     if x.is_nan() || x < 0.0 {
         return f64::NAN;
@@ -643,6 +644,7 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn unsupported_binop(
         &mut self,
         op: BinOp,
@@ -1527,6 +1529,7 @@ impl Vm {
     /// item whose `==` needs Python code hands the whole test to
     /// `_op_contains`: the entries before it compared without Python
     /// code, so comparing them again shows nothing.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn dv_in_scan(
         &mut self,
         v: Value,
@@ -1744,6 +1747,7 @@ impl Vm {
     /// computed a slice per step, as a copy of a list goes: one buffer and
     /// no list of the items first (`None` for a short range, or one whose
     /// items are not all small ints, which `collect` gathers).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn range_seq(&mut self, r: Value, tuple: bool) -> Result<Option<Value>, Raised> {
         if !r.is_obj_kind(ty::RANGE as u8) {
             return Ok(None);
@@ -1855,6 +1859,7 @@ impl Vm {
 
     /// Ends builtin iterator `v` over a list or tuple, whose items left
     /// were copied ([`Vm::seq_items_left`]), as `next` ends it.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn seq_iter_end(&mut self, v: Value) {
         let Some(r) = v.as_obj() else { return };
         if v.is_obj_kind(ty::REVERSED as u8) {
@@ -1899,6 +1904,7 @@ impl Vm {
     /// item that needs Python code, the prelude twin goes on with the
     /// iterator. Any other iterable's items, which cannot see the list,
     /// at once.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn list_extend_from(&mut self, l: Value, src: Value) -> Result<(), Raised> {
         if Self::one_shot(src) {
             // A list or tuple iterator's items left are its length hint:
@@ -2192,6 +2198,7 @@ impl Vm {
     /// The index of the first of `items` equal to `x` (`eq_elem`), charging
     /// one fuel unit per item compared, as a comparison walk charges per
     /// visit.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn find_eq(&mut self, items: &[Value], x: Value) -> Result<Option<usize>, Raised> {
         for (i, &y) in items.iter().enumerate() {
             if self.eq_elem(y, x)? {
@@ -2302,6 +2309,7 @@ impl Vm {
     /// function with one caller) [M].
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn index_key(&mut self, obj: Value, t: T, key: Value) -> Result<Option<Value>, Raised> {
         let k = self.int_unbx(key);
         if Vm::is_heap_int(k) && self.int_of(k).is_none() {
@@ -2632,6 +2640,7 @@ impl Vm {
     }
 
     /// `del obj[key]`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn delitem(&mut self, obj: Value, key: Value) -> Result<(), Raised> {
         let key = if obj.is_obj_kind(ty::DICT as u8) {
             key
@@ -2736,6 +2745,7 @@ impl Vm {
     /// CPython's, since a range can hold more than `i64::MAX` items and
     /// end at `i64::MIN`/`MAX`, where no stop past it fits.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn range_iter(&mut self, r: Value, rev: bool) -> Result<Value, Raised> {
         let (s, _, st) = self.range_parts(r);
         let n = self.range_len(r);
@@ -2828,6 +2838,7 @@ impl Vm {
         ))
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn range_parts(&self, r: Value) -> (i64, i64, i64) {
         let Some(o) = r.as_obj() else {
             return (0, 0, 1);
@@ -2839,6 +2850,7 @@ impl Vm {
         )
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn range_len(&self, r: Value) -> u64 {
         let (a, b, s) = self.range_parts(r);
         let n = if s > 0 && b > a {
@@ -2866,6 +2878,7 @@ impl Vm {
 
     // -------------------------------------------------------- iteration
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn new_iter(
         &mut self,
         seq: Value,
@@ -3251,6 +3264,7 @@ impl Vm {
     /// of an `enumerate` or `zip` is a fuel unit.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn iter_next_nested(&mut self, root: Value) -> Result<Option<Value>, Raised> {
         let mut visits = 0;
         let r = self.iter_walk(root, &mut visits);
@@ -3451,6 +3465,7 @@ impl Vm {
     /// and the call becomes `_collect_rest(items, it, f, args, kw)`, which
     /// gathers the rest a chunk per safepoint and then calls `f` with the
     /// complete list. `kw` is a dict of keyword arguments for `f`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn slow_call(
         &mut self,
         f: Value,
@@ -3841,12 +3856,14 @@ impl Vm {
     /// host module's, or it is one `_mm.signature` made for it (marked,
     /// [`Vm::share_host_def`]). A dataclass's `__init__` and a
     /// namedtuple's `__new__` are neither: they are the guest's own.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn is_host_fn(&self, f: Value) -> bool {
         f.is_obj_kind(ty::FUNC as u8)
             && (self.is_marked_shared(f) || self.fn_source(f).is_some_and(|s| s.host.is_some()))
     }
 
     /// Whether every reset of the session shares function `f`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn is_shared_fn(&self, f: Value) -> bool {
         self.is_marked_shared(f) || self.fn_source(f).is_some()
     }
@@ -3900,6 +3917,7 @@ impl Vm {
     /// A prelude instance every reset shares (a `sys` struct sequence)
     /// refuses it as it refuses a write, through its class's
     /// `__setattr__`, which has CPython's errors for both.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn guest_delattr(&mut self, obj: Value, name: Value) -> Result<(), Raised> {
         if self.is_marked_shared(obj) && self.user_class(obj).is_some() {
             return self.setattr(obj, name, Value::NONE);
@@ -4132,6 +4150,7 @@ pub(crate) fn float_divmod(vx: f64, wx: f64) -> (f64, f64) {
 }
 
 /// Exact comparison of an int and a float.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
     if f.is_nan() {
         return None;
@@ -4161,6 +4180,7 @@ pub(crate) fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
 /// `__index__`: its value; anything else is the TypeError.
 #[cold]
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 fn backed_slice_index(vm: &mut Vm, v: Value) -> Result<i64, Raised> {
     match vm.backing(v).and_then(|b| vm.int_of(b)) {
         Some(x) => Ok(x),

@@ -1543,6 +1543,7 @@ impl Vm {
 
     /// Sets the shared mark on engine object `v` (a function, a class or
     /// an instance), keeping its other flags.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn mark_shared(&mut self, v: Value) {
         if let Some(r) = v.as_obj()
             && let Ok(h) = self.heap.header(r)
@@ -1977,6 +1978,7 @@ pub(crate) fn mm_host_help(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// built: every cell that meets a record after a restore makes its class
 /// again, and a prelude `__new__` would be built again with it; the
 /// prelude's is built only when a record class is called.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn rec_new(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let func = vm.prelude_fn("_rec_new_py")?;
     let args: Vec<Value> = (0..a.n).map(|i| vm.arg_o(&a, i)).collect();

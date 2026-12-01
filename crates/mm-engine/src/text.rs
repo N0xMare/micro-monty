@@ -21,6 +21,7 @@ use mm_core::{Error, Heap, Ref, Scratch, Value};
 /// control characters as `\u{..}`. Unlike `{:?}`, other unprintable
 /// characters stay as they are.
 #[must_use]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub fn debug_quoted(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -69,6 +70,7 @@ enum Fmt {
 
 /// Python's `repr(float)`.
 #[must_use]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub fn float_repr(f: f64) -> String {
     if f.is_nan() {
         return "nan".into();
@@ -558,6 +560,7 @@ impl Vm {
 
     /// `repr(v)` that never hands off: for the host after a cell, and for
     /// error messages raised where no prelude twin can continue.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn repr_whole(&mut self, v: Value) -> Result<NativeText, Raised> {
         let mut out = NativeText::default();
         let limit = usize::try_from(self.heap.memory_limit()).unwrap_or(usize::MAX);
@@ -671,6 +674,7 @@ impl Vm {
 
     /// Decode borrowed slots without duplicating validation in each text walk.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn text_value(bits: u64) -> Value {
         Value::from_bits(bits).unwrap_or(Value::UNDEFINED)
     }
@@ -776,6 +780,7 @@ impl Vm {
     /// Backing storage for builtin container text, bounded to used slots.
     /// These references stay valid while rendering/preflight remains read-only.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn text_items(&self, v: Value, t: T) -> Option<(Ref, u32)> {
         match t {
             T::list => self.list_parts(v).map(|(buf, n)| {
@@ -888,6 +893,7 @@ impl Vm {
     /// Does reporting exception `e` (and its chain) need Python code for
     /// `str()`?
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn exc_needs_py(&self, e: Value) -> bool {
         let mut x = e;
         for _ in 0..100 {
@@ -1714,6 +1720,7 @@ impl Vm {
     /// The ValueError for code point `c`, a surrogate, which a `str` (UTF-8)
     /// cannot hold, asked of `what` (CPython makes a lone surrogate).
     #[cold]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn surrogate(&mut self, what: &str, c: i64) -> Raised {
         let msg = format!(
             "{what} arg is a surrogate ({c:#x}), which micro-monty strings cannot hold: they are UTF-8"
@@ -1930,6 +1937,7 @@ impl Vm {
         Ok(Fmt::Text(text))
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn bad_code(&mut self, c: Option<char>, tname: &str) -> Raised {
         // CPython prints a code outside 33..=127 as its hex value.
         let c = c.unwrap_or(' ');
@@ -2047,6 +2055,7 @@ impl Vm {
         s.pad_number(self, sign, prefix, &digits, '>')
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn format_float(&mut self, f: f64, s: &Spec) -> Result<NativeText, Raised> {
         let p = s.precision.unwrap_or(0);
         if p > i32::MAX as usize {
@@ -2188,6 +2197,7 @@ fn sign_str(neg: bool, sign: Option<char>) -> &'static str {
 /// digits, until the text is at least `min` long (a separator never
 /// leads, so it may end one longer).
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn group(digits: &str, sep: char, every: usize, min: usize) -> String {
     let n = digits.len().max(min - min.saturating_sub(1) / (every + 1));
     let mut out = String::with_capacity(n + n / every);
@@ -2204,6 +2214,7 @@ pub(crate) fn group(digits: &str, sep: char, every: usize, min: usize) -> String
 
 /// `{:.p}` of a double. Rust's formatter takes at most 65535 digits; past
 /// 1100 fractional digits a double's expansion is all zeros.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn fixed(a: f64, p: usize) -> String {
     let q = p.min(1100);
     let mut t = format!("{a:.q$}");
@@ -2213,6 +2224,7 @@ pub(crate) fn fixed(a: f64, p: usize) -> String {
 
 /// `{:.pe}` (Rust's layout): past 800 digits a double's mantissa is all
 /// zeros.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn sci(a: f64, p: usize) -> String {
     let q = p.min(800);
     let t = format!("{a:.q$e}");
@@ -2223,6 +2235,7 @@ fn sci(a: f64, p: usize) -> String {
 }
 
 /// `{:.pe}` laid out the Python way (`1.5e+03`).
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn exp_form(a: f64, p: usize) -> String {
     let t = sci(a, p);
     let (m, e) = t.split_once('e').unwrap_or((&t, "0"));
@@ -2233,6 +2246,7 @@ pub(crate) fn exp_form(a: f64, p: usize) -> String {
 /// The `g` presentation.
 /// With `dot0`, CPython's `Py_DTSF_ADD_DOT_0` (a float's format with a
 /// precision and no type): exponent form from exponent `p - 1` on.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn general(a: f64, p: usize, alt: bool, dot0: bool) -> String {
     // Without `#` the zeros past a double's digits are stripped anyway.
     let p = if alt { p.max(1) } else { p.clamp(1, 800) };
@@ -2354,6 +2368,7 @@ pub(crate) enum BadSpec {
 
 impl Spec {
     /// [`Spec::read`], for callers that need no reason.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn parse(spec: &str) -> Option<Spec> {
         Spec::read(spec).ok()
     }
@@ -2475,6 +2490,7 @@ impl Spec {
     }
 
     /// Groups the fraction digits of `body` (`.2_f`) when asked to.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn group_fraction(&self, body: &mut String) {
         let Some(g) = self.frac_grouping else { return };
         let Some(dot) = body.find('.') else { return };
@@ -2514,6 +2530,7 @@ impl Spec {
         self.pad_number(vm, "", "", text, default)
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn pad_number(
         &self,
         vm: &mut Vm,
@@ -2593,6 +2610,7 @@ pub(crate) fn is_decimal(c: u32) -> bool {
 }
 
 /// The value of a Unicode decimal digit (`unicodedata.decimal`).
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn decimal_value(c: char) -> Option<u32> {
     let c = c as u32;
     if !is_decimal(c) {
@@ -2806,6 +2824,7 @@ pub(crate) fn is_digit(c: char) -> bool {
 }
 
 /// `str.isnumeric` of one character.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn is_numeric(c: char) -> bool {
     is_digit(c) || in_ranges(NUMERIC_ONLY, c as u32)
 }

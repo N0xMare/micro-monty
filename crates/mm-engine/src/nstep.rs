@@ -164,6 +164,7 @@ impl Vm {
     /// The value slots and raw words of `state`, checked against `op`'s
     /// layout.
     #[inline]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn nstate_get<const N: usize, const M: usize>(
         &self,
         op: u8,
@@ -235,6 +236,7 @@ impl Vm {
 
     /// The next step of the chunked native in `state` (`_more(state)`): its
     /// value, or `state` itself while more steps remain.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn chunk_step(&mut self, state: Value) -> Result<Value, Raised> {
         let op = state
             .as_obj()
@@ -305,6 +307,7 @@ impl Vm {
     /// on each item, then sorts by the keys; with `key` `None` the items
     /// are the keys (a long sort without `key=`). `target` is the list
     /// `list.sort` sorts, its items already detached, or `None`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn sort_start(
         &mut self,
         xs: Value,
@@ -472,6 +475,7 @@ impl Vm {
     /// The sort's next step after a call to `_gc_wait`, whose safepoint
     /// runs the collection the sort waits for to its end.
     #[cold]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn sort_gc_wait(&mut self, state: Value, xs: Value, target: Value) -> Result<Next, Raised> {
         match self.prelude_fn("_gc_wait") {
             Ok(f) => {

@@ -321,6 +321,7 @@ pub(crate) fn mm_caller(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `_mm.locals()`: the guest scope behind the prelude's `_locals` frame.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mm_locals(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
     let mut base = vm.frame_base;
     let mut sp = vm.specials.len();
@@ -575,6 +576,7 @@ pub(crate) fn mm_exc_tb_here(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> 
 
 /// `_mm.make_class(name, bases, ns, kwargs, cell, meta, mro)`: the class
 /// `_class_big` checked the bases of and merged the MRO of.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mm_make_class(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let [name, bases, ns, kwargs, cell, meta, mro] =
         core::array::from_fn(|i| vm.arg_o(&a, i as u32));

@@ -215,6 +215,7 @@ impl Geo {
     /// with `4x + 1 = 5^k` modulo four times the slots, as `4(5i + 1) + 1`
     /// is `5(4i + 1)`. Found a bit at a time: a factor `5^(2^j)` flips bit
     /// `j + 2` of a power of 5 and keeps the bits below it.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn place(self, x: u32) -> u64 {
         let n = self.mask.count_ones();
         let m = (4u64 << n) - 1;
@@ -585,6 +586,7 @@ impl Vm {
     }
 
     /// An empty entries table for `cap` entries.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn dict_entries_table(&mut self, cap: usize) -> Result<Ref, Raised> {
         // Charged as the copy or rehash that fills it (docs/spec.md §5).
         if cap > 8 {
@@ -594,6 +596,7 @@ impl Vm {
     }
 
     /// An empty index table for `cap` entries.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn dict_index_table(&mut self, cap: usize) -> Result<Ref, Raised> {
         if cap > 8 {
             self.burn_result(cap * 8, false);
@@ -689,6 +692,7 @@ impl Vm {
 
     /// Entries used (live and deleted), the bound for iteration.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn dict_used(&self, d: Value) -> usize {
         d.as_obj()
             .and_then(|r| self.dv(r))
@@ -1230,6 +1234,7 @@ impl Vm {
     /// visits, and starts at the hash's first slot.
     #[allow(clippy::too_many_arguments, reason = "a lookup's state")]
     #[inline]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn probe_from<const RESUME: bool>(
         &self,
         dv: Dv,
@@ -1688,6 +1693,7 @@ impl Vm {
     /// deleted entries after it, as CPython's `popitem` drops them from
     /// `dk_nentries`: repeated calls are O(1) each, not a rescan of the
     /// deleted tail (charged per entry passed, docs/spec.md §5).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn dict_pop_last(&mut self, d: Value) -> Option<(Value, Value)> {
         let used = self.dict_used(d);
         let (e, kv) = (0..used)
@@ -1704,6 +1710,7 @@ impl Vm {
         Some(kv)
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn dict_del_at(&mut self, d: Value, e: u32) {
         let Some(r) = d.as_obj() else { return };
         let Some(dv) = self.dv(r) else { return };
@@ -2030,6 +2037,7 @@ impl Vm {
     /// `dict_merge` presizes: a small table resizes at once; for a big
     /// one, the capacity of the new tables the caller allocates and fills
     /// a slice per step ([`Vm::dict_move`], then [`Vm::dict_install`]).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn dict_reserve(&mut self, d: Value, need: usize) -> Result<Option<usize>, Raised> {
         let Some(r) = d.as_obj() else { return Ok(None) };
         let Some(dv) = self.dv(r) else {

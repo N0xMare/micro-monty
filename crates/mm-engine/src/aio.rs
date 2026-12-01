@@ -557,6 +557,7 @@ impl Vm {
 
     /// [`Vm::set_raw_of_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn set_raw_of(&mut self, v: Value, i: u32, w: u64) {
         self.set_raw_of_hot(v, i, w);
     }
@@ -1005,6 +1006,7 @@ impl Vm {
         }
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn vslot_raw_of(&self, v: Value, i: u32) -> u64 {
         v.as_obj().map_or(0, |r| self.raw_hot(r, i))
     }
@@ -1186,6 +1188,7 @@ impl Vm {
 
     /// Takes tracked gather `g` out of `gathers`, with its notifications
     /// from [`Vm::callback_queue`].
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn untrack_gather(&mut self, g: Value) {
         if !self.tracked(g) {
             return;
@@ -1211,6 +1214,7 @@ impl Vm {
 
     /// Writes the place of each tracked gather into it (`on`) or takes
     /// the places out when the scheduler drops its gathers.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn place_gathers(&mut self, on: bool) {
         for k in 0..self.gathers.len() {
             let g = self.gathers[k];
@@ -1251,6 +1255,7 @@ impl Vm {
     /// first when it is full or its holes outnumber its gathers, so it
     /// grows exactly when its gathers fill it.
     #[cfg(feature = "asyncio")]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn gathers_room(&mut self) -> usize {
         let len = self.gathers.len();
         if len == self.gathers.capacity() || self.gathers_holes > len - self.gathers_holes {
@@ -1363,6 +1368,7 @@ impl Vm {
     /// open), so the run does not hold it, or what its frame holds, to its
     /// end.
     #[cfg(feature = "asyncio")]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn unfinished_asyncgens(&self, list: Value) -> Vec<Value> {
         use crate::generator::g;
         let mut live = self.list_items(list);
@@ -3293,6 +3299,7 @@ impl Vm {
     /// for the steps that go on ([`Vm::cancel_step`]), the walk's frames,
     /// as deep as the tree, in it; nothing has changed yet. `kind`
     /// ([`cancel_for`]) and `owner` say who goes on when it ends.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_begin(
         &mut self,
         root: Value,
@@ -3354,6 +3361,7 @@ impl Vm {
 
     /// The scheduler's cancel ended: `took`, or `None` when it raised with
     /// nothing changed. `exc` is the pending exception as it began.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_end(&mut self, kind: u64, root: Value, owner: Value, took: Option<bool>, exc: Value) {
         match (kind, took) {
             // What the task waits on took the cancel it had to raise.
@@ -3426,6 +3434,7 @@ impl Vm {
     /// so a deadline or a park request would wait for the tick period to
     /// end, hundreds of steps on.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn cancel_step(
         &mut self,
         state: Value,
@@ -3486,6 +3495,7 @@ impl Vm {
 
     /// The first pass has ended: room for the callbacks the second will
     /// queue and for its frames, then the second pass from the root.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_turn(&mut self, w: &mut CancelWalk) -> Result<(), Raised> {
         if w.frames.try_reserve(w.deepest).is_err() {
             return Err(self.err(T::MemoryError, "cancel allocation failed"));
@@ -3508,6 +3518,7 @@ impl Vm {
     /// raises at its next step. Nothing else runs between the passes or
     /// their steps, and the second pass's settles change no task's waiter
     /// and no pending gather's children, so both walk the same tree.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_walk(&mut self, w: &mut CancelWalk, budget: &mut u64) -> Result<Walked, Raised> {
         let limit = self.recursion_limit as usize;
         while let Some(&f) = w.frames.last() {
@@ -3601,6 +3612,7 @@ impl Vm {
     /// What pending awaitable `c` passes a cancel to: a task what it waits
     /// on now (`_fut_waiter`: nothing while it runs or before it starts), a
     /// gather (not `as_completed`'s or `wait_for`'s waiter) its children.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_below(&self, c: Value) -> Option<Value> {
         match c.obj_kind().map(u16::from) {
             Some(ty::TASK) => {
@@ -3732,6 +3744,7 @@ impl Vm {
 
     /// Writes `w` to its state: the frames into `buf`, which has their
     /// room, then the words.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_save(&mut self, state: Value, buf: Ref, w: &CancelWalk) {
         for (k, f) in (0u32..).step_by(FRAME_WORDS).zip(&w.frames) {
             let next = i64::try_from(f.next).ok().and_then(Value::int);
@@ -4081,6 +4094,7 @@ impl Vm {
     /// no guest code (`LOOP_START_WAIT`, in the image), and the start is
     /// tried once more; `None` then. A second failure (`waited`) raises the
     /// error in the main task at its `await` ([`Vm::raise_at_main`]).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn start_failed(&mut self, entry: Ready, waited: bool) -> Option<Next> {
         if !matches!(entry, Ready::Task(_)) {
             self.callback_queue += 1;
@@ -4149,6 +4163,7 @@ impl Vm {
     /// with no guest code between steps; a park leaves the rest owed. The
     /// state the safepoints see is the trampoline's, with no registers:
     /// every task is suspended, so their saved states are the roots.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn hold_for_start(&mut self) -> Option<(ParkReason, State)> {
         let st = self.idle_state();
         while self.gc_waiting() {
@@ -4210,6 +4225,7 @@ impl Vm {
     /// guest: the run raises it when it ends (`Vm::escape`) and the entry
     /// waiting first (`requeued`) goes, as the run ends with the error.
     /// `None`: go on scheduling.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn raise_at_main(&mut self, e: Value, requeued: bool) -> Option<Next> {
         let teardown = self.loop_flags & crate::vm::LOOP_IN_RUN != 0
             && self

@@ -583,6 +583,7 @@ fn sha512(st: &mut [u64; 25], blk: &[u8]) {
     }
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn keccak(a: &mut [u64; 25]) {
     for rc in KECCAK_RC {
         let mut c = [0u64; 5];

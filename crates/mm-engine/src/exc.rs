@@ -270,6 +270,7 @@ impl Vm {
     /// e from x`) stays.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn fresh_memory_error(&mut self) {
         if let Some(r) = self.memory_error.as_obj() {
             let _ = self
@@ -455,6 +456,7 @@ impl Vm {
     /// `ImportError` being raised. Unlike a hint, these are the error's
     /// own attributes: when one has no room the `MemoryError` is raised
     /// instead, as CPython's error would not have been made.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_import_names(&mut self, name: &str, from: Value) {
         let e = self.exc;
         if e == self.memory_error {
@@ -520,6 +522,7 @@ impl Vm {
 
     /// `str()` of a `SyntaxError` carrying a filename or line number:
     /// `msg (file, line N)` with the file's base name, as CPython's.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn syntax_str(&mut self, e: Value) -> Result<Option<String>, Raised> {
         if !self.exc_type(e).is_subclass(T::SyntaxError) {
             return Ok(None);
@@ -616,6 +619,7 @@ impl Vm {
     /// `v` as CPython's `Py_ssize_t` conversion takes it: the int of an int
     /// (a bool or an int subclass's included), `OverflowError` past it, and
     /// `None` for anything else.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn unicode_ssize(&mut self, v: Value) -> Result<Option<Value>, Raised> {
         let v = self.unbx(v);
         match self.int_of(v) {
@@ -663,6 +667,7 @@ impl Vm {
     /// [`UNICODE_ATTRS`] of a Unicode error; `false` for other exceptions,
     /// and where a user class defines the name, which hides the member as
     /// in CPython (the instance's dict takes it).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn unicode_attr_set(
         &mut self,
         e: Value,
@@ -703,6 +708,7 @@ impl Vm {
     /// the prelude, which joins them a step at a time. Out of line: inlined
     /// in both callers it was 80 B more native code [M].
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn unicode_texts(&self, e: Value) -> Option<(Value, Value)> {
         let (r, c) = (self.unicode_text(e, 4)?, self.unicode_text(e, 0)?);
         let len = |v: Value| {
@@ -885,6 +891,7 @@ impl Vm {
 
     /// `NameError.name`, `AttributeError.name` and `AttributeError.obj`;
     /// `None` for other attributes and exceptions.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn exc_name_attr(&mut self, e: Value, attr: &str) -> Option<Value> {
         let kind = self.hint_kind(e)?;
         let i = match (attr, kind) {
@@ -897,6 +904,7 @@ impl Vm {
 
     /// Sets `NameError.name`, `AttributeError.name` or `AttributeError.obj`;
     /// `false` for other attributes and exceptions.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_exc_name_attr(
         &mut self,
         e: Value,
@@ -936,6 +944,7 @@ impl Vm {
     /// `AttributeError`; none for the others (`tname`, the class called,
     /// says so; an unexpected keyword names the builtin base, as CPython's
     /// argument parser does).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn exc_init_kwargs(
         &mut self,
         e: Value,
@@ -1018,6 +1027,7 @@ impl Vm {
     /// a `NameError`'s only with a traceback (`with_tb`), from the name and
     /// the raising frame; an `AttributeError`'s from its `name` and `obj`;
     /// an `ImportError`'s from the module.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn hint_of(&mut self, exc: Value, with_tb: bool) -> Value {
         let h = self.vslot(exc, HINT);
         // A Unicode error's tuple there is its fields.
@@ -1067,6 +1077,7 @@ impl Vm {
     /// Records the hint data of a missing module attribute: an
     /// `AttributeError` (`import`: false) or `from m import name`'s
     /// `ImportError`; `note` replaces the suggestion.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_module_hint_pending(
         &mut self,
         m: Value,
@@ -1092,6 +1103,7 @@ impl Vm {
     /// (underscored ones only for an underscored `wrong`), or `None` past
     /// `MAX_CANDIDATES`, counted before any is copied. Charges fuel by
     /// count. Runs only when a pending hint is rendered.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn hint_names(&mut self, names: &[Value], wrong: &str) -> Option<Vec<String>> {
         self.burn(names.len() as u64 / 8);
         let keep = |n: &str| wrong.starts_with('_') || !n.starts_with('_');
@@ -1450,6 +1462,7 @@ impl Vm {
 
     /// `exc.__traceback__`: the outermost entry, or `None` before it is
     /// raised.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn traceback_of(&mut self, exc: Value) -> Result<Value, Raised> {
         match self.tb_entries(exc).len() {
             0 => Ok(Value::NONE),

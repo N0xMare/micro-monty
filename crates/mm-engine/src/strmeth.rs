@@ -294,6 +294,7 @@ fn each_match(hay: &str, pat: &str, max: usize, f: &mut dyn FnMut(usize)) -> usi
 
 /// A `str` (or str subclass, as its value) argument, charged as byte work;
 /// `what` names it in the error ("" for CPython's bare "must be str").
+#[cfg_attr(mm_shipped, optimize(size))]
 fn charged_str_arg(vm: &mut Vm, v: Value, what: &str) -> Result<Value, Raised> {
     let b = if Vm::is_str(v) { v } else { vm.unbx(v) };
     if Vm::is_str(b) {
@@ -553,6 +554,7 @@ fn split_short_ascii_sep(
     })())
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn rsplit(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let sv = this_value(vm, &a, "rsplit")?;
     vm.burn_bytes(vm.str_bytes(sv).len());
@@ -698,6 +700,7 @@ fn strip_impl(
 /// of their highest code points, which their highest lead byte bounds
 /// (UTF-8 orders as code points do). An operand longer than a slice of
 /// `chars` is not read and counts as all of Unicode.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn strip_bitmap(vm: &Vm, s: Value, chars: Value) -> (usize, usize) {
     if vm.str_ascii(s) || vm.str_ascii(chars) {
         return (16, 0);
@@ -790,6 +793,7 @@ pub(crate) fn rstrip(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// Char-index window `[start, end)` of `str` `s` as byte offsets.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn window(vm: &mut Vm, s: Value, start: Value, end: Value) -> Result<(usize, usize), Raised> {
     let n = i64::try_from(vm.str_len(s)).unwrap_or(0);
     let fix = |vm: &mut Vm, v: Value, d: i64| -> Result<i64, Raised> {
@@ -849,6 +853,7 @@ pub(crate) fn endswith(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     affix(vm, &a, "endswith", false)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn replace(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = this_value(vm, &a, "replace")?;
     let old = str_arg_value(vm, vm.arg_o(&a, 1), "replace() argument 1")?;
@@ -958,6 +963,7 @@ fn case_room(vm: &mut Vm, s: &str, lowered: bool) -> Result<(usize, Scratch), Ra
     Ok((most, vm.hx(res)?))
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn upper(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let Some(v) = big_map(vm, &a, mk::UPPER, Value::NONE) {
         return v;
@@ -1035,6 +1041,7 @@ mod fm {
 
 /// `find`, `rfind` (`rev`), `index` and `rindex`: a long window is
 /// searched a step at a time (`scan_find`).
+#[cfg_attr(mm_shipped, optimize(size))]
 fn find_impl(vm: &mut Vm, a: &CallArgs, name: &str, rev: bool, mode: u64) -> Result<Value, Raised> {
     let s = this_value(vm, a, name)?;
     let sub = str_arg_value(vm, vm.arg_o(a, 1), &format!("{name}() argument 1"))?;
@@ -1198,6 +1205,7 @@ pub(crate) fn rindex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     find_impl(vm, &a, "rindex", true, fm::INDEX)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn count(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if opt(vm.arg_o(&a, 2)).is_none() && opt(vm.arg_o(&a, 3)).is_none() {
         let s = this_value(vm, &a, "count")?;
@@ -1322,6 +1330,7 @@ pub(crate) fn isspace(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     pred(vm, &a, "isspace", sk::SPACE, is_space)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn isprintable(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let Some(v) = big_scan(vm, &a, sk::PRINTABLE) {
         return v;
@@ -1330,12 +1339,14 @@ pub(crate) fn isprintable(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::from_bool(s.chars().all(crate::text::is_printable)))
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn isascii(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = this_value(vm, &a, "isascii")?;
     Ok(Value::from_bool(vm.str_ascii(s)))
 }
 
 /// CPython's `istitle`: cased runs start upper or title case, then lower.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn istitle(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let Some(v) = big_scan(vm, &a, sk::TITLE) {
         return v;
@@ -1360,6 +1371,7 @@ pub(crate) fn istitle(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::from_bool(cased))
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn cased(vm: &mut Vm, a: &CallArgs, name: &str, upper: bool) -> Result<Value, Raised> {
     if let Some(v) = big_scan(vm, a, if upper { sk::UPPER } else { sk::LOWER }) {
         return v;
@@ -1388,6 +1400,7 @@ pub(crate) fn islower(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     cased(vm, &a, "islower", false)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn title(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let Some(v) = big_map(vm, &a, mk::TITLE, Value::NONE) {
         return v;
@@ -1417,6 +1430,7 @@ pub(crate) fn capitalize(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.new_str(&out)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn casefold(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let Some(v) = big_map(vm, &a, mk::CASEFOLD, Value::NONE) {
         return v;
@@ -1446,6 +1460,7 @@ enum Case {
 /// not case-ignorable is cased and the next one is not, over the whole
 /// string, as in CPython's `lower_ucs4`, with Unicode 16's classes
 /// ([`class`]): written `σ`, it is pending until that next char.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn recase(s: &str, room: usize, pick: &mut dyn FnMut(usize, char) -> Case) -> String {
     let sigma = s.contains('Σ');
     let (mut cache, mut misses) = ([(0u32, 0u8); 64], 0u64);
@@ -1550,6 +1565,7 @@ fn ignorable_after_16(c: char) -> bool {
 
 /// Code points whose Final_Sigma class `core` takes from after Unicode
 /// 16: U+0295 (Ll in 16, Lo in 17) and those unassigned in 16.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn sigma_after_16(c: char) -> bool {
     c == '\u{295}' || uncased_in_16(c) || ignorable_after_16(c)
 }
@@ -1568,11 +1584,13 @@ fn case_after_16(c: char) -> bool {
 
 /// CPython's `Py_UNICODE_ISLOWER` (Lowercase in Unicode 16): U+0295 is
 /// Ll there and Lo in Unicode 17.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn is_lower(c: char) -> bool {
     (c.is_lowercase() && !uncased_in_16(c)) || c == '\u{295}'
 }
 
 /// CPython's `Py_UNICODE_ISUPPER` (Uppercase in Unicode 16).
+#[cfg_attr(mm_shipped, optimize(size))]
 fn is_upper(c: char) -> bool {
     c.is_uppercase() && !uncased_in_16(c)
 }
@@ -1858,6 +1876,7 @@ mod ucd {
         false
     }
 }
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn zfill(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let sv = this_value(vm, &a, "zfill")?;
     let w = vm.int_arg(vm.arg_o(&a, 1), "width")?;
@@ -1892,6 +1911,7 @@ pub(crate) fn zfill(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.new_str(&out)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn expandtabs(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     this_value(vm, &a, "expandtabs")?;
     let size = match given(vm.arg_o(&a, 1)) {
@@ -1974,6 +1994,7 @@ fn tabs(s: &str, size: i64, out: &mut dyn FnMut(char, usize)) {
     }
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn pad(vm: &mut Vm, a: &CallArgs, name: &str, align: char) -> Result<Value, Raised> {
     let sv = this_value(vm, a, name)?;
     let w = vm.int_arg(vm.arg_o(a, 1), "width")?;
@@ -2123,6 +2144,7 @@ pub(crate) fn rpartition(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     partition_impl(vm, &a, true)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn partition_impl(vm: &mut Vm, a: &CallArgs, right: bool) -> Result<Value, Raised> {
     // The receiver, maybe a subclass instance (`Vm::native_self`).
     let this = vm.arg_o(a, 0);
@@ -2161,6 +2183,7 @@ fn partition_impl(vm: &mut Vm, a: &CallArgs, right: bool) -> Result<Value, Raise
     vm.alloc_tuple(&items)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn remove_affix(vm: &mut Vm, a: &CallArgs, name: &str, prefix: bool) -> Result<Value, Raised> {
     let s = this_value(vm, a, name)?;
     let p = charged_str_arg(vm, vm.arg_o(a, 1), &format!("{name}() argument"))?;
@@ -2188,6 +2211,7 @@ pub(crate) fn removesuffix(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `str.format` with positional and keyword fields and format specs.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn format(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let sv = vm.arg(&a, 0);
     if Vm::is_str(sv) && big_text(vm, sv, 1) {
@@ -2357,6 +2381,7 @@ fn format_long(vm: &mut Vm, s: Value) -> Result<Value, Raised> {
     Ok(s)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn translate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = this_value(vm, &a, "translate")?;
     let table = vm.arg_o(&a, 1);
@@ -2502,6 +2527,7 @@ impl Walk {
         self.v[2].as_int().unwrap_or(-1)
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn run(&mut self, vm: &mut Vm) -> Result<Option<Value>, Raised> {
         let r = match self.op {
             op::STR_FILL | op::STR_JOIN => fill_run(vm, self),
@@ -2516,6 +2542,7 @@ impl Walk {
 }
 
 /// Chunked operation `op`: its first step here, the rest in `_steps`.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn walk(vm: &mut Vm, op: u8, v: [Value; 4], w: [u64; 7]) -> Result<Value, Raised> {
     let mut k = Walk {
         op,
@@ -2581,6 +2608,7 @@ impl Vm {
 }
 
 /// A new byte block of `n` bytes for a result built a step at a time.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn block(vm: &mut Vm, n: usize) -> Result<Value, Raised> {
     let res = vm.heap.alloc_bytes_zeroed(n);
     let b = vm.hx(res)?;
@@ -2592,6 +2620,7 @@ fn block(vm: &mut Vm, n: usize) -> Result<Value, Raised> {
 /// charging the step one unit per 64; the chars copied (counted unless
 /// `ascii`).
 #[allow(clippy::too_many_arguments, reason = "a copy and its charge")]
+#[cfg_attr(mm_shipped, optimize(size))]
 fn put(
     vm: &mut Vm,
     k: &mut Walk,
@@ -2636,6 +2665,7 @@ fn missing(t: &[u8]) -> usize {
 /// bytes of block `out` as UTF-8: the continuation bytes at `from` are
 /// those the char begun at `o` needs, so a forged offset cannot cut a
 /// char or splice two.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn seam_ok(vm: &Vm, out: ByteRef, o: usize, src: ByteRef, from: usize) -> bool {
     let need = vm
         .heap
@@ -2672,6 +2702,7 @@ fn push_char(out: &mut Vec<u8>, ch: &[u8]) {
 }
 
 /// Writes `text` into block `out` at `to`.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn put_text(vm: &mut Vm, out: Value, to: usize, text: &[u8]) -> Result<(), Raised> {
     let dst = out
         .as_byte_ref()
@@ -2704,6 +2735,7 @@ fn data(vm: &mut Vm, x: Value) -> Result<ByteRef, Raised> {
 
 /// The data block of `str` `x`, its length in bytes and chars, and
 /// whether it is ASCII (a bytes-like: its data, counted as ASCII).
+#[cfg_attr(mm_shipped, optimize(size))]
 fn info(vm: &mut Vm, x: Value) -> Result<(ByteRef, usize, u64, bool), Raised> {
     if Vm::is_bytes_like(x) {
         let Some(b) = vm.data_block(x) else {
@@ -2724,6 +2756,7 @@ fn info(vm: &mut Vm, x: Value) -> Result<(ByteRef, usize, u64, bool), Raised> {
 }
 
 /// The `str` over block `out`, all `o` bytes of it written.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn finish(vm: &mut Vm, out: Value, o: usize, chars: u64) -> Result<Option<Value>, Raised> {
     let Some(b) = out.as_byte_ref() else {
         return Err(vm.bad_step());
@@ -2817,6 +2850,7 @@ fn find_in(h: &[u8], from: usize, lim: usize, p: &[u8]) -> Option<usize> {
 }
 
 /// The last match of `p` (non-empty, valid UTF-8) in `h[lo..hi]`.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn rfind_in(h: &[u8], lo: usize, hi: usize, p: &[u8]) -> Option<usize> {
     let w = h.get(lo..hi)?;
     if p.len() > SHORT_PAT {
@@ -2863,6 +2897,7 @@ pub(crate) fn fill_parts(vm: &mut Vm, parts: &[(Value, usize, usize)]) -> Result
 
 /// [`fill_parts`] making a `bytes` when `bytes` (its pieces are strs or
 /// `bytes`).
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn fill_kind(
     vm: &mut Vm,
     parts: &[(Value, usize, usize)],
@@ -2999,6 +3034,7 @@ pub(crate) fn join_big(vm: &mut Vm, sep: Value, items: Value) -> Result<Value, R
 /// `sep.join(items)` for a bytes-like `sep` and a list or tuple of
 /// bytes-likes, each read in place, a step at a time as a str's (value
 /// slot 2 `True` for a `bytes` result, `False` for a `bytearray`).
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn join_bytes(vm: &mut Vm, sep: Value, items: Value) -> Result<Value, Raised> {
     walk(
         vm,
@@ -3511,6 +3547,7 @@ fn split_big(vm: &mut Vm, s: Value, sep: Value, max: usize, mode: u64) -> Result
 
 /// Whether `Σ` lowers to final `ς` at the end of `cs` (std's context
 /// rule, which `str::to_lowercase` applies and `char` cannot ask).
+#[cfg_attr(mm_shipped, optimize(size))]
 fn sigma_probe(cs: &[char]) -> bool {
     let s: String = cs.iter().collect();
     s.to_lowercase().ends_with('ς')
@@ -3691,6 +3728,7 @@ fn ascii_map(kind: i64, text: &str, at: usize, st: &mut u64, out: &mut String) {
 
 /// Writes `ς` over the pending `σ` at `at` of the result (in `buf` when
 /// at or after `o`, where `buf` goes).
+#[cfg_attr(mm_shipped, optimize(size))]
 fn final_sigma(
     vm: &mut Vm,
     out: Value,

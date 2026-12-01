@@ -262,6 +262,7 @@ impl StdModule {
 /// charged the full decode. A restored code is a stdlib module's (its
 /// `gslot`, its module's codes from `module_base`) or a prelude unit's (its
 /// source's unit, from `module_base`); `Invalid` if the bundle is corrupt.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn load_bytecode_in(
     codes: &mut [Arc<CodeObj>],
     ci: usize,
@@ -1918,6 +1919,7 @@ impl Vm {
     }
 
     /// A new globals dict (indexed, flagged [`GLOBALS_FLAG`]).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn new_globals_dict(&mut self, cap: usize) -> Result<Value, Raised> {
         let d = self.new_dict_indexed(cap)?;
         if let Some(r) = d.as_obj() {
@@ -2148,6 +2150,7 @@ impl Vm {
         reason = "out of line (`execute` takes its address), every `safepoint` paid a call: 22 Ir a check [M]"
     )]
     #[inline(always)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn charge_ticks(&mut self) {
         let used = self.ticks_used();
         if let Some(f) = self.fuel {
@@ -2317,6 +2320,7 @@ impl Vm {
     /// step per safepoint. Returns whether it will.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn oom_retry(&mut self, n: &crate::builtins::Native, a: &CallArgs) -> bool {
         let pure = Self::native_pure(n)
             || match (n.owner, n.name()) {
@@ -2355,6 +2359,7 @@ impl Vm {
 
     /// Whether builtin `n` changes nothing before its result is allocated,
     /// so it may run again after a collection ([`Vm::oom_retry`]).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn native_pure(n: &crate::builtins::Native) -> bool {
         match n.owner {
             Some(T::str | T::bytes | T::int | T::float | T::tuple | T::frozenset) => true,
@@ -2501,6 +2506,7 @@ impl Vm {
     /// the instruction's, so the dispatch arms stay unchanged.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn oom_retry_fault(&mut self, st: &State) -> bool {
         use mm_compile::bytecode::{op, operand};
         let seq = |v: Value| v.is_obj_kind(ty::LIST as u8) || v.is_obj_kind(ty::TUPLE as u8);
@@ -2732,6 +2738,7 @@ impl Vm {
     /// a step at the limit collected for ever.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn oom_defer(&mut self) -> bool {
         if self.exc_type(self.exc) != T::MemoryError || !self.room_may_help() {
             return false;
@@ -2760,6 +2767,7 @@ impl Vm {
     /// retry abandons that mark, so one collection ends the wait. Compared
     /// by count alone, the step deferred for ever with nothing left to
     /// collect [M, reviewer: 565M units, heap unchanged].
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn oom_deferred(&self) -> bool {
         self.oom_defer_at > self.heap.stats().collections && self.gc_held()
     }
@@ -2785,6 +2793,7 @@ impl Vm {
     /// The engine's own collections (a cell's start at the wall, a cell's
     /// end, code reclamation, a compile refused for room, a snapshot's)
     /// call the heap directly and are not charged.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn guest_collection(&mut self, why: GuestGc) {
         match why {
             GuestGc::Refused(false) => {}
@@ -2817,6 +2826,7 @@ impl Vm {
         }
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn oom_retry_if(&mut self, pure: bool, at: u64) -> bool {
         self.fresh_consumed();
         // A retry of unknown instruction (`at` is `u64::MAX`: a binary
@@ -3755,6 +3765,7 @@ impl Vm {
     /// A list's item buffer of `n` slots, which its builder writes before
     /// reading: a large one is not filled (`Heap::alloc_unfilled`), so
     /// its pages fault in a step at a time as the items go in.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn alloc_items(&mut self, n: usize) -> Result<Ref, Raised> {
         let n32 = u32::try_from(n).map_err(|_| self.err(T::MemoryError, ""))?;
         {
@@ -4012,6 +4023,7 @@ impl Vm {
 
     /// Length of a list.
     #[inline]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn list_len_hot(&self, l: Value) -> usize {
         l.as_obj()
             .map_or(0, |r| usize::try_from(self.raw_hot(r, 1)).unwrap_or(0))
@@ -4198,6 +4210,7 @@ impl Vm {
 
     /// A list of `len` items, to be filled before they are read, with room for `cap` (appends up
     /// to it copy nothing).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn list_with_room(&mut self, len: usize, cap: usize) -> Result<Value, Raised> {
         // `new_list` leaves room for 4.
         let l = self.new_list(&[])?;
@@ -4252,12 +4265,14 @@ impl Vm {
     /// buffer, which even its first append must replace. Its capacity
     /// marks an untouched target across a park without charging normal
     /// list writes for mutation tracking.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn sort_detach(&mut self, target: Value) -> Result<Value, Raised> {
         let xs = self.new_list(&[])?;
         self.list_move(xs, target, 0)?;
         Ok(xs)
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn sort_detached(&self, target: Value) -> bool {
         self.list_buf(target)
             .is_some_and(|buf| self.obj_len(buf) == 0)
@@ -4265,6 +4280,7 @@ impl Vm {
 
     /// List `to` takes list `from`'s items (its buffer, no copy), and
     /// `from` gets an empty one of the given capacity.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn list_move(
         &mut self,
         to: Value,
@@ -4373,6 +4389,7 @@ impl Vm {
     }
 
     /// Replaces a list's contents.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn list_set_items(&mut self, l: Value, items: &[Value]) -> Result<(), Raised> {
         let Some(r) = l.as_obj() else { return Ok(()) };
         // Clearing an untouched sort target (including an empty slice
@@ -4427,6 +4444,7 @@ impl Vm {
     }
 
     /// The source file of loaded code `ci`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn source_of(&self, ci: u32) -> Option<&Source> {
         let c = self.codes.get(ci as usize)?;
         self.sources.get(c.source as usize)

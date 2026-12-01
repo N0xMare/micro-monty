@@ -48,6 +48,7 @@ const SAME: usize = 64;
 /// free. `Ok` is the next index to look at; `Err` the index where the
 /// budget ran out.
 #[inline]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn pass_same(xa: &[u64], xb: &[u64], i: u32, left: &mut u32) -> Result<u32, u32> {
     let at = |j: usize| u32::try_from(j).unwrap_or(u32::MAX);
     let mut j = i as usize;
@@ -260,6 +261,7 @@ struct Stack {
 }
 
 impl Stack {
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn push(&mut self, heap: &Heap, f: Frame) -> bool {
         if let Some(slot) = self.inline.get_mut(self.n) {
             *slot = Some(f);
@@ -462,6 +464,7 @@ impl Vm {
     /// Runs frame `first` and everything it starts to the end. Most walks
     /// (flat sequences, keys that compare at once) finish in the first
     /// step without a child; only one that starts a child builds a stack.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn walk(&self, mut first: Frame, left: &mut u32) -> Out {
         // The sequence frames' steps are called directly: comparing flat
         // tuples and lists (sort keys) is the hot case.
@@ -685,6 +688,7 @@ impl Vm {
     }
 
     /// Key equality once the hashes match: two `str`s compare at once.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn start_key_eq(&self, key: Value, k: Value, depth: u32, left: &mut u32) -> Start {
         if Vm::is_str(key)
             && Vm::is_str(k)
@@ -801,6 +805,7 @@ impl Vm {
     }
 
     /// `a <= b` for two sets at nesting `depth`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn start_subset(&self, a: Value, b: Value, depth: u32) -> Start {
         if self.set_len(a) > self.set_len(b) {
             return Start::Leaf(Ok(Res::Bool(false)));
@@ -831,6 +836,7 @@ impl Vm {
     }
 
     /// Key `k` (hash `h`) in dict `d`, inside a walk at `depth`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn start_probe(&self, d: Ref, k: Value, h: u64, depth: u32) -> Start {
         let Some(dv) = self.dv(d) else {
             return Start::Leaf(Ok(Res::Found(None)));

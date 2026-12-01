@@ -57,6 +57,7 @@ impl Out {
     }
 
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn grow(&mut self, vm: &mut Vm, needed: usize) -> Result<(), Raised> {
         let old = self.buf.capacity();
         let capacity = crate::scratch::grown(old, needed, 64, vm.heap.available_bytes());
@@ -76,6 +77,7 @@ impl Out {
         vm.hx(res)
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn push(&mut self, vm: &mut Vm, s: &str) -> Result<(), Raised> {
         self.reserve(vm, s.len())?;
         self.buf.push_str(s);
@@ -137,6 +139,7 @@ impl Out {
     }
 
     /// Appends the body of a JSON string literal for `s`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn escape(&mut self, vm: &mut Vm, s: &str, ascii: bool) -> Result<(), Raised> {
         let len = escaped_len(s, ascii);
         self.reserve(vm, len)?;
@@ -158,6 +161,7 @@ impl Out {
     }
 
     /// The text as a `str`, with no second pass over it.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn finish(self, vm: &mut Vm) -> Result<Value, Raised> {
         let n = self.buf.len();
         if n <= 1 {
@@ -208,6 +212,7 @@ fn push_escaped(out: &mut String, s: &str, ascii: bool, escaped_len: usize) {
 
 /// The body of a JSON string literal for `s`: quotes, backslashes and
 /// control characters escaped, everything else (non-ASCII included) copied.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn push_ascii_escaped(out: &mut String, s: &str) {
     let mut last = 0;
     for (i, &c) in s.as_bytes().iter().enumerate() {
@@ -234,6 +239,7 @@ fn push_ascii_escaped(out: &mut String, s: &str) {
 }
 
 /// A float's JSON text.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn float_text(vm: &mut Vm, f: f64, allow_nan: bool) -> Result<String, Raised> {
     if f.is_finite() {
         return Ok(float_repr(f));
@@ -259,6 +265,7 @@ fn is_int(v: Value) -> bool {
 }
 
 /// `_json_str(s, ensure_ascii)`.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn pl_json_str(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let ascii = vm.truthy(vm.arg(&a, 1));
     let s = vm.unbx(vm.arg(&a, 0));
@@ -277,6 +284,7 @@ pub(crate) fn pl_json_str(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `_json_float(f, allow_nan)`.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn pl_json_float(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let f = vm.unbx(vm.arg(&a, 0)).as_float().unwrap_or(0.0);
     let allow = vm.truthy(vm.arg(&a, 1));
@@ -361,6 +369,7 @@ enum Ended {
 /// allow_nan, ensure_ascii, check_circular, default)`: the JSON text, or
 /// `_MISSING` when a value needs the prelude's Python encoder; a long one
 /// goes on in `_json_steps` ([`Vm::json_dump_step`]).
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn pl_json_encode(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let indent = vm.arg(&a, 1);
     let (ks, is) = (vm.arg(&a, 2), vm.arg(&a, 3));
@@ -404,6 +413,7 @@ impl Enc {
 
 /// Encodes `root`: its text, `_MISSING`, or the request that goes on in
 /// `_json_steps` (the strs are `enc`'s options, kept in the state).
+#[cfg_attr(mm_shipped, optimize(size))]
 fn dump_start(
     vm: &mut Vm,
     enc: &Enc,
@@ -482,6 +492,7 @@ fn room_for(need: usize) -> usize {
 /// [`GROW_MAX`] and the largest object, or just to `need` when that does not
 /// fit the memory limit. A text over the largest object is a `MemoryError`.
 /// Says whether the room grew.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn put(
     vm: &mut Vm,
     text: &mut Value,
@@ -702,6 +713,7 @@ fn dump_ok(vm: &Vm, text: Value, next: Value, raw: &[u64; 6]) -> bool {
 /// (the str for a long str), a dict's sorted keys, the next index, and the
 /// kind (0 sequence, 1 dict, 2 sorted dict, 3 str; +4 before a dict's
 /// first key, or for a key's str, whose value is the second item).
+#[cfg_attr(mm_shipped, optimize(size))]
 fn save_levels(vm: &mut Vm, stack: &NativeVec<Level>, levels: Value) -> Result<(), Raised> {
     for l in stack {
         let (id, src, next, kind) = match l {
@@ -1204,6 +1216,7 @@ fn map_level(id: Value, items: Ref, end: u32) -> Level {
 }
 
 /// Dict `id`'s entries in the order of key list `keys`.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn sorted_level(vm: &mut Vm, id: Value, keys: Value) -> Result<Level, Raised> {
     let Some((items, end)) = vm.seq_storage(keys) else {
         return Err(vm.bad_step());
@@ -1574,6 +1587,7 @@ impl Dec {
     }
 
     /// Reads the innermost of `ctxs`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn load_top(&mut self, vm: &Vm) {
         let n = vm.list_len(self.ctxs);
         let mut top = [Value::NONE; 3];
@@ -2294,6 +2308,7 @@ fn close(vm: &mut Vm, d: &mut Dec) -> Result<Value, Raised> {
 /// Ends a step: the values of the innermost of `ctxs` join it, and the
 /// containers the step opened become arena containers of their items so
 /// far, in `ctxs`.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn spill(vm: &mut Vm, d: &mut Dec) -> Result<(), Raised> {
     flush(vm, d, d.stack.first().map_or(d.vals.len(), Ctx::start))?;
     if let (Some(buf), Some(_)) = (vm.list_buf(d.ctxs), d.top) {

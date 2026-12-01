@@ -4039,6 +4039,7 @@ impl Vm {
     /// so ordinary classes pay as before; never more than a whole walk, so
     /// a fresh walk can always pay its first item, the one MRO scan a
     /// single class's check is anyway.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn check_cost(&self, c: Value, depth: usize) -> usize {
         const SHALLOW: usize = 16;
         let n = self.mro_depth(self.class_of(c)) + if Vm::is_type(c) { depth } else { 0 };
@@ -4861,6 +4862,7 @@ impl Vm {
     /// `waited` in its state `st`, so in the image too: a failure again
     /// before a slice writes its output stands.
     #[cold]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn sort_wait(
         &mut self,
         st: Value,
@@ -7116,6 +7118,7 @@ fn object_init_subclass(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 // ------------------------------------------------------- exceptions
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn exc_init(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let Some(decode) = plain_unicode_error(vm, vm.arg_o(&a, 0)) {
         return unicode_init_m(vm, a, decode);
@@ -7157,6 +7160,7 @@ fn unicode_encode_str(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `self` of a method `name` of `UnicodeDecodeError` (`decode`) or
 /// `UnicodeEncodeError`: CPython's `TypeError` for anything else.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn unicode_self(vm: &mut Vm, e: Value, decode: bool, name: &str) -> Result<mm_core::Ref, Raised> {
     if let Some(r) = e.as_obj().filter(|_| vm.unicode_decode(e) == Some(decode)) {
         return Ok(r);
@@ -7453,6 +7457,7 @@ fn self_iter(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(vm.arg_o(&a, 0))
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn gen_throw(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let g = own_self(vm, &a, &[ty::GEN], T::generator, "throw")?;
     let e = thrown(vm, &a)?;
@@ -7516,6 +7521,7 @@ fn thrown(vm: &mut Vm, a: &CallArgs) -> Result<Value, Raised> {
 
 /// `throw(cls)` (`name`) for a class Python code instantiates: the
 /// prelude calls it and throws what it gives, or the error it raised.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn throw_class(vm: &mut Vm, a: &CallArgs, name: &str) -> Result<Value, Raised> {
     let name = vm.new_str(name)?;
     let args = alloc::vec![vm.arg_o(a, 0), vm.arg_o(a, 1), name];
@@ -8288,12 +8294,14 @@ fn pl_type_name(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
+#[cfg_attr(mm_shipped, optimize(size))]
 fn pl_class_slot(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let c = vm.arg_o(&a, 0);
     let name = vm.arg_o(&a, 1);
     Ok(vm.class_lookup(c, name).unwrap_or_else(|| vm.arg_o(&a, 2)))
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn pl_index_callable(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = vm.arg_o(&a, 0);
     let c = vm.class_of(x);
@@ -8373,6 +8381,7 @@ fn bi_import(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// The registry or a module namespace without materializing its exports.
 /// Only the prelude uses this; it exposes reads of names, not the dicts.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn mm_module_dict(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if a.n == 0 {
         return Ok(vm.modules);
@@ -9332,6 +9341,7 @@ fn early_src(vm: &mut Vm, o: Value) -> Result<(Value, u64), Raised> {
 
 /// Whether a bulk operation reads `o` in place: a list, tuple, set, dict,
 /// range or dict view.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn in_place(vm: &Vm, o: Value) -> bool {
     matches!(
         o.obj_kind().map(u16::from),
@@ -9603,6 +9613,7 @@ fn dict_fromkeys(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.bulk(&[d, keys, v], phase(act::KEYS, 0, 1, 2), 0, true)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn set_update(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     set_update_many(vm, &a, mm_compile::ast::BinOp::BitOr, "update")
 }

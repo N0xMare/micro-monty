@@ -238,6 +238,7 @@ impl Vm {
         Ok(Value::from_ref(r, ty::SET as u8))
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn set_table(&mut self, size: usize) -> Result<(Value, Value), Raised> {
         Ok((self.set_keys(size)?, self.set_hashes(size)?))
     }
@@ -261,6 +262,7 @@ impl Vm {
         Ok(Value::from_ref(self.hx_hot(res)?, ty::RAW as u8))
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_parts(&self, s: Value) -> Option<(Ref, Ref, Ref, usize)> {
         // Verified bytecode checks operand ranges, not their runtime types.
         // A tuple's references must not be interpreted as a hash table.
@@ -420,6 +422,7 @@ impl Vm {
 
     /// The first element of set `s` at slot `i` or after, with its stored
     /// hash; `i` becomes its slot.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_entry_from(&self, s: Value, i: &mut usize) -> Option<(Value, u64)> {
         let (_, k, h, size) = self.set_parts(s)?;
         let keys = self.heap.slot_words(k).ok()?;
@@ -549,6 +552,7 @@ impl Vm {
     /// table than `table`: the compare rebuilt the table, and the probe
     /// starts again, as CPython's lookups do when the table changed.
     #[allow(clippy::type_complexity, reason = "a lookup's state")]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn probe_place(
         &self,
         at: Value,
@@ -597,6 +601,7 @@ impl Vm {
     /// the walk already holds, written into `prev` when it is the tuple the
     /// last call made (the twin's own, which nothing else reads), so a
     /// lookup that hands Python many keys allocates one tuple.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn probe_key(
         &mut self,
         cand: Option<(i64, Value)>,
@@ -661,6 +666,7 @@ impl Vm {
     /// place, as CPython's `smalltable` is: a lookup whose `__eq__` cleared
     /// and refilled the set then goes on, as CPython's does
     /// ([`Vm::set_probe_py`]).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_clear(&mut self, s: Value) -> Result<(), Raised> {
         if let Some((r, k, h, 8)) = self.set_parts(s) {
             for i in 0..8 {
@@ -682,6 +688,7 @@ impl Vm {
     }
 
     /// Removes the element in slot `i`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_remove_at(&mut self, s: Value, i: usize) {
         if let Some((r, k, h, size)) = self.set_parts(s)
             && i < size
@@ -749,6 +756,7 @@ impl Vm {
     }
 
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn set_grow_after_add(
         &mut self,
         s: Value,
@@ -924,6 +932,7 @@ impl Vm {
     }
 
     /// Takes back the insertion [`Vm::set_put`] made into empty slot `i`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn set_unput(&mut self, s: Value, i: usize) {
         if let Some((r, k, h, _)) = self.set_parts(s) {
             let idx = u32::try_from(i).unwrap_or(0);
@@ -1085,6 +1094,7 @@ impl Vm {
     }
 
     /// `s.discard(key)`; whether it was present.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_discard(&mut self, s: Value, key: Value) -> Result<bool, Raised> {
         let hash = self.set_key_hash(key)?;
         let Some(i) = self.set_find_r(s, key, hash)? else {
@@ -1102,6 +1112,7 @@ impl Vm {
 
     /// A new empty set, a frozenset if `like` is one (set operators return
     /// the left operand's type).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn new_set_like(&mut self, like: Value) -> Result<Value, Raised> {
         let out = self.new_set()?;
         self.set_freeze_like(out, like);
@@ -1129,6 +1140,7 @@ impl Vm {
     }
 
     /// CPython's `frozenset_hash`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn frozenset_hash(&self, s: Value) -> i64 {
         let shuffle = |h: u64| ((h ^ 0x055b_4db3) ^ (h << 16)).wrapping_mul(3_644_798_167);
         let mut h: u64 = 0;
@@ -1187,6 +1199,7 @@ impl Vm {
     /// `a`, which a frozenset never is), in steps when `top`. The bulk
     /// result is the receiver for in-place operators (which may be a
     /// subclass instance), a new set otherwise, or `None` for update methods.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_binop(
         &mut self,
         op: mm_compile::ast::BinOp,
@@ -1266,6 +1279,7 @@ impl Vm {
     }
 
     /// `a <= b`, raising.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_issubset_r(&mut self, a: Value, b: Value) -> Result<bool, Raised> {
         let mut left = WALK;
         let r = self.set_issubset(a, b, 0, &mut left);
@@ -1351,6 +1365,7 @@ impl Vm {
     /// and goes on in `_steps` (`nstep::op::BULK`), and an item that needs
     /// Python code hands the rest to the prelude's `_bulk`; without, it
     /// runs to the end and such an item raises for the caller's twin.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn bulk(
         &mut self,
         regs: &[Value],
@@ -1400,6 +1415,7 @@ impl Vm {
     /// part way through a rebuild into new tables `nk`, `nv` (`j` old
     /// slots or entries moved, `n` entries for a dict), which goes on
     /// first.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn bulk_with(
         &mut self,
         regs: &[Value],
@@ -1799,6 +1815,7 @@ impl Vm {
 
     /// Set `out` takes the table of set `src`, a temporary (CPython's
     /// `set_swap_bodies`; `out` keeps its finger).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_move(&mut self, out: Value, src: Value) {
         if let (Some(o), Some(s)) = (out.as_obj(), src.as_obj())
             && Self::is_set(out)
@@ -1833,6 +1850,7 @@ impl Vm {
     /// The table size, and the `minused` behind it, that `set_merge`
     /// presizes set `out` to before taking in `n` entries of a set or a
     /// dict, if the table changes.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn merge_size(&self, out: Value, n: u64) -> Option<(usize, usize)> {
         let (r, _, _, size) = self.set_parts(out)?;
         let (fill, used) = (self.raw(r, FILL), self.raw(r, USED));
@@ -2046,6 +2064,7 @@ impl Vm {
     ///
     /// The state's layout (`nstep::STEPS`) grows by the two values and
     /// two words; the snapshot build id moves with it.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn dict_grow_slice(
         &mut self,
         d: Value,

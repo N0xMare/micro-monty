@@ -154,6 +154,7 @@ impl Vm {
 
     /// Does growing bytearray `v` to `need` bytes move more than a step's
     /// copy into a new block?
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn ba_grows_far(&self, v: Value, need: usize) -> bool {
         let cap = self
             .ba_block(v)
@@ -234,6 +235,7 @@ impl Vm {
 
     /// Replaces `v[lo:hi]` with the bytes of `src` (a `bytes` or another
     /// `bytearray`; `None` deletes). `src` must not be `v` itself.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn ba_splice(
         &mut self,
         v: Value,
@@ -687,6 +689,7 @@ pub(crate) fn extend(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `bytearray.insert(index, item)`.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn insert(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = this(vm, &a, "insert")?;
     let i = vm.int_arg(vm.arg_o(&a, 1), "index")?;
@@ -711,6 +714,7 @@ pub(crate) fn insert(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `bytearray.pop(index=-1)`.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn pop(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = this(vm, &a, "pop")?;
     let i = match vm.arg_o(&a, 1) {
@@ -730,6 +734,7 @@ pub(crate) fn pop(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `bytearray.remove(value)`.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn remove(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = this(vm, &a, "remove")?;
     let x = vm.byte_arg(vm.arg_o(&a, 1))?;

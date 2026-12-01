@@ -133,6 +133,7 @@ pub(crate) fn caller_frame(
 /// The records of the `depth` frames below the running one (whose base is
 /// `base`), innermost first, decoded from their headers; `None` if a header
 /// is malformed or the special records do not match the headers.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn walk_frames(
     stack: &[Value],
     specials: &[Frame],
@@ -202,6 +203,7 @@ pub(crate) fn dead_fill(
 /// running frame's top. Done whenever roots are taken, and only then
 /// (`Vm::gc`'s `roots`). The headers are read in place, as `walk_frames`
 /// reads them, and a malformed one ends the walk.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn clear_dead(
     stack: &mut [Value],
     specials: &[Frame],
@@ -899,6 +901,7 @@ impl Vm {
 
     /// A frame state that calls `func(*args)` as the bottom frame of the
     /// running task (post-mortem prelude work).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn bottom_call(&mut self, func: Value, args: &[Value]) -> Result<State, Raised> {
         let cidx = u32::try_from(self.vslot_raw(func, fn_slot::CODE)).unwrap_or(0);
         let Some(code) = self.codes.get(cidx as usize).cloned() else {
@@ -2466,6 +2469,7 @@ impl Vm {
     /// builtins requesting builtins pushes no frame of its own, so it is
     /// bounded here (`object.__str__` as `__repr__` chains without end).
     #[cold]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn request_next(
         &mut self,
         pending: &mut Vec<Cont>,
@@ -2947,6 +2951,7 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn note_raise_slow(&mut self, st: &State, e: Value) -> Result<(), Raised> {
         if !e.is_obj_kind(ty::EXC as u8) || !self.wants_raise_names(e) {
             return Ok(());
@@ -3231,6 +3236,7 @@ impl Vm {
 
     /// CPython's `_PyObject_FunctionStr`: `module.qualname()` unless the
     /// module is `builtins`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn callee_name(&self, f: Value) -> String {
         // A bound method is named as its function.
         let f = if f.is_obj_kind(ty::BOUND as u8) || f.is_obj_kind(ty::METHOD as u8) {

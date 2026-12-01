@@ -323,6 +323,7 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn decode_bytecode(&mut self, ci: u32) -> Result<(), Raised> {
         let cache = self.module_cache.clone();
         crate::vm::load_bytecode_in(

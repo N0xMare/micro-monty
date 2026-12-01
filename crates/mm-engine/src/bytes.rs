@@ -972,6 +972,7 @@ impl Vm {
 
     /// Whether byte item `x` is an object whose `__index__` (Python code)
     /// gives its value.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn byte_needs_index(&self, x: Value) -> bool {
         // An int subclass (IntEnum) is its value.
         let x = self.int_unbx(x);
@@ -1340,6 +1341,7 @@ pub(crate) fn affix_window(hay: Option<&[u8]>, n: usize, prefix: bool) -> Option
 
 /// `startswith` and `endswith` over a tuple, for both text and bytes.
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn tuple_affix(
     vm: &mut Vm,
     src: Value,
@@ -1476,6 +1478,7 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(result)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn byte_set(bytes: &[u8]) -> [u64; 4] {
     let mut bits = [0u64; 4];
     if bytes.len() <= 256 {

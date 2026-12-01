@@ -58,6 +58,7 @@ const EXACT: u64 = 1100;
 const SPEC_UNITS: u64 = 8;
 
 /// `ascii()` of a repr.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn ascii_escape(vm: &mut Vm, s: NativeText) -> Result<NativeText, Raised> {
     if s.is_ascii() {
         return Ok(s);
@@ -707,6 +708,7 @@ impl Vm {
 
     /// `list` (a new one for `None`) with `parts` appended, a piece as
     /// three items: the pieces of a long format between its steps.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn pct_keep(&mut self, list: Value, parts: &[(Value, usize, usize)]) -> Result<Value, Raised> {
         let list = if list == Value::NONE {
             self.list_with_room(0, 3 * parts.len())?
@@ -738,6 +740,7 @@ impl Vm {
 
     /// The short text since the last piece of a long result, as a piece.
     #[cold]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn pct_flush(
         &mut self,
         out: &mut NativeVec<u8>,
@@ -1274,6 +1277,7 @@ impl Vm {
 
 /// `_pct(fmt, args, pre)`: the prelude's rerun (see the module docs);
 /// returns the result or a `(value, conversion)` request.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn pl_pct(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (fmt, args, pre) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1), vm.arg_o(&a, 2));
     match vm.percent(fmt, args, pre)? {

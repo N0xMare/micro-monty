@@ -70,6 +70,7 @@ fn code_size(c: u8, native: bool) -> Option<(usize, usize)> {
 const TOO_LONG: &str = "total struct size too long";
 
 /// Native layout, little endian, and the first byte after the prefix.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn layout(fmt: &[u8]) -> (bool, bool, u64) {
     match fmt.first() {
         Some(b'@') => (true, true, 1),
@@ -123,6 +124,7 @@ fn scan(
     Ok(None)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn format_len(vm: &mut Vm, v: Value) -> Result<usize, Raised> {
     if !Vm::is_str(v) && !Vm::is_bytes(v) {
         let msg = format!(
@@ -421,6 +423,7 @@ pub(crate) fn pack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// `_unpack(fmt, buffer, offset, whole)`: the values, or a `struct.error`
 /// message. `whole` is `unpack` (the buffer is exactly the struct);
 /// otherwise `unpack_from` at `offset`.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn unpack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (fmt, src) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
     if vm.truthy(vm.arg_o(&a, 3)) {
@@ -434,6 +437,7 @@ pub(crate) fn unpack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 impl Vm {
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn struct_start(
         &mut self,
         fmt: Value,
@@ -741,6 +745,7 @@ impl Vm {
     /// Copy one window of a byte field. The record cursor is separate
     /// from the copy size: `s` pads, and `p` also has a length byte.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn struct_copy_field(&mut self, j: &Job, n: usize, pascal: bool) -> Result<ByteRef, Raised> {
         let (at, done) = (j.at(AT), j.at(SINGLE));
         let head = usize::from(pascal && n != 0);

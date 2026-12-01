@@ -878,6 +878,7 @@ pub(crate) fn dt_strptime(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.chunk_rest(op::STRPTIME, &[s, f, index], &[n as u64])
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn strptime_value(
     vm: &mut Vm,
     s: Value,
@@ -911,6 +912,7 @@ fn strptime_value(
 
 /// State slots are data, format and the joined index tables. The raw
 /// cursor counts unwritten entries, which are filled from right to left.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn strptime_state(vm: &Vm, [s, f, index]: [Value; 3], left: u64) -> bool {
     let n = ws_words(vm.str_bytes(s).len()) + ws_words(vm.str_bytes(f).len());
     Vm::is_str(s)

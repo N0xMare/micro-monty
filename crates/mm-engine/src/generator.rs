@@ -174,6 +174,7 @@ impl Vm {
     }
 
     /// The generator's state.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn gen_state(&self, gn: Value) -> u64 {
         self.gen_raw(gn, g::STATE)
     }
@@ -417,6 +418,7 @@ impl Vm {
 
     /// `gn.throw(exc)`, finishing through `cont`.
     #[cold]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn gen_throw(
         &mut self,
         st: &mut State,
@@ -614,6 +616,7 @@ impl Vm {
 
     /// [`Vm::clear_running`] for one frame's `coro`, if it is a running
     /// generator or coroutine.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn clear_copy(&mut self, c: Value) {
         use crate::aio::coro;
         if c.is_obj_kind(ty::CORO as u8) {
@@ -718,6 +721,7 @@ impl Vm {
     /// exception and the caller's is back.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn own_handler_suspend(&mut self, r: mm_core::Ref, at: u32) {
         let outer = self.slot(r, at + 1);
         // `HANDLED` and `OUTER` are adjacent: one write.
@@ -800,6 +804,7 @@ impl Vm {
 
     /// A new `asend()`/`athrow()`/`aclose()` awaitable of async generator
     /// `agen`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn new_agen_op(
         &mut self,
         agen: Value,

@@ -203,6 +203,7 @@ impl Vm {
     }
 
     #[cold]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn grow_conts(&mut self) -> Result<(), Raised> {
         let new = self.conts.len() + self.conts.len().max(4);
         if new >= ITER_LINK as usize {
@@ -676,6 +677,7 @@ impl Vm {
 
     /// A `iter(callable, sentinel)` iterator is exhausted: it stays so, and
     /// the loop exits (or `next()` raises `StopIteration`).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn calliter_stop(&mut self, it: Value, exit: u32) -> Result<Next, Raised> {
         if let Some(r) = it.as_obj() {
             self.set_slot_hot(r, 1, Value::UNDEFINED);

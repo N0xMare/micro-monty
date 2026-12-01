@@ -755,6 +755,7 @@ impl Vm {
     }
 
     /// `a <op> b` for ints of any size.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn big_binop(&mut self, op: BinOp, a: &Big, b: &Big) -> Result<Value, Raised> {
         let (la, lb) = (a.mag.len() as u64, b.mag.len() as u64);
         let r = match op {
@@ -943,6 +944,7 @@ impl Vm {
 
     /// The float value of an int, bool or float, raising `OverflowError`
     /// for ints too large; `None` for other types.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn num_to_f64(&mut self, v: Value) -> Result<Option<f64>, Raised> {
         if let Some(f) = v.as_float() {
             return Ok(Some(f));
@@ -1076,6 +1078,7 @@ impl Vm {
     /// Parses `int(s, base)` text into an int value; `Ok(None)` if the
     /// text is not a valid literal.
     #[cfg(feature = "json")]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn parse_int_value(&mut self, s: &str, base: u32) -> Result<Option<Value>, Raised> {
         let limit = self.str_digits_limit();
         // The quadratic conversion inside a JSON scan, which cannot park
@@ -1123,6 +1126,7 @@ impl Vm {
     /// Exact comparison of int `a` with float `f`; `nan`, the infinities
     /// and an int past every finite float are decided without a copy.
     #[allow(clippy::option_option, reason = "not an int vs unordered")]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_cmp_float(&self, a: Value, f: f64) -> Option<Option<Ordering>> {
         if !f.is_finite() {
             if !Vm::is_intlike(a) {
@@ -1214,6 +1218,7 @@ pub(crate) fn big_cmp_float(b: &Big, f: f64) -> Option<Ordering> {
 /// `x * 2^e`.
 // Out of line: LLVM inlines it into each of its callers otherwise.
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn ldexp(x: f64, e: i64) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
@@ -1249,6 +1254,7 @@ pub(crate) fn ldexp(x: f64, e: i64) -> f64 {
 /// Parses `int()` text ([`IntScan`]) in one go. `Err(None)` for an
 /// invalid literal, `Err(Some(n))` for a valid one past the digit limit
 /// (non-power-of-two bases).
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn parse_int_text(s: &str, base: u32, limit: usize) -> Result<Big, Option<usize>> {
     let mut sc = IntScan::new(base);
     let mut at = 0;
@@ -1704,6 +1710,7 @@ impl Vm {
     /// Saves the progress of a long `int()` text at `at` in `state`, or a
     /// new state for the steps to come if it is `NONE`; `block` the
     /// result's magnitude (`NONE` until the conversion).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_state(
         &mut self,
         v: Value,
@@ -1821,6 +1828,7 @@ impl Vm {
 
     /// The int whose magnitude is byte block `block` (little-endian limbs,
     /// maybe high zero ones): the block itself when exact and long.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_of_block(&mut self, neg: bool, block: mm_core::ByteRef) -> Result<Value, Raised> {
         let Ok(mag) = self.heap.bytes(block) else {
             return Err(self.bad_step());
@@ -1860,6 +1868,7 @@ impl Vm {
 
 use crate::vm::CallArgs;
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn int_self(vm: &mut Vm, a: &CallArgs, name: &str) -> Result<Big, Raised> {
     let v = vm.arg(a, 0);
     if let Some(b) = vm.big_of(v) {
@@ -1878,6 +1887,7 @@ pub(crate) fn int_bit_length(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> 
     vm.new_int(b.bit_length() as i64)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn int_bit_count(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let b = int_self(vm, &a, "bit_count")?;
     vm.new_int(b.count_ones() as i64)
@@ -1888,6 +1898,7 @@ pub(crate) fn int_conjugate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.new_big(&b)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn int_is_integer(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     int_self(vm, &a, "is_integer")?;
     Ok(Value::TRUE)
@@ -1901,6 +1912,7 @@ pub(crate) fn int_as_integer_ratio(vm: &mut Vm, a: CallArgs) -> Result<Value, Ra
 
 /// `byteorder` of `to_bytes`/`from_bytes` (`name`): `true` for
 /// little-endian.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn byteorder(vm: &mut Vm, v: Value, name: &str) -> Result<bool, Raised> {
     if v == Value::UNDEFINED {
         return Ok(false);
@@ -1923,6 +1935,7 @@ fn byteorder(vm: &mut Vm, v: Value, name: &str) -> Result<bool, Raised> {
     }
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn int_to_bytes(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     // A heap int's magnitude is read in place (`mag`), a small one's from
     // `small`: no guest-sized copy besides the result.
@@ -2030,6 +2043,7 @@ pub(crate) fn int_to_bytes(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// its `n` bytes at the start, else at the end, zeros past them), into
 /// the two's complement of its negation when `neg`: the lowest nonzero
 /// byte negated, every byte above it inverted, the zeros past it `0xFF`.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn finish_bytes(d: &mut [u8], n: usize, neg: bool, little: bool) {
     if !neg || n == 0 {
         return;
@@ -2095,6 +2109,7 @@ impl Vm {
 /// `int.from_bytes(bytes, byteorder='big', *, signed=False)`: a `bytes`
 /// or `bytearray` object's block read in place, another iterable's bytes put
 /// in one.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn int_from_bytes(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let src = vm.arg(&a, 1);
     // CPython reads the byte order before the bytes.
@@ -2143,6 +2158,7 @@ pub(crate) fn int_from_bytes(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> 
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "the native calling convention")]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn float_is_integer(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let f = vm.arg(&a, 0).as_float().unwrap_or(0.0);
     Ok(Value::from_bool(
@@ -2155,6 +2171,7 @@ pub(crate) fn float_conjugate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised>
     Ok(Value::float(vm.arg(&a, 0).as_float().unwrap_or(0.0)))
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn float_as_integer_ratio(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let f = vm.arg(&a, 0).as_float().unwrap_or(0.0);
     if f.is_nan() {
@@ -2224,6 +2241,7 @@ pub(crate) fn float_hex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `float.fromhex(s)` (a class method): CPython's `float_fromhex`, which
 /// rounds half to even into the 53-bit significand.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn float_fromhex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = vm.unbx(vm.arg(&a, 1));
     if !Vm::is_str(s) {

@@ -60,6 +60,7 @@ impl NativeVec<u8> {
 }
 
 impl NativeVec<Value> {
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn copy(heap: &mut Heap, items: &[Value]) -> Result<Self, Error> {
         let mut out = Self::default();
         out.reserve(heap, items.len())?;
@@ -102,6 +103,7 @@ impl<T> NativeVec<T> {
 
     /// [`NativeVec::push`] with shared heap access, for natives that borrow
     /// the VM (comparison walks).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn push_shared(&mut self, heap: &Heap, value: T) -> Result<(), Error> {
         if self.items.len() == self.items.capacity() {
             let capacity = self
