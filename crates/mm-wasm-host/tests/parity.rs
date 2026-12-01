@@ -151,6 +151,17 @@ fn template_resets_match_native_and_a_fresh_session() {
         other.reset_to(&saved),
         Err(Error::Snapshot(SnapshotError::Mismatch))
     );
+    // In the template's own instance, a session whose host definitions
+    // are not the template's: the guest's mismatch reaches the host typed.
+    let mut redefined = saved.instantiate().unwrap();
+    redefined
+        .define(&HostModule::untyped("extra", &["f"]))
+        .unwrap();
+    assert_eq!(
+        redefined.reset_to(&saved),
+        Err(Error::Snapshot(SnapshotError::Mismatch))
+    );
+    drop(redefined);
     other.start(SETUP, "cell.py").unwrap();
     other.set_fuel(Some(BUDGET)).unwrap();
     other.setup_done().unwrap();

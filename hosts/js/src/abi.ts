@@ -22,7 +22,7 @@
  * any bundler (Wrangler's esbuild) strips the types.
  */
 
-export const ABI_VERSION = 3;
+export const ABI_VERSION = 4;
 export const RESERVED = 0xff;
 export const IMPORT_MODULE = "mm_host";
 /** What the deadline import is compared against when no deadline is set. */
@@ -1034,7 +1034,8 @@ export type SnapshotError =
 	| { kind: "too-large" }
 	| { kind: "busy" }
 	| { kind: "poisoned" }
-	| { kind: "internal"; message: string };
+	| { kind: "internal"; message: string }
+	| { kind: "mismatch" };
 
 export function getSnapshotError(r: Reader): SnapshotError {
 	switch (r.u8()) {
@@ -1053,6 +1054,8 @@ export function getSnapshotError(r: Reader): SnapshotError {
 			return { kind: "poisoned" };
 		case 5:
 			return { kind: "internal", message: r.string() };
+		case 6:
+			return { kind: "mismatch" };
 		default:
 			throw new Bad("snapshot error tag");
 	}

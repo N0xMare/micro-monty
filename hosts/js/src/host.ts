@@ -89,7 +89,7 @@ export type MmErrorKind = "trap" | "compile" | "resume" | "py" | "define" | "sna
 export class MmError extends Error {
 	readonly kind: MmErrorKind;
 	/** The decoded detail: a `CompileError`, `ResumeError`, `PyException`, `DefineError`, `SnapshotError` or build id. */
-	readonly detail: CompileError | ResumeError | PyException | DefineError | SnapshotError | { kind: "mismatch" } | Uint8Array | undefined;
+	readonly detail: CompileError | ResumeError | PyException | DefineError | SnapshotError | Uint8Array | undefined;
 	constructor(kind: MmErrorKind, message: string, detail?: MmError["detail"]) {
 		super(message);
 		this.name = "MmError";

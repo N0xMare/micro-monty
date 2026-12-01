@@ -49,7 +49,7 @@ use micro_monty::{
 };
 
 /// What [`export::ABI_VERSION`] returns. A host refuses other versions.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 /// The tag an encoder writes for a variant this version has no code for;
 /// every decoder refuses it.
@@ -1461,7 +1461,7 @@ pub fn get_resume_error(r: &mut Reader<'_>) -> Result<ResumeError, Bad> {
 
 /// Appends a snapshot error: 0 incompatible (the image's format as a
 /// `u32`, then its 32-byte build id), 1 corrupt (with what), 2 too large,
-/// 3 busy, 4 poisoned, 5 internal (with the message).
+/// 3 busy, 4 poisoned, 5 internal (with the message), 6 mismatch.
 pub fn put_snapshot_error(out: &mut Vec<u8>, e: &SnapshotError) {
     match e {
         SnapshotError::Incompatible { format, build_id } => {
@@ -1480,6 +1480,7 @@ pub fn put_snapshot_error(out: &mut Vec<u8>, e: &SnapshotError) {
             put_u8(out, 5);
             put_str(out, message);
         }
+        SnapshotError::Mismatch => put_u8(out, 6),
         _ => put_u8(out, RESERVED),
     }
 }
@@ -1505,6 +1506,7 @@ pub fn get_snapshot_error(r: &mut Reader<'_>) -> Result<SnapshotError, Bad> {
         5 => SnapshotError::Internal {
             message: r.string()?,
         },
+        6 => SnapshotError::Mismatch,
         _ => return Err(Bad("snapshot error tag")),
     })
 }

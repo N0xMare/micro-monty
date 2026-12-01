@@ -82,6 +82,12 @@ test("templates reset to a fresh cell boundary, with instance-local ownership", 
 	const other = rt.session(options);
 	other.define(module());
 	assert.throws(() => other.resetTo(saved), { kind: "snapshot", detail: { kind: "mismatch" } });
+	// In the template's own instance, a session whose host definitions are
+	// not the template's: the guest's mismatch reaches the host typed.
+	const redefined = saved.instantiate();
+	redefined.define({ name: "extra", functions: [{ name: "f", params: [] }] });
+	assert.throws(() => redefined.resetTo(saved), { kind: "snapshot", detail: { kind: "mismatch" } });
+	redefined.dispose();
 	other.start("state = [3, 7]", "cell.py");
 	other.setFuel(10_000);
 	other.setupDone();

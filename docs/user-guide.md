@@ -1477,7 +1477,7 @@ gates.
 
 `crates/mm-wasm-guest` builds micro-monty as a wasm module for
 `wasm32-unknown-unknown` or `wasm32-wasip1` speaking the `mm-wasm` interface
-(`crates/mm-wasm-abi`, `ABI_VERSION` 3): a host sizes an input buffer, calls
+(`crates/mm-wasm-abi`, `ABI_VERSION` 4): a host sizes an input buffer, calls
 exports such as `mm_session_new`, `mm_define`, `mm_start`, `mm_resume` and
 `mm_snapshot`, and answers the `mm_host` imports (clock, park poll, wall
 clock, entropy, output, time zones). The guest reads no WASI clock,
@@ -1648,7 +1648,8 @@ come from the captured session. A template captured after `setup_done`
 
 The guest's engine keeps its compiled host code across sessions in the same
 instance. Capture fails with `SnapshotError::Busy` while a cell is stopped;
-using a template in another instance is `SnapshotError::Mismatch` (JavaScript
+using a template in another instance, or one whose limits or host
+definitions are not the session's, is `SnapshotError::Mismatch` (JavaScript
 reports `kind: "snapshot"`, `detail.kind: "mismatch"`). A trap invalidates every
 session and template in the instance. Drop the template in Rust or call
 `template.dispose()` in JavaScript when finished with it; already instantiated

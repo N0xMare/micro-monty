@@ -166,10 +166,11 @@ fn every_variant_round_trips_and_unknown_tags_are_refused() {
             SnapshotError::Internal {
                 message: "boom".into(),
             },
+            SnapshotError::Mismatch,
         ],
         put_snapshot_error,
         get_snapshot_error,
-        6,
+        7,
     );
     check(
         &[
