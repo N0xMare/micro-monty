@@ -1,6 +1,8 @@
 # Builtin and stdlib iterators after an exception from user code or from
 # the iterator they read: CPython's map, filter, zip, enumerate, sequence
-# iterator and deque iterator stay usable (the next next() goes on).
+# iterator and deque iterator stay usable (the next next() goes on), while
+# reversed, itertools.batched, islice, pairwise and zip_longest end.
+import itertools
 import traceback
 from collections import deque
 
@@ -120,9 +122,13 @@ steps('enumerate', enumerate(Src('a', ValueError, 'c')))
 steps('enumerate start', enumerate(Src('a', ValueError, 'c'), 5))
 steps('enumerate big', enumerate(Src('a', ValueError, 'c'), 2 ** 70))
 
-# The sequence iterator asks for the same index again.
+# The sequence iterator asks for the same index again; reversed ends, and
+# ends quietly at IndexError or StopIteration.
 steps('iter seq', iter(Seq(4, {1: ValueError})))
 steps('iter seq index', iter(Seq(4, {1: IndexError})))
+steps('reversed seq', reversed(Seq(4, {2: ValueError})))
+steps('reversed seq index', reversed(Seq(4, {2: IndexError})))
+steps('reversed seq stop', reversed(Seq(4, {2: StopIteration})))
 
 # A deque's iterator keeps raising once the deque changed.
 dq = deque([1, 2, 3])
@@ -135,6 +141,20 @@ it = reversed(dq)
 next(it)
 dq.append(4)
 steps('deque reversed', it)
+
+# itertools that end at an exception from their iterator.
+steps('batched', itertools.batched(Src(1, 2, 3, ValueError, 5, 6, 7), 2))
+steps('batched strict', itertools.batched(Src(1, 2, 3, ValueError, 5), 2, strict=True))
+steps('islice', itertools.islice(Src(1, ValueError, 3, 4), 4))
+steps('islice skip', itertools.islice(Src(1, ValueError, 3, 4, 5, 6), 1, None, 2))
+steps('pairwise', itertools.pairwise(Src(1, 2, ValueError, 4, 5)))
+steps('pairwise first', itertools.pairwise(Src(ValueError, 2, 3, 4)))
+steps('zip_longest', itertools.zip_longest(Src(1, ValueError, 3), [10, 20, 30, 40]))
+# ...and those that go on.
+steps('accumulate', itertools.accumulate(Src(1, ValueError, 3, 4)))
+steps('chain', itertools.chain(Src(1, ValueError, 3), [4]))
+steps('starmap', itertools.starmap(f2, [(1, 1), (2, 2), (3, 3)]))
+steps('takewhile', itertools.takewhile(lambda x: f(x) < 3, [1, 2, 1, 4]))
 
 # The loops that read them: a for loop, a comprehension, yield from and
 # list() go on with the same iterator after catching.

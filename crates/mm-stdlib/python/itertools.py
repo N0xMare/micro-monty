@@ -229,10 +229,15 @@ class batched:
         if self._it is None:
             raise StopIteration
         batch = []
-        for x in self._it:
-            batch.append(x)
-            if len(batch) == self._n:
-                break
+        try:
+            for x in self._it:
+                batch.append(x)
+                if len(batch) == self._n:
+                    break
+        except BaseException:
+            # CPython's batched ends at an exception from the iterator.
+            self._it = None
+            raise
         if not batch:
             self._it = None
             raise StopIteration
@@ -426,7 +431,8 @@ class islice:
                 raise StopIteration
             try:
                 next(it)
-            except StopIteration:
+            except BaseException:
+                # CPython's islice ends at any exception from the iterator.
                 self._it = None
                 raise
             self._pos += 1
@@ -435,7 +441,7 @@ class islice:
             raise StopIteration
         try:
             x = next(it)
-        except StopIteration:
+        except BaseException:
             self._it = None
             raise
         self._pos += 1
@@ -465,7 +471,8 @@ class pairwise:
         if old is _MISSING:
             try:
                 old = next(it)
-            except StopIteration:
+            except BaseException:
+                # As CPython's: any exception from the iterator ends it.
                 self._old = _MISSING
                 self._it = None
                 raise
@@ -476,7 +483,7 @@ class pairwise:
                 raise StopIteration
         try:
             new = next(it)
-        except StopIteration:
+        except BaseException:
             self._it = None
             self._old = _MISSING
             raise
@@ -506,15 +513,21 @@ class zip_longest:
             if it is None:
                 result.append(self._fill)
                 continue
-            for x in it:
-                result.append(x)
-                break
-            else:
-                self._active -= 1
-                if self._active == 0:
-                    raise StopIteration
-                self._its[i] = None
-                result.append(self._fill)
+            try:
+                for x in it:
+                    result.append(x)
+                    break
+                else:
+                    self._active -= 1
+                    if self._active == 0:
+                        raise StopIteration
+                    self._its[i] = None
+                    result.append(self._fill)
+            except BaseException:
+                # CPython's zip_longest ends at an exception from an
+                # iterator.
+                self._active = 0
+                raise
         return tuple(result)
 
 

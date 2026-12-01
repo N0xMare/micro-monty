@@ -1785,7 +1785,10 @@ is outside every `try` of the generator, which then starts its loop again
 on its next resumption. Their source's end still ends them for good, where
 CPython asks the source again. A user generator cannot reach the mark
 (`_mm` is not importable), and every other generator's yield pays one type
-test of `acc`.
+test of `acc`. `reversed` over `__getitem__` (`_seq_reversed`) and the
+`itertools` classes follow CPython's end states: `reversed`, `batched`,
+`islice`, `pairwise` and `zip_longest` end at an exception from their
+iterator, and the others go on.
 
 ### 8.5 Async
 

@@ -2002,9 +2002,15 @@ def _dict___init__(a, kw):
 
 
 def _seq_reversed(seq):
+    # CPython's `reversed` ends at an exception from `__getitem__`, and
+    # ends quietly at an IndexError or StopIteration.
     i = len(seq) - 1
     while i >= 0:
-        yield seq[i]
+        try:
+            x = seq[i]
+        except (IndexError, StopIteration):
+            return
+        yield x
         i -= 1
 
 
