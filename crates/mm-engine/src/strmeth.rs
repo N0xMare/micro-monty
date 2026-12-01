@@ -8,7 +8,7 @@ use crate::text::char_len;
 use crate::types::{T, ty};
 use crate::vm::{CallArgs, Raised, Vm};
 use alloc::{format, string::String, vec::Vec};
-use mm_core::{ByteRef, Ref, Scratch, Value};
+use mm_core::{ByteRef, Scratch, Value};
 
 /// The receiver as text, charged as byte work: the copy, and the scans
 /// the methods that take it make (docs/spec.md §5).
@@ -57,7 +57,7 @@ fn list_of_ranges(
     if whole && ranges == [(0, vm.str_bytes_hot(s).len())] {
         return vm.new_list(&[s]);
     }
-    let Some(r) = s.as_obj() else {
+    let Some(r) = s.as_str_ref() else {
         return vm.new_list(&[]);
     };
     let res = vm
@@ -74,10 +74,10 @@ fn list_of_ranges(
 /// Bytes `st..en` (char boundaries) of `str` `r` as a new `str`, made as
 /// [`Vm::new_str`] makes one. Short ASCII pieces skip the shared builder.
 #[inline(never)]
-fn str_slice(vm: &mut Vm, r: Ref, st: usize, en: usize) -> Result<Value, Raised> {
+fn str_slice(vm: &mut Vm, r: ByteRef, st: usize, en: usize) -> Result<Value, Raised> {
     let mut small = [0u8; 64];
     let n = en.saturating_sub(st);
-    let ascii = vm.str_ascii(Value::from_ref(r, ty::STR as u8));
+    let ascii = vm.str_ascii(Value::from_str_ref(r));
     if (2..=small.len()).contains(&n)
         && ascii
         && let Some(piece) = vm.heap.str_bytes(r).ok().and_then(|b| b.get(st..en))
@@ -86,7 +86,7 @@ fn str_slice(vm: &mut Vm, r: Ref, st: usize, en: usize) -> Result<Value, Raised>
         buf.copy_from_slice(piece);
         let res = vm.heap.new_str_ascii(buf);
         let piece = vm.hx_hot(res)?;
-        return Ok(Value::from_ref(piece, ty::STR as u8));
+        return Ok(Value::from_str_ref(piece));
     }
     vm.build_text(n, |vm, buf| buf.push_slice(&vm.heap, r, st, en))
 }
@@ -117,7 +117,7 @@ pub(crate) fn concat_steps(vm: &mut Vm, a: Value, b: Value) -> Result<Value, Rai
 /// (a copy at memcpy speed; docs/spec.md §5).
 #[inline(never)]
 pub(crate) fn slice_copy(vm: &mut Vm, s: Value, st: usize, en: usize) -> Result<Value, Raised> {
-    let Some(r) = s.as_obj() else {
+    let Some(r) = s.as_str_ref() else {
         return vm.new_str("");
     };
     let n = en.saturating_sub(st);
@@ -144,7 +144,7 @@ pub(crate) fn slice_copy(vm: &mut Vm, s: Value, st: usize, en: usize) -> Result<
         .and_then(|d| vm.heap.copy_bytes(src, st, d, 0, n).map(|()| d))
         .and_then(|d| vm.heap.str_from_block(d, chars as u64));
     let r = vm.hx_hot(res)?;
-    Ok(Value::from_ref(r, ty::STR as u8))
+    Ok(Value::from_str_ref(r))
 }
 
 /// The first `b` in `hay`, eight bytes at a time.
@@ -530,7 +530,7 @@ fn split_short_ascii_sep(
     sep: u8,
     max: usize,
 ) -> Option<Result<Value, Raised>> {
-    let r = s.as_obj()?;
+    let r = s.as_str_ref()?;
     let bytes = vm.str_bytes(s);
     let len = bytes.len();
     if len >= 64 {
@@ -993,7 +993,7 @@ pub(crate) fn lower(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             out.copy_from_slice(bytes);
             out.make_ascii_lowercase();
             let res = vm.heap.new_str_ascii(out);
-            return Ok(Value::from_ref(vm.hx(res)?, ty::STR as u8));
+            return Ok(Value::from_str_ref(vm.hx(res)?));
         }
     }
     if let Some(v) = big_map(vm, &a, mk::LOWER, Value::NONE) {
@@ -2738,7 +2738,7 @@ fn info(vm: &mut Vm, x: Value) -> Result<(ByteRef, usize, u64, bool), Raised> {
         let len = vm.bytes_data(x).len();
         return Ok((b, len, len as u64, true));
     }
-    let Some(Ok((b, chars, ascii))) = x.as_obj().map(|r| vm.heap.str_block(r)) else {
+    let Some(Ok((b, chars, ascii))) = x.as_str_ref().map(|r| vm.heap.str_block(r)) else {
         return Err(vm.bad_step());
     };
     let len = if ascii {
@@ -2761,7 +2761,7 @@ fn finish(vm: &mut Vm, out: Value, o: usize, chars: u64) -> Result<Option<Value>
     }
     let res = vm.heap.str_from_block(b, chars);
     let r = vm.hx(res)?;
-    Ok(Some(Value::from_ref(r, ty::STR as u8)))
+    Ok(Some(Value::from_str_ref(r)))
 }
 
 /// The `bytes` over block `out`, all `o` bytes of it written.

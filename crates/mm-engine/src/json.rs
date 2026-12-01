@@ -98,7 +98,7 @@ impl Out {
     /// Text with nothing to escape (the common case) is copied straight
     /// from the arena.
     fn quote_value(&mut self, vm: &mut Vm, v: Value, ascii: bool) -> Result<bool, Raised> {
-        let Some(r) = v.as_obj() else {
+        let Some(r) = v.as_str_ref() else {
             self.quote(vm, "", ascii)?;
             return Ok(true);
         };
@@ -170,7 +170,7 @@ impl Out {
             vm.burn_result(n, true);
         }
         let res = vm.heap.new_str_from(&self.buf);
-        Ok(Value::from_ref(vm.hx(res)?, ty::STR as u8))
+        Ok(Value::from_str_ref(vm.hx(res)?))
     }
 }
 
@@ -666,7 +666,7 @@ impl Vm {
                 let res = self.heap.append_bytes(b, &[], 0);
                 let b = self.hx(res)?;
                 let res = self.heap.str_from_block(b, raw[dw::CHARS]);
-                return Ok(S::Done(Value::from_ref(self.hx(res)?, ty::STR as u8)));
+                return Ok(S::Done(Value::from_str_ref(self.hx(res)?)));
             }
         };
         let levels = self.new_list(&[])?;
@@ -1037,7 +1037,7 @@ fn encode(
                     (b.len(), e, plain)
                 };
                 if *next < len {
-                    let (r, from) = (v.as_obj(), *next);
+                    let (r, from) = (v.as_str_ref(), *next);
                     *next = e;
                     if plain && let Some(r) = r {
                         out.reserve(vm, e - from)?;
@@ -1456,7 +1456,7 @@ impl KeyMemo {
             let mut slot = usize::try_from(hash & mask as u64).unwrap_or(0);
             while self.keys[slot] != Value::UNDEFINED {
                 let key = self.keys[slot];
-                if key.as_obj().and_then(|r| vm.heap.str_hash(r).ok()) == Some(hash)
+                if key.as_str_ref().and_then(|r| vm.heap.str_hash(r).ok()) == Some(hash)
                     && vm.str_bytes_hot(key) == text.as_bytes()
                 {
                     return Ok(key);
@@ -1481,7 +1481,7 @@ impl KeyMemo {
                 vm.hx_hot(res)?;
             }
             for &key in &self.keys {
-                if let Some(r) = key.as_obj() {
+                if let Some(r) = key.as_str_ref() {
                     let res = vm.heap.str_hash_mut(r);
                     let hash = vm.hx_hot(res)?;
                     Self::insert(&mut keys, key, hash);
@@ -2442,7 +2442,7 @@ fn long_step(
                 return Ok(Ok(None));
             }
             let res = vm.heap.str_from_block(blk, wd[w::B]);
-            let s = Value::from_ref(vm.hx(res)?, ty::STR as u8);
+            let s = Value::from_str_ref(vm.hx(res)?);
             let v = if wd[w::LONG] == LONG_TEXT {
                 vm.alloc_tuple(&[s])?
             } else {

@@ -384,7 +384,7 @@ while True:
 #[test]
 fn a_reference_names_an_object_of_its_kind() {
     refuses(
-        "xs = ['a' * 40, ('b',)]\n",
+        "xs = ['a' * 40, (['b'],)]\n",
         |_| false,
         "references",
         |vm| {
@@ -426,7 +426,8 @@ fn a_reference_names_an_object_of_its_kind() {
 fn a_value_slot_holds_a_valid_value() {
     let src = "r = range(-1, -9, -2)\nxs = ('a', r)\n";
     for bits in [
-        0xFFFE_0000_0000_0000,
+        0xFFFF_0000_0000_0000,
+        0xFFFE_0100_0000_0001,
         0xFFFA_0100_0000_0001,
         0x7FF8_0000_0000_0001,
     ] {
@@ -2950,9 +2951,15 @@ fn a_forged_strip_state_is_refused() {
     // its buffer (review of 8bd14bc).
     refuses(src, parked, "native step", |vm| {
         let r = step_state(vm, op::STR_SCAN).expect("state");
-        let chars = vm.heap.get(r, 1).expect("slot").as_obj().expect("a str");
-        let block = vm.heap.get(chars, 0).expect("its block");
-        vm.heap.set(r, 3, block).expect("slot");
+        let chars = vm
+            .heap
+            .get(r, 1)
+            .expect("slot")
+            .as_str_ref()
+            .expect("a str");
+        vm.heap
+            .set(r, 3, Value::from_byte_ref(chars))
+            .expect("slot");
         set_step_word(vm, op::STR_SCAN, 4, 0);
     });
     // A bitmap of another size than its operands give it.

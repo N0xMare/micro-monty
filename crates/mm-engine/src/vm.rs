@@ -3470,7 +3470,7 @@ impl Vm {
     /// The text of a `str` value (empty for non-strings).
     #[inline(never)]
     pub(crate) fn str_ref(&self, v: Value) -> &str {
-        v.as_obj()
+        v.as_str_ref()
             .and_then(|r| self.heap.as_str(r).ok())
             .unwrap_or("")
     }
@@ -3585,7 +3585,7 @@ impl Vm {
             let res = self.heap.intern(s);
             self.hx_hot(res)
         }?;
-        Ok(Value::from_ref(r, ty::STR as u8))
+        Ok(Value::from_str_ref(r))
     }
 
     /// The shared `str` of text `s`, which is [`shared_char`]: the
@@ -3626,7 +3626,7 @@ impl Vm {
             let res = self.heap.new_str(s);
             self.hx_hot(res)
         }?;
-        Ok(Value::from_ref(r, ty::STR as u8))
+        Ok(Value::from_str_ref(r))
     }
 
     /// The constructor native of builtin type `t` ([`crate::builtins::ctor`],
@@ -3713,7 +3713,7 @@ impl Vm {
 
     /// Appends the text of `str` value `v` to `b` (nothing for non-strings).
     pub(crate) fn sbuf_push(&self, b: &mut StrBuf, v: Value) {
-        if let Some(r) = v.as_obj().filter(|_| Vm::is_str(v)) {
+        if let Some(r) = v.as_str_ref().filter(|_| Vm::is_str(v)) {
             let _ = b.push_ref(&self.heap, r);
         }
     }
@@ -3729,7 +3729,7 @@ impl Vm {
                 self.burn_result(b.len(), true);
             }
             let res = self.heap.new_str_from(&b);
-            self.hx_hot(res).map(|r| Value::from_ref(r, ty::STR as u8))
+            self.hx_hot(res).map(Value::from_str_ref)
         };
         if b.capacity() <= 1 << 16 {
             self.sbuf = b;
@@ -3872,7 +3872,7 @@ impl Vm {
             return T::builtin;
         }
         let Some(kind) = v.obj_kind() else {
-            return T::object;
+            return if Vm::is_str(v) { T::str } else { T::object };
         };
         match u16::from(kind) {
             ty::STR => T::str,
@@ -3965,12 +3965,12 @@ impl Vm {
     /// Is `v` a `str`?
     #[inline]
     pub(crate) fn is_str(v: Value) -> bool {
-        v.is_obj_kind(ty::STR as u8)
+        v.is_str()
     }
 
     /// [`Vm::str_ref`], left to the inliner.
     pub(crate) fn str_ref_hot(&self, v: Value) -> &str {
-        v.as_obj()
+        v.as_str_ref()
             .and_then(|r| self.heap.as_str(r).ok())
             .unwrap_or("")
     }
@@ -3983,14 +3983,14 @@ impl Vm {
 
     /// The UTF-8 bytes of a `str` value.
     pub(crate) fn str_bytes_hot(&self, v: Value) -> &[u8] {
-        v.as_obj()
+        v.as_str_ref()
             .and_then(|r| self.heap.str_bytes(r).ok())
             .unwrap_or(&[])
     }
 
     /// Code-point length of a `str`.
     pub(crate) fn str_len(&self, v: Value) -> usize {
-        v.as_obj()
+        v.as_str_ref()
             .and_then(|r| self.heap.str_chars(r).ok())
             .map_or(0, |n| usize::try_from(n).unwrap_or(0))
     }
@@ -4010,7 +4010,7 @@ impl Vm {
 
     #[inline(never)]
     fn str_walk(&mut self, v: Value, x: usize, by_byte: bool) -> usize {
-        let found = v.as_obj().and_then(|r| {
+        let found = v.as_str_ref().and_then(|r| {
             if by_byte {
                 self.heap.str_index(r, x)
             } else {
@@ -4025,9 +4025,9 @@ impl Vm {
 
     /// Is the `str` pure ASCII?
     pub(crate) fn str_ascii(&self, v: Value) -> bool {
-        v.as_obj()
-            .and_then(|r| self.heap.header(r).ok())
-            .is_some_and(|h| h.flags() & mm_core::flags::ASCII != 0)
+        v.as_str_ref()
+            .and_then(|r| self.heap.str_flags(r).ok())
+            .is_some_and(|f| f & mm_core::flags::ASCII != 0)
     }
 
     /// Number of items of a tuple.

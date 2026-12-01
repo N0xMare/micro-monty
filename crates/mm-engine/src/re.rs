@@ -1795,7 +1795,7 @@ fn stack_charge(charge: &mut Scratch, heap: &Heap, want: usize, len: usize) -> u
 fn piece(vm: &mut Vm, subj: Value, text: bool, a: usize, b: usize) -> Result<Value, Raised> {
     if text {
         vm.build_text(b.saturating_sub(a), |vm, buf| {
-            if let Some(r) = subj.as_obj() {
+            if let Some(r) = subj.as_str_ref() {
                 buf.push_slice(&vm.heap, r, a, b)?;
             }
             Ok(())

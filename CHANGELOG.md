@@ -26,6 +26,10 @@ hashes are pre-release history, kept in the private archive
 - A third shipped guest, `mm_wasm_guest_codemode.wasm`: the default guest
   with the `codemode` preset (below), gated by `cargo xtask size` and tested
   by `cargo xtask wasm-host` like the other two, with its own build id.
+- A `str` is one byte-space block instead of a word object and a data
+  block: each takes less memory, so a session near its memory limit fits
+  more strings, and fuel can move where it depends on when collections
+  run. Images move to a new format and every build id moves.
 
 ## 0.0.3 (2026-11-24)
 

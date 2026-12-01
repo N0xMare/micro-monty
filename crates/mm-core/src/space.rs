@@ -76,6 +76,14 @@ const OWN_CLASS_WALK: usize = 4;
 /// Fewest units a normal segment has (32 KiB): the bytes space's first
 /// segment ([`Store::FIRST`]).
 pub(crate) const FIRST_UNITS: usize = 1 << 12;
+/// Header type of a byte block of data (`bytes`, bigint limbs, a text
+/// being built).
+pub(crate) const PLAIN_BLOCK: u64 = 1;
+/// Header type of a `str` block: its UTF-8 data, padded, then
+/// [`STR_TAIL_UNITS`] units, the hash and the char count (`string.rs`).
+pub(crate) const STR_BLOCK: u64 = 2;
+/// Units after a `str` block's data.
+pub(crate) const STR_TAIL_UNITS: usize = 2;
 /// Committed bytes of a full normal segment: data plus both bitmaps.
 pub(crate) const SEG_COST: u64 = normal_cost(SEG_UNITS);
 
@@ -99,6 +107,12 @@ pub(crate) trait Store {
     type Item;
     /// `units` zero units.
     fn zeroed(units: usize) -> Self;
+    /// `units` zero units for a dedicated segment, with room for
+    /// [`Store::TAIL`] more that a later write takes without moving them.
+    fn large(units: usize) -> Self;
+    /// Units past [`MAX_OBJECT_BYTES`](crate::heap::MAX_OBJECT_BYTES) a
+    /// block may have that its data does not count: a `str`'s tail.
+    const TAIL: usize;
     /// Empty storage with room for `units` units.
     fn reserve(units: usize) -> Self;
     fn empty() -> Self;
@@ -122,6 +136,11 @@ pub(crate) trait Store {
     fn init(&mut self, off: usize, units: usize, header: u64) -> Option<&mut [Self::Item]>;
     /// Units of a block whose header length field is `len`, header included.
     fn units_for(len: u32) -> usize;
+    /// Units of the block with header `h`, header included.
+    #[inline]
+    fn block_units(h: u64) -> usize {
+        Self::units_for(header_len(h))
+    }
     /// Header length field of a free block of `units` units.
     fn free_len(units: usize) -> u32;
     /// Appends units `off..off + n` to `out` as little-endian bytes.
@@ -142,7 +161,11 @@ impl Store for Vec<u64> {
     // after the prelude's comparison twins [M]); a 32 KiB start grew, and
     // copied, once in every `Session::new`.
     const FIRST: usize = FIRST_UNITS * 2;
+    const TAIL: usize = 0;
     fn zeroed(units: usize) -> Self {
+        vec![0; units]
+    }
+    fn large(units: usize) -> Self {
         vec![0; units]
     }
     fn reserve(units: usize) -> Self {
@@ -226,8 +249,18 @@ impl Store for Vec<u8> {
     }
     type Item = u8;
     const FIRST: usize = FIRST_UNITS;
+    const TAIL: usize = STR_TAIL_UNITS;
     fn zeroed(units: usize) -> Self {
         vec![0; units.saturating_mul(8)]
+    }
+    /// The spare units are allocated zeroed (untouched pages) and cut off,
+    /// so a block made a `str` in place takes its tail without a
+    /// reallocation, which would hold the old buffer and the new one at
+    /// once (`Space::str_tail_large`); the segment's room counts them.
+    fn large(units: usize) -> Self {
+        let mut v = vec![0; (units + STR_TAIL_UNITS).saturating_mul(8)];
+        v.truncate(units.saturating_mul(8));
+        v
     }
     fn reserve(units: usize) -> Self {
         Vec::with_capacity(units.saturating_mul(8))
@@ -273,6 +306,11 @@ impl Store for Vec<u8> {
     #[inline]
     fn units_for(len: u32) -> usize {
         1 + (len as usize).div_ceil(8)
+    }
+    /// A `str` block has its hash and char count after its data.
+    #[inline]
+    fn block_units(h: u64) -> usize {
+        Self::units_for(header_len(h)) + usize::from(h & 0xFFFF == STR_BLOCK) * STR_TAIL_UNITS
     }
     #[inline]
     fn free_len(units: usize) -> u32 {
@@ -322,7 +360,8 @@ impl Space<Vec<u8>> {
             .ok_or(Error::OutOfMemory)?;
         let units = <Vec<u8> as Store>::units_for(end);
         let room = u32::try_from(reserve).unwrap_or(u32::MAX);
-        let cap = <Vec<u8> as Store>::units_for(room).max(units);
+        // With room for a `str`'s tail, charged as `new_large` charges it.
+        let cap = <Vec<u8> as Store>::units_for(room).max(units) + STR_TAIL_UNITS;
         // Growing past the buffer's capacity may move it: the copy holds
         // the old buffer and the new one at once (dlmalloc on wasm, glibc
         // below its mmap threshold), so both must fit.
@@ -332,7 +371,7 @@ impl Space<Vec<u8>> {
             0
         };
         let (old, new) = (s.cost(), cap as u64 * 8 + LARGE_OVERHEAD);
-        if over_cap(cap) || (new + held > old && new + held - old > avail) {
+        if over_cap(cap - STR_TAIL_UNITS) || (new + held > old && new + held - old > avail) {
             return Err(Error::OutOfMemory);
         }
         #[cfg(feature = "budget-fault-injection")]
@@ -352,6 +391,33 @@ impl Space<Vec<u8>> {
         (s.top, s.used) = (units, units);
         self.committed = self.committed - old + new;
         Ok(())
+    }
+}
+
+impl Space<Vec<u8>> {
+    /// Makes the plain block at `a`, alone in its dedicated segment, a
+    /// `str` block in place: its header `header`, then the tail `tail`
+    /// after its data, in the room the segment holds for it (charged when
+    /// it was made). `false`, changing nothing, when there is no such room.
+    pub(crate) fn str_tail_large(&mut self, a: u32, header: u64, tail: [u64; 2]) -> bool {
+        let (idx, off) = split(a);
+        let Some(s) = self
+            .segs
+            .get_mut(idx)
+            .filter(|s| s.present && s.large && off == 0)
+        else {
+            return false;
+        };
+        let units = s.data.len() / 8 + STR_TAIL_UNITS;
+        if s.cap() < units || s.data.capacity() < units * 8 {
+            return false;
+        }
+        for w in tail {
+            s.data.extend_from_slice(&w.to_le_bytes());
+        }
+        s.data.write(0, header);
+        (s.top, s.used) = (units, units);
+        true
     }
 }
 
@@ -722,6 +788,7 @@ impl Lists {
             }
             let (seg, off) = split(cur);
             let block_seg = segs.get(seg)?;
+            // A free block: never a `str`'s, so no tail.
             let m = S::units_for(header_len(block_seg.data.read(off)?));
             let next = link(block_seg.data.read(off + 1)?);
             if m >= n {
@@ -1208,10 +1275,13 @@ impl<S: Store> Space<S> {
         // Every block over `MAX_OBJECT_BYTES` is large, so this and
         // `append_large` are the places the cap is checked (the header is
         // the one unit more).
-        if over_cap(n) {
+        if over_cap(n.saturating_sub(S::TAIL)) {
             return Err(Error::OutOfMemory);
         }
-        let cost = (n as u64)
+        // Room for a `str`'s tail is charged with the block, so a block
+        // made a `str` in place commits nothing more (`str_tail_large`).
+        let cap = n + S::TAIL;
+        let cost = (cap as u64)
             .checked_mul(8)
             .and_then(|b| b.checked_add(LARGE_OVERHEAD))
             .ok_or(Error::OutOfMemory)?;
@@ -1223,7 +1293,7 @@ impl<S: Store> Space<S> {
             return Err(Error::OutOfMemory);
         }
         let idx = self.take_index(avail - cost)?;
-        self.install(idx, S::zeroed(n), n, 1, n, true);
+        self.install(idx, S::large(n), cap, 1, n, true);
         Ok(addr_of(idx, 0))
     }
 
@@ -1417,7 +1487,7 @@ impl<S: Store> Space<S> {
                 continue;
             };
             let last = w * 64 + 63 - s.starts[w].leading_zeros() as usize;
-            let units = s.data.read(last).map_or(0, |h| S::units_for(header_len(h)));
+            let units = s.data.read(last).map_or(0, |h| S::block_units(h));
             let room = if units > SMALL_MAX {
                 medium_room(units)
             } else {
@@ -1560,7 +1630,7 @@ fn walk<S: Store>(
         while bits != 0 {
             let off = w * 64 + bits.trailing_zeros() as usize;
             bits &= bits - 1;
-            let units = s.data.read(off).map_or(0, |h| S::units_for(header_len(h)));
+            let units = s.data.read(off).map_or(0, |h| S::block_units(h));
             if off < free || units == 0 || off + units > top {
                 // Unreachable while headers are only written by mm-core;
                 // treat a malformed tail as free rather than trusting it.

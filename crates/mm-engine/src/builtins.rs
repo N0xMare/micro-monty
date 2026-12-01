@@ -3414,7 +3414,7 @@ fn stream_write(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let stream = vm.stream_of(me).unwrap_or(Stream::Stdout);
     if let Some(out) = vm.output.as_mut() {
         let text = s
-            .as_obj()
+            .as_str_ref()
             .and_then(|r| vm.heap.as_str(r).ok())
             .unwrap_or("");
         out(stream, text);
@@ -3457,7 +3457,7 @@ fn stream_writelines(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         }
         if let Some(out) = vm.output.as_mut() {
             let text = x
-                .as_obj()
+                .as_str_ref()
                 .and_then(|r| vm.heap.as_str(r).ok())
                 .unwrap_or("");
             out(stream, text);
@@ -5584,10 +5584,13 @@ fn bi_hash(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 #[cfg_attr(mm_shipped, optimize(size))]
 fn bi_id(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
-    match v.as_obj() {
-        Some(r) => vm.new_int(0x7f00_0000_0000 + (i64::from(r.raw()) << 3)),
+    match (v.as_obj(), v.as_str_ref()) {
+        (Some(r), _) => vm.new_int(0x7f00_0000_0000 + (i64::from(r.raw()) << 3)),
+        // A `str` block's address, below the word space's ids (an address
+        // is under 2^35 after the shift).
+        (_, Some(b)) => vm.new_int(0x7e00_0000_0000 + (i64::from(b.raw()) << 3)),
         // An immediate is its bits; above 2^64 so no object id collides.
-        None => vm.int_from_i128((1 << 64) | i128::from(v.to_bits())),
+        _ => vm.int_from_i128((1 << 64) | i128::from(v.to_bits())),
     }
 }
 
@@ -6258,7 +6261,7 @@ impl Vm {
         let total = self.heap.bytes(block).map_or(0, <[u8]>::len);
         let res = self.heap.str_from_block(block, total as u64);
         let r = self.hx(res)?;
-        let s = Value::from_ref(r, ty::STR as u8);
+        let s = Value::from_str_ref(r);
         let conf = w[4];
         let align = (conf >> 32 & 0xff) as u8;
         if align == 0 {

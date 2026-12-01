@@ -101,7 +101,7 @@ struct Blk {
 }
 
 struct Str {
-    r: Ref,
+    r: ByteRef,
     s: String,
     interned: bool,
 }
@@ -114,10 +114,11 @@ struct Model {
     obj_at: HashMap<u32, usize>,
     blk_at: HashMap<u32, usize>,
     str_at: HashMap<u32, usize>,
-    interned: HashMap<String, Ref>,
+    interned: HashMap<String, ByteRef>,
     roots: Vec<Value>,
-    /// An allocation may have failed halfway (a `str` whose object failed
-    /// after its data block), leaving an unmodelled block until the next GC.
+    /// An allocation may have failed halfway (an interned `str` whose
+    /// table entry was refused after its block), leaving an unmodelled
+    /// block until the next GC.
     orphans: bool,
     limit: u64,
     sum: Summary,
@@ -217,29 +218,33 @@ impl Model {
         self.sum.oom += 1;
     }
 
-    fn fresh(&self, raw: u32) {
+    /// A new byte-space block (a `str`'s or a plain one) is neither.
+    fn fresh_block(&self, raw: u32) {
         assert!(
-            !self.obj_at.contains_key(&raw) && !self.str_at.contains_key(&raw),
-            "allocation returned a live reference"
+            !self.blk_at.contains_key(&raw) && !self.str_at.contains_key(&raw),
+            "allocation returned a live block"
         );
     }
 
     fn push_obj(&mut self, o: Obj) {
-        self.fresh(o.r.raw());
+        assert!(
+            !self.obj_at.contains_key(&o.r.raw()),
+            "allocation returned a live reference"
+        );
         self.check_obj(&o);
         self.obj_at.insert(o.r.raw(), self.objs.len());
         self.objs.push(o);
     }
 
     fn push_str(&mut self, s: Str) {
-        self.fresh(s.r.raw());
+        self.fresh_block(s.r.raw());
         self.check_str(&s);
         self.str_at.insert(s.r.raw(), self.strs.len());
         self.strs.push(s);
     }
 
     fn push_blk(&mut self, b: Blk) {
-        assert!(!self.blk_at.contains_key(&b.b.raw()));
+        self.fresh_block(b.b.raw());
         self.check_blk(&b);
         self.blk_at.insert(b.b.raw(), self.blks.len());
         self.blks.push(b);
@@ -532,8 +537,7 @@ impl Model {
                     self.interned.insert(s, r);
                     self.strs[k].interned = true;
                 }
-                let h = self.heap.header(got).unwrap();
-                assert_ne!(h.flags() & flags::INTERNED, 0);
+                assert_ne!(self.heap.str_flags(got).unwrap() & flags::INTERNED, 0);
             }
             Err(e) => {
                 self.orphans = true;
@@ -549,8 +553,13 @@ impl Model {
                 let base = self.objs[inp.below(self.objs.len())].r.raw();
                 base.wrapping_add(u32::from(inp.u8() % 8))
             }
-            1 if !self.blks.is_empty() => {
-                let base = self.blks[inp.below(self.blks.len())].b.raw();
+            1 if !self.blks.is_empty() || !self.strs.is_empty() => {
+                // Into a plain block or a `str`'s.
+                let k = inp.below(self.blks.len() + self.strs.len());
+                let base = match self.blks.get(k) {
+                    Some(b) => b.b.raw(),
+                    None => self.strs[k - self.blks.len()].r.raw(),
+                };
                 let b = ByteRef::from_raw(base.wrapping_add(u32::from(inp.u8() % 8)));
                 self.probe_bytes(b);
                 return;
@@ -558,7 +567,7 @@ impl Model {
             _ => inp.u32(),
         };
         let r = Ref::from_raw(raw);
-        let modelled = self.obj_at.contains_key(&raw) || self.str_at.contains_key(&raw);
+        let modelled = self.obj_at.contains_key(&raw);
         match self.heap.header(r) {
             Ok(h) => assert!(
                 modelled || h.type_id() == types::INTERN_TABLE || self.orphans,
@@ -571,34 +580,46 @@ impl Model {
                 assert_eq!(self.heap.get_raw(r, 0), Err(Error::BadRef));
                 assert_eq!(self.heap.set(r, 0, Value::NONE), Err(Error::BadRef));
                 assert_eq!(self.heap.set_raw(r, 0, 1), Err(Error::BadRef));
-                assert!(self.heap.as_str(r).is_err());
             }
         }
         self.probe_bytes(ByteRef::from_raw(inp.u32()));
     }
 
     fn probe_bytes(&mut self, b: ByteRef) {
-        let modelled = self.blk_at.contains_key(&b.raw());
-        let str_data = |s: &Str| self.heap.get(s.r, 0).ok().and_then(Value::as_byte_ref);
+        let blk = self.blk_at.contains_key(&b.raw());
+        let str = self.str_at.contains_key(&b.raw());
         match self.heap.bytes(b) {
             Ok(_) => assert!(
-                modelled || self.orphans || self.strs.iter().any(|s| str_data(s) == Some(b)),
+                blk || str || self.orphans,
                 "forged byte ref resolved to a block"
             ),
             Err(e) => {
-                assert!(!modelled);
+                assert!(!blk && !str);
                 assert_eq!(e, Error::BadRef);
                 assert!(self.heap.bytes_mut(b).is_err());
+            }
+        }
+        // Only a `str` block reads as a `str`.
+        match self.heap.as_str(b) {
+            Ok(_) => assert!(str || self.orphans, "forged ref resolved to a str"),
+            Err(e) => {
+                assert!(!str, "live str not found");
+                assert_eq!(e, if blk { Error::BadType } else { Error::BadRef });
             }
         }
     }
 
     fn op_bad_slots(&mut self, inp: &mut Input<'_>) {
         if !self.strs.is_empty() {
-            let r = self.strs[inp.below(self.strs.len())].r;
-            assert_eq!(self.heap.set(r, 0, Value::NONE), Err(Error::BadType));
-            assert_eq!(self.heap.set_raw(r, 1, 0), Err(Error::BadType));
-            assert_eq!(self.heap.set_flags(r, flags::FROZEN), Err(Error::BadType));
+            // A str is made of a plain block only, and only once.
+            let s = &self.strs[inp.below(self.strs.len())];
+            let chars = s.s.chars().count() as u64;
+            assert_eq!(self.heap.str_from_block(s.r, chars), Err(Error::BadType));
+        }
+        if !self.blks.is_empty() {
+            let b = self.blks[inp.below(self.blks.len())].b;
+            assert_eq!(self.heap.str_flags(b), Err(Error::BadType));
+            assert_eq!(self.heap.intern_str(b), Err(Error::BadType));
         }
         if self.objs.is_empty() {
             return;
@@ -673,8 +694,7 @@ impl Model {
                 Some(Value::from_ref(o.r, inp.u8()))
             }
             7 | 8 if !self.strs.is_empty() => {
-                let s = &self.strs[inp.below(self.strs.len())];
-                Some(Value::from_ref(s.r, inp.u8()))
+                Some(Value::from_str_ref(self.strs[inp.below(self.strs.len())].r))
             }
             9 if !self.blks.is_empty() => Some(Value::from_byte_ref(
                 self.blks[inp.below(self.blks.len())].b,
@@ -710,10 +730,10 @@ impl Model {
         assert_eq!(self.heap.as_str(s.r).unwrap(), s.s);
         assert_eq!(self.heap.str_hash(s.r), Ok(hash_bytes(s.s.as_bytes())));
         assert_eq!(self.heap.str_chars(s.r), Ok(s.s.chars().count() as u64));
-        let h = self.heap.header(s.r).unwrap();
-        assert_eq!(h.type_id(), types::STR);
-        assert_eq!(h.flags() & flags::ASCII != 0, s.s.is_ascii());
-        assert_eq!(h.flags() & flags::INTERNED != 0, s.interned);
+        assert_eq!(self.heap.bytes(s.r).unwrap(), s.s.as_bytes());
+        let f = self.heap.str_flags(s.r).unwrap();
+        assert_eq!(f & flags::ASCII != 0, s.s.is_ascii());
+        assert_eq!(f & flags::INTERNED != 0, s.interned);
     }
 
     /// Collects, then checks that exactly the model's reachable items survive
@@ -733,14 +753,14 @@ impl Model {
         let mut work: Vec<Value> = roots;
         while let Some(v) = work.pop() {
             if let Some(r) = v.as_obj() {
-                if let Some(&i) = self.obj_at.get(&r.raw()) {
-                    if !live_obj[i] {
-                        live_obj[i] = true;
-                        work.extend_from_slice(&self.objs[i].vals);
-                    }
-                } else if let Some(&i) = self.str_at.get(&r.raw()) {
-                    live_str[i] = true;
+                if let Some(&i) = self.obj_at.get(&r.raw())
+                    && !live_obj[i]
+                {
+                    live_obj[i] = true;
+                    work.extend_from_slice(&self.objs[i].vals);
                 }
+            } else if let Some(b) = v.as_str_ref() {
+                live_str[self.str_at[&b.raw()]] = true;
             } else if let Some(b) = v.as_byte_ref()
                 && let Some(&i) = self.blk_at.get(&b.raw())
             {
@@ -774,7 +794,11 @@ impl Model {
             if live {
                 strs.push(s);
             } else {
-                assert_eq!(self.heap.header(s.r), Err(Error::BadRef), "dead str kept");
+                assert_eq!(
+                    self.heap.str_flags(s.r),
+                    Err(Error::BadRef),
+                    "dead str kept"
+                );
                 if s.interned {
                     assert_eq!(
                         self.heap.find_interned(&s.s),
@@ -820,7 +844,8 @@ impl Model {
         }
         for s in &self.strs {
             self.check_str(s);
-            model_bytes += 4 * 8 + block_bytes(s.s.len());
+            // Its text as a block's, then the hash and the char count.
+            model_bytes += block_bytes(s.s.len()) + 16;
         }
         let extra = stats
             .live_bytes

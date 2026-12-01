@@ -519,7 +519,7 @@ impl Vm {
         }
         let res = self.heap.new_str_ascii(digits);
         let r = self.hx_hot(res)?;
-        Ok(Value::from_ref(r, ty::STR as u8))
+        Ok(Value::from_str_ref(r))
     }
 
     /// `repr(v)` inside a cell. Text longer than the memory limit (a small
@@ -929,7 +929,11 @@ impl Vm {
     }
 
     fn addr(v: Value) -> u64 {
-        0x7f00_0000_0000 + (u64::from(v.as_obj().map_or(0, Ref::raw)) << 3)
+        // As `bi_id` gives it: a `str` block's below the word space's.
+        match v.as_str_ref() {
+            Some(b) => 0x7e00_0000_0000 + (u64::from(b.raw()) << 3),
+            None => 0x7f00_0000_0000 + (u64::from(v.as_obj().map_or(0, Ref::raw)) << 3),
+        }
     }
 
     /// Appends `repr(v)` to `out`; `false` if it stopped because `out`

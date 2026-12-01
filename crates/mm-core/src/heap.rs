@@ -127,9 +127,8 @@ pub enum Error {
 
 /// Object type ids mm-core reserves. Engine types start at `FIRST_ENGINE`.
 pub mod types {
-    /// `str`: value slot 0 is the UTF-8 data's `ByteRef`; raw slot 1 the char
-    /// count; raw slot 2 the hash (`hash_bytes` of the data) once the
-    /// `HASHED` flag is set.
+    /// `str`: the kind byte of its values. A `str` is a byte-space block
+    /// (`string.rs`), not a word-space object; no object has this type.
     pub const STR: u16 = 1;
     /// The intern table: slot 0 the entry count as a `SmallInt`, then a
     /// power-of-two array of entries (`UNDEFINED` or a `str` ref).
@@ -215,7 +214,7 @@ impl Header {
 #[must_use]
 pub fn encoding_samples() -> [u64; 5] {
     [
-        Header::new(types::STR, flags::ASCII | flags::HASHED, 1, 3).word(),
+        space::STR_BLOCK | u64::from(flags::ASCII | flags::HASHED) << 16 | 3 << 32,
         Header::new(0x1234, 0x5a, ALL_VALUES, 0x0102_0304).word(),
         SEGMENT_BYTES,
         crate::hash_bytes(b""),
@@ -732,7 +731,10 @@ impl Heap {
     /// a slot already holding it is only read. No write barrier: the slots
     /// then reach nothing. Returns the slots it looked at (at most 256).
     pub fn fill_bits(&mut self, r: Ref, bits: [u64; 4], fill: Value) -> Result<u64, Error> {
-        if matches!(fill.0 >> 48, crate::value::HI_REF | crate::value::HI_BYTES) {
+        if matches!(
+            fill.0 >> 48,
+            crate::value::HI_REF | crate::value::HI_BYTES | crate::value::HI_STR
+        ) {
             return Err(Error::BadType);
         }
         let (s, off) = self.words.block_mut(r.0).ok_or(Error::BadRef)?;
@@ -917,14 +919,6 @@ impl Heap {
         Ok(())
     }
 
-    /// Sets a core flag bit on any object (mm-core internal).
-    pub(crate) fn add_core_flag(&mut self, r: Ref, flag: u8) -> Result<(), Error> {
-        let (s, off) = self.words.block_mut(r.0).ok_or(Error::BadRef)?;
-        let h = Header(s.data.read(off).ok_or(Error::BadRef)?);
-        s.data.write(off, h.with_flags(h.flags() | flag).0);
-        Ok(())
-    }
-
     /// The one slot writer: checks the slot kind and, for engine setters, that
     /// the object is not an mm-core object; marks the segment dirty.
     #[inline]
@@ -1020,24 +1014,89 @@ impl Heap {
     /// Allocates a block of `len` bytes holding `data` (zeros if `None`),
     /// padding zeroed.
     fn alloc_block(&mut self, len: usize, data: Option<&[u8]>) -> Result<ByteRef, Error> {
+        self.place_block(len, data, space::PLAIN_BLOCK, None)
+    }
+
+    /// Allocates a `str` block (`string.rs`): `len` bytes of data holding
+    /// `data` (zeros if `None`), then the hash and char count in `tail`;
+    /// `flags` are its header's.
+    pub(crate) fn alloc_str_block(
+        &mut self,
+        len: usize,
+        data: Option<&[u8]>,
+        flags: u8,
+        tail: [u64; 2],
+    ) -> Result<ByteRef, Error> {
+        self.place_block(
+            len,
+            data,
+            space::STR_BLOCK | u64::from(flags) << 16,
+            Some(tail),
+        )
+    }
+
+    /// Allocates a byte block of header type and flags `kind` with `len`
+    /// bytes of data holding `data` (zeros if `None`), padding zeroed,
+    /// then the `tail` units of a `str` block if given. Inlined into both
+    /// callers, so a plain block's path (`Vm::heap_int`'s digits) tests
+    /// no `tail` at run time: one shared body cost each plain block 19 Ir
+    /// \[M\].
+    #[allow(
+        clippy::inline_always,
+        reason = "plain byte blocks: measured, replay-ir dict-review"
+    )]
+    #[inline(always)]
+    fn place_block(
+        &mut self,
+        len: usize,
+        data: Option<&[u8]>,
+        kind: u64,
+        tail: Option<[u64; 2]>,
+    ) -> Result<ByteRef, Error> {
         let len32 = u32::try_from(len).map_err(|_| Error::OutOfMemory)?;
-        let units = <Vec<u8> as Store>::units_for(len32);
+        let data_units = <Vec<u8> as Store>::units_for(len32);
+        let units = data_units
+            + if tail.is_some() {
+                space::STR_TAIL_UNITS
+            } else {
+                0
+            };
         let a = if let Some(a) = self.bytes.place_fast(units) {
             a
         } else {
+            // The cap is on the data: a `str`'s tail is past it
+            // (`Store::TAIL`).
+            if space::over_cap(data_units) {
+                return Err(self.refuse_if(Error::OutOfMemory, u64::MAX));
+            }
             let avail = self.available_bytes();
-            self.bytes
-                .place_slow(units, avail)
-                .map_err(|e| self.refuse_if(e, units as u64 * 8))?
+            self.bytes.place_slow(units, avail).map_err(|e| {
+                // A dedicated segment also holds room for a `str`'s
+                // tail (`Space::new_large`): what a retry must find.
+                let room = if units >= LARGE_UNITS {
+                    space::STR_TAIL_UNITS
+                } else {
+                    0
+                };
+                self.refuse_if(e, (units + room) as u64 * 8)
+            })?
         };
-        let body = self.bytes.start(a, units, 1 | u64::from(len32) << 32)?;
+        let body = self.bytes.start(a, units, kind | u64::from(len32) << 32)?;
         self.stats.allocated_since_gc += units as u64 * 8;
+        // From the body's length, so a plain block's padding range is
+        // `body[n - 8..]` as before, its bounds known (8.9 Ir a block
+        // from `data_units` [M]).
+        let end = body.len()
+            - if tail.is_some() {
+                space::STR_TAIL_UNITS * 8
+            } else {
+                0
+            };
         match data {
             Some(src) if src.len() == len => {
-                // Zero the last unit (the padding) as one word, then
-                // copy: no separate fill of the 0..7 padding bytes.
-                let n = body.len();
-                if let Some(last) = body.get_mut(n.saturating_sub(8)..) {
+                // Zero the last unit of data (the padding) as one word,
+                // then copy: no separate fill of the 0..7 padding bytes.
+                if let Some(last) = body.get_mut(end.saturating_sub(8)..end) {
                     last.fill(0);
                 }
                 if let Some(d) = body.get_mut(..len) {
@@ -1046,6 +1105,13 @@ impl Heap {
             }
             _ if Self::fresh_zeroed(units) => {}
             _ => body.fill(0),
+        }
+        if let Some([hash, chars]) = tail
+            && let Some(t) = body.get_mut(end..end + 16)
+        {
+            let (h, c) = t.split_at_mut(8);
+            h.copy_from_slice(&hash.to_le_bytes());
+            c.copy_from_slice(&chars.to_le_bytes());
         }
         Ok(ByteRef(a))
     }
@@ -1099,11 +1165,19 @@ impl Heap {
         if let Err(e) = self.bytes.append_large(b.0, data, reserve, avail) {
             return Err(if e == Error::OutOfMemory {
                 let want = (len + data.len()).max(reserve) as u64;
-                self.refuse(if want > MAX_OBJECT_BYTES {
-                    u64::MAX
-                } else {
+                // With the room the segment keeps for a `str`'s tail.
+                let want = if want > MAX_OBJECT_BYTES {
                     want
-                })
+                } else {
+                    want + (space::STR_TAIL_UNITS * 8) as u64
+                };
+                self.refuse(
+                    if want > MAX_OBJECT_BYTES + (space::STR_TAIL_UNITS * 8) as u64 {
+                        u64::MAX
+                    } else {
+                        want
+                    },
+                )
             } else {
                 e
             });
@@ -1572,16 +1646,15 @@ mod tests {
         hi
     }
 
-    /// A checked restore claims each `str`'s data block by a bit in the
-    /// block's header, which no writer sets, and takes no table for it: a
-    /// heap of strs that fills its limit restores checked where it restores
-    /// trusted, and as it was. A block already marked claimed is refused.
+    /// A checked restore checks each `str` block in place and takes no
+    /// table for it: a heap of strs that fills its limit restores checked
+    /// where it restores trusted, and as it was.
     #[test]
-    fn a_checked_restore_claims_str_data_without_a_table() {
+    fn a_checked_restore_of_strs_takes_no_table() {
         let mut heap = Heap::new(HeapConfig::default());
         let texts: Vec<Value> = (0..40_000)
             .filter_map(|i| heap.new_str(&alloc::format!("{i:0100}")).ok())
-            .map(|r| Value::from_ref(r, 0))
+            .map(Value::from_str_ref)
             .collect();
         heap.collect(&mut |t| t.values(&texts));
         assert_eq!(least(&heap, true), least(&heap, false));
@@ -1591,19 +1664,6 @@ mod tests {
         let mut again = Vec::new();
         copy.write_snapshot(&mut again);
         assert!(again == image);
-        let data = texts
-            .first()
-            .and_then(|v| v.as_obj())
-            .and_then(|r| heap.get(r, 0).ok())
-            .and_then(Value::as_byte_ref)
-            .unwrap_or(ByteRef(0));
-        let (seg, off) = space::split(data.0);
-        let word = heap.bytes.segs[seg].data.read(off).unwrap_or(0);
-        heap.bytes.segs[seg].data.write(off, word | 1 << 16);
-        assert_eq!(
-            restore(&heap, u64::MAX, true).err(),
-            Some(Error::BadSnapshot)
-        );
     }
 
     /// A heap whose last collection left segments to its lazy sweep.

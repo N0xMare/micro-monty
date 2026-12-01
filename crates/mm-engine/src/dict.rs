@@ -823,7 +823,7 @@ impl Vm {
             return Ok(hash_float(f));
         }
         if Vm::is_str(v) {
-            let r = v.as_obj();
+            let r = v.as_str_ref();
             if r.is_some_and(|r| !self.heap.str_hashed(r)) {
                 // A first hash reads the whole text: byte work.
                 self.burn_bytes(self.str_bytes(v).len());
@@ -1075,7 +1075,7 @@ impl Vm {
         if a == b {
             return Some(true);
         }
-        let (Some(ra), Some(rb)) = (a.as_obj(), b.as_obj()) else {
+        let (Some(ra), Some(rb)) = (a.as_str_ref(), b.as_str_ref()) else {
             return Some(false);
         };
         self.heap.str_eq_short(ra, rb)
@@ -1084,7 +1084,7 @@ impl Vm {
     /// Are `str`s `a` and `b` equal, and how many bytes did the test
     /// compare (`Heap::str_eq_n`)?
     pub(crate) fn str_eq_n(&self, a: Value, b: Value) -> (bool, usize) {
-        let (Some(ra), Some(rb)) = (a.as_obj(), b.as_obj()) else {
+        let (Some(ra), Some(rb)) = (a.as_str_ref(), b.as_str_ref()) else {
             return (false, 0);
         };
         self.heap.str_eq_n(ra, rb).unwrap_or((false, 0))
@@ -1106,7 +1106,7 @@ impl Vm {
     #[inline]
     pub(crate) fn key_hash(&mut self, k: Value) -> Result<u64, Raised> {
         if Vm::is_str(k)
-            && let Some(r) = k.as_obj()
+            && let Some(r) = k.as_str_ref()
             && let Ok(h) = self.heap.str_hash_mut(r)
         {
             return Ok(str_key_hash(h));
@@ -1140,7 +1140,7 @@ impl Vm {
     #[inline]
     pub(crate) fn key_hash_pure(&self, k: Value) -> Option<u64> {
         if Vm::is_str(k) {
-            return Some(str_key_hash(self.heap.str_hash(k.as_obj()?).ok()?));
+            return Some(str_key_hash(self.heap.str_hash(k.as_str_ref()?).ok()?));
         }
         if let Some(i) = k.as_int() {
             return Some(hash_int(i).cast_unsigned());
@@ -1401,7 +1401,7 @@ impl Vm {
     fn key_eq(&self, key: Value, k: Value, depth: u32, left: &mut u32) -> Result<bool, Hard> {
         if Vm::is_str(key)
             && Vm::is_str(k)
-            && let (Some(a), Some(b)) = (key.as_obj(), k.as_obj())
+            && let (Some(a), Some(b)) = (key.as_str_ref(), k.as_str_ref())
         {
             // One visit of the walk's budget, as `eq_hard` charges.
             let Some(rest) = left.checked_sub(1) else {

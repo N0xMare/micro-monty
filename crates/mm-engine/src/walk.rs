@@ -690,7 +690,7 @@ impl Vm {
     fn start_key_eq(&self, key: Value, k: Value, depth: u32, left: &mut u32) -> Start {
         if Vm::is_str(key)
             && Vm::is_str(k)
-            && let (Some(a), Some(b)) = (key.as_obj(), k.as_obj())
+            && let (Some(a), Some(b)) = (key.as_str_ref(), k.as_str_ref())
         {
             // One visit of the walk's budget, as `start_eq` charges.
             let Some(rest) = left.checked_sub(1) else {

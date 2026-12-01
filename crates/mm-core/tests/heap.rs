@@ -125,11 +125,15 @@ fn forged_refs_are_errors() {
         assert_eq!(heap.set(b, 0, Value::NONE), Err(Error::BadRef));
         assert_eq!(heap.set_raw(b, 0, 0), Err(Error::BadRef));
         assert_eq!(heap.set_flags(b, 0), Err(Error::BadRef));
-        assert_eq!(heap.str_bytes(b), Err(Error::BadRef));
-        assert_eq!(heap.bytes(ByteRef::from_raw(bad)), Err(Error::BadRef));
-        assert_eq!(heap.intern_str(b), Err(Error::BadRef));
+        let bb = ByteRef::from_raw(bad);
+        assert_eq!(heap.bytes(bb), Err(Error::BadRef));
+        assert_eq!(heap.str_bytes(bb), Err(Error::BadRef));
+        assert_eq!(heap.intern_str(bb), Err(Error::BadRef));
     }
-    assert_eq!(heap.str_bytes(r), Err(Error::BadType));
+    // A plain byte block is not a `str`.
+    let blk = heap.alloc_bytes(b"abc").unwrap();
+    assert_eq!(heap.str_bytes(blk), Err(Error::BadType));
+    assert_eq!(heap.intern_str(blk), Err(Error::BadType));
     // A ref kept across a collection that freed its object is stale.
     heap.collect(&mut |_| {});
     assert_eq!(heap.get(r, 0), Err(Error::BadRef));
@@ -211,11 +215,15 @@ fn large_objects_get_dedicated_segments() {
     assert_eq!(heap.get(big, slots - 1), Ok(Value::TRUE));
     assert_eq!(heap.as_str(text), Err(Error::BadRef));
     heap.collect(&mut |_| {});
-    // Dead dedicated segments are returned at once; the word space keeps its
-    // bump segment, still at its first size (the byte space never needed
-    // one).
-    assert_eq!(heap.committed_bytes(), FIRST_COST);
+    // Dead dedicated segments are returned at once; neither space ever
+    // needed a bump segment (the str is one large byte block).
+    assert_eq!(heap.committed_bytes(), 0);
     assert_eq!(heap.header(big), Err(Error::BadRef));
+    // A small object made, the word space keeps its bump segment, still at
+    // its first size.
+    heap.alloc(T, 0, 1, 0).unwrap();
+    heap.collect(&mut |_| {});
+    assert_eq!(heap.committed_bytes(), FIRST_COST);
 }
 
 #[test]
@@ -322,13 +330,23 @@ fn strings() {
         assert_eq!(heap.str_bytes(r).unwrap(), s.as_bytes());
         assert_eq!(heap.str_chars(r), Ok(s.chars().count() as u64));
         assert_eq!(heap.str_hash(r), Ok(hash_bytes(s.as_bytes())));
-        let h = heap.header(r).unwrap();
-        assert_eq!(h.type_id(), types::STR);
-        assert_eq!(h.flags() & flags::ASCII != 0, s.is_ascii());
-        assert_eq!(h.flags() & flags::INTERNED, 0);
-        // Strings are read-only to the engine.
-        assert_eq!(heap.set(r, 0, Value::NONE), Err(Error::BadType));
-        assert_eq!(heap.set_raw(r, 2, 0), Err(Error::BadType));
+        // `Heap::bytes` reads a str block as its text alone.
+        assert_eq!(heap.bytes(r).unwrap(), s.as_bytes());
+        let f = heap.str_flags(r).unwrap();
+        assert_eq!(f & flags::ASCII != 0, s.is_ascii());
+        assert_eq!(f & (flags::INTERNED | flags::HASHED), 0);
+        assert_eq!(
+            heap.str_block(r),
+            Ok((r, s.chars().count() as u64, s.is_ascii()))
+        );
+        // A str is not a word-space object, nor the value of one.
+        assert_eq!(heap.header(Ref::from_raw(r.raw())), Err(Error::BadRef));
+        let v = Value::from_str_ref(r);
+        assert_eq!(
+            (v.as_obj(), v.as_byte_ref(), v.as_str_ref()),
+            (None, None, Some(r))
+        );
+        assert!(v.is_str() && !v.is_obj_kind(types::STR as u8));
     }
 }
 
@@ -415,7 +433,7 @@ fn interning_is_identity_and_survives_collections() {
     let a = heap.intern("spam").unwrap();
     assert_eq!(heap.intern("spam"), Ok(a));
     assert_ne!(heap.intern("eggs").unwrap(), a);
-    assert_ne!(heap.header(a).unwrap().flags() & flags::INTERNED, 0);
+    assert_ne!(heap.str_flags(a).unwrap() & flags::INTERNED, 0);
     assert_eq!(heap.find_interned("spam"), Some(a));
     assert_eq!(heap.find_interned("ham"), None);
     // An existing str interns to the interned copy, or becomes it.
@@ -426,17 +444,17 @@ fn interning_is_identity_and_survives_collections() {
     assert_eq!(heap.intern("ham"), Ok(h));
     // Live interned strings keep their identities as the table grows.
     let names: Vec<String> = (0..5000).map(|i| format!("attr_{i}")).collect();
-    let refs: Vec<Ref> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
+    let refs: Vec<ByteRef> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
     assert_eq!(heap.interned_count(), 5003);
     for _ in 0..3 {
         heap.collect(&mut |t| {
             for &r in refs.iter().chain([a, h].iter()) {
-                t.value(Value::from_ref(r, types::STR as u8));
+                t.value(Value::from_str_ref(r));
             }
         });
         assert_eq!(heap.as_str(a).unwrap(), "spam");
         assert_eq!(heap.as_str(h).unwrap(), "ham");
-        assert_eq!(heap.header(s), Err(Error::BadRef));
+        assert_eq!(heap.str_flags(s), Err(Error::BadRef));
         for (n, &r) in names.iter().zip(&refs) {
             assert_eq!(heap.intern(n), Ok(r));
             assert_eq!(heap.as_str(r).unwrap(), n);
@@ -460,11 +478,11 @@ fn weak_interning_preserves_wrapping_collision_chains() {
         .take(20)
         .collect();
     for round in 0..3 {
-        let refs: Vec<Ref> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
+        let refs: Vec<ByteRef> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
         heap.collect(&mut |t| {
             for (i, &r) in refs.iter().enumerate() {
                 if (i + round) % 3 == 0 {
-                    t.value(Value::from_ref(r, types::STR as u8));
+                    t.value(Value::from_str_ref(r));
                 }
             }
         });
@@ -476,7 +494,7 @@ fn weak_interning_preserves_wrapping_collision_chains() {
                 assert_eq!(heap.intern(name), Ok(r));
                 assert_eq!(heap.as_str(r).unwrap(), name);
             } else {
-                assert_eq!(heap.header(r), Err(Error::BadRef));
+                assert_eq!(heap.str_flags(r), Err(Error::BadRef));
             }
         }
     }
@@ -534,11 +552,11 @@ fn assert_in_reach(heap: &Heap, what: &str) {
 
 /// Collects `heap` with the names `keep` picks as roots, and checks that
 /// the table then holds exactly those, each at its own string.
-fn prune_to(heap: &mut Heap, names: &[String], refs: &[Ref], keep: impl Fn(usize) -> bool) {
+fn prune_to(heap: &mut Heap, names: &[String], refs: &[ByteRef], keep: impl Fn(usize) -> bool) {
     heap.collect(&mut |t| {
         for (i, &r) in refs.iter().enumerate() {
             if keep(i) {
-                t.value(Value::from_ref(r, types::STR as u8));
+                t.value(Value::from_str_ref(r));
             }
         }
     });
@@ -572,7 +590,7 @@ fn a_long_cluster_prunes_to_its_live_names() {
     for names in [&from_start, &across_end] {
         for (what, keep) in keeps {
             let mut heap = Heap::default();
-            let refs: Vec<Ref> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
+            let refs: Vec<ByteRef> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
             for (name, &r) in names.iter().zip(&refs) {
                 assert_eq!(heap.find_interned(name), Some(r), "{what}: {name}");
             }
@@ -583,7 +601,7 @@ fn a_long_cluster_prunes_to_its_live_names() {
             assert!(longest >= Some(1400), "{longest:?}");
             prune_to(&mut heap, names, &refs, keep);
             // The table takes the dead names again, and loses all of them.
-            let again: Vec<Ref> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
+            let again: Vec<ByteRef> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
             for (i, (&r, &old)) in again.iter().zip(&refs).enumerate() {
                 // (A dead name's new string may lie where the old one did.)
                 assert!(r == old || !keep(i), "{what}: {}", names[i]);
@@ -637,7 +655,7 @@ fn a_table_of_long_clusters_grows_with_every_name_in_reach() {
 
 /// The heap's intern table (the largest: grown ones are garbage until a
 /// collection) as its slots' references.
-fn intern_slots(heap: &Heap) -> Vec<Option<Ref>> {
+fn intern_slots(heap: &Heap) -> Vec<Option<ByteRef>> {
     let mut table = None;
     heap.for_each_object(&mut |r, h| {
         if h.type_id() == types::INTERN_TABLE && table.is_none_or(|(_, len)| h.len() > len) {
@@ -646,7 +664,7 @@ fn intern_slots(heap: &Heap) -> Vec<Option<Ref>> {
     });
     let (table, len) = table.unwrap();
     (1..len)
-        .map(|i| heap.get(table, i).unwrap().as_obj())
+        .map(|i| heap.get(table, i).unwrap().as_str_ref())
         .collect()
 }
 
@@ -654,7 +672,7 @@ fn intern_slots(heap: &Heap) -> Vec<Option<Ref>> {
 /// model written apart from the heap's: every cluster that holds a dead
 /// entry laid out again, its survivors by bucket and then reference, each
 /// at its bucket or right after the one before it.
-fn model_prune(slots: &mut [Option<(Ref, u64)>], live: &dyn Fn(Ref) -> bool) {
+fn model_prune(slots: &mut [Option<(ByteRef, u64)>], live: &dyn Fn(ByteRef) -> bool) {
     let cap = slots.len();
     let mask = cap - 1;
     for i in 0..cap {
@@ -668,7 +686,7 @@ fn model_prune(slots: &mut [Option<(Ref, u64)>], live: &dyn Fn(Ref) -> bool) {
         let len = (0..cap)
             .find(|k| slots[(base + k) & mask].is_none())
             .unwrap();
-        let mut kept: Vec<(usize, Ref, u64)> = (0..len)
+        let mut kept: Vec<(usize, ByteRef, u64)> = (0..len)
             .filter_map(|k| slots[(base + k) & mask].take())
             .filter(|&(r, _)| live(r))
             .map(|(r, hash)| ((hash as usize).wrapping_sub(base) & mask, r, hash))
@@ -702,8 +720,8 @@ fn pruned_and_doubled_tables_have_the_slots_of_the_model() {
             |_| false,
         ] {
             let mut heap = Heap::default();
-            let refs: Vec<Ref> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
-            let hash_of = |r: Ref| {
+            let refs: Vec<ByteRef> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
+            let hash_of = |r: ByteRef| {
                 let i = refs.iter().position(|&x| x == r).unwrap();
                 hash_bytes(names[i].as_bytes())
             };
@@ -713,12 +731,12 @@ fn pruned_and_doubled_tables_have_the_slots_of_the_model() {
             assert_eq!(before.len(), cap, "{what}");
             let run = before.split(Option::is_none).map(<[_]>::len).max().unwrap();
             assert!(longest.contains(&run), "{what}: longest cluster {run}");
-            let mut model: Vec<Option<(Ref, u64)>> =
+            let mut model: Vec<Option<(ByteRef, u64)>> =
                 before.iter().map(|s| s.map(|r| (r, hash_of(r)))).collect();
-            let live = |r: Ref| keep(refs.iter().position(|&x| x == r).unwrap());
+            let live = |r: ByteRef| keep(refs.iter().position(|&x| x == r).unwrap());
             model_prune(&mut model, &live);
             prune_to(&mut heap, names, &refs, keep);
-            let want: Vec<Option<Ref>> = model.iter().map(|s| s.map(|(r, _)| r)).collect();
+            let want: Vec<Option<ByteRef>> = model.iter().map(|s| s.map(|(r, _)| r)).collect();
             assert_eq!(intern_slots(&heap), want, "{what}: pruned");
         }
     }
@@ -733,8 +751,8 @@ fn pruned_and_doubled_tables_have_the_slots_of_the_model() {
 
 fn doubled_as_the_model(mixed: &[String]) {
     let mut heap = Heap::default();
-    let refs: Vec<Ref> = mixed.iter().map(|n| heap.intern(n).unwrap()).collect();
-    let hash_of = |r: Ref| {
+    let refs: Vec<ByteRef> = mixed.iter().map(|n| heap.intern(n).unwrap()).collect();
+    let hash_of = |r: ByteRef| {
         let i = refs.iter().position(|&x| x == r).unwrap();
         hash_bytes(mixed[i].as_bytes()) as usize
     };
@@ -742,8 +760,8 @@ fn doubled_as_the_model(mixed: &[String]) {
     let cap = before.len();
     heap.reserve_interned(u32::try_from(cap).unwrap()).unwrap();
     let origin = before.iter().position(Option::is_none).unwrap() + 1;
-    let mut order: Vec<Ref> = Vec::new();
-    let mut cluster: Vec<Ref> = Vec::new();
+    let mut order: Vec<ByteRef> = Vec::new();
+    let mut cluster: Vec<ByteRef> = Vec::new();
     for k in 0..=cap {
         if let Some(r) = before[(origin + k) % cap].filter(|_| k < cap) {
             cluster.push(r);
@@ -835,7 +853,7 @@ fn names_crowded_at_the_largest_table_are_out_of_memory() {
     assert_eq!(heap.interned_count() as usize, held.len());
     let plain = heap.new_str(&refused.0).unwrap();
     assert_eq!(heap.intern_str(plain), Err(Error::OutOfMemory));
-    assert_eq!(heap.header(plain).unwrap().flags() & flags::INTERNED, 0);
+    assert_eq!(heap.str_flags(plain).unwrap() & flags::INTERNED, 0);
     assert_eq!(intern_slots(&heap).len(), 1 << 22);
     // Refused before another table was made.
     let mut tables = 0;
@@ -849,7 +867,7 @@ fn names_crowded_at_the_largest_table_are_out_of_memory() {
     assert_eq!(heap.find_interned("a name of another bucket"), Some(apart));
     assert_in_reach(&heap, "crowded");
     // Once the crowd is dropped, the name has room.
-    heap.collect(&mut |t| t.value(Value::from_ref(apart, types::STR as u8)));
+    heap.collect(&mut |t| t.value(Value::from_str_ref(apart)));
     assert_eq!(heap.interned_count(), 1);
     let again = heap.intern(&refused.0).unwrap();
     assert_eq!(heap.find_interned(&refused.0), Some(again));
@@ -873,7 +891,7 @@ fn a_shrink_replaces_a_table_far_too_large_by_a_small_sorted_one() {
     let mut names = names_of_one_bucket("crowd", 140, 8191);
     names.extend(names_in_buckets("end", 30, 1023, |b| b >= 1015));
     names.extend((0..40).map(|i| format!("any{i}")));
-    let refs: Vec<Ref> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
+    let refs: Vec<ByteRef> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
     assert_eq!(intern_slots(&heap).len(), 16_384);
     // All 140 of one bucket cannot lie within the cap of it in 1,024
     // slots: the table stays.
@@ -945,7 +963,7 @@ fn no_prune_or_doubling_leaves_an_entry_past_the_walk_cap() {
     for round in 0..12_u64 {
         let mut heap = Heap::default();
         let mut names: Vec<String> = Vec::new();
-        let mut refs: Vec<Ref> = Vec::new();
+        let mut refs: Vec<ByteRef> = Vec::new();
         for step in 0..10_u64 {
             let tag = format!("r{round}s{step}_");
             let mask = (64_u64 << next(7)) - 1;
@@ -1132,13 +1150,26 @@ fn appended_bytes_grow_in_place_within_the_limit_and_the_cap() {
     assert_eq!(heap.append_bytes(b, b"y", past), Err(Error::OutOfMemory));
     assert_eq!(heap.bytes(b).unwrap().len(), len);
     // No data and no reserve give the spare room back; the str takes the
-    // block as it is.
+    // block as it is, in place.
     b = heap.append_bytes(b, &[], 0).unwrap();
     assert_eq!(b, at);
     assert!(heap.committed_bytes() + 512 * 1024 < committed);
     let s = heap.str_from_block(b, len as u64).unwrap();
+    assert_eq!(s, b);
     assert_eq!(heap.str_bytes(s).unwrap().len(), len);
     assert_eq!(&heap.str_bytes(s).unwrap()[..4], b"abcx");
+    assert_eq!(heap.str_chars(s), Ok(len as u64));
+    assert_ne!(heap.str_flags(s).unwrap() & flags::ASCII, 0);
+    // It is a str now, no longer a plain block.
+    assert_eq!(heap.str_from_block(s, len as u64), Err(Error::BadType));
+    // A small block is copied into a new str and stays a plain block.
+    let small = heap.alloc_bytes("h\u{e9}".as_bytes()).unwrap();
+    let t = heap.str_from_block(small, 2).unwrap();
+    assert_ne!(t, small);
+    assert_eq!(heap.as_str(t), Ok("h\u{e9}"));
+    assert_eq!(heap.str_flags(t).unwrap() & flags::ASCII, 0);
+    assert_eq!(heap.str_bytes(small), Err(Error::BadType));
+    assert_eq!(heap.bytes(small).unwrap(), "h\u{e9}".as_bytes());
     // Growing past the buffer may move it, holding the old buffer and the
     // new one at once: room whose growth alone fits is refused when both
     // do not.

@@ -2727,10 +2727,11 @@ impl Vm {
         }
     }
 
-    /// The byte block of bytes-like `v`.
+    /// The byte block of bytes-like `v`, or `str` `v`'s own block (its
+    /// text reads as a plain block's data).
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn data_block(&self, v: Value) -> Option<ByteRef> {
-        self.vslot(v, 0).as_byte_ref()
+        v.as_str_ref().or_else(|| self.vslot(v, 0).as_byte_ref())
     }
 
     /// A new output block of `len` bytes, charged as the result it
@@ -2766,7 +2767,7 @@ impl Vm {
                 }
                 let res = self.heap.str_from_block(b, chars as u64);
                 let r = self.hx(res)?;
-                return Ok(Value::from_ref(r, ty::STR as u8));
+                return Ok(Value::from_str_ref(r));
             }
             R_INTO => {
                 self.ba_adopt(j.v[3], b, len);

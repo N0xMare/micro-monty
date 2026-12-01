@@ -747,7 +747,7 @@ fn norm_start(vm: &mut Vm, sv: Value, flags: u64) -> Result<Value, Raised> {
         let b = vm.str_bytes(sv);
         (
             b.len(),
-            sv.as_obj()
+            sv.as_str_ref()
                 .and_then(|r| vm.heap.str_data(r).ok())
                 .is_some_and(|(b, n)| b.len() as u64 == n),
         )
@@ -1008,10 +1008,7 @@ fn norm_go(
         return Ok(None);
     }
     let res = vm.heap.str_from_block(blk, wd[nw::CHARS]);
-    Ok(Some(Value::from_ref(
-        vm.hx(res)?,
-        crate::types::ty::STR as u8,
-    )))
+    Ok(Some(Value::from_str_ref(vm.hx(res)?)))
 }
 
 #[cfg(test)]

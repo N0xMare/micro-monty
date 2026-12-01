@@ -757,7 +757,7 @@ impl Vm {
         if !name.starts_with(b"__") {
             return None;
         }
-        flagged(self.heap.str_hash(key.as_obj()?).ok()?, name)
+        flagged(self.heap.str_hash(key.as_str_ref()?).ok()?, name)
     }
 
     /// Whether `c` is a class every reset shares and some other class in
@@ -1719,17 +1719,19 @@ impl Vm {
     /// An interned copy of a `str` (attribute names are compared by
     /// identity in shapes).
     pub(crate) fn intern_value(&mut self, s: Value) -> Result<Value, Raised> {
-        let Some(r) = s.as_obj() else { return Ok(s) };
+        let Some(r) = s.as_str_ref() else {
+            return Ok(s);
+        };
         if self
             .heap
-            .header(r)
-            .is_ok_and(|h| h.flags() & mm_core::flags::INTERNED != 0)
+            .str_flags(r)
+            .is_ok_and(|f| f & mm_core::flags::INTERNED != 0)
         {
             return Ok(s);
         }
         let res = self.heap.intern_str(r);
         let r = self.hx_hot(res)?;
-        Ok(Value::from_ref(r, ty::STR as u8))
+        Ok(Value::from_str_ref(r))
     }
 
     // ----------------------------------------------------- attributes
@@ -2617,9 +2619,7 @@ impl Vm {
 
     /// An interned string if it exists (no allocation).
     pub(crate) fn find_interned(&self, s: &str) -> Option<Value> {
-        self.heap
-            .find_interned(s)
-            .map(|r| Value::from_ref(r, ty::STR as u8))
+        self.heap.find_interned(s).map(Value::from_str_ref)
     }
 
     /// The qualified name used in reports: `Outer.Name` (no module for

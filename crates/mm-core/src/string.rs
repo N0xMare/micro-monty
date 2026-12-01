@@ -1,11 +1,14 @@
 //! `str` objects, the string hash and the intern table (docs/spec.md §7.3).
 //!
-//! A `str` is a word-space object of type `types::STR`: value slot 0 holds the
-//! `ByteRef` of its UTF-8 data, raw slot 1 the char count, raw slot 2 the hash,
-//! computed on first use (`Heap::str_hash_mut`, or at construction for interned
-//! strings) and then flagged `HASHED`; most strings are never hashed. The
-//! `ASCII` flag is set when every byte is ASCII. Strings are immutable: engine
-//! setters refuse mm-core objects.
+//! A `str` is one byte-space block (header type `space::STR_BLOCK`), reached
+//! by a `Value` of tag `HI_STR`: its header holds the byte length and the
+//! `INTERNED`, `ASCII` and `HASHED` flags; then the UTF-8 data, padded to
+//! 8 bytes as any byte block's (so `Heap::bytes` reads it as plain data);
+//! then two units, the hash and the char count. The hash is computed on
+//! first use (`Heap::str_hash_mut`, or at construction for interned
+//! strings), written once into the block and flagged `HASHED`; most strings
+//! are never hashed. The `ASCII` flag is set when every byte is ASCII. The
+//! block holds no references: the collector marks it as a leaf.
 //!
 //! The intern table is an arena object (`types::INTERN_TABLE`) with open
 //! addressing and linear probing over `str` refs, kept at most half full; it
@@ -18,13 +21,10 @@
 //! a cluster's length, in one step.
 
 use crate::heap::{ByteRef, Error, Header, Heap, Ref, flags, types};
-use crate::space::Store;
+use crate::space::{self, Store, header_len};
 use crate::value::Value;
 use alloc::vec::Vec;
 
-const SLOT_DATA: u32 = 0;
-const SLOT_CHARS: u32 = 1;
-pub(crate) const SLOT_HASH: u32 = 2;
 const INTERN_MIN_CAP: u32 = 64;
 
 /// The most slots an interned string lies past its hash's slot, so a
@@ -50,7 +50,7 @@ const INTERN_SHRINK_ROOM: usize = 4;
 /// What a lookup of a string in the intern table found.
 enum Probe {
     /// The interned string equal to it.
-    Found(Ref),
+    Found(ByteRef),
     /// None, and the free slot (an index into the entries) where it goes,
     /// in a table that stays at most half full with it.
     Free(usize),
@@ -201,7 +201,7 @@ const STEP_BYTES: usize = 256;
 #[derive(Default)]
 pub(crate) struct StrPos {
     /// At most `POS_WAYS` positions: string, [char, byte].
-    pub(crate) at: Vec<(Ref, [usize; 2])>,
+    pub(crate) at: Vec<(ByteRef, [usize; 2])>,
     /// The slot a new position takes once all are used.
     pub(crate) next: usize,
 }
@@ -224,7 +224,7 @@ impl StrPos {
     /// along a string keeps one entry), else in a new or the oldest slot,
     /// so two cursors far apart in one string do not take turns moving one
     /// entry between them.
-    fn remember(&mut self, entry: Option<usize>, walked: usize, r: Ref, pos: [usize; 2]) {
+    fn remember(&mut self, entry: Option<usize>, walked: usize, r: ByteRef, pos: [usize; 2]) {
         let i = match entry {
             Some(i) if walked <= STEP_BYTES => i,
             _ if self.at.len() < POS_WAYS => {
@@ -460,7 +460,7 @@ impl StrBuf {
     }
 
     /// Appends the whole of `str` `r`.
-    pub fn push_ref(&mut self, heap: &Heap, r: Ref) -> Result<(), Error> {
+    pub fn push_ref(&mut self, heap: &Heap, r: ByteRef) -> Result<(), Error> {
         let (bytes, chars) = heap.str_data(r)?;
         append(&mut self.data, bytes);
         self.chars += usize::try_from(chars).map_err(|_| Error::BadType)?;
@@ -483,11 +483,11 @@ impl StrBuf {
     pub fn push_slice(
         &mut self,
         heap: &Heap,
-        r: Ref,
+        r: ByteRef,
         start: usize,
         end: usize,
     ) -> Result<(), Error> {
-        let ascii = heap.header(r)?.flags() & flags::ASCII != 0;
+        let ascii = heap.str_flags(r)? & flags::ASCII != 0;
         let data = heap.str_bytes(r)?;
         let boundary = |i: usize| data.get(i).is_none_or(|&b| b & 0xC0 != 0x80);
         if start > end || end > data.len() || !boundary(start) || !boundary(end) {
@@ -506,16 +506,16 @@ impl StrBuf {
 
 impl Heap {
     /// Allocates a `str` holding a copy of `s`.
-    pub fn new_str(&mut self, s: &str) -> Result<Ref, Error> {
+    pub fn new_str(&mut self, s: &str) -> Result<ByteRef, Error> {
         self.new_str_flagged(s, None)
     }
 
     /// Allocates a `str` holding the text of `b`.
-    pub fn new_str_from(&mut self, b: &StrBuf) -> Result<Ref, Error> {
+    pub fn new_str_from(&mut self, b: &StrBuf) -> Result<ByteRef, Error> {
         self.new_str_counted(&b.data, b.chars, None)
     }
 
-    fn new_str_flagged(&mut self, s: &str, hash: Option<u64>) -> Result<Ref, Error> {
+    fn new_str_flagged(&mut self, s: &str, hash: Option<u64>) -> Result<ByteRef, Error> {
         self.new_str_counted(s.as_bytes(), char_count(s), hash)
     }
 
@@ -526,8 +526,7 @@ impl Heap {
         bytes: &[u8],
         chars: usize,
         hash: Option<u64>,
-    ) -> Result<Ref, Error> {
-        let data = self.alloc_bytes(bytes)?;
+    ) -> Result<ByteRef, Error> {
         let ascii = if chars == bytes.len() {
             flags::ASCII
         } else {
@@ -538,11 +537,16 @@ impl Heap {
         } else {
             0
         };
-        self.new_str_block(data, chars as u64, ascii, extra, hash.unwrap_or(0))
+        self.alloc_str_block(
+            bytes.len(),
+            Some(bytes),
+            ascii | extra,
+            [hash.unwrap_or(0), chars as u64],
+        )
     }
 
     /// `a + b`: a new `str`, or `a` or `b` itself when the other is empty.
-    pub fn str_concat(&mut self, a: Ref, b: Ref) -> Result<Ref, Error> {
+    pub fn str_concat(&mut self, a: ByteRef, b: ByteRef) -> Result<ByteRef, Error> {
         self.str_concat_n(a, b, usize::MAX).map(|(r, _)| r)
     }
 
@@ -550,41 +554,46 @@ impl Heap {
     /// operand), for callers that charge for them; `(a, usize::MAX)`,
     /// copying nothing, when the result would be `long` bytes or more (the
     /// caller builds that one in steps).
-    pub fn str_concat_n(&mut self, a: Ref, b: Ref, long: usize) -> Result<(Ref, usize), Error> {
-        let (ha, da, ca) = self.str_parts(a)?;
-        let (hb, db, cb) = self.str_parts(b)?;
+    pub fn str_concat_n(
+        &mut self,
+        a: ByteRef,
+        b: ByteRef,
+        long: usize,
+    ) -> Result<(ByteRef, usize), Error> {
+        let (ha, sa, ca) = self.str_parts(a)?;
+        let (hb, sb, cb) = self.str_parts(b)?;
         if cb == 0 {
             return Ok((a, 0));
         }
         if ca == 0 {
             return Ok((b, 0));
         }
-        let (sa, sb) = (self.bytes(da)?, self.bytes(db)?);
         let (la, lb) = (sa.len(), sb.len());
         let ascii = ha.flags() & hb.flags() & flags::ASCII;
+        let tail = [0, ca + cb];
         // The parts are borrowed from the arena, which allocating needs
         // mutably: join short ones on the stack, copy long ones from block
         // to block (one copy, no buffer).
         let mut small = [0u8; 64];
-        let data = if let Some(out) = small.get_mut(..la + lb) {
+        let r = if let Some(out) = small.get_mut(..la + lb) {
             let (x, y) = out.split_at_mut(la);
             x.copy_from_slice(sa);
             y.copy_from_slice(sb);
-            self.alloc_bytes(out)?
+            self.alloc_str_block(la + lb, Some(out), ascii, tail)?
         } else {
-            let Some(d) = self.concat_blocks(da, la, db, lb, long)? else {
+            let Some(d) = self.concat_blocks(a, la, b, lb, long, ascii, tail)? else {
                 return Ok((a, usize::MAX));
             };
             d
         };
-        let r = self.new_str_block(data, ca + cb, ascii, 0, 0)?;
         Ok((r, la + lb))
     }
 
-    /// A new block of the first `la` bytes of `da` then the first `lb` of
+    /// A new `str` of the first `la` bytes of `da` then the first `lb` of
     /// `db`, one copy each, or `None` when that is `long` bytes or more
     /// (out of line, off the short concatenation's path).
     #[inline(never)]
+    #[allow(clippy::too_many_arguments, reason = "the parts of one str")]
     fn concat_blocks(
         &mut self,
         da: ByteRef,
@@ -592,139 +601,186 @@ impl Heap {
         db: ByteRef,
         lb: usize,
         long: usize,
+        ascii: u8,
+        tail: [u64; 2],
     ) -> Result<Option<ByteRef>, Error> {
         if la.saturating_add(lb) >= long {
             return Ok(None);
         }
-        let d = self.alloc_bytes_zeroed(la + lb)?;
+        let d = self.alloc_str_block(la + lb, None, ascii, tail)?;
         self.copy_bytes(da, 0, d, 0, la)?;
         self.copy_bytes(db, 0, d, la, lb)?;
         Ok(Some(d))
     }
 
-    /// A `str` over byte block `data`, which the caller has filled with
-    /// valid UTF-8 of `chars` code points (a result built a slice at a
-    /// time); the block must not change after this. The text is the
-    /// block's whole length, as `Heap::bytes` gives it: a block written
-    /// only in part must first be cut to the part written (its header
-    /// length), or the rest becomes part of the str.
-    pub fn str_from_block(&mut self, data: ByteRef, chars: u64) -> Result<Ref, Error> {
-        let len = self.bytes(data)?.len() as u64;
-        let ascii = if chars == len { flags::ASCII } else { 0 };
-        self.new_str_block(data, chars, ascii, 0, 0)
-    }
-
-    /// The data block of `str` `r`, its char count, and whether it is
-    /// ASCII (then the count is its length in bytes too).
-    pub fn str_block(&self, r: Ref) -> Result<(ByteRef, u64, bool), Error> {
-        let (h, d, c) = self.str_parts(r)?;
-        Ok((d, c, h.flags() & flags::ASCII != 0))
-    }
-
-    /// The header, data block and char count of `str` `r`.
-    #[inline]
-    fn str_parts(&self, r: Ref) -> Result<(Header, ByteRef, u64), Error> {
-        let (h, &[d, c, _]) = self.str_header_slots(r)? else {
+    /// A `str` of the text in plain byte block `data`, which the caller
+    /// has filled with valid UTF-8 of `chars` code points (a result built
+    /// a slice at a time); the block must not change after this. The text
+    /// is the block's whole length, as `Heap::bytes` gives it: a block
+    /// written only in part must first be cut to the part written (its
+    /// header length), or the rest becomes part of the str. A large block
+    /// (alone in its segment) becomes the `str` in place; a smaller one is
+    /// copied into a new `str` block and left to the collector.
+    pub fn str_from_block(&mut self, data: ByteRef, chars: u64) -> Result<ByteRef, Error> {
+        let (s, off) = self.bytes.block(data.raw()).ok_or(Error::BadRef)?;
+        let h = s.data.read(off).ok_or(Error::BadRef)?;
+        if h & 0xFFFF != space::PLAIN_BLOCK {
             return Err(Error::BadType);
+        }
+        let len32 = header_len(h);
+        let len = len32 as usize;
+        let ascii = if chars == u64::from(len32) {
+            flags::ASCII
+        } else {
+            0
         };
-        Ok((h, Value(d).as_byte_ref().ok_or(Error::BadType)?, c))
-    }
-
-    /// The `str` object over byte block `data` (valid UTF-8 of `chars`
-    /// code points), with these flags and hash.
-    fn new_str_block(
-        &mut self,
-        data: ByteRef,
-        chars: u64,
-        ascii: u8,
-        extra: u8,
-        hash: u64,
-    ) -> Result<Ref, Error> {
-        let (a, slots) = self.alloc_words(types::STR, ascii | extra, 1, 2)?;
-        // In SLOT_DATA, SLOT_CHARS, SLOT_HASH order.
-        if let [d, c, h] = slots {
-            *d = Value::from_byte_ref(data).0;
-            *c = chars;
-            *h = hash;
+        let units = <Vec<u8> as Store>::units_for(len32);
+        if units < space::LARGE_UNITS {
+            let b = self.alloc_str_block(len, None, ascii, [0, chars])?;
+            self.copy_bytes(data, 0, b, 0, len)?;
+            return Ok(b);
         }
-        Ok(Ref::from_raw(a))
+        let header = space::STR_BLOCK | u64::from(ascii) << 16 | u64::from(len32) << 32;
+        // A large block's data is whole units (its padding is zeros): the
+        // tail goes in the room its segment keeps for it.
+        if self.bytes.str_tail_large(data.raw(), header, [0, chars]) {
+            return Ok(data);
+        }
+        // A restored segment has no such room: appended as data.
+        let pad = (units - 1) * 8 - len;
+        let b = self.append_bytes(data, &[0u8; 23][..pad + 16], 0)?;
+        let (s, off) = self.bytes.block_mut(b.raw()).ok_or(Error::BadRef)?;
+        s.data.write(
+            off,
+            space::STR_BLOCK | u64::from(ascii) << 16 | u64::from(len32) << 32,
+        );
+        s.data.write(off + units, 0);
+        s.data.write(off + units + 1, chars);
+        Ok(b)
     }
 
-    /// The slots of `str` `r`: data, char count, hash.
-    #[inline]
-    fn str_slots(&self, r: Ref) -> Result<&[u64], Error> {
-        self.str_header_slots(r).map(|(_, w)| w)
+    /// The block of `str` `r` (itself), its char count, and whether it is
+    /// ASCII (then the count is its length in bytes too).
+    pub fn str_block(&self, r: ByteRef) -> Result<(ByteRef, u64, bool), Error> {
+        let (h, _, c) = self.str_parts(r)?;
+        Ok((r, c, h.flags() & flags::ASCII != 0))
     }
 
-    /// The header and slots of `str` `r`.
+    /// The header of `str` block `r`, its segment's bytes, and the offset
+    /// in them of its text, whose length is the header's.
     #[inline]
-    fn str_header_slots(&self, r: Ref) -> Result<(Header, &[u64]), Error> {
-        let (s, off) = self.words.block(r.raw()).ok_or(Error::BadRef)?;
-        let h = Header::from_word(s.data.get(off).copied().ok_or(Error::BadRef)?);
-        if h.type_id() != types::STR || h.len() != 3 {
+    fn str_at(&self, r: ByteRef) -> Result<(u64, &[u8], usize), Error> {
+        let (s, off) = self.bytes.block(r.raw()).ok_or(Error::BadRef)?;
+        let h = s.data.read(off).ok_or(Error::BadRef)?;
+        if h & 0xFFFF != space::STR_BLOCK {
             return Err(Error::BadType);
         }
-        Ok((h, s.data.get(off + 1..off + 4).ok_or(Error::BadSlot)?))
+        Ok((h, &s.data, (off + 1) * 8))
     }
 
-    /// The UTF-8 bytes of `str` `r`, without validation.
-    pub fn str_bytes(&self, r: Ref) -> Result<&[u8], Error> {
-        let data = self
-            .str_slots(r)?
-            .get(SLOT_DATA as usize)
-            .copied()
-            .unwrap_or(0);
-        self.bytes(Value(data).as_byte_ref().ok_or(Error::BadType)?)
+    /// Word `k` of the tail of a `str` block (0 the hash, 1 the char
+    /// count), whose text of `len` bytes starts at `start` of `data`.
+    #[inline]
+    fn str_tail(data: &[u8], start: usize, len: usize, k: usize) -> Result<u64, Error> {
+        let at = start + len.div_ceil(8) * 8 + k * 8;
+        data.get(at..at + 8)
+            .and_then(|w| <[u8; 8]>::try_from(w).ok())
+            .map(u64::from_le_bytes)
+            .ok_or(Error::BadRef)
+    }
+
+    /// The header, text and char count of `str` `r`.
+    #[inline]
+    fn str_parts(&self, r: ByteRef) -> Result<(Header, &[u8], u64), Error> {
+        let (h, data, start) = self.str_at(r)?;
+        let len = header_len(h) as usize;
+        let text = data.get(start..start + len).ok_or(Error::BadRef)?;
+        Ok((
+            Header::from_word(h),
+            text,
+            Self::str_tail(data, start, len, 1)?,
+        ))
+    }
+
+    /// The flags of `str` `r`'s header.
+    pub fn str_flags(&self, r: ByteRef) -> Result<u8, Error> {
+        self.str_at(r).map(|(h, _, _)| Header::from_word(h).flags())
+    }
+
+    /// Sets core flag `flag` on `str` `r`.
+    fn add_str_flag(&mut self, r: ByteRef, flag: u8) -> Result<(), Error> {
+        let (s, off) = self.bytes.block_mut(r.raw()).ok_or(Error::BadRef)?;
+        let h = s.data.read(off).ok_or(Error::BadRef)?;
+        if h & 0xFFFF != space::STR_BLOCK {
+            return Err(Error::BadType);
+        }
+        s.data.write(off, h | u64::from(flag) << 16);
+        Ok(())
+    }
+
+    /// The hash word of `str` `r`, whatever its `HASHED` flag (the intern
+    /// table's entries are hashed).
+    pub(crate) fn str_hash_word(&self, r: ByteRef) -> Result<u64, Error> {
+        let (h, data, start) = self.str_at(r)?;
+        Self::str_tail(data, start, header_len(h) as usize, 0)
+    }
+
+    /// The UTF-8 bytes of `str` `r`, without validation. Out of line as
+    /// the word-object version was by its size: inlined into `Vm::dispatch`
+    /// it moved the loop's register allocation (fib +6.8% \[M\]).
+    #[inline(never)]
+    pub fn str_bytes(&self, r: ByteRef) -> Result<&[u8], Error> {
+        let (h, data, start) = self.str_at(r)?;
+        data.get(start..start + header_len(h) as usize)
+            .ok_or(Error::BadRef)
     }
 
     /// `str` `r` as `&str`, borrowed from the arena. Safe Rust has to validate
     /// the UTF-8, an O(n) pass; use `str_bytes` where bytes suffice.
-    pub fn as_str(&self, r: Ref) -> Result<&str, Error> {
+    pub fn as_str(&self, r: ByteRef) -> Result<&str, Error> {
         core::str::from_utf8(self.str_bytes(r)?).map_err(|_| Error::BadType)
     }
 
     /// The hash of `str` `r` (`hash_bytes` of its data): the cached one, or
     /// computed (O(n)) without caching it.
-    pub fn str_hash(&self, r: Ref) -> Result<u64, Error> {
-        let (h, w) = self.str_header_slots(r)?;
-        if h.flags() & flags::HASHED != 0 {
-            return w.get(SLOT_HASH as usize).copied().ok_or(Error::BadSlot);
+    pub fn str_hash(&self, r: ByteRef) -> Result<u64, Error> {
+        let (h, data, start) = self.str_at(r)?;
+        let len = header_len(h) as usize;
+        if Header::from_word(h).flags() & flags::HASHED != 0 {
+            return Self::str_tail(data, start, len, 0);
         }
-        Ok(hash_bytes(self.str_bytes(r)?))
+        Ok(hash_bytes(
+            data.get(start..start + len).ok_or(Error::BadRef)?,
+        ))
     }
 
     /// The hash of `str` `r`, computed and cached on first use.
     #[inline]
-    pub fn str_hash_mut(&mut self, r: Ref) -> Result<u64, Error> {
-        let (h, w) = self.str_header_slots(r)?;
-        if h.flags() & flags::HASHED != 0 {
-            return w.get(SLOT_HASH as usize).copied().ok_or(Error::BadSlot);
+    pub fn str_hash_mut(&mut self, r: ByteRef) -> Result<u64, Error> {
+        let (h, data, start) = self.str_at(r)?;
+        let len = header_len(h) as usize;
+        if Header::from_word(h).flags() & flags::HASHED != 0 {
+            return Self::str_tail(data, start, len, 0);
         }
-        let data = w.get(SLOT_DATA as usize).copied().unwrap_or(0);
-        self.str_hash_fill(r, h, data)
+        self.str_hash_fill(r, h)
     }
 
-    /// Computes and caches the hash of `str` `r` (header `h`, data slot
-    /// `data`), with one lookup to read and one to write.
-    fn str_hash_fill(&mut self, r: Ref, h: Header, data: u64) -> Result<u64, Error> {
-        let hash = hash_bytes(self.bytes(Value(data).as_byte_ref().ok_or(Error::BadType)?)?);
-        let (s, off) = self.words.block_mut(r.raw()).ok_or(Error::BadRef)?;
+    /// Computes and caches the hash of `str` `r` (header `h`): written
+    /// once into its block, which is otherwise immutable.
+    fn str_hash_fill(&mut self, r: ByteRef, h: u64) -> Result<u64, Error> {
+        let hash = hash_bytes(self.str_bytes(r)?);
+        let (s, off) = self.bytes.block_mut(r.raw()).ok_or(Error::BadRef)?;
+        s.data.write(off, h | u64::from(flags::HASHED) << 16);
         s.data
-            .write(off, h.with_flags(h.flags() | flags::HASHED).word());
-        s.data.write(off + 1 + SLOT_HASH as usize, hash);
+            .write(off + 1 + (header_len(h) as usize).div_ceil(8), hash);
         Ok(hash)
     }
 
     /// The UTF-8 bytes and char count of `str` `r`, with one validation.
     #[inline]
-    pub fn str_data(&self, r: Ref) -> Result<(&[u8], u64), Error> {
-        let &[d, c, _] = self.str_slots(r)? else {
-            return Err(Error::BadType);
-        };
-        Ok((
-            self.bytes(Value(d).as_byte_ref().ok_or(Error::BadType)?)?,
-            c,
-        ))
+    pub fn str_data(&self, r: ByteRef) -> Result<(&[u8], u64), Error> {
+        let (_, text, chars) = self.str_parts(r)?;
+        Ok((text, chars))
     }
 
     /// Are `str`s `a` and `b` equal? Cached hashes that differ decide
@@ -732,33 +788,38 @@ impl Heap {
     /// compared (0 when the lengths or cached hashes decided it), for
     /// callers that charge for it.
     #[inline]
-    pub fn str_eq_n(&self, a: Ref, b: Ref) -> Result<(bool, usize), Error> {
+    pub fn str_eq_n(&self, a: ByteRef, b: ByteRef) -> Result<(bool, usize), Error> {
         if a == b {
             return Ok((true, 0));
         }
-        let (ha, wa) = self.str_header_slots(a)?;
-        let (hb, wb) = self.str_header_slots(b)?;
-        let (&[da, ca, xa], &[db, cb, xb]) = (wa, wb) else {
-            return Err(Error::BadType);
-        };
-        if ca != cb || (ha.flags() & hb.flags() & flags::HASHED != 0 && xa != xb) {
+        let (ha, da, sa) = self.str_at(a)?;
+        let (hb, db, sb) = self.str_at(b)?;
+        let (la, lb) = (header_len(ha) as usize, header_len(hb) as usize);
+        let (ca, cb) = (
+            Self::str_tail(da, sa, la, 1)?,
+            Self::str_tail(db, sb, lb, 1)?,
+        );
+        let hashed = Header::from_word(ha).flags() & Header::from_word(hb).flags() & flags::HASHED;
+        if ca != cb
+            || (hashed != 0 && Self::str_tail(da, sa, la, 0)? != Self::str_tail(db, sb, lb, 0)?)
+        {
             return Ok((false, 0));
         }
-        let ba = self.bytes(Value(da).as_byte_ref().ok_or(Error::BadType)?)?;
-        let bb = self.bytes(Value(db).as_byte_ref().ok_or(Error::BadType)?)?;
-        Ok((bytes_eq(ba, bb), ba.len().min(bb.len())))
+        let ba = da.get(sa..sa + la).ok_or(Error::BadRef)?;
+        let bb = db.get(sb..sb + lb).ok_or(Error::BadRef)?;
+        Ok((bytes_eq(ba, bb), la.min(lb)))
     }
 
     /// `str_eq_n`'s answer when it read fewer than 64 bytes of text; `None` when it
     /// read more, for a fast path that leaves charged work to others.
-    pub fn str_eq_short(&self, a: Ref, b: Ref) -> Option<bool> {
+    pub fn str_eq_short(&self, a: ByteRef, b: ByteRef) -> Option<bool> {
         let (eq, n) = self.str_eq_n(a, b).ok()?;
         (n < 64).then_some(eq)
     }
 
     /// Allocates a `str` holding a copy of `bytes`, which must be ASCII
     /// (`Error::BadType` otherwise): no UTF-8 validation or char count.
-    pub fn new_str_ascii(&mut self, bytes: &[u8]) -> Result<Ref, Error> {
+    pub fn new_str_ascii(&mut self, bytes: &[u8]) -> Result<ByteRef, Error> {
         if !bytes.is_ascii() {
             return Err(Error::BadType);
         }
@@ -767,17 +828,14 @@ impl Heap {
 
     /// Is the hash of `str` `r` cached?
     #[must_use]
-    pub fn str_hashed(&self, r: Ref) -> bool {
-        self.str_header_slots(r)
-            .is_ok_and(|(h, _)| h.flags() & flags::HASHED != 0)
+    pub fn str_hashed(&self, r: ByteRef) -> bool {
+        self.str_flags(r).is_ok_and(|f| f & flags::HASHED != 0)
     }
 
     /// The number of chars (code points) in `str` `r`.
-    pub fn str_chars(&self, r: Ref) -> Result<u64, Error> {
-        self.str_slots(r)?
-            .get(SLOT_CHARS as usize)
-            .copied()
-            .ok_or(Error::BadSlot)
+    pub fn str_chars(&self, r: ByteRef) -> Result<u64, Error> {
+        let (h, data, start) = self.str_at(r)?;
+        Self::str_tail(data, start, header_len(h) as usize, 1)
     }
 
     /// The byte offset of char `k` of `str` `r` (its length when `k` is at
@@ -785,23 +843,22 @@ impl Heap {
     /// is walked from the nearest of its ends and the positions found
     /// lately (up to 8, cleared by every collection), and the result is
     /// remembered.
-    pub fn str_offset(&mut self, r: Ref, k: usize) -> Result<(usize, usize), Error> {
+    pub fn str_offset(&mut self, r: ByteRef, k: usize) -> Result<(usize, usize), Error> {
         self.str_walk(r, k, false)
     }
 
     /// The char index of byte offset `at` of `str` `r` (chars that start
     /// before it; its char count when `at` is at or past the end) and the
     /// bytes walked to find it, as [`Heap::str_offset`] finds it.
-    pub fn str_index(&mut self, r: Ref, at: usize) -> Result<(usize, usize), Error> {
+    pub fn str_index(&mut self, r: ByteRef, at: usize) -> Result<(usize, usize), Error> {
         self.str_walk(r, at, true)
     }
 
     /// [`Heap::str_offset`] of char `x`, or [`Heap::str_index`] of byte
     /// offset `x` when `by_byte`.
     #[inline(never)]
-    fn str_walk(&mut self, r: Ref, x: usize, by_byte: bool) -> Result<(usize, usize), Error> {
-        let (head, data, chars) = self.str_parts(r)?;
-        let text = self.bytes(data)?;
+    fn str_walk(&mut self, r: ByteRef, x: usize, by_byte: bool) -> Result<(usize, usize), Error> {
+        let (head, text, chars) = self.str_parts(r)?;
         let chars = usize::try_from(chars).map_err(|_| Error::BadType)?;
         // Positions are [char, byte]; `x` counts in `[axis]`, the answer
         // in `[1 - axis]`.
@@ -839,8 +896,8 @@ impl Heap {
     }
 
     /// The interned `str` equal to `s`, creating and interning one if needed.
-    /// Equal live strings give the same `Ref`. The caller must root it across GC.
-    pub fn intern(&mut self, s: &str) -> Result<Ref, Error> {
+    /// Equal live strings give the same block. The caller must root it across GC.
+    pub fn intern(&mut self, s: &str) -> Result<ByteRef, Error> {
         let hash = hash_bytes(s.as_bytes());
         let probe = match self.probe_interned(s.as_bytes(), hash)? {
             Probe::Found(r) => return Ok(r),
@@ -855,8 +912,8 @@ impl Heap {
 
     /// Interns the existing `str` `r`: returns the interned string equal to it,
     /// which is `r` itself (now flagged `INTERNED`) if there was none.
-    pub fn intern_str(&mut self, r: Ref) -> Result<Ref, Error> {
-        if self.header(r)?.flags() & flags::INTERNED != 0 {
+    pub fn intern_str(&mut self, r: ByteRef) -> Result<ByteRef, Error> {
+        if self.str_flags(r)? & flags::INTERNED != 0 {
             return Ok(r);
         }
         let hash = self.str_hash_mut(r)?;
@@ -866,14 +923,14 @@ impl Heap {
         };
         // Room before the flag: a refused table leaves `r` as it was.
         let slot = self.reserve_intern(hash, &probe)?;
-        self.add_core_flag(r, flags::INTERNED)?;
+        self.add_str_flag(r, flags::INTERNED)?;
         self.insert_interned(r, slot, hash)?;
         Ok(r)
     }
 
     /// The interned `str` equal to `s`, if there is one. Allocates nothing.
     #[must_use]
-    pub fn find_interned(&self, s: &str) -> Option<Ref> {
+    pub fn find_interned(&self, s: &str) -> Option<ByteRef> {
         match self.probe_interned(s.as_bytes(), hash_bytes(s.as_bytes())) {
             Ok(Probe::Found(r)) => Some(r),
             _ => None,
@@ -913,7 +970,7 @@ impl Heap {
         let tag = hash_tag(hash);
         for _ in 0..entries.len().min(INTERN_WALK_CAP + 1) {
             let entry = Value(entries.get(i).copied().unwrap_or(Value::UNDEFINED.0));
-            let Some(r) = entry.as_obj() else {
+            let Some(r) = entry.as_str_ref() else {
                 // Free to take while the table stays under half full.
                 let room = Value(*count)
                     .as_int()
@@ -922,8 +979,8 @@ impl Heap {
                 return Ok(if room { Probe::Free(i) } else { Probe::NoRoom });
             };
             // An entry of another hash is passed by its word alone.
-            if entry.obj_kind() == Some(tag)
-                && self.get_raw(r, SLOT_HASH)? == hash
+            if entry.str_kind() == Some(tag)
+                && self.str_hash_word(r)? == hash
                 && self.str_bytes(r)? == bytes
             {
                 return Ok(Probe::Found(r));
@@ -941,7 +998,11 @@ impl Heap {
         let bucket = hash as usize;
         Ok((0..entries.len().min(INTERN_WALK_CAP + 1))
             .map(|k| (bucket + k) & mask)
-            .find(|&i| entries.get(i).is_some_and(|&w| Value(w).as_obj().is_none())))
+            .find(|&i| {
+                entries
+                    .get(i)
+                    .is_some_and(|&w| Value(w).as_str_ref().is_none())
+            }))
     }
 
     /// The intern table's slots, writable: its count, then its entries.
@@ -952,7 +1013,7 @@ impl Heap {
         if h.type_id() != types::INTERN_TABLE {
             return Err(Error::BadType);
         }
-        s.dirty = crate::space::DIRTY_REFS;
+        s.dirty = space::DIRTY_REFS;
         s.data
             .get_mut(off + 1..off + 1 + h.len() as usize)
             .ok_or(Error::BadSlot)
@@ -1043,7 +1104,7 @@ impl Heap {
         let entries = self.slot_words(table)?.get(1..).ok_or(Error::BadSlot)?;
         let cap = entries.len();
         let mut most = 0;
-        while !crate::space::over_cap((cap << (most + 1)) + 2) {
+        while !space::over_cap((cap << (most + 1)) + 2) {
             most += 1;
         }
         if most == 0 || cap == 0 {
@@ -1063,12 +1124,12 @@ impl Heap {
             for k in 0..near {
                 let Some(r) = entries
                     .get(first.wrapping_add(k) & (cap - 1))
-                    .and_then(|&w| Value(w).as_obj())
+                    .and_then(|&w| Value(w).as_str_ref())
                 else {
                     continue;
                 };
                 #[allow(clippy::cast_possible_truncation, reason = "masked to the table size")]
-                let other = self.get_raw(r, SLOT_HASH)? as usize;
+                let other = self.str_hash_word(r)? as usize;
                 let apart = other.wrapping_sub(bucket).wrapping_add(INTERN_WALK_CAP) & mask;
                 stay += usize::from(apart <= 2 * INTERN_WALK_CAP);
             }
@@ -1098,11 +1159,11 @@ impl Heap {
         let old_cap = entries.len();
         // Refused before any work, as the allocation would refuse it: a
         // crowded insert at the largest table costs no pass over it.
-        if crate::space::over_cap((old_cap << shift) + 2) {
+        if space::over_cap((old_cap << shift) + 2) {
             return Err(self.refuse((old_cap as u64) << shift << 3));
         }
         let mask = old_cap.wrapping_sub(1);
-        let occupied = |w: &u64| Value(*w).as_obj().is_some();
+        let occupied = |w: &u64| Value(*w).as_str_ref().is_some();
         let mut words = Vec::new();
         let mut next = Vec::new();
         if words
@@ -1124,7 +1185,7 @@ impl Heap {
         let (mut from, mut unsorted) = (0, false);
         for part in [first, wrapped] {
             for &w in part {
-                let Some(r) = Value(w).as_obj() else {
+                let Some(r) = Value(w).as_str_ref() else {
                     if unsorted {
                         let n = words.len() - from;
                         sort_words(&mut words, from, n, usize::MAX);
@@ -1141,7 +1202,7 @@ impl Heap {
                 // a checked restore keep it so): read by that guard.
                 #[allow(clippy::cast_possible_truncation, reason = "masked to the table size")]
                 let key =
-                    (self.get_raw_guarded(r, SLOT_HASH) as usize).wrapping_sub(origin) & new_mask;
+                    (self.str_hash_word(r).unwrap_or(0) as usize).wrapping_sub(origin) & new_mask;
                 let word = (key as u64) << 40 | w & ((1 << 40) - 1);
                 let mut at = words.len();
                 words.push(word);
@@ -1231,7 +1292,7 @@ impl Heap {
         // Each entry as its bucket in the new table over its kind byte
         // and reference, as a growth takes them.
         for &w in entries {
-            let Some(r) = Value(w).as_obj() else {
+            let Some(r) = Value(w).as_str_ref() else {
                 continue;
             };
             // (Only a forged table holds more entries than its count.)
@@ -1239,7 +1300,7 @@ impl Heap {
                 return Ok(false);
             }
             #[allow(clippy::cast_possible_truncation, reason = "masked to the table size")]
-            let bucket = self.get_raw_guarded(r, SLOT_HASH) as usize & (cap - 1);
+            let bucket = self.str_hash_word(r).unwrap_or(0) as usize & (cap - 1);
             words.push((bucket as u64) << 40 | w & ((1 << 40) - 1));
         }
         let n = words.len();
@@ -1317,16 +1378,16 @@ impl Heap {
         let entries = self.slot_words(table)?.get(1 + from..).unwrap_or(&[]);
         let dead = entries
             .iter()
-            .position(|&w| Value(w).as_obj().is_some_and(|r| !self.str_marked(r)));
+            .position(|&w| Value(w).as_str_ref().is_some_and(|r| !self.str_marked(r)));
         Ok(dead.map(|n| from + n))
     }
 
-    fn str_marked(&self, r: Ref) -> bool {
-        let (seg, off) = crate::space::split(r.raw());
-        self.words
+    fn str_marked(&self, r: ByteRef) -> bool {
+        let (seg, off) = space::split(r.raw());
+        self.bytes
             .marks
             .get(seg)
-            .is_some_and(|m| crate::space::bit(m, off))
+            .is_some_and(|m| space::bit(m, off))
     }
 
     /// The cluster of slot `at`: its first slot, its length, and the
@@ -1341,7 +1402,7 @@ impl Heap {
         let occupied = |i: usize| {
             entries
                 .get(i & mask)
-                .is_some_and(|&w| Value(w).as_obj().is_some())
+                .is_some_and(|&w| Value(w).as_str_ref().is_some())
         };
         let mut back = 0;
         while back + 1 < cap && occupied(at.wrapping_sub(back + 1)) {
@@ -1369,18 +1430,18 @@ impl Heap {
         let mut first = len;
         for i in (0..len).rev() {
             let entry = self.get(table, slot(i))?;
-            let Some(r) = entry.as_obj() else {
+            let Some(r) = entry.as_str_ref() else {
                 continue;
             };
             if !self.str_marked(r) {
                 continue;
             }
             // A forged table's entry may have no hash to read.
-            let hash = self.get_raw(r, SLOT_HASH).unwrap_or(0);
+            let hash = self.str_hash_word(r).unwrap_or(0);
             #[allow(clippy::cast_possible_truncation, reason = "masked to the table size")]
             let distance = (hash as usize).wrapping_sub(base) & mask;
             first -= 1;
-            let kind = u64::from(entry.obj_kind().unwrap_or(0));
+            let kind = u64::from(entry.str_kind().unwrap_or(0));
             let word = (distance as u64) << 40 | kind << 32 | u64::from(r.raw());
             self.write_slot(table, slot(first), word, true, false)?;
         }
@@ -1412,13 +1473,13 @@ impl Heap {
 
     /// Adds `r`, of hash `hash`, to the table at entry `slot`, the free
     /// one `reserve_intern` gave.
-    fn insert_interned(&mut self, r: Ref, slot: usize, hash: u64) -> Result<(), Error> {
+    fn insert_interned(&mut self, r: ByteRef, slot: usize, hash: u64) -> Result<(), Error> {
         let table = self.intern_table.ok_or(Error::BadRef)?;
         let slots = self.intern_slots_mut(table)?;
         let (head, entries) = slots.split_first_mut().ok_or(Error::BadSlot)?;
         let count = Value(*head).as_int().ok_or(Error::BadSlot)? + 1;
         *head = Value::int(count).ok_or(Error::OutOfMemory)?.0;
-        *entries.get_mut(slot).ok_or(Error::BadSlot)? = Value::from_ref(r, hash_tag(hash)).0;
+        *entries.get_mut(slot).ok_or(Error::BadSlot)? = Value::from_str_kind(r, hash_tag(hash)).0;
         Ok(())
     }
 }
@@ -1436,7 +1497,7 @@ pub fn hash_tag(hash: u64) -> u8 {
 /// The intern table entry a sort word stands for: its low half is the
 /// entry's reference and the byte above it the entry's kind byte.
 fn entry_of(word: u64) -> u64 {
-    Value::from_ref(low_ref(word), word.to_le_bytes()[4]).0
+    Value::from_str_kind(low_ref(word), word.to_le_bytes()[4]).0
 }
 
 /// The string of a word that holds a reference in its low half.
@@ -1444,8 +1505,8 @@ fn entry_of(word: u64) -> u64 {
     clippy::cast_possible_truncation,
     reason = "the low half is the reference"
 )]
-fn low_ref(word: u64) -> Ref {
-    Ref::from_raw(word as u32)
+fn low_ref(word: u64) -> ByteRef {
+    ByteRef::from_raw(word as u32)
 }
 
 /// Lays out words sorted by bucket (the bits from 40 up) in a table of
@@ -1538,7 +1599,7 @@ mod tests {
         hash: &dyn Fn(u64) -> u64,
         live: &dyn Fn(u64) -> bool,
     ) -> Vec<u64> {
-        let object = |w: u64| Value(w).as_obj().is_some();
+        let object = |w: u64| Value(w).as_str_ref().is_some();
         let cap = slots.len();
         let mask = cap - 1;
         // From the slot after a free one, so no cluster is cut.
@@ -1587,7 +1648,7 @@ mod tests {
     #[test]
     fn a_prune_leaves_each_cluster_that_lost_a_string_sorted() {
         let mut heap = Heap::default();
-        let mut held: Vec<(String, Ref)> = Vec::new();
+        let mut held: Vec<(String, ByteRef)> = Vec::new();
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut removed = 0;
         for round in 0..40_u32 {
@@ -1607,8 +1668,8 @@ mod tests {
             let hashes: Vec<(u64, u64)> = held
                 .iter()
                 .map(|(_, r)| {
-                    let hash = heap.get_raw(*r, SLOT_HASH).unwrap();
-                    (Value::from_ref(*r, hash_tag(hash)).0, hash)
+                    let hash = heap.str_hash_word(*r).unwrap();
+                    (Value::from_str_kind(*r, hash_tag(hash)).0, hash)
                 })
                 .collect();
             let keep: Vec<bool> = held
@@ -1635,7 +1696,7 @@ mod tests {
             heap.collect(&mut |t| {
                 for ((_, r), keep) in held.iter().zip(&keep) {
                     if *keep {
-                        t.value(Value::from_ref(*r, types::STR as u8));
+                        t.value(Value::from_str_ref(*r));
                     }
                 }
             });

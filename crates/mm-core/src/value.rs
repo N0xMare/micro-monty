@@ -10,6 +10,9 @@
 //!          5 Undefined
 //!   tag 4  NativeFn: u32 table index
 //!   tag 5  ByteRef: u32 byte-space reference (internal, see below)
+//!   tag 6  Str: kind byte << 32 | u32 byte-space reference to a `str`
+//!          block (`string.rs`); the kind byte is `types::STR`, except in
+//!          the intern table's entries, where it is the hash's top byte
 //! ```
 //!
 //! Every NaN is canonicalised on construction (keeping only its sign), so the
@@ -32,6 +35,7 @@ pub(crate) const HI_REF: u64 = 0xFFFA;
 const HI_SPECIAL: u64 = 0xFFFB;
 const HI_NATIVE: u64 = 0xFFFC;
 pub(crate) const HI_BYTES: u64 = 0xFFFD;
+pub(crate) const HI_STR: u64 = 0xFFFE;
 
 /// One of the singleton values.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,6 +132,19 @@ impl Value {
         Value(HI_BYTES << 48 | b.raw() as u64)
     }
 
+    /// A `str`: the byte-space block that holds it.
+    #[must_use]
+    pub const fn from_str_ref(b: ByteRef) -> Value {
+        Value(HI_STR << 48 | (crate::heap::types::STR as u64) << 32 | b.raw() as u64)
+    }
+
+    /// A `str` block reference with kind byte `kind` (the intern table's
+    /// entries).
+    #[must_use]
+    pub(crate) const fn from_str_kind(b: ByteRef, kind: u8) -> Value {
+        Value(HI_STR << 48 | (kind as u64) << 32 | b.raw() as u64)
+    }
+
     /// A native function, by table index.
     #[must_use]
     pub const fn native(index: u32) -> Value {
@@ -142,10 +159,10 @@ impl Value {
         let payload = bits & PAYLOAD;
         let ok = match bits >> 48 {
             HI_INT => true,
-            HI_REF => payload >> 40 == 0,
+            HI_REF | HI_STR => payload >> 40 == 0,
             HI_SPECIAL => payload <= Special::Undefined as u64,
             HI_NATIVE | HI_BYTES => payload >> 32 == 0,
-            0xFFFE | 0xFFFF => false,
+            0xFFFF => false,
             _ => bits == CANON_NAN || bits == CANON_NEG_NAN || !f64::from_bits(bits).is_nan(),
         };
         if ok { Some(Value(bits)) } else { None }
@@ -209,7 +226,7 @@ impl Value {
         }
     }
 
-    /// The kind byte of a `Ref`.
+    /// The kind byte of a `Ref` (not of a `str`: see [`Value::is_str`]).
     #[must_use]
     pub const fn obj_kind(self) -> Option<u8> {
         if self.0 >> 48 == HI_REF {
@@ -221,10 +238,43 @@ impl Value {
         }
     }
 
-    /// Is this a `Ref` with kind byte `kind`? One compare.
+    /// Is this a `Ref` with kind byte `kind`? One compare. (A `str` is no
+    /// `Ref`: [`Value::is_str`]. Kept to one tag: accepting both moved
+    /// `Vm::dispatch`'s register allocation, fib +4.6% \[M\].)
     #[must_use]
     pub const fn is_obj_kind(self, kind: u8) -> bool {
         self.0 >> 32 == (HI_REF << 16 | kind as u64)
+    }
+
+    /// Is this a `str`? One compare.
+    #[must_use]
+    pub const fn is_str(self) -> bool {
+        self.0 >> 32 == (HI_STR << 16 | crate::heap::types::STR as u64)
+    }
+
+    /// The kind byte of a `str` value: `types::STR`, or the hash's top
+    /// byte in an intern table entry.
+    #[must_use]
+    pub(crate) const fn str_kind(self) -> Option<u8> {
+        if self.0 >> 48 == HI_STR {
+            #[allow(clippy::cast_possible_truncation, reason = "bits 32..40 are the kind")]
+            let kind = (self.0 >> 32) as u8;
+            Some(kind)
+        } else {
+            None
+        }
+    }
+
+    /// The block of a `str`, if this is one.
+    #[must_use]
+    pub const fn as_str_ref(self) -> Option<ByteRef> {
+        if self.0 >> 48 == HI_STR {
+            #[allow(clippy::cast_possible_truncation, reason = "payload is a u32")]
+            let raw = self.0 as u32;
+            Some(ByteRef::from_raw(raw))
+        } else {
+            None
+        }
     }
 
     /// The singleton, if this is one.

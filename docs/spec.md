@@ -1354,6 +1354,7 @@ tagged (qNaN)  0xFFF8_0000_0000_0000 | tag << 48 | payload (48 bits)
 tags           1 SmallInt (i48) | 2 Ref (u32 offset, optional kind byte)
                | 3 Special (None/False/True/NotImplemented/Ellipsis/Undefined)
                | 4 NativeFn (u32 table index) | 5 ByteRef (u32 byte-space offset)
+               | 6 Str (u32 byte-space offset of a `str` block, kind byte)
 ```
 
 - `f64::to_bits`/`from_bits` make this safe Rust. Every NaN is
@@ -1361,7 +1362,9 @@ tags           1 SmallInt (i48) | 2 Ref (u32 offset, optional kind byte)
   float, and two values are the same object exactly when their bits are
   equal.
 - A `Ref` payload may carry the object's kind in spare bits, so type checks on
-  hot paths don't load the header.
+  hot paths don't load the header. A `Str` carries `str`'s kind the same
+  way, so a type check reads the tag and kind alone; an intern table entry
+  carries the top byte of its string's hash there instead (§7.3).
 - `SmallInt` overflow promotes to a heap bigint.
 - `Value` is `Copy` and pointer-free.
 - `Undefined` marks unbound locals and `ByteRef` lets the GC find byte-space
@@ -1373,8 +1376,8 @@ tags           1 SmallInt (i48) | 2 Ref (u32 offset, optional kind byte)
   is a 15-bit segment index and a word offset, still a `u32` covering
   32 GiB. Object headers, inline slots, list/tuple/dict buffers and frames
   live here.
-- **Byte space:** segments the same way, for `str` and `bytes` data and bigint
-  limbs.
+- **Byte space:** segments the same way, for `str` blocks, `bytes` data and
+  bigint limbs.
 - Why segments and not one `Vec`: growing a single `Vec` copies the whole heap
   and briefly needs twice its memory, which matters near a 256 MiB limit.
   Segments are never moved, the memory limit counts segments exactly, and a
@@ -1451,7 +1454,7 @@ tags           1 SmallInt (i48) | 2 Ref (u32 offset, optional kind byte)
 
 | Type | Layout |
 |---|---|
-| `str` | byte-space UTF-8, char count, lazily computed hash cached behind a `HASHED` flag, ASCII flag; non-ASCII char indexes walk from the nearest known position (above) |
+| `str` | one byte-space block, a leaf for the collector: a header with the byte length and the `INTERNED`, `ASCII` and `HASHED` flags, the UTF-8 data padded to 8 bytes, then the hash (computed on first use, written once and flagged `HASHED`) and the char count; non-ASCII char indexes walk from the nearest known position (above) |
 | `int` | `SmallInt`, or heap bigint (sign + limbs), own implementation |
 | `dict` | insertion-ordered entries in one of three forms: inline in the object (literals ≤ 8 entries), linear (an 8-entry buffer scanned by stored hash), indexed (compact u32 slots with hash tags, stored hashes, power-of-two capacity); globals dicts are always indexed so inline caches apply. A 2-entry dict is 48 B, against CPython's 184 [M] |
 | `list` / `tuple` | length plus a word buffer of `Value`s |
@@ -2611,8 +2614,8 @@ admission is bounded by the memory limit (`TooLarge`, §11 "Restore admission").
 
 Validated on restore: segment indices, run tiling, every block header (an
 object's value extent within its slots, the all-values sentinel aside), every
-`str` (UTF-8, char count, flags, a data block no other `str` has, each read
-once, claimed by a byte-block header bit cleared after), the intern table (identity, count, load,
+`str` block (UTF-8, char count, flags, the hash where `HASHED`; every
+`Str` value names a live `str` block), the intern table (identity, count, load,
 every entry within `INTERN_WALK_CAP` slots of its hash's with no free slot
 between and with its hash's byte; a template's own image, restored unchecked,
 was written by this build from a table that held all of it),

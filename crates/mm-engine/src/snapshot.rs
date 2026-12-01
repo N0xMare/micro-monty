@@ -79,7 +79,7 @@ const CODE_PRELUDE: u8 = 5;
 ///   set tables;
 /// - what an opcode's operands mean, with the same format;
 /// - how frames, generators or coroutines keep their state.
-pub(crate) const SNAPSHOT_EPOCH: u32 = 25;
+pub(crate) const SNAPSHOT_EPOCH: u32 = 26;
 
 /// This build's engine fingerprint for snapshot build ids: what an image
 /// written by this engine means. The layout epoch; the codecs and every
@@ -2051,7 +2051,7 @@ impl Vm {
             let mut both = [Value::NONE; 2];
             for v in &mut both {
                 *v = need(r.value(), "code values")?;
-                if *v != Value::NONE && !v.is_obj_kind(ty::STR as u8) {
+                if *v != Value::NONE && !Vm::is_str(*v) {
                     return Err(SnapError::Corrupt("code values"));
                 }
             }
@@ -2245,7 +2245,7 @@ impl Vm {
             let mut values = [Value::NONE; 2];
             for v in &mut values {
                 *v = need(r.value(), "completion text")?;
-                let obj = need(v.as_obj().filter(|_| Vm::is_str(*v)), "completion text")?;
+                let obj = need(v.as_str_ref().filter(|_| Vm::is_str(*v)), "completion text")?;
                 heap.as_str(obj)
                     .map_err(|_| SnapError::Corrupt("completion text"))?;
             }
@@ -2489,13 +2489,12 @@ impl Vm {
         for i in 0..ndunders {
             let v = need(r.value(), "dunders")?;
             let ok = v == Value::UNDEFINED
-                || v.as_obj().is_some_and(|o| {
-                    heap.header(o).is_ok_and(|h| {
-                        h.type_id() == mm_core::types::STR
-                            && h.flags() & mm_core::flags::INTERNED != 0
-                    }) && heap
-                        .str_bytes(o)
-                        .is_ok_and(|b| b == crate::class::dunder_name(i).as_bytes())
+                || v.as_str_ref().is_some_and(|o| {
+                    heap.str_flags(o)
+                        .is_ok_and(|f| f & mm_core::flags::INTERNED != 0)
+                        && heap
+                            .str_bytes(o)
+                            .is_ok_and(|b| b == crate::class::dunder_name(i).as_bytes())
                 });
             if !ok {
                 return Err(SnapError::Corrupt("dunders"));

@@ -358,7 +358,7 @@ impl Vm {
     /// `binop_top`, `strmeth::FILL_BYTES`; `usize::MAX` for all at once).
     #[inline(never)]
     pub(crate) fn str_concat(&mut self, a: Value, b: Value, long: usize) -> Result<Value, Raised> {
-        let (Some(ra), Some(rb)) = (a.as_obj(), b.as_obj()) else {
+        let (Some(ra), Some(rb)) = (a.as_str_ref(), b.as_str_ref()) else {
             return Ok(a);
         };
         let res = self.heap.str_concat_n(ra, rb, long);
@@ -369,7 +369,7 @@ impl Vm {
             }
             self.burn_result(n, true);
         }
-        Ok(Value::from_ref(r, ty::STR as u8))
+        Ok(Value::from_str_ref(r))
     }
 
     /// `a <op> b`, or the in-place form (lists extend in place), all at
@@ -2401,7 +2401,7 @@ impl Vm {
             T::str => {
                 if let Some(i) = self.int_of(key) {
                     let Some((data, k, ascii)) = obj
-                        .as_obj()
+                        .as_str_ref()
                         .and_then(|r| self.heap.str_block(r).ok())
                         .and_then(|(data, n, ascii)| {
                             Vm::norm_index(i, usize::try_from(n).ok()?).map(|k| (data, k, ascii))
@@ -2897,7 +2897,7 @@ impl Vm {
             T::tuple => self.new_iter(v, it::TUPLE, 0, 0, 0),
             T::str => {
                 let ascii = v
-                    .as_obj()
+                    .as_str_ref()
                     .and_then(|r| self.heap.str_chars(r).ok())
                     .is_some_and(|n| n as usize == self.str_bytes_hot(v).len());
                 self.new_iter(v, if ascii { it::STR_ASCII } else { it::STR }, 0, 0, 0)

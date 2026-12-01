@@ -28,7 +28,7 @@
 
 use crate::heap::{GcStats, Header, Heap, Ref};
 use crate::space::{Seg, Space, Store, split};
-use crate::value::{HI_BYTES, HI_REF, Value};
+use crate::value::{HI_BYTES, HI_REF, HI_STR, Value};
 use alloc::{boxed::Box, vec::Vec};
 
 type Words = Space<Vec<u64>>;
@@ -66,7 +66,7 @@ impl Tracer<'_> {
             |marks: &[Box<[u64]>]| marks.get(seg).is_some_and(|m| crate::space::bit(m, off));
         match v.0 >> 48 {
             HI_REF => marked(&self.words.marks),
-            HI_BYTES => marked(&self.bytes.marks),
+            HI_BYTES | HI_STR => marked(&self.bytes.marks),
             _ => true,
         }
     }
@@ -154,7 +154,8 @@ fn mark_value(
                 stack.push(a);
             }
         }
-        HI_BYTES => {
+        // A `str` is a leaf: its block holds no references.
+        HI_BYTES | HI_STR => {
             try_mark(bsegs, bmarks, a);
         }
         _ => {}

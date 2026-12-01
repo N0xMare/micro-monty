@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::float_cmp, reason = "tests")]
 
-use mm_core::{ByteRef, Ref, Special, Value};
+use mm_core::{ByteRef, Ref, Special, Value, types};
 
 const SPECIALS: [(Special, Value); 6] = [
     (Special::None, Value::NONE),
@@ -22,6 +22,7 @@ fn kinds(v: Value) -> usize {
         v.as_special().is_some(),
         v.as_native().is_some(),
         v.as_byte_ref().is_some(),
+        v.as_str_ref().is_some(),
     ]
     .iter()
     .filter(|&&b| b)
@@ -145,15 +146,23 @@ fn specials() {
 
 #[test]
 fn refs_natives_and_byte_refs() {
+    let str_kind = u8::try_from(types::STR).unwrap();
     for raw in [0, 1, 0x1_0000, u32::MAX] {
         for kind in [0, 1, 0x7F, 0xFF] {
             let v = Value::from_ref(Ref::from_raw(raw), kind);
             assert_eq!(v.as_obj(), Some(Ref::from_raw(raw)));
             assert_eq!(v.obj_kind(), Some(kind));
-            assert!(v.is_obj_kind(kind));
+            assert!(v.is_obj_kind(kind) && !v.is_str());
             assert!(!v.is_obj_kind(kind.wrapping_add(1)));
             roundtrip(v);
         }
+        let s = Value::from_str_ref(ByteRef::from_raw(raw));
+        assert_eq!(s.as_str_ref(), Some(ByteRef::from_raw(raw)));
+        assert_eq!((s.as_obj(), s.as_byte_ref()), (None, None));
+        // A `str` is no `Ref`: `is_str`, not the `Ref` kind tests.
+        assert_eq!(s.obj_kind(), None);
+        assert!(s.is_str() && !s.is_obj_kind(str_kind) && !s.is_obj_kind(0));
+        roundtrip(s);
         let n = Value::native(raw);
         assert_eq!(n.as_native(), Some(raw));
         roundtrip(n);
@@ -176,7 +185,7 @@ fn from_bits_rejects_invalid_encodings() {
         0xFFFB_0000_0000_0006, // Special out of range
         0xFFFC_0001_0000_0000, // NativeFn payload over 32 bits
         0xFFFD_0001_0000_0000, // ByteRef payload over 32 bits
-        0xFFFE_0000_0000_0000, // unused tag
+        0xFFFE_0100_0000_0000, // Str with stray bits above the kind
         0xFFFF_0000_0000_0000, // unused tag
     ] {
         assert_eq!(Value::from_bits(bits), None, "{bits:#x}");

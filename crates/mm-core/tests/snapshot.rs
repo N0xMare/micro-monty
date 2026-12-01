@@ -9,11 +9,18 @@
 )]
 
 use mm_core::{
-    Error, Heap, HeapConfig, INTERN_WALK_CAP, Reader, Ref, Value, hash_bytes, hash_tag, types,
-    xxh64,
+    ByteRef, Error, Heap, HeapConfig, INTERN_WALK_CAP, Reader, Ref, Value, flags, hash_bytes,
+    hash_tag, types, xxh64,
 };
 
 const T: u16 = types::FIRST_ENGINE;
+
+/// The intern table's entry for `str` `r` of hash `hash`: a `str` value
+/// with the hash's top byte as its kind byte.
+fn entry(r: ByteRef, hash: u64) -> Value {
+    let bits = Value::from_str_ref(r).to_bits() & !(0xFF << 32);
+    Value::from_bits(bits | u64::from(hash_tag(hash)) << 32).unwrap()
+}
 
 /// A heap with live and dead objects, strings, byte blocks and a large
 /// object, collected with `keep` as roots.
@@ -28,14 +35,14 @@ fn sample() -> (Heap, Vec<Value>) {
         heap.set(r, 0, Value::int(i64::from(i)).unwrap()).unwrap();
         if i % 3 == 0 {
             let s = heap.new_str(&format!("str-{i}-é")).unwrap();
-            heap.set(r, 1, Value::from_ref(s, 0)).unwrap();
+            heap.set(r, 1, Value::from_str_ref(s)).unwrap();
         }
         if i % 7 != 0 {
             keep.push(Value::from_ref(r, 0));
         }
         if i % 1000 == 0 {
             let name = heap.intern(&format!("name{i}")).unwrap();
-            keep.push(Value::from_ref(name, 0));
+            keep.push(Value::from_str_ref(name));
         }
     }
     let big = heap.alloc(T + 1, 0, 40_000, 0).unwrap();
@@ -92,6 +99,12 @@ fn restore_is_the_collected_heap() {
     assert_eq!(copy.committed_bytes(), heap.committed_bytes());
     assert_eq!(copy.stats(), heap.stats());
     for &v in &keep {
+        if let Some(b) = v.as_str_ref() {
+            assert_eq!(copy.str_data(b), heap.str_data(b));
+            assert_eq!(copy.str_flags(b), heap.str_flags(b));
+            assert_eq!(copy.str_hash(b), heap.str_hash(b));
+            continue;
+        }
         let r = v.as_obj().unwrap();
         assert_eq!(copy.header(r), heap.header(r));
         assert_eq!(copy.slot_words(r), heap.slot_words(r));
@@ -382,7 +395,7 @@ fn restore_refuses_each_inconsistent_field() {
                 .map(|k| run + 12 + 4 * k)
                 .find(|&at| u32_at(at) != 0)
                 .unwrap();
-            with(list, keep[0].as_obj().unwrap().raw())
+            with(list, keep[1].as_obj().unwrap().raw())
         }),
         ("a run past its segment's top", {
             let run = run_at(&bytes);
@@ -556,12 +569,12 @@ fn a_forged_intern_table_is_refused_and_unchecked_prunes_and_grows_to_its_live_e
         ..HeapConfig::default()
     });
     let names: Vec<String> = (0..400).map(|i| format!("forged{i}")).collect();
-    let refs: Vec<Ref> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
+    let refs: Vec<ByteRef> = names.iter().map(|n| heap.intern(n).unwrap()).collect();
     // Each as its entry, which carries its hash's byte as its kind.
     let roots: Vec<Value> = names
         .iter()
         .zip(&refs)
-        .map(|(n, &r)| Value::from_ref(r, hash_tag(hash_bytes(n.as_bytes()))))
+        .map(|(n, &r)| entry(r, hash_bytes(n.as_bytes())))
         .collect();
     heap.collect(&mut |t| t.values(&roots));
     let bytes = image(&heap);
@@ -657,7 +670,7 @@ fn a_two_slot_intern_table_restores_and_a_one_slot_table_is_refused() {
             );
             if let Ok(mut copy) = read {
                 let names: Vec<String> = (0..300).map(|i| format!("name{i}")).collect();
-                let refs: Vec<Ref> = names.iter().map(|n| copy.intern(n).unwrap()).collect();
+                let refs: Vec<ByteRef> = names.iter().map(|n| copy.intern(n).unwrap()).collect();
                 for (name, &r) in names.iter().zip(&refs) {
                     assert_eq!(copy.find_interned(name), Some(r), "{name}");
                 }
@@ -765,7 +778,7 @@ fn a_forged_run_that_fills_anothers_buckets_doubles_in_one_pass() {
     let origin = n as u64 + 1;
     let key = |hash: u64| hash.wrapping_sub(origin) & (2 * cap as u64 - 1);
     let (half, near) = (cap as u64, cap as u64 / 16);
-    let mut pool = |tag: &str, wanted: &dyn Fn(u64) -> bool| -> Vec<(Ref, u64)> {
+    let mut pool = |tag: &str, wanted: &dyn Fn(u64) -> bool| -> Vec<(ByteRef, u64)> {
         (0..)
             .map(|k| format!("{tag}{k}"))
             .filter(|s| wanted(key(hash_bytes(s.as_bytes()))))
@@ -773,7 +786,7 @@ fn a_forged_run_that_fills_anothers_buckets_doubles_in_one_pass() {
             .map(|s| {
                 let r = heap.new_str(&s).unwrap();
                 let hash = heap.str_hash_mut(r).unwrap();
-                (r, Value::from_ref(r, hash_tag(hash)).to_bits())
+                (r, entry(r, hash).to_bits())
             })
             .collect()
     };
@@ -801,18 +814,18 @@ fn a_forged_run_that_fills_anothers_buckets_doubles_in_one_pass() {
         }
     });
     let grown = grown.unwrap();
-    let slot = |i: usize| forged.get(grown, i as u32 + 1).unwrap().as_obj();
+    let slot = |i: usize| forged.get(grown, i as u32 + 1).unwrap().as_str_ref();
     // The first half from its buckets on. Of the second, whose buckets
     // those slots are, each that finds its slot taken goes to the
     // table's first free slots, in order; the rest follow the first half
     // (their run's cursor has passed it by then).
-    let refs = |entries: &[(Ref, u64)]| -> Vec<Ref> {
-        let mut refs: Vec<Ref> = entries.iter().map(|&(r, _)| r).collect();
+    let refs = |entries: &[(ByteRef, u64)]| -> Vec<ByteRef> {
+        let mut refs: Vec<ByteRef> = entries.iter().map(|&(r, _)| r).collect();
         refs.sort_unstable_by_key(|r| r.raw());
         refs
     };
-    let held = |slots: core::ops::Range<usize>| -> Vec<Ref> {
-        let mut refs: Vec<Ref> = slots.filter_map(&slot).collect();
+    let held = |slots: core::ops::Range<usize>| -> Vec<ByteRef> {
+        let mut refs: Vec<ByteRef> = slots.filter_map(&slot).collect();
         refs.sort_unstable_by_key(|r| r.raw());
         refs
     };
@@ -858,8 +871,9 @@ fn a_large_blocks_room_is_restored_and_checked() {
     let committed = copy.committed_bytes();
     assert_eq!(copy.append_bytes(b, &chunk, room), Ok(b));
     assert_eq!(copy.committed_bytes(), committed);
-    // The room record follows the block's top.
-    let (top, cap) = (1 + chunk.len().div_ceil(8), 1 + room.div_ceil(8));
+    // The room record follows the block's top; a dedicated segment's
+    // room also holds a `str`'s two tail units.
+    let (top, cap) = (1 + chunk.len().div_ceil(8), 1 + room.div_ceil(8) + 2);
     let field: Vec<u8> = [top, cap]
         .iter()
         .flat_map(|&v| (v as u32).to_le_bytes())
@@ -871,7 +885,8 @@ fn a_large_blocks_room_is_restored_and_checked() {
         b
     };
     let restore = |b: &[u8], avail: u64| Heap::read_snapshot(&mut Reader::new(b), avail).err();
-    let largest = 1 + mm_core::MAX_OBJECT_BYTES as usize / 8;
+    // The largest room: the largest block, a `str`'s tail and room for one.
+    let largest = 1 + mm_core::MAX_OBJECT_BYTES as usize / 8 + 4;
     assert_eq!(restore(&with(top - 1), u64::MAX), Some(Error::BadSnapshot));
     assert_eq!(
         restore(&with(largest + 1), u64::MAX),
@@ -924,28 +939,104 @@ fn xxh64_matches_reference_vectors() {
     assert_eq!(xxh64(b"0123456789ab", 0), 0x862E_2923_26B8_A4FC);
 }
 
-/// Each `str` is made over a data block of its own: a restore refuses two
-/// over one, whose block it would otherwise read once for each.
+/// A restore checks each `str` block against its text: a char count,
+/// cached hash, ASCII flag or header flag the text does not have, or text
+/// that is not UTF-8, is refused, as is a `str` value naming a block that
+/// is not a `str`.
 #[test]
-fn two_strs_never_share_a_data_block() {
+fn a_forged_str_block_is_refused() {
     let mut heap = Heap::new(HeapConfig {
         memory_limit: 64 << 20,
         ..HeapConfig::default()
     });
-    let a = heap.new_str("shared-é").unwrap();
-    let b = heap.new_str("shared-é").unwrap();
-    let holder = heap.alloc(T, 0, 2, 0).unwrap();
-    heap.set(holder, 0, Value::from_ref(a, 0)).unwrap();
-    heap.set(holder, 1, Value::from_ref(b, 0)).unwrap();
+    let a = heap.new_str("forged-\u{e9}").unwrap();
+    let b = heap.intern("hashed-name").unwrap();
+    let blob = heap.alloc_bytes(b"plain-block-1234").unwrap();
+    let holder = heap.alloc(T, 0, 3, 0).unwrap();
+    let held = [
+        Value::from_str_ref(a),
+        Value::from_str_ref(b),
+        Value::from_byte_ref(blob),
+    ];
+    heap.set_values(holder, 0, &held).unwrap();
     let roots = [Value::from_ref(holder, 0)];
     heap.collect(&mut |t| t.values(&roots));
+    assert_eq!(
+        heap.str_flags(a).unwrap() & (flags::ASCII | flags::HASHED),
+        0
+    );
+    let interned = flags::INTERNED | flags::HASHED | flags::ASCII;
+    assert_eq!(heap.str_flags(b).unwrap(), interned);
     let bytes = image(&heap);
     let restores = |b: &[u8]| Heap::read_snapshot(&mut Reader::new(b), u64::MAX).map(drop);
     assert_eq!(restores(&bytes), Ok(()));
-    // `b`'s data reference (its first slot) set to `a`'s.
-    let (data_a, data_b) = (word_at(&bytes, a.raw())(1), word_at(&bytes, b.raw())(1));
-    assert_ne!(bytes[data_a..data_a + 8], bytes[data_b..data_b + 8]);
-    let mut shared = bytes.clone();
-    shared.copy_within(data_a..data_a + 8, data_b);
-    assert_eq!(restores(&shared), Err(Error::BadSnapshot));
+    // Each block: its header, its text padded to 8 bytes (both texts
+    // here to 16), then its hash and its char count.
+    let text_of = |s: &[u8]| bytes.windows(s.len()).position(|w| w == s).unwrap();
+    let (at_a, at_b) = (text_of("forged-\u{e9}".as_bytes()), text_of(b"hashed-name"));
+    let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    assert_eq!(word(at_a + 16), 0, "no hash cached");
+    assert_eq!(word(at_a + 24), 8, "the char count");
+    assert_eq!(word(at_b + 16), hash_bytes(b"hashed-name"));
+    assert_eq!(word(at_b + 24), 11);
+    let with = |at: usize, v: u64| {
+        let mut x = bytes.clone();
+        x[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        x
+    };
+    let header_a = word(at_a - 8);
+    let header_b = word(at_b - 8);
+    assert_eq!(header_a & 0xFFFF, 2, "a str block");
+    for (what, b) in [
+        ("a char count one short", with(at_a + 24, 7)),
+        ("a char count of the bytes", with(at_a + 24, 9)),
+        ("an interned name's char count", with(at_b + 24, 10)),
+        (
+            "a wrong cached hash",
+            with(at_b + 16, hash_bytes(b"hashed-name") ^ 1),
+        ),
+        ("a hash flagged but not the text's", {
+            with(at_a - 8, header_a | u64::from(flags::HASHED) << 16)
+        }),
+        ("an ASCII flag on non-ASCII text", {
+            with(at_a - 8, header_a | u64::from(flags::ASCII) << 16)
+        }),
+        ("an ASCII flag missing", {
+            with(at_b - 8, header_b & !(u64::from(flags::ASCII) << 16))
+        }),
+        (
+            "an engine flag on a str",
+            with(at_a - 8, header_a | 1 << 23),
+        ),
+        (
+            "bits between the flags and the length",
+            with(at_a - 8, header_a | 1 << 24),
+        ),
+        ("invalid UTF-8", {
+            let mut x = bytes.clone();
+            x[at_a + 7..at_a + 9].copy_from_slice(b"\xff\xfe");
+            x
+        }),
+        ("a lead byte without its continuation", {
+            let mut x = bytes.clone();
+            x[at_a + 8] = b'x';
+            x
+        }),
+        ("a str value naming a plain block", {
+            let v = Value::from_byte_ref(blob).to_bits().to_le_bytes();
+            let at = bytes.windows(8).position(|w| w == v).unwrap();
+            let mut x = bytes.clone();
+            x[at..at + 8].copy_from_slice(&Value::from_str_ref(blob).to_bits().to_le_bytes());
+            x
+        }),
+    ] {
+        assert_eq!(
+            restores(&b),
+            Err(Error::BadSnapshot),
+            "restored with {what}"
+        );
+        // Refused by the checks, not as a malformed image.
+        let trusted = Heap::read_snapshot_trusted(&mut Reader::new(&b), u64::MAX);
+        assert!(trusted.is_ok(), "{what}: not read unchecked");
+    }
 }

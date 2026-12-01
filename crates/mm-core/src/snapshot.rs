@@ -15,13 +15,13 @@
 //! shape) holds after a restore.
 
 use crate::gc::{MAX_BACKOFF, Mark};
-use crate::heap::{Error, GcStats, Header, Heap, HeapConfig, Ref, flags, types};
+use crate::heap::{ByteRef, Error, GcStats, Header, Heap, HeapConfig, Ref, flags, types};
 use crate::space::{
-    DIRTY_REFS, FIRST_UNITS, LARGE_UNITS, MED_CLASSES, SEG_UNITS, SMALL_MAX, Space, Store, addr_of,
-    header_len, link, med_class, split,
+    DIRTY_REFS, FIRST_UNITS, LARGE_UNITS, MED_CLASSES, PLAIN_BLOCK, SEG_UNITS, SMALL_MAX,
+    STR_BLOCK, Space, Store, addr_of, header_len, link, med_class, split,
 };
 use crate::string::POS_WAYS;
-use crate::value::{HI_BYTES, HI_REF, Value};
+use crate::value::{HI_BYTES, HI_REF, HI_STR, Value};
 use alloc::{boxed::Box, vec::Vec};
 
 /// Where an image goes: counted, to size its buffer first, or appended to
@@ -265,11 +265,6 @@ pub fn xxh64(data: &[u8], seed: u64) -> u64 {
 const GREY: u64 = 1 << 63;
 const PARTIAL: u64 = 1 << 62;
 
-/// A byte block's header bit that marks its block claimed by a `str`
-/// while a checked restore checks them. No writer sets it: a byte block's
-/// header is its type, 1, and its length (`Heap::alloc_bytes`).
-const CLAIMED: u64 = 1 << 16;
-
 /// The most a restored heap's pacing counters may hold.
 pub(crate) const MAX_PACED: u64 = 1 << 62;
 
@@ -285,6 +280,8 @@ impl Heap {
     pub fn snapshot_ref_live(&self, v: Value) -> bool {
         if let Some(r) = v.as_obj() {
             self.words.live_start(r.raw())
+        } else if let Some(b) = v.as_str_ref() {
+            self.bytes.live_start(b.raw()) && self.str_flags(b).is_ok()
         } else {
             v.as_byte_ref()
                 .is_none_or(|b| self.bytes.live_start(b.raw()))
@@ -412,8 +409,12 @@ impl Heap {
         let mut avail = config.memory_limit;
         heap.words
             .read_snapshot(r, &mut avail, |h| h & 0xFFFF != 0, check)?;
-        heap.bytes
-            .read_snapshot(r, &mut avail, |h| h & 0xFFFF == 1, check)?;
+        heap.bytes.read_snapshot(
+            r,
+            &mut avail,
+            |h| matches!(h & 0xFFFF, PLAIN_BLOCK | STR_BLOCK),
+            check,
+        )?;
         heap.objects = r.u32().ok_or(e)? as usize;
         heap.objects_at_gc = r.u32().ok_or(e)? as usize;
         heap.read_mark_state(r, &mut avail, check)?;
@@ -422,7 +423,7 @@ impl Heap {
             return bad();
         }
         for _ in 0..ns {
-            let text = Ref::from_raw(r.u32().ok_or(e)?);
+            let text = ByteRef::from_raw(r.u32().ok_or(e)?);
             let chars = r.u32().ok_or(e)? as usize;
             let bytes = r.u32().ok_or(e)? as usize;
             heap.str_pos.at.push((text, [chars, bytes]));
@@ -571,11 +572,9 @@ impl Heap {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn check_str_pos(&self) -> Result<(), Error> {
         for &(s, [c, b]) in &self.str_pos.at {
-            if !self.words.live_start(s.raw()) {
-                return bad();
-            }
-            let h = self.header(s)?;
-            if h.type_id() != types::STR || h.flags() & flags::ASCII != 0 {
+            if !self.bytes.live_start(s.raw())
+                || self.str_flags(s).map_err(|_| Error::BadSnapshot)? & flags::ASCII != 0
+            {
                 return bad();
             }
             let data = self.str_bytes(s)?;
@@ -590,16 +589,13 @@ impl Heap {
         Ok(())
     }
 
-    /// Checks every word-space object mm-core gives meaning to: each `str`
-    /// has its layout, valid UTF-8 data, the right char count and ASCII flag
-    /// (and hash, if cached), and a data block no other `str` has (each is
-    /// made over a block of its own), so the check reads each block once;
-    /// each intern table entry is an interned `str`.
+    /// Checks every object mm-core gives meaning to: each `str` block has
+    /// valid UTF-8 data, the right char count and ASCII flag (and hash, if
+    /// cached); each value slot that names a block names a live one, and a
+    /// `str` value a `str` block; each intern table entry is an interned
+    /// `str`.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn check_objects(&mut self) -> Result<(), Error> {
-        // Claimed without a table, which would take a bit per byte-space
-        // unit beside a heap that may fill its limit.
-        let claimed = self.claim_str_data(true);
+    fn check_objects(&self) -> Result<(), Error> {
         let mut bad_str = false;
         let mut tables = Ok(());
         self.for_each_object(&mut |r, h| match h.type_id() {
@@ -608,7 +604,6 @@ impl Heap {
             // value-slot count of at most `len`, or 255 for all of them.
             // (Byte blocks, in the other space, have no value slots.)
             _ if h.nvals() > h.len() => bad_str = true,
-            types::STR => bad_str |= self.check_str(r, h).is_err(),
             types::INTERN_TABLE => {
                 if tables.is_ok() {
                     tables = self.check_intern_table(r, h);
@@ -618,62 +613,41 @@ impl Heap {
                 bad_str |= t < types::FIRST_ENGINE
                     || !self.slot_words(r).is_ok_and(|slots| {
                         slots.iter().take(h.nvals() as usize).all(|&w| {
-                            Value(w)
-                                .as_byte_ref()
-                                .is_none_or(|b| self.bytes.live_start(b.raw()))
+                            // A block named here must be live; word
+                            // references and undecodable words are the
+                            // engine's to refuse (`references`).
+                            let v = Value(w);
+                            Value::from_bits(w).is_none()
+                                || v.as_obj().is_some()
+                                || self.snapshot_ref_live(v)
                         })
                     });
             }
         });
-        if !claimed || bad_str {
-            return bad();
-        }
-        self.claim_str_data(false);
-        tables
-    }
-
-    /// Sets (`claim`) or clears [`CLAIMED`] in the header of the data block
-    /// of each `str` the collector counts live. Setting it, whether each
-    /// such `str` holds a live byte block that none before it claimed.
-    fn claim_str_data(&mut self, claim: bool) -> bool {
-        let (words, bytes) = (&self.words, &mut self.bytes);
-        for (idx, seg) in words.segs.iter().enumerate() {
-            let marks = words.marks.get(idx).map_or(&[][..], |m| &m[..]);
-            for (w, &starts) in seg.starts.iter().enumerate() {
-                let live = if seg.unswept {
-                    marks.get(w).copied().unwrap_or(0)
+        for (idx, s) in self.bytes.segs.iter().enumerate() {
+            let marks = self.bytes.marks.get(idx).map_or(&[][..], |m| &m[..]);
+            for (w, &bits) in s.starts.iter().enumerate() {
+                let mut b = if s.unswept {
+                    bits & marks.get(w).copied().unwrap_or(0)
                 } else {
-                    !0
+                    bits
                 };
-                let mut bits = starts & live;
-                while bits != 0 {
-                    let off = w * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    let header = seg.data.read(off).unwrap_or(0);
-                    if Header::from_word(header).type_id() != types::STR || header_len(header) == 0
-                    {
-                        continue;
+                while b != 0 && !bad_str {
+                    let off = w * 64 + b.trailing_zeros() as usize;
+                    b &= b - 1;
+                    let h = s.data.read(off).unwrap_or(0);
+                    if h & 0xFFFF == STR_BLOCK {
+                        bad_str |= self
+                            .check_str(ByteRef::from_raw(addr_of(idx, off)), Header::from_word(h))
+                            .is_err();
                     }
-                    let data = seg.data.read(off + 1).unwrap_or(0);
-                    #[allow(clippy::cast_possible_truncation, reason = "the reference's bits")]
-                    let block = data as u32;
-                    if data >> 48 != HI_BYTES || !bytes.live_start(block) {
-                        return false;
-                    }
-                    let (i, at) = split(block);
-                    let Some(owner) = bytes.segs.get_mut(i) else {
-                        return false;
-                    };
-                    let word = owner.data.read(at).unwrap_or(0);
-                    if claim && word & CLAIMED != 0 {
-                        return false;
-                    }
-                    let tag = if claim { CLAIMED } else { 0 };
-                    owner.data.write(at, word & !CLAIMED | tag);
                 }
             }
         }
-        true
+        if bad_str {
+            return bad();
+        }
+        tables
     }
 
     #[cfg_attr(mm_shipped, optimize(size))]
@@ -705,22 +679,22 @@ impl Heap {
             }
             // (A valid encoding: no bits between the kind byte and the tag.)
             let e = Value::from_bits(entry.0)
-                .and_then(Value::as_obj)
+                .and_then(Value::as_str_ref)
                 .ok_or(Error::BadSnapshot)?;
-            if !self.words.live_start(e.raw()) {
+            if !self.bytes.live_start(e.raw()) {
                 return bad();
             }
-            let h = self.header(e)?;
+            let f = self.str_flags(e).map_err(|_| Error::BadSnapshot)?;
             // (`check_str` refuses an interned `str` without its hash.)
             let interned = flags::INTERNED | flags::HASHED;
-            if h.type_id() != types::STR || h.flags() & interned != interned {
+            if f & interned != interned {
                 return bad();
             }
-            let hash = self.get_raw(e, crate::string::SLOT_HASH)?;
+            let hash = self.str_hash_word(e)?;
             #[allow(clippy::cast_possible_truncation, reason = "masked to the table size")]
             let walk = i.wrapping_sub(hash as usize) & mask;
             if walk > run.min(crate::string::INTERN_WALK_CAP)
-                || entry.obj_kind() != Some(crate::string::hash_tag(hash))
+                || entry.str_kind() != Some(crate::string::hash_tag(hash))
             {
                 return bad();
             }
@@ -734,8 +708,9 @@ impl Heap {
     }
 
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn check_str(&self, r: Ref, h: Header) -> Result<(), Error> {
-        if h.len() != 3 || h.nvals() != 1 || !self.snapshot_ref_live(self.get(r, 0)?) {
+    fn check_str(&self, r: ByteRef, h: Header) -> Result<(), Error> {
+        // Only the three core flags.
+        if h.flags() & !flags::CORE != 0 || h.word() >> 24 & 0xFF != 0 {
             return bad();
         }
         let data = self.str_bytes(r).map_err(|_| Error::BadSnapshot)?;
@@ -810,7 +785,7 @@ impl Heap {
             let a = *w as u32;
             match w >> 48 {
                 HI_REF => self.words.unmarked_start(a),
-                HI_BYTES => self.bytes.unmarked_start(a),
+                HI_BYTES | HI_STR => self.bytes.unmarked_start(a),
                 _ => false,
             }
         };
@@ -891,7 +866,7 @@ impl<S: Store> Space<S> {
             let (mut at, mut start) = (0usize, 0usize);
             while at < s.top {
                 let h = s.data.read(at).unwrap_or(0);
-                let size = S::units_for(header_len(h)).max(1);
+                let size = S::block_units(h).max(1);
                 if h.trailing_zeros() >= 32 && size >= 2 {
                     s.data.append_units(start, at + 1 - start, out);
                     start = at + size;
@@ -1008,7 +983,8 @@ impl<S: Store> Space<S> {
             if large {
                 // One block filling the segment, in a room that holds it and
                 // no more than the largest object.
-                let room = cap >= top && !crate::space::over_cap(cap);
+                // (A `str`'s tail and the room kept for one are past the cap.)
+                let room = cap >= top && !crate::space::over_cap(cap.saturating_sub(2 * S::TAIL));
                 if top < LARGE_UNITS || !room {
                     return bad();
                 }
@@ -1038,7 +1014,7 @@ impl<S: Store> Space<S> {
                         .and_then(|b| b.try_into().ok())
                         .map(u64::from_le_bytes)
                         .ok_or(e)?;
-                    let size = S::units_for(header_len(h));
+                    let size = S::block_units(h);
                     if size == 0 || size > top - at || (large && (at != 0 || size != top)) {
                         return bad();
                     }
