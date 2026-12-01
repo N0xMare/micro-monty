@@ -49,6 +49,8 @@ unicodedata = []
 asyncio = []
 # The `json` module: its natives and prelude units.
 json = []
+# The `cmath` module: its natives. `complex` and its arithmetic are core.
+cmath = []
 # The prelude's packed chunks are the host's (`ModuleCache::bundle`,
 # region 0), not linked in.
 host-bundle = []

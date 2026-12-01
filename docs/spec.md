@@ -3419,17 +3419,20 @@ The default module set is the facade's `default` features
 `mod-tempfile`, `mod-decimal`, `mod-numbers`, `mod-contextvars`,
 `mod-fractions`, `mod-statistics`, `mod-tomllib`, `mod-calendar`,
 `mod-hmac`, `mod-zlib`, `mod-zoneinfo`, `mod-tokenize` (with `token`;
-mm-engine feature `tokenize`), `mod-xml` and `mod-email`. Optional:
+mm-engine feature `tokenize`), `mod-xml`, `mod-email` and `mod-cmath`
+(mm-engine feature `cmath`). Optional:
 `mod-uuid`, `mod-unicodedata`, `mod-html-entities` (32,470 bytes of bytecode
 [M]) and `mod-ast` (mm-engine feature `ast`; about 48 KB of `hello.wasm`
 [M]). `mm` enables all four, so `cargo xtask check` runs their own cases,
 conformance and durability.
 
-`mod-asyncio` and `mod-json` gate the engine's own modules (mm-engine
-features `asyncio` and `json`): their natives, prelude units and, for
-`asyncio`, the scheduler's task, gather, sleep and loop paths. The facade
+`mod-asyncio`, `mod-json` and `mod-cmath` gate the engine's own modules
+(mm-engine features `asyncio`, `json` and `cmath`): their natives, prelude
+units and, for `asyncio`, the scheduler's task, gather, sleep and loop
+paths. `cmath` is only its namespace and natives; the `complex` type and
+its arithmetic are core. The facade
 forwards every `mod-*` feature and its `default` feature is the default set
-(mm-stdlib's own default is empty). `math`, `cmath`, `sys` and `importlib`
+(mm-stdlib's own default is empty). `math`, `sys` and `importlib`
 are engine modules, always built, with no feature. `sys.modules` is a live
 read-only view of the session's import registry. The prelude and bundled
 Python modules bind private engine functions with `from _mm import name`
@@ -3456,7 +3459,7 @@ make a cycle), `Fraction.from_decimal` `mod-decimal`, `os.path.expandvars`
 `mod-re`, and `types.coroutine` on a plain function `mod-functools`.
 `cargo xtask check` builds the engine with no module features and the
 facade with none, and runs `crates/micro-monty/tests/features.rs` on a
-facade that opts out of `asyncio` and `json` and into `ast`.
+facade that opts out of `asyncio`, `json` and `cmath` and into `ast`.
 
 ### Native or Python: the hybrid stdlib
 

@@ -941,7 +941,7 @@ fn environment(limits: Limits, fuel_total: Option<u64>) -> String {
         .filter(|n| !modules.contains(n) && public(n))
         .collect();
     // The engine's own modules a build can leave out.
-    for name in ["asyncio", "json"] {
+    for name in ["asyncio", "cmath", "json"] {
         if !modules.contains(&name)
             && let Err(at) = missing.binary_search(&name)
         {

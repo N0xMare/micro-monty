@@ -1228,28 +1228,51 @@ const DEFS: &[Def] = &[
         NO,
         aio_sleep
     ),
+    #[cfg(feature = "cmath")]
     m!("cmath", "acos", 1, 1, NO, NO, crate::cmath::c_acos_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "acosh", 1, 1, NO, NO, crate::cmath::c_acosh_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "asin", 1, 1, NO, NO, crate::cmath::c_asin_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "asinh", 1, 1, NO, NO, crate::cmath::c_asinh_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "atan", 1, 1, NO, NO, crate::cmath::c_atan_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "atanh", 1, 1, NO, NO, crate::cmath::c_atanh_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "cos", 1, 1, NO, NO, crate::cmath::c_cos_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "cosh", 1, 1, NO, NO, crate::cmath::c_cosh_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "exp", 1, 1, NO, NO, crate::cmath::c_exp_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "log10", 1, 1, NO, NO, crate::cmath::c_log10_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "sin", 1, 1, NO, NO, crate::cmath::c_sin_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "sinh", 1, 1, NO, NO, crate::cmath::c_sinh_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "sqrt", 1, 1, NO, NO, crate::cmath::c_sqrt_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "tan", 1, 1, NO, NO, crate::cmath::c_tan_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "tanh", 1, 1, NO, NO, crate::cmath::c_tanh_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "phase", 1, 1, NO, NO, crate::cmath::c_phase),
+    #[cfg(feature = "cmath")]
     m!("cmath", "polar", 1, 1, NO, NO, crate::cmath::c_polar),
+    #[cfg(feature = "cmath")]
     m!("cmath", "isfinite", 1, 1, NO, NO, crate::cmath::c_isfinite),
+    #[cfg(feature = "cmath")]
     m!("cmath", "isinf", 1, 1, NO, NO, crate::cmath::c_isinf),
+    #[cfg(feature = "cmath")]
     m!("cmath", "isnan", 1, 1, NO, NO, crate::cmath::c_isnan),
+    #[cfg(feature = "cmath")]
     m!("cmath", "log", 1, 2, NO, NO, crate::cmath::c_log_),
+    #[cfg(feature = "cmath")]
     m!("cmath", "rect", 2, 2, NO, NO, crate::cmath::c_rect),
+    #[cfg(feature = "cmath")]
     m!(
         "cmath",
         "isclose",

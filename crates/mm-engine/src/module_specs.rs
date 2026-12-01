@@ -8,6 +8,7 @@ use core::ops::Range;
 pub const BUNDLED: &[&str] = &[
     #[cfg(feature = "asyncio")]
     "asyncio",
+    #[cfg(feature = "cmath")]
     "cmath",
     "importlib",
     #[cfg(feature = "json")]

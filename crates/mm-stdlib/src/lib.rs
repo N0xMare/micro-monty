@@ -75,4 +75,5 @@ pub const FEATURES: u64 = cfg!(feature = "mod-json") as u64
     | (cfg!(feature = "mod-zlib") as u64) << 55
     | (cfg!(feature = "mod-zoneinfo") as u64) << 56
     | (cfg!(feature = "mod-ast") as u64) << 57
-    | (cfg!(feature = "mod-tokenize") as u64) << 58;
+    | (cfg!(feature = "mod-tokenize") as u64) << 58
+    | (cfg!(feature = "mod-cmath") as u64) << 59;

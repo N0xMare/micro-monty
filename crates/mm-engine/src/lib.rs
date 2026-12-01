@@ -66,6 +66,7 @@ mod builtins;
 mod bytearray;
 mod bytes;
 mod class;
+#[cfg(feature = "cmath")]
 mod cmath;
 mod complex;
 mod cont;

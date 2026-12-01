@@ -19,6 +19,10 @@ hashes are pre-release history, kept in the private archive
   reclamation debt and charged capacities: later outcomes, fuel and final
   images match uninterrupted execution. Images can include garbage and be
   larger. `SessionTemplate::capture` collects before taking its snapshot.
+- `cmath` has its own feature, `mod-cmath`, in the default set; without it
+  `import cmath` raises `ModuleNotFoundError` as any module the build leaves
+  out does. `complex` numbers stay in every build. The default build's id
+  moves.
 
 ## 0.0.3 (2026-11-24)
 

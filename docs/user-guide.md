@@ -1658,10 +1658,12 @@ The default build bundles `json`, `re`, `collections`, `itertools`,
 `html.parser`), `warnings`, `codecs`, `platform`, `tempfile`, `decimal`,
 `numbers`, `contextvars`, `fractions`, `statistics`, `tomllib`, `calendar`,
 `hmac`, `zlib` (checksums only), `zoneinfo`, `tokenize` with `token`,
-`xml.etree.ElementTree` (its own non-validating parser, not expat) and
-`email.utils` (the date functions only), plus `sys`, `math`, `cmath` and
-the builtins, which are always built. The engine's internal `_mm` is
-hidden: importing it raises `ModuleNotFoundError`.
+`xml.etree.ElementTree` (its own non-validating parser, not expat),
+`email.utils` (the date functions only) and `cmath`, plus `sys`, `math` and
+the builtins, which are always built. `complex` numbers (the type, `1j` and
+their arithmetic) are part of the language and work without `cmath`. The
+engine's internal `_mm` is hidden: importing it raises
+`ModuleNotFoundError`.
 
 Every bundled module has a `mod-*` feature on `micro-monty` (dots and
 underscores become `-`: `mod-html-entities`; `urllib.parse` is `mod-urllib`,

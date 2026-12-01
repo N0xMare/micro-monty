@@ -25,8 +25,9 @@ mm-parse.workspace = true
 # The default set is the one the size budget measures (docs/spec.md §12).
 # One feature per module, with the modules it imports; the build script
 # fails if a module imports, when it is imported, a module its feature does
-# not turn on (`check_feature_graph`). `math`, `cmath` and `sys` are engine
-# modules and always built, with no feature. The default module
+# not turn on (`check_feature_graph`). `math` and `sys` are engine
+# modules and always built, with no feature; the engine's `asyncio`, `json`
+# and `cmath` have one. The default module
 # set is micro-monty's `default` feature, which forwards every `mod-*`
 # feature (embedders depend on micro-monty, never on this crate); add a new
 # module feature there too.
@@ -92,6 +93,8 @@ mod-html-entities = ["mod-html"]
 mod-unicodedata = ["mm-engine/unicodedata"]
 mod-random = ["mm-engine/random", "mod-hashlib", "mod-bisect", "mod-itertools", "mod-operator"]
 mod-asyncio = ["mm-engine/asyncio"]
+# Its natives only: `complex` is core.
+mod-cmath = ["mm-engine/cmath"]
 mod-typing = ["mod-collections", "mod-functools"]
 mod-base64 = ["mod-binascii"]
 mod-binascii = ["mm-engine/binascii"]

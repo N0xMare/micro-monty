@@ -1,9 +1,9 @@
 //! What the facade's module features keep and refuse: coroutines, async
 //! generators, `async with` and awaited host futures work without the
 //! `asyncio` module, and a module whose feature is off raises
-//! `ModuleNotFoundError` (and a `NameError` for it no import hint), while `math`, `cmath` and `sys` have no feature
+//! `ModuleNotFoundError` (and a `NameError` for it no import hint), while `math` and `sys` have no feature
 //! and always import. `cargo xtask check` also runs this file on a build
-//! that opts out of `asyncio` and `json` and into `ast` (`cargo test -p
+//! that opts out of `asyncio`, `json` and `cmath` and into `ast` (`cargo test -p
 //! micro-monty --no-default-features --features mod-ast`); the
 //! workspace build has the default set, and `ast` and `uuid` through mm-cli.
 
@@ -72,6 +72,20 @@ r = repr(f)
 }
 
 #[test]
+fn complex_needs_no_cmath_module() {
+    let engine = Engine::new(EngineConfig::default());
+    let mut s = Session::new(&engine).expect("session");
+    assert_eq!(
+        run_to_end(
+            &engine,
+            &mut s,
+            "[(1+2j) * (3-1j), complex('1-2j') ** 2, abs(complex(3, 4)), 2j.conjugate()]"
+        ),
+        "[(5+5j), (-3-4j), 5.0, -2j]"
+    );
+}
+
+#[test]
 fn a_module_imports_exactly_when_its_feature_is_on() {
     let engine = Engine::new(EngineConfig::default());
     let env = engine.environment();
@@ -80,11 +94,11 @@ fn a_module_imports_exactly_when_its_feature_is_on() {
         ("asyncio", cfg!(feature = "mod-asyncio")),
         ("asyncio.tasks", cfg!(feature = "mod-asyncio")),
         ("json", cfg!(feature = "mod-json")),
+        ("cmath", cfg!(feature = "mod-cmath")),
         ("ast", cfg!(feature = "mod-ast")),
         ("uuid", cfg!(feature = "mod-uuid")),
         // Engine modules with no feature, in every build.
         ("math", true),
-        ("cmath", true),
         ("sys", true),
     ] {
         let mut s = Session::new(&engine).expect("session");
@@ -102,6 +116,25 @@ fn a_module_imports_exactly_when_its_feature_is_on() {
                 "{module}: {got}"
             );
             assert!(env.contains("Not enabled in this build: "), "{env}");
+            // Uncaught, the report says the build leaves it out.
+            let mut s = Session::new(&engine).expect("session");
+            let code = engine
+                .compile(&format!("import {module}"), "test.py")
+                .expect("compiles");
+            let Progress::Error(e) = s.start(&code) else {
+                panic!("{module}")
+            };
+            assert_eq!(
+                e.traceback.lines().last(),
+                Some(
+                    format!(
+                        "ModuleNotFoundError: No module named '{top}'. '{top}' is not enabled \
+                         in this build of micro-monty"
+                    )
+                    .as_str()
+                ),
+                "{module}"
+            );
         }
         // A NameError for the module says to import it only where that works.
         if module == top {
