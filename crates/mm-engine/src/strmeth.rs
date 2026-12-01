@@ -2911,6 +2911,7 @@ fn part(vm: &Vm, k: &Walk, j: usize) -> Option<(Value, usize, usize)> {
 
 /// A fill or a join: `w` is `[part, bytes of it done, out, chars]`, and
 /// for a join `[.., phase, ..]` ([`join_size`]).
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn fill_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     if k.op == op::STR_JOIN && !join_size(vm, k)? {
@@ -3126,6 +3127,7 @@ pub(crate) fn repeat(
 
 /// `w`: `[phase (0 counting, 1 building), at, out, matches (counted, then
 /// left), most, all matches, chars]`.
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn replace_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     let [s, old, new, _] = k.v;
@@ -3235,6 +3237,7 @@ pub(crate) mod sm {
 /// is value slot 3. A piece of [`FILL`] units or more is copied a window
 /// per step into its block, value slot 2: from `w[0]` (its end, from the
 /// right), then the search goes on from `w[1]` (`u64::MAX`: the end).
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn split_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     let [s, sep, _, list] = k.v;
@@ -3462,6 +3465,7 @@ fn split_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
 
 /// A window of the long piece being copied into block `k.v[2]` (`w[6]`:
 /// the bytes copied, and the chars past bit 32); the piece once whole.
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn piece_run(vm: &mut Vm, k: &mut Walk, s: Value, rev: bool) -> Result<Option<Value>, Raised> {
     let out = k.v[2];
@@ -3707,6 +3711,7 @@ fn final_sigma(
 /// kinds that lower, state bit 1 is whether the last char that is not
 /// case-ignorable was cased, and `part` the pending `σ`'s offset plus
 /// one (Final_Sigma is decided by the next such char).
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn map_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     if k.kind() == mk::SLICE {
@@ -3948,6 +3953,7 @@ fn big_text(vm: &Vm, s: Value, per: usize) -> bool {
 
 /// An extended slice: `w` is `[phase, at, out, chars, picks left, bytes,
 /// picked any]`; value slot 1 is `(step, first pick's offset, picks)`.
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn slice_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     let s = k.v[0];
@@ -4083,6 +4089,7 @@ pub(crate) fn ext_slice(
 
 /// `w`: `[at, end, count, state, any cased]`; the kind is value slot 2,
 /// a substring slot 1.
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn scan_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     let [s, sub, _, _] = k.v;
@@ -4200,6 +4207,7 @@ fn scan_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
 /// from either end until it has examined its budget of bytes; each
 /// window is charged as it is trimmed, so a safepoint comes between two
 /// steps whatever the fuel rate.
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn strip_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     let [s, chars, _, bits] = k.v;
