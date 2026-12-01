@@ -58,7 +58,6 @@ const EXACT: u64 = 1100;
 const SPEC_UNITS: u64 = 8;
 
 /// `ascii()` of a repr.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn ascii_escape(vm: &mut Vm, s: NativeText) -> Result<NativeText, Raised> {
     if s.is_ascii() {
         return Ok(s);

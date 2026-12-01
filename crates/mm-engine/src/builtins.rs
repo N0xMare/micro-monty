@@ -4039,7 +4039,6 @@ impl Vm {
     /// so ordinary classes pay as before; never more than a whole walk, so
     /// a fresh walk can always pay its first item, the one MRO scan a
     /// single class's check is anyway.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn check_cost(&self, c: Value, depth: usize) -> usize {
         const SHALLOW: usize = 16;
         let n = self.mro_depth(self.class_of(c)) + if Vm::is_type(c) { depth } else { 0 };

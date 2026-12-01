@@ -164,7 +164,6 @@ impl Vm {
     /// The value slots and raw words of `state`, checked against `op`'s
     /// layout.
     #[inline]
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn nstate_get<const N: usize, const M: usize>(
         &self,
         op: u8,

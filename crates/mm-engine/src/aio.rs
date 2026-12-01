@@ -1188,7 +1188,6 @@ impl Vm {
 
     /// Takes tracked gather `g` out of `gathers`, with its notifications
     /// from [`Vm::callback_queue`].
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn untrack_gather(&mut self, g: Value) {
         if !self.tracked(g) {
             return;
@@ -3518,7 +3517,6 @@ impl Vm {
     /// raises at its next step. Nothing else runs between the passes or
     /// their steps, and the second pass's settles change no task's waiter
     /// and no pending gather's children, so both walk the same tree.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_walk(&mut self, w: &mut CancelWalk, budget: &mut u64) -> Result<Walked, Raised> {
         let limit = self.recursion_limit as usize;
         while let Some(&f) = w.frames.last() {
@@ -3612,7 +3610,6 @@ impl Vm {
     /// What pending awaitable `c` passes a cancel to: a task what it waits
     /// on now (`_fut_waiter`: nothing while it runs or before it starts), a
     /// gather (not `as_completed`'s or `wait_for`'s waiter) its children.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_below(&self, c: Value) -> Option<Value> {
         match c.obj_kind().map(u16::from) {
             Some(ty::TASK) => {

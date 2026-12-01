@@ -110,7 +110,6 @@ pub(crate) fn floor(x: f64) -> f64 {
 /// Correctly rounded square root (bit-by-bit on the mantissa).
 // Out of line: LLVM inlines it into each of its callers otherwise.
 #[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn sqrt(x: f64) -> f64 {
     if x.is_nan() || x < 0.0 {
         return f64::NAN;
@@ -1529,7 +1528,6 @@ impl Vm {
     /// item whose `==` needs Python code hands the whole test to
     /// `_op_contains`: the entries before it compared without Python
     /// code, so comparing them again shows nothing.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn dv_in_scan(
         &mut self,
         v: Value,
@@ -2838,7 +2836,6 @@ impl Vm {
         ))
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn range_parts(&self, r: Value) -> (i64, i64, i64) {
         let Some(o) = r.as_obj() else {
             return (0, 0, 1);
@@ -2850,7 +2847,6 @@ impl Vm {
         )
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn range_len(&self, r: Value) -> u64 {
         let (a, b, s) = self.range_parts(r);
         let n = if s > 0 && b > a {
@@ -3264,7 +3260,6 @@ impl Vm {
     /// of an `enumerate` or `zip` is a fuel unit.
     #[cold]
     #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn iter_next_nested(&mut self, root: Value) -> Result<Option<Value>, Raised> {
         let mut visits = 0;
         let r = self.iter_walk(root, &mut visits);

@@ -1330,7 +1330,6 @@ pub(crate) fn isspace(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     pred(vm, &a, "isspace", sk::SPACE, is_space)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn isprintable(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let Some(v) = big_scan(vm, &a, sk::PRINTABLE) {
         return v;
@@ -1460,7 +1459,6 @@ enum Case {
 /// not case-ignorable is cased and the next one is not, over the whole
 /// string, as in CPython's `lower_ucs4`, with Unicode 16's classes
 /// ([`class`]): written `σ`, it is pending until that next char.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn recase(s: &str, room: usize, pick: &mut dyn FnMut(usize, char) -> Case) -> String {
     let sigma = s.contains('Σ');
     let (mut cache, mut misses) = ([(0u32, 0u8); 64], 0u64);
@@ -2381,7 +2379,6 @@ fn format_long(vm: &mut Vm, s: Value) -> Result<Value, Raised> {
     Ok(s)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn translate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = this_value(vm, &a, "translate")?;
     let table = vm.arg_o(&a, 1);
@@ -2620,7 +2617,6 @@ fn block(vm: &mut Vm, n: usize) -> Result<Value, Raised> {
 /// charging the step one unit per 64; the chars copied (counted unless
 /// `ascii`).
 #[allow(clippy::too_many_arguments, reason = "a copy and its charge")]
-#[cfg_attr(mm_shipped, optimize(size))]
 fn put(
     vm: &mut Vm,
     k: &mut Walk,
@@ -2665,7 +2661,6 @@ fn missing(t: &[u8]) -> usize {
 /// bytes of block `out` as UTF-8: the continuation bytes at `from` are
 /// those the char begun at `o` needs, so a forged offset cannot cut a
 /// char or splice two.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn seam_ok(vm: &Vm, out: ByteRef, o: usize, src: ByteRef, from: usize) -> bool {
     let need = vm
         .heap
@@ -2735,7 +2730,6 @@ fn data(vm: &mut Vm, x: Value) -> Result<ByteRef, Raised> {
 
 /// The data block of `str` `x`, its length in bytes and chars, and
 /// whether it is ASCII (a bytes-like: its data, counted as ASCII).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn info(vm: &mut Vm, x: Value) -> Result<(ByteRef, usize, u64, bool), Raised> {
     if Vm::is_bytes_like(x) {
         let Some(b) = vm.data_block(x) else {
@@ -2850,7 +2844,6 @@ fn find_in(h: &[u8], from: usize, lim: usize, p: &[u8]) -> Option<usize> {
 }
 
 /// The last match of `p` (non-empty, valid UTF-8) in `h[lo..hi]`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn rfind_in(h: &[u8], lo: usize, hi: usize, p: &[u8]) -> Option<usize> {
     let w = h.get(lo..hi)?;
     if p.len() > SHORT_PAT {
@@ -3547,7 +3540,6 @@ fn split_big(vm: &mut Vm, s: Value, sep: Value, max: usize, mode: u64) -> Result
 
 /// Whether `Σ` lowers to final `ς` at the end of `cs` (std's context
 /// rule, which `str::to_lowercase` applies and `char` cannot ask).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn sigma_probe(cs: &[char]) -> bool {
     let s: String = cs.iter().collect();
     s.to_lowercase().ends_with('ς')

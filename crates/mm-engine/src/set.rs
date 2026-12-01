@@ -262,7 +262,6 @@ impl Vm {
         Ok(Value::from_ref(self.hx_hot(res)?, ty::RAW as u8))
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_parts(&self, s: Value) -> Option<(Ref, Ref, Ref, usize)> {
         // Verified bytecode checks operand ranges, not their runtime types.
         // A tuple's references must not be interpreted as a hash table.
@@ -422,7 +421,6 @@ impl Vm {
 
     /// The first element of set `s` at slot `i` or after, with its stored
     /// hash; `i` becomes its slot.
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_entry_from(&self, s: Value, i: &mut usize) -> Option<(Value, u64)> {
         let (_, k, h, size) = self.set_parts(s)?;
         let keys = self.heap.slot_words(k).ok()?;
@@ -688,7 +686,6 @@ impl Vm {
     }
 
     /// Removes the element in slot `i`.
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_remove_at(&mut self, s: Value, i: usize) {
         if let Some((r, k, h, size)) = self.set_parts(s)
             && i < size

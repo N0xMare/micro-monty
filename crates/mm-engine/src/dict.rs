@@ -692,7 +692,6 @@ impl Vm {
 
     /// Entries used (live and deleted), the bound for iteration.
     #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn dict_used(&self, d: Value) -> usize {
         d.as_obj()
             .and_then(|r| self.dv(r))
@@ -1234,7 +1233,6 @@ impl Vm {
     /// visits, and starts at the hash's first slot.
     #[allow(clippy::too_many_arguments, reason = "a lookup's state")]
     #[inline]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn probe_from<const RESUME: bool>(
         &self,
         dv: Dv,

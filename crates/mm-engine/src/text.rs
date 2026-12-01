@@ -70,7 +70,6 @@ enum Fmt {
 
 /// Python's `repr(float)`.
 #[must_use]
-#[cfg_attr(mm_shipped, optimize(size))]
 pub fn float_repr(f: f64) -> String {
     if f.is_nan() {
         return "nan".into();
@@ -780,7 +779,6 @@ impl Vm {
     /// Backing storage for builtin container text, bounded to used slots.
     /// These references stay valid while rendering/preflight remains read-only.
     #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn text_items(&self, v: Value, t: T) -> Option<(Ref, u32)> {
         match t {
             T::list => self.list_parts(v).map(|(buf, n)| {
@@ -2055,7 +2053,6 @@ impl Vm {
         s.pad_number(self, sign, prefix, &digits, '>')
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn format_float(&mut self, f: f64, s: &Spec) -> Result<NativeText, Raised> {
         let p = s.precision.unwrap_or(0);
         if p > i32::MAX as usize {
@@ -2610,7 +2607,6 @@ pub(crate) fn is_decimal(c: u32) -> bool {
 }
 
 /// The value of a Unicode decimal digit (`unicodedata.decimal`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn decimal_value(c: char) -> Option<u32> {
     let c = c as u32;
     if !is_decimal(c) {

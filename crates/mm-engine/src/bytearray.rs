@@ -734,7 +734,6 @@ pub(crate) fn pop(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `bytearray.remove(value)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn remove(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = this(vm, &a, "remove")?;
     let x = vm.byte_arg(vm.arg_o(&a, 1))?;

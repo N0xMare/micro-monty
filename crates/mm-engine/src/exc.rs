@@ -1027,7 +1027,6 @@ impl Vm {
     /// a `NameError`'s only with a traceback (`with_tb`), from the name and
     /// the raising frame; an `AttributeError`'s from its `name` and `obj`;
     /// an `ImportError`'s from the module.
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn hint_of(&mut self, exc: Value, with_tb: bool) -> Value {
         let h = self.vslot(exc, HINT);
         // A Unicode error's tuple there is its fields.

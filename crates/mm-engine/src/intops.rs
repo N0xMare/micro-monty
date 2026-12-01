@@ -755,7 +755,6 @@ impl Vm {
     }
 
     /// `a <op> b` for ints of any size.
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn big_binop(&mut self, op: BinOp, a: &Big, b: &Big) -> Result<Value, Raised> {
         let (la, lb) = (a.mag.len() as u64, b.mag.len() as u64);
         let r = match op {
@@ -944,7 +943,6 @@ impl Vm {
 
     /// The float value of an int, bool or float, raising `OverflowError`
     /// for ints too large; `None` for other types.
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn num_to_f64(&mut self, v: Value) -> Result<Option<f64>, Raised> {
         if let Some(f) = v.as_float() {
             return Ok(Some(f));
@@ -1126,7 +1124,6 @@ impl Vm {
     /// Exact comparison of int `a` with float `f`; `nan`, the infinities
     /// and an int past every finite float are decided without a copy.
     #[allow(clippy::option_option, reason = "not an int vs unordered")]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_cmp_float(&self, a: Value, f: f64) -> Option<Option<Ordering>> {
         if !f.is_finite() {
             if !Vm::is_intlike(a) {
@@ -1218,7 +1215,6 @@ pub(crate) fn big_cmp_float(b: &Big, f: f64) -> Option<Ordering> {
 /// `x * 2^e`.
 // Out of line: LLVM inlines it into each of its callers otherwise.
 #[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn ldexp(x: f64, e: i64) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
@@ -1828,7 +1824,6 @@ impl Vm {
 
     /// The int whose magnitude is byte block `block` (little-endian limbs,
     /// maybe high zero ones): the block itself when exact and long.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_of_block(&mut self, neg: bool, block: mm_core::ByteRef) -> Result<Value, Raised> {
         let Ok(mag) = self.heap.bytes(block) else {
             return Err(self.bad_step());
@@ -2109,7 +2104,6 @@ impl Vm {
 /// `int.from_bytes(bytes, byteorder='big', *, signed=False)`: a `bytes`
 /// or `bytearray` object's block read in place, another iterable's bytes put
 /// in one.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn int_from_bytes(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let src = vm.arg(&a, 1);
     // CPython reads the byte order before the bytes.
@@ -2241,7 +2235,6 @@ pub(crate) fn float_hex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `float.fromhex(s)` (a class method): CPython's `float_fromhex`, which
 /// rounds half to even into the 53-bit significand.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn float_fromhex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = vm.unbx(vm.arg(&a, 1));
     if !Vm::is_str(s) {

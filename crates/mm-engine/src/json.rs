@@ -139,7 +139,6 @@ impl Out {
     }
 
     /// Appends the body of a JSON string literal for `s`.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn escape(&mut self, vm: &mut Vm, s: &str, ascii: bool) -> Result<(), Raised> {
         let len = escaped_len(s, ascii);
         self.reserve(vm, len)?;
@@ -212,7 +211,6 @@ fn push_escaped(out: &mut String, s: &str, ascii: bool, escaped_len: usize) {
 
 /// The body of a JSON string literal for `s`: quotes, backslashes and
 /// control characters escaped, everything else (non-ASCII included) copied.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn push_ascii_escaped(out: &mut String, s: &str) {
     let mut last = 0;
     for (i, &c) in s.as_bytes().iter().enumerate() {
@@ -1587,7 +1585,6 @@ impl Dec {
     }
 
     /// Reads the innermost of `ctxs`.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn load_top(&mut self, vm: &Vm) {
         let n = vm.list_len(self.ctxs);
         let mut top = [Value::NONE; 3];

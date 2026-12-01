@@ -1478,7 +1478,6 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(result)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn byte_set(bytes: &[u8]) -> [u64; 4] {
     let mut bits = [0u64; 4];
     if bytes.len() <= 256 {

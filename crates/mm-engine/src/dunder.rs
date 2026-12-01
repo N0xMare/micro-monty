@@ -449,7 +449,6 @@ impl Vm {
     }
 
     /// Stage `stage` of rich comparison `opcode` on user objects.
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn cmp_next(
         &mut self,
         opcode: u8,

@@ -901,7 +901,6 @@ impl Vm {
 
     /// A frame state that calls `func(*args)` as the bottom frame of the
     /// running task (post-mortem prelude work).
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn bottom_call(&mut self, func: Value, args: &[Value]) -> Result<State, Raised> {
         let cidx = u32::try_from(self.vslot_raw(func, fn_slot::CODE)).unwrap_or(0);
         let Some(code) = self.codes.get(cidx as usize).cloned() else {
