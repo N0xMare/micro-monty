@@ -3844,7 +3844,6 @@ impl Vm {
     }
 
     /// Task `h` raises `CancelledError(msg)` at its next step.
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
     fn set_must_cancel(&mut self, h: Value, msg: Value) {
         self.set_raw_of(h, aw::MUST_CANCEL, 1);
         if let Some(r) = h.as_obj() {

@@ -2467,7 +2467,6 @@ fn alloc_block(vm: &mut Vm, n: u64) -> Result<mm_core::ByteRef, Raised> {
 /// in the string whose quote is at `q`, as [`string`] does, adding its
 /// decoded bytes and chars to `n` and, with `out`, the decoded text:
 /// `true` after the closing quote.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn str_run(
     b: &[u8],
     r: &mut usize,

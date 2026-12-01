@@ -280,7 +280,6 @@ fn real_of(vm: &Vm, v: Value) -> Option<f64> {
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per format code")]
-#[cfg_attr(mm_shipped, optimize(size))]
 fn pack_one(vm: &Vm, code: u8, little: bool, v: Value, out: &mut [u8]) -> Packed {
     let user = vm.user_class(v).is_some();
     let put = |out: &mut [u8], le: &[u8]| {
