@@ -2235,7 +2235,12 @@ timer deadlines.
   as it starts on one. A builtin iterator over a list or tuple, forward or
   reversed, is copied as a slice of it instead, and ends once the copy's
   buffer is allocated (`Vm::seq_items_left`), so a copy that did not fit
-  changed nothing and runs again. That mark, the rerun's own, and the items a builtin
+  changed nothing and runs again. A builtin iterator moves past an item before it
+  makes it, as CPython's iterators do: a `str`, `range` or dict items
+  iterator whose next item does not fit has gone past it, so a guest that
+  catches the `MemoryError` and reads on gets the item after it, never the
+  refused one again (`conformance/own/1190_iterator_advanced_before_refused_item.py`
+  pins CPython's order with a refusal it makes too). That mark, the rerun's own, and the items a builtin
   consumed (`consumed`) belong to the instruction that set them
   (`Vm::op_stamp`), so they end at the next tick wherever a host's fuel
   slices end, and whether a later instruction runs again does not depend

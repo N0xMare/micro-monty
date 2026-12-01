@@ -2224,8 +2224,11 @@ differs:
   data first can build its report (Embedding guarantees, above). A retry's collection is charged, a unit per 64
   bytes of `Limits::memory` up to 2^20, so a loop that catches `MemoryError`
   pays for each; every retry pays, also one made while another collection
-  was already asked for. A suspended generator keeps no dead temporary its
-  yield saved past the next collection. Snapshots and restores do not move
+  was already asked for. An iterator moves past an item before it makes
+  it, as CPython's do: after a `MemoryError` making a `str`, `range` or
+  dict items iterator's next item, reading on gives the item after it,
+  and the refused one is not given again. A suspended generator keeps no
+  dead temporary its yield saved past the next collection. Snapshots and restores do not move
   these outcomes or fuel totals; the GC mode (stress, incremental) can.
 - **Address-derived values.** Which address a new object gets depends on
   when collections run (GC stress and mode, the session's limits, the
