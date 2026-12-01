@@ -1529,6 +1529,7 @@ struct Starts {
 
 impl Starts {
     /// Whether `pc` starts an instruction of `code`, code `ci`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn has(&mut self, ci: u32, code: &Code, pc: usize) -> bool {
         let (i, len) = (ci as usize, code.bytecode.len());
         if self.at.len() <= i && self.at.try_reserve(i + 1 - self.at.len()).is_ok() {
@@ -2887,6 +2888,7 @@ fn check_steps(vm: &Vm) -> Res<()> {
 /// what it moved, the live entries of `out`'s table before `j`: as many
 /// keys (a set, whose `n` is 0), or `n` entries in as many index slots (a
 /// dict). Restarted from an earlier `j`, it would put them in again.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn rebuild_ok(vm: &Vm, out: Value, nk: Value, nv: Value, j: u64, n: u64) -> bool {
     let empty = Value::UNDEFINED.to_bits();
     let live = |w: &[u64], step: usize| w.iter().step_by(step).filter(|&&x| x != empty).count();

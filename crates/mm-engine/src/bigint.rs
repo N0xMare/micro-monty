@@ -531,6 +531,7 @@ impl Big {
     }
 
     /// From an `i64`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn from_i64(i: i64) -> Big {
         Big::from_u64(i.unsigned_abs(), i < 0)
     }
@@ -572,6 +573,7 @@ impl Big {
     }
 
     /// Three-way comparison.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn cmp(&self, o: &Big) -> Ordering {
         match (self.neg, o.neg) {
             (false, true) => Ordering::Greater,
@@ -604,6 +606,7 @@ impl Big {
     }
 
     /// `self - o`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn sub(&self, o: &Big) -> Big {
         self.add(&o.neg())
     }
@@ -624,6 +627,7 @@ impl Big {
     }
 
     /// Python's floor division and modulo. `o` must be non-zero.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn divmod_floor(&self, o: &Big) -> (Big, Big) {
         let (q, r) = self.divmod_trunc(o);
         if !r.is_zero() && (r.neg != o.neg) {
@@ -650,6 +654,7 @@ impl Big {
     }
 
     /// `self ** e % m` for `e >= 0`, `m != 0`, Python's sign rules.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn modpow(&self, e: &Big, m: &Big) -> Big {
         let mm = m.abs();
         let mut base = self.divmod_floor(&mm).1;
@@ -692,6 +697,7 @@ impl Big {
     }
 
     /// `self << n`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn shl(&self, n: u64) -> Big {
         if self.is_zero() {
             return Big::zero();
@@ -703,6 +709,7 @@ impl Big {
     }
 
     /// `self >> n` (floor, as Python).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn shr(&self, n: u64) -> Big {
         let (q, lost) = self.shr_trunc(n, self.neg);
         if self.neg && lost {
@@ -714,6 +721,7 @@ impl Big {
 
     /// `|self| >> n` with sign `neg`, and whether a bit shifted out was
     /// set.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn shr_trunc(&self, n: u64, neg: bool) -> (Big, bool) {
         let limbs = usize::try_from(n / 32).unwrap_or(usize::MAX);
         if limbs >= self.mag.len() {
@@ -738,6 +746,7 @@ impl Big {
         (Big::from_mag(neg, mag), lost)
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn twos(&self, len: usize) -> Vec<u32> {
         let mut v = self.mag.clone();
         v.resize(len, 0);
@@ -787,6 +796,7 @@ impl Big {
     }
 
     /// The nearest float (ties to even), or `None` if it overflows.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn to_f64(&self) -> Option<f64> {
         let n = self.bit_length();
         let f = if n <= 64 {
@@ -827,6 +837,7 @@ impl Big {
 
     /// The integer part of a finite float.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn from_f64(f: f64) -> Big {
         let bits = f.to_bits();
         let neg = bits >> 63 == 1;
@@ -993,6 +1004,7 @@ impl Big {
     }
 
     /// Greatest common divisor of the magnitudes.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn gcd(&self, o: &Big) -> Big {
         // A long value and one of up to 128 bits: the first remainder by a
         // short division that keeps no quotient, and no copy of the long

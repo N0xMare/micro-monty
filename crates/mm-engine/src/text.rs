@@ -1954,6 +1954,7 @@ impl Vm {
     /// with a charge for them and the `copies - 1` copies the caller makes
     /// before its result is admitted: an int of n bytes has up to 8n binary
     /// digits, eight times the arena it came from.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn pow2_digits(
         &mut self,
         i: &crate::bigint::Big,
@@ -2320,6 +2321,7 @@ fn lead_digits(spec: &str) -> (usize, Option<u64>) {
 /// and a value checked against `Py_ssize_t`.
 #[cold]
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 fn lead_digits_unicode(spec: &str) -> (usize, Option<u64>) {
     let (mut len, mut n) = (0, Some(0u64));
     for c in spec.chars() {
