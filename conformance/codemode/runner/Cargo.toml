@@ -11,7 +11,7 @@ exclude.workspace = true
 publish = false
 
 [dependencies]
-micro-monty.workspace = true
+micro-monty = { workspace = true, features = ["default"] }
 serde_json.workspace = true
 
 [features]

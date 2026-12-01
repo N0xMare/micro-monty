@@ -8,7 +8,7 @@
   (target/mm-wasm-bundle/.../mm_wasm_guest_bundle.wasm): its prelude and stdlib
   bytecode in custom sections, served through `mm_host.bundle_read`.
 - `core35` and `nostdlib`: the same build with the facade's `default` feature list
-  replaced by docs/user-guide.md's code-mode list (34 features, "core35") or by nothing. Each builds in its own git
+  replaced by docs/user-guide.md's code-mode list (37 features, "core35") or by nothing. Each builds in its own git
   worktree of HEAD at /home/user/workspace/wtc5 or wtns, the checkout's path
   length, as bench/evidence/stdlib_profile/removals.py (at da1c21b5) did, so nothing
   path-dependent moves; only the worktree's crates/micro-monty/Cargo.toml changes.
@@ -33,7 +33,7 @@ CORE35 = ['json', 're', 'collections', 'itertools', 'functools', 'datetime', 'ra
           'asyncio', 'typing', 'base64', 'hashlib', 'operator', 'heapq', 'bisect',
           'textwrap', 'abc', 'binascii', 'time', 'os', 'pathlib', 'fnmatch', 'csv', 'io',
           'urllib', 'struct', 'html', 'warnings', 'decimal', 'numbers', 'contextvars',
-          'fractions', 'statistics', 'hmac', 'zlib']
+          'fractions', 'statistics', 'hmac', 'zlib', 'tokenize', 'contextlib', 'traceback']
 VARIANTS = {'core35': ('wtc5', CORE35), 'nostdlib': ('wtns', [])}
 
 

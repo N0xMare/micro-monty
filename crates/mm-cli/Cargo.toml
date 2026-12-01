@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The optional stdlib modules, for the conformance runs.
-micro-monty = { workspace = true, features = ["mod-uuid", "mod-unicodedata", "mod-html-entities", "mod-ast"] }
+micro-monty = { workspace = true, features = ["default", "mod-uuid", "mod-unicodedata", "mod-html-entities", "mod-ast"] }
 serde_json.workspace = true
 
 # On musl, mimalloc instead of musl's malloc (mallocng), which maps and

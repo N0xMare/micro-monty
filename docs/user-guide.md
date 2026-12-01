@@ -1697,17 +1697,42 @@ micro-monty = { version = "0.0.3", default-features = false, features = ["mod-re
 
 ### Smaller module sets for code-mode agents
 
-Two lists measured against 2,841 cells from real code-mode sessions
-(`conformance/codemode/real`) and 1,782 one-shot solutions to API and data
-tasks (`conformance/codemode`); copy the one that fits. Leaving modules out
-changes no speed \[M\].
+A preset and two lists measured against 2,841 cells from real code-mode
+sessions (`conformance/codemode/real`) and 1,782 one-shot solutions to API
+and data tasks (`conformance/codemode`); take the one that fits. Each set
+holds every module its modules import, also inside functions: asyncio's
+report of a task exception nobody retrieved imports `traceback`, `typing`
+imports `contextlib` and `re` warns through `warnings`, so a set without
+them raises `ModuleNotFoundError` on those paths. Leaving modules out
+changes no speed \[M\], but a first import of a Python stdlib module runs
+0.3–0.6% more instructions in a smaller set (its strings are shared with
+fewer modules) \[M\].
 
-**Code mode** (34 features): every module that at least 2% of either corpus
-imports, every module a real cell that succeeds needs, and `textwrap`,
-`hmac` and `zlib`. It saves about 85 KB of `hello.wasm` (4%), 89 KB of
-native `hello` and 85 KB of the guest \[M\]. No real cell that succeeds on
-the default build fails; 42 of the 1,782 synthetic solutions (2.4%) fail on
-an import (`zoneinfo` 21, `calendar` 9, `tomllib` 9, `shlex` 3).
+**The `codemode` preset** (26 features): the modules the recorded real
+cells import, with the modules they import: `abc`, `asyncio`, `base64`,
+`binascii`, `bisect`, `collections`, `contextlib`, `contextvars`,
+`fnmatch`, `functools`, `hashlib`, `heapq`, `io`, `itertools`, `json`,
+`operator`, `os`, `pathlib`, `random`, `re`, `struct`, `textwrap`,
+`tokenize`, `traceback`, `typing` and `warnings`, plus `sys` and `math`
+(no recorded cell imports `cmath`). Every recorded session replays on it
+exactly as on the default build \[M\]. It saves about 204 KB of
+`hello.wasm` and the guest (9%; 185 KB after brotli, 18%) and 208 KB of
+native `hello` \[M\]. On the default guest that is also 183 KB less data
+that V8 copies into each instance; the bundle guest keeps the stdlib out
+of its instances already. `cargo xtask size` ships the default guest built
+with it.
+
+```toml
+micro-monty = { version = "0.0.3", default-features = false, features = ["codemode"] }
+```
+
+**Code mode** (37 features): every module that at least 2% of either corpus
+imports, every module a recorded real cell imports, the modules those
+import, and `textwrap`, `hmac` and `zlib`. It saves about 90 KB of
+`hello.wasm` (4%), 93 KB of native `hello` and 90 KB of the guest \[M\].
+No real cell changes from the default build; 42 of the 1,782 synthetic
+solutions (2.4%) fail on an import (`zoneinfo` 21, `calendar` 9, `tomllib`
+9, `shlex` 3).
 
 ```toml
 micro-monty = { version = "0.0.3", default-features = false, features = [
@@ -1717,14 +1742,16 @@ micro-monty = { version = "0.0.3", default-features = false, features = [
     "mod-abc", "mod-binascii", "mod-time", "mod-os", "mod-pathlib",
     "mod-fnmatch", "mod-csv", "mod-io", "mod-urllib", "mod-struct", "mod-html",
     "mod-warnings", "mod-decimal", "mod-numbers", "mod-contextvars",
-    "mod-fractions", "mod-statistics", "mod-hmac", "mod-zlib",
+    "mod-fractions", "mod-statistics", "mod-hmac", "mod-zlib", "mod-tokenize",
+    "mod-contextlib", "mod-traceback",
 ] }
 ```
 
 **Code review** (19 features; `mod-abc` comes with `mod-collections`): the
 smallest set that every recorded real cell still succeeds on. It saves
-about 211 KB of `hello.wasm` (10%), 221 KB of native `hello` and 211 KB of
-the guest \[M\], but 549 of the 1,782 synthetic solutions (31%) fail on an
+about 220 KB of `hello.wasm` (10%), 230 KB of native `hello` and 220 KB of
+the guest \[E: 211, 221 and 211 KB measured before `cmath`, which it leaves
+out too, had a feature, plus its 9 to 11 KB\], but 549 of the 1,782 synthetic solutions (31%) fail on an
 import, mostly `datetime`, `csv`, `statistics`, `html`, `urllib.parse` and
 `decimal`. Use it only for agents that read and search code.
 

@@ -26,7 +26,8 @@ host-bundle = ["mm-stdlib/host-bundle"]
 # the codemode census it includes fractions, statistics, tomllib, decimal, numbers, contextvars,
 # calendar, hmac, zlib and zoneinfo, and since 0.0.2 xml (ElementTree) and
 # email (email.utils). To leave modules out, turn off default
-# features and list the ones you want. `mod-ast`, `mod-uuid`,
+# features and list the ones you want, or take the `codemode` preset
+# (below). `mod-ast`, `mod-uuid`,
 # `mod-unicodedata` and `mod-html-entities` are opt-in. A module brings the
 # modules it imports (`mod-datetime` brings `mod-time`, `mod-re`,
 # `mod-warnings` and `mod-operator`; mm-stdlib's build script checks the
@@ -91,6 +92,43 @@ default = [
     "mod-xml",
     "mod-email",
     "mod-cmath",
+]
+# The code-mode preset, for use with `default-features = false`: the modules
+# the 2,841 recorded code-mode cells import (conformance/codemode/real), with
+# every module those import, also inside functions (`re` warns through
+# `warnings`, `typing` imports `contextlib`, asyncio's report of an
+# unretrieved task exception imports `traceback`, its runner `contextvars`);
+# mm-stdlib's graph check covers only imports at import time. No recorded
+# cell imports `cmath`. Every recorded session replays on it as on the
+# default set, and the guest is about 204 KB smaller [M] (docs/user-guide.md,
+# "Smaller module sets for code-mode agents").
+codemode = [
+    "mod-abc",
+    "mod-asyncio",
+    "mod-base64",
+    "mod-binascii",
+    "mod-bisect",
+    "mod-collections",
+    "mod-contextlib",
+    "mod-contextvars",
+    "mod-fnmatch",
+    "mod-functools",
+    "mod-hashlib",
+    "mod-heapq",
+    "mod-io",
+    "mod-itertools",
+    "mod-json",
+    "mod-operator",
+    "mod-os",
+    "mod-pathlib",
+    "mod-random",
+    "mod-re",
+    "mod-struct",
+    "mod-textwrap",
+    "mod-tokenize",
+    "mod-traceback",
+    "mod-typing",
+    "mod-warnings",
 ]
 mod-abc = ["mm-stdlib/mod-abc"]
 mod-ast = ["mm-stdlib/mod-ast"]

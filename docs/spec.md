@@ -3456,7 +3456,13 @@ manifest allows imports cleanly. Imports inside functions are not part of
 the graph, so these need the second feature listed too: `time.strptime`
 needs `mod-datetime` (which itself needs `mod-time`, so declaring it would
 make a cycle), `Fraction.from_decimal` `mod-decimal`, `os.path.expandvars`
-`mod-re`, and `types.coroutine` on a plain function `mod-functools`.
+`mod-re`, `types.coroutine` on a plain function `mod-functools`, `typing`'s
+`Pattern` and `Match` aliases subclassed or in `isinstance()` `mod-re` and
+its context-manager aliases `mod-contextlib`, and in the prelude, asyncio's report of an exception nobody retrieved
+`mod-traceback` and `asyncio.Runner` `mod-contextvars` (`re`'s deprecation
+warnings and `urllib.parse`'s check of a non-ASCII netloc are skipped
+without `mod-warnings` and `mod-unicodedata`). The facade's `codemode`
+preset lists these for its modules.
 `cargo xtask check` builds the engine with no module features and the
 facade with none, and runs `crates/micro-monty/tests/features.rs` on a
 facade that opts out of `asyncio`, `json` and `cmath` and into `ast`.

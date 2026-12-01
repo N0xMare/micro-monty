@@ -14,6 +14,10 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
+# The facade's module set: its default one, or with `--no-default-features
+# --features codemode` its code-mode preset.
+default = ["micro-monty/default"]
+codemode = ["micro-monty/codemode"]
 # The bundle guest: the prelude and bundled modules' bytecode travel as the
 # module's `mm.prelude` and `mm.stdlib` custom sections (appended by
 # `cargo xtask size`) and are read through `mm_host.bundle_read`.

@@ -25,7 +25,7 @@ path = "src/main.rs"
 test-hooks = []
 
 [dependencies]
-micro-monty.workspace = true
+micro-monty = { workspace = true, features = ["default"] }
 plakous-cell.workspace = true
 serde_json.workspace = true
 
