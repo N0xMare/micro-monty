@@ -3600,10 +3600,19 @@ impl Vm {
             return Ok(v);
         }
         let v = self.intern_hot(s)?;
-        // Without room for the cache the table alone serves.
-        if self.shared_chars.is_empty() && self.shared_chars.try_reserve_exact(SHARED_CHARS).is_ok()
-        {
-            self.shared_chars.resize(SHARED_CHARS, Value::NONE);
+        // Without room for the cache the table alone serves. It is charged
+        // as it is made, so the charge an image states covers it: a
+        // checked restore charges at least what it rebuilt.
+        if self.shared_chars.is_empty() {
+            let room = (SHARED_CHARS * size_of::<Value>()) as u64;
+            let charged = self.heap.external_bytes();
+            if self.heap.set_external_bytes(charged + room).is_err() {
+                self.heap.take_refused();
+            } else if self.shared_chars.try_reserve_exact(SHARED_CHARS).is_ok() {
+                self.shared_chars.resize(SHARED_CHARS, Value::NONE);
+            } else {
+                let _ = self.heap.set_external_bytes(charged);
+            }
         }
         if let Some(slot) = self.shared_chars.get_mut(i) {
             *slot = v;

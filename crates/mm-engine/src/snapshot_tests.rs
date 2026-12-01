@@ -551,6 +551,39 @@ fn reset_keeps_the_images_scheduler_phase() {
     }
 }
 
+/// A checked restore charges at least the code and execution state it
+/// rebuilt, whatever lower charge the image states; a trusted restore
+/// installs the image's.
+#[test]
+fn a_checked_restore_charges_at_least_what_it_rebuilt() {
+    let mut vm = session("x = [1, 2, 3]\n", |_| false);
+    let floor = vm.code_charge + vm.execution_bytes();
+    let stated = vm.heap.external_bytes();
+    assert!(stated >= floor, "the writer is charged");
+    let mut image = Vec::new();
+    vm.write_snapshot(&mut image).expect("idle image");
+    // The same image with its stated charge understated.
+    vm.heap.set_external_bytes(0).expect("lowers");
+    let mut forged = Vec::new();
+    vm.write_snapshot(&mut forged).expect("idle image");
+    for (image, check, charged) in [
+        (&image, true, stated),
+        (&forged, true, floor),
+        (&forged, false, 0),
+    ] {
+        let restored = Vm::read_snapshot_as(
+            &mut Reader::new(image),
+            vm.stdlib,
+            None,
+            &mut |_, _, _, _| None,
+            1 << 40,
+            check,
+        )
+        .expect("restores");
+        assert_eq!(restored.heap.external_bytes(), charged, "check {check}");
+    }
+}
+
 /// The user's module code, made uniquely owned to be changed.
 fn user_code(vm: &mut Vm) -> &mut CodeObj {
     let i = vm
