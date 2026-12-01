@@ -180,6 +180,13 @@ pub(crate) struct StrPos {
 }
 
 impl StrPos {
+    pub(crate) fn fork(&self) -> StrPos {
+        StrPos {
+            at: crate::copy_vec(&self.at),
+            next: self.next,
+        }
+    }
+
     /// Forgets every position.
     pub(crate) fn clear(&mut self) {
         self.at.clear();
@@ -352,6 +359,15 @@ pub struct StrBuf {
 }
 
 impl StrBuf {
+    /// A copy with the same contents and capacity.
+    #[must_use]
+    pub fn fork(&self) -> StrBuf {
+        StrBuf {
+            data: crate::copy_vec(&self.data),
+            chars: self.chars,
+        }
+    }
+
     /// An empty buffer.
     #[must_use]
     pub fn new() -> StrBuf {

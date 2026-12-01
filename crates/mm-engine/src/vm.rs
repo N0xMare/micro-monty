@@ -1528,6 +1528,342 @@ impl Vm {
         Ok(vm)
     }
 
+    /// A copy of this session as [`Vm::new`] left it, independent of it: the
+    /// heap's objects at the same addresses, the same tables, counters and
+    /// buffer capacities, so the copy runs, allocates, collects, burns fuel,
+    /// is charged and snapshots exactly as a session [`Vm::new`] built with
+    /// this one's config would. Only for a `Vm` that has run nothing and
+    /// has no host settings: the parts a new one leaves empty are made
+    /// empty (debug builds check that they are). The park flag is a new
+    /// one, and the loaded code objects are copies, owned alone as a
+    /// build's are. The copy takes `module_cache` in place of this one's:
+    /// a kept VM holds none, since the cache that keeps it would then
+    /// hold itself and never be freed.
+    #[must_use]
+    pub fn fork_fresh(&self, module_cache: Option<Arc<dyn ModuleCache>>) -> Vm {
+        use mm_core::copy_vec;
+        let Vm {
+            heap,
+            stack,
+            depth,
+            specials,
+            frame_base,
+            codes,
+            code_charge,
+            code_kept,
+            code_sums,
+            ics,
+            globals,
+            builtins,
+            gver,
+            dunders,
+            bver,
+            types,
+            handled,
+            exc,
+            memory_error,
+            sources,
+            output,
+            recursion_limit,
+            recursion_ceiling,
+            fuel,
+            ticks,
+            tick_period,
+            tick_spare,
+            sp_phase,
+            fuel_overdraft,
+            saved,
+            gc_pending,
+            fuel_wanted,
+            afford,
+            long_work,
+            burned,
+            check_before,
+            long_build,
+            text_over,
+            work,
+            direct_call,
+            tasks,
+            task_hint,
+            parked_bytes,
+            cur,
+            ready,
+            blocked,
+            blocked_holes,
+            gathers,
+            gathers_holes,
+            iter_left,
+            iter_open,
+            stop_wait,
+            cb_slots,
+            callback_queue,
+            sched_turns,
+            task_counter,
+            task_names,
+            context,
+            escape,
+            cancelling,
+            run_handled,
+            unretrieved,
+            loop_flags,
+            asyncgens_listed,
+            futures,
+            seq,
+            vclock,
+            next_call,
+            host_call,
+            request,
+            modules,
+            host_modules,
+            host_ids,
+            park: _,
+            clock,
+            deadline,
+            wall_clock,
+            entropy,
+            local_zone,
+            outside_reads,
+            zone_source,
+            host_args,
+            slow,
+            shapes,
+            next_version,
+            prelude_globals,
+            tramp,
+            missing,
+            empty_tuple,
+            shared_chars,
+            post,
+            completion_text,
+            want_text,
+            int_bits_text,
+            host_text,
+            report_cap,
+            report_cut,
+            report_steps,
+            name_error_built,
+            gc_stress,
+            gc_wait,
+            gc_release,
+            gc_owed,
+            gc_off,
+            gc_yield,
+            oom_wait,
+            oom_rerun,
+            oom_rerun_at,
+            oom_defer_at,
+            consumed_at,
+            tick_epoch,
+            gc_inc_stress,
+            consumed,
+            partial,
+            conts,
+            cont_free,
+            ctors,
+            sbuf,
+            stdlib,
+            std_codes,
+            std_globals,
+            prelude_unpack,
+            std_scratch,
+            module_cache: _,
+            host_code_in_snapshots,
+            unpackers,
+            synth,
+            call_log,
+            fresh,
+            gens,
+            gens_at,
+            dead_cache,
+            known_modules,
+        } = self;
+        Vm {
+            heap: heap.fork(),
+            stack: copy_vec(stack),
+            depth: *depth,
+            specials: copy_vec(specials),
+            frame_base: *frame_base,
+            // Each code object is copied, not shared: code reclamation
+            // marks and renumbers only codes it owns alone (`Arc::get_mut`),
+            // so a shared one would be left out of a copy's compaction and
+            // its image (a corrupt `code values` on restore [M]). A new
+            // session holds only the trampoline.
+            codes: {
+                let mut copy = Vec::with_capacity(codes.capacity());
+                copy.extend(codes.iter().map(|c| Arc::new(CodeObj::clone(c))));
+                Arc::new(copy)
+            },
+            code_charge: *code_charge,
+            code_kept: *code_kept,
+            code_sums: *code_sums,
+            ics: copy_vec(ics),
+            globals: *globals,
+            builtins: *builtins,
+            gver: *gver,
+            dunders: copy_vec(dunders),
+            bver: *bver,
+            types: copy_vec(types),
+            handled: *handled,
+            exc: *exc,
+            memory_error: *memory_error,
+            sources: {
+                debug_assert!(sources.is_empty());
+                Vec::with_capacity(sources.capacity())
+            },
+            output: {
+                debug_assert!(output.is_none());
+                None
+            },
+            recursion_limit: *recursion_limit,
+            recursion_ceiling: *recursion_ceiling,
+            fuel: *fuel,
+            ticks: *ticks,
+            tick_period: *tick_period,
+            tick_spare: *tick_spare,
+            sp_phase: *sp_phase,
+            fuel_overdraft: *fuel_overdraft,
+            saved: saved.clone(),
+            gc_pending: *gc_pending,
+            fuel_wanted: *fuel_wanted,
+            afford: *afford,
+            long_work: *long_work,
+            burned: *burned,
+            check_before: *check_before,
+            long_build: *long_build,
+            text_over: core::cell::Cell::new(text_over.get()),
+            work: *work,
+            direct_call: *direct_call,
+            tasks: {
+                debug_assert!(tasks.is_empty());
+                Vec::with_capacity(tasks.capacity())
+            },
+            task_hint: *task_hint,
+            parked_bytes: *parked_bytes,
+            cur: *cur,
+            ready: {
+                debug_assert!(ready.is_empty());
+                VecDeque::with_capacity(ready.capacity())
+            },
+            blocked: copy_vec(blocked),
+            blocked_holes: *blocked_holes,
+            gathers: copy_vec(gathers),
+            gathers_holes: *gathers_holes,
+            iter_left: *iter_left,
+            iter_open: *iter_open,
+            stop_wait: *stop_wait,
+            cb_slots: *cb_slots,
+            callback_queue: *callback_queue,
+            sched_turns: *sched_turns,
+            task_counter: *task_counter,
+            task_names: *task_names,
+            context: *context,
+            escape: *escape,
+            cancelling: *cancelling,
+            run_handled: *run_handled,
+            unretrieved: copy_vec(unretrieved),
+            loop_flags: *loop_flags,
+            asyncgens_listed: *asyncgens_listed,
+            futures: copy_vec(futures),
+            seq: *seq,
+            vclock: *vclock,
+            next_call: *next_call,
+            host_call: *host_call,
+            request: {
+                debug_assert!(request.is_none());
+                None
+            },
+            modules: *modules,
+            host_modules: copy_vec(host_modules),
+            host_ids: copy_vec(host_ids),
+            park: Arc::new(AtomicBool::new(false)),
+            clock: {
+                debug_assert!(clock.is_none());
+                None
+            },
+            deadline: *deadline,
+            wall_clock: {
+                debug_assert!(wall_clock.is_none());
+                None
+            },
+            entropy: {
+                debug_assert!(entropy.is_none());
+                None
+            },
+            local_zone: local_zone.clone(),
+            outside_reads: *outside_reads,
+            zone_source: {
+                debug_assert!(zone_source.is_none());
+                None
+            },
+            host_args: *host_args,
+            slow: *slow,
+            shapes: {
+                let mut copy = Vec::with_capacity(shapes.capacity());
+                copy.extend(shapes.iter().map(|s| crate::class::Shape {
+                    names: copy_vec(&s.names),
+                    trans: copy_vec(&s.trans),
+                    reclaim_index: s.reclaim_index,
+                }));
+                copy
+            },
+            next_version: *next_version,
+            prelude_globals: *prelude_globals,
+            tramp: *tramp,
+            missing: *missing,
+            empty_tuple: *empty_tuple,
+            shared_chars: copy_vec(shared_chars),
+            post: *post,
+            completion_text: *completion_text,
+            want_text: *want_text,
+            int_bits_text: *int_bits_text,
+            host_text: *host_text,
+            report_cap: *report_cap,
+            report_cut: *report_cut,
+            report_steps: *report_steps,
+            name_error_built: *name_error_built,
+            gc_stress: *gc_stress,
+            gc_wait: *gc_wait,
+            gc_release: *gc_release,
+            gc_owed: *gc_owed,
+            gc_off: *gc_off,
+            gc_yield: *gc_yield,
+            oom_wait: *oom_wait,
+            oom_rerun: *oom_rerun,
+            oom_rerun_at: *oom_rerun_at,
+            oom_defer_at: *oom_defer_at,
+            consumed_at: *consumed_at,
+            tick_epoch: *tick_epoch,
+            gc_inc_stress: *gc_inc_stress,
+            consumed: {
+                debug_assert!(consumed.is_empty());
+                Vec::with_capacity(consumed.capacity())
+            },
+            partial: {
+                debug_assert!(partial.is_none());
+                None
+            },
+            conts: copy_vec(conts),
+            cont_free: copy_vec(cont_free),
+            ctors: copy_vec(ctors),
+            sbuf: sbuf.fork(),
+            stdlib,
+            std_codes: copy_vec(std_codes),
+            std_globals: copy_vec(std_globals),
+            prelude_unpack: *prelude_unpack,
+            std_scratch: *std_scratch,
+            module_cache,
+            host_code_in_snapshots: *host_code_in_snapshots,
+            unpackers: unpackers.clone(),
+            synth: copy_vec(synth),
+            call_log: copy_vec(call_log),
+            fresh: copy_vec(fresh),
+            gens: copy_vec(gens),
+            gens_at: *gens_at,
+            dead_cache: copy_vec(dead_cache),
+            known_modules,
+        }
+    }
+
     fn init(&mut self) -> Result<(), Raised> {
         // The builtins and the prelude intern 199 strings [M]. The room is
         // for what follows them without a rehash: a setup's or a first

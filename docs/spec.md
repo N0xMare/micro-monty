@@ -2763,7 +2763,7 @@ Engine::new(EngineConfig::default().with_limits(Limits::default().with_memory(m)
 Engine::compile(&self, source, filename) -> Result<Code, CompileError>
 Session::compile(&mut self, source, filename) -> Result<Code, CompileError>   // charged to the session (512 B per source byte + 16 KiB); MemoryError when it does not fit (§11)
 Engine::restore(&self, &[u8]) -> Result<Session, SnapshotError>   // Incompatible{format, build_id} | Corrupt{what} | TooLarge | Busy | Poisoned | Internal{message}
-Session::new(&Engine) -> Result<Session, PyException>             // binds the prelude's natives; units load on first use; `mm run print(0)` 0.90M instructions whole process, 0.57M gated (bench/callgrind.py) [M]
+Session::new(&Engine) -> Result<Session, PyException>             // binds the prelude's natives; units load on first use; `mm run print(0)` 0.90M instructions whole process, 0.57M gated (bench/callgrind.py) [M]; native, from an Engine's second session on: a copy of a kept new session (§10.3)
 Session::new_with(&Engine, SessionSettings) / Engine::restore_with(&[u8], SessionSettings) / SessionTemplate::instantiate_with(SessionSettings)
     // SessionSettings { output, wall_clock, entropy, zone_source, text_cut, int_bits_text, gc_stress }: what images do not
     // carry, given the same way to new and restored sessions (#[non_exhaustive]; the plain forms use its Default)
@@ -3024,6 +3024,31 @@ collections and datetime a warm restore takes 9.95M instructions against
 23.75M uncached, and RSS per session with 40 held is 1.2 MB against
 1.85 MB [M]. For fully hostile code, process or wasm isolation
 remains the stronger boundary.
+
+On native targets the cache also keeps one new session. From an Engine's
+second `Session::new` on, the session it builds is kept, for the limits it
+was built with. A later session with those limits copies it
+(`Vm::fork_fresh`) instead of building the builtin types, modules and
+prelude bindings again. The copy is the built session byte for byte: the
+same heap segments, addresses, free lists, statistics and buffer
+capacities, so the same image, charge and fuel. It shares nothing mutable
+with the kept one, since each code object is copied too (code reclamation
+renumbers only the code a session owns alone). The kept session holds no
+module cache (the cache holds it), is 109,888 bytes [M], lies outside the
+cache's cap and `module_cache_bytes`, and goes with the Engine. An
+Engine's first session keeps nothing, so a process with one session pays
+nothing. An Engine without a module cache builds every session, and a
+build for other limits replaces the kept session, so engines that share a
+cache and alternate limits build each time. On a warm Engine,
+`Session::new` takes 2.1 µs and 56.5k instructions copied, against
+20.9 µs and 341k built; the second session, which makes the copy it
+keeps, about 90 against 60 µs [M]. wasm
+builds compile the copy out: it is about 12 KB of code, more than the
+size budget has left, and the wasm hosts put one session in each
+instance. The `fresh-copy` check stage runs Monty's corpus and every
+case's durability with every session copied (`MM_FRESH_COPY=1 mm exec`),
+and `tests/golden.rs` compares copied and built sessions on every own
+case.
 
 Each mm-wasm instance keeps one such engine, with a shared cache and
 limits set separately for each session. An idle session can be captured

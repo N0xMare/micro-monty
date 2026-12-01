@@ -471,6 +471,207 @@ fn trusted_matches_checked(path: &std::path::Path) -> bool {
     true
 }
 
+trait NewImage {
+    /// The image of a new session of this engine.
+    fn snapshot_of_new(&self) -> Vec<u8>;
+}
+
+impl NewImage for Engine {
+    fn snapshot_of_new(&self) -> Vec<u8> {
+        Session::new(self)
+            .expect("session")
+            .snapshot()
+            .expect("snapshot")
+    }
+}
+
+/// Settings whose clock and entropy give every session the same reads
+/// (as `mm exec --digest` pins them).
+fn pinned() -> micro_monty::SessionSettings {
+    let mut settings = micro_monty::SessionSettings::default();
+    settings.wall_clock = Some(Box::new(|| 1_794_000_000.0));
+    let mut n = 0u64;
+    settings.entropy = Some(Box::new(move |buf: &mut [u8]| {
+        for byte in buf {
+            n += 1;
+            *byte = n.wrapping_mul(0x9E37_79B9_7F4A_7C15).to_be_bytes()[0];
+        }
+    }));
+    settings
+}
+
+/// An engine whose next session copies its kept new-session state: its
+/// first two sessions are made and dropped (the second builds and keeps it).
+fn copying_engine() -> Engine {
+    let e = engine();
+    for _ in 0..2 {
+        drop(Session::new(&e).expect("session"));
+    }
+    e
+}
+
+/// A session copied from an engine's kept new-session state is the
+/// session a build makes: the same image before any cell, and for every
+/// own case the same output, fuel and end-state image (heap addresses,
+/// free lists and capacities included, which the image records).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release --locked -p micro-monty --test golden"
+)]
+fn copied_new_sessions_are_built_ones_on_every_own_case() {
+    let own = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/own");
+    let mut cases: Vec<_> = fs::read_dir(&own)
+        .expect("conformance/own")
+        .map(|d| d.expect("entry").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "py"))
+        .collect();
+    cases.sort();
+    assert!(cases.len() > 250, "{} own cases", cases.len());
+    let fresh = Session::new(&engine())
+        .expect("session")
+        .snapshot()
+        .expect("snapshot");
+    assert_eq!(
+        copying_engine().snapshot_of_new(),
+        fresh,
+        "a copied new session's image differs from a built one's"
+    );
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(path) =
+                    cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
+                    let src = fs::read_to_string(path).expect("source");
+                    let mut ends = Vec::new();
+                    for e in [engine(), copying_engine()] {
+                        let mut s = Session::new_with(&e, pinned()).expect("session");
+                        s.set_fuel_total(Some(1 << 40));
+                        let out = capture(&mut s);
+                        let idle = run_to_end(&mut s, &e, &src, name);
+                        let out = out.lock().map_or_default(|o| o.clone());
+                        let image = idle.then(|| s.snapshot().expect("snapshot"));
+                        ends.push((out, s.fuel_total(), s.pending().is_some(), image));
+                    }
+                    assert!(
+                        ends[0] == ends[1],
+                        "{name}: a copied session ran differently"
+                    );
+                }
+            });
+        }
+    });
+}
+
+/// Code reclamation, which no own case reaches (it waits for 16 KiB of
+/// code loaded since the last), compacts a copied session's code as a
+/// built one's: the same images after it, and each restores checked.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release --locked -p micro-monty --test golden"
+)]
+fn copied_sessions_reclaim_code_as_built_ones() {
+    let mut images = Vec::new();
+    for e in [engine(), copying_engine()] {
+        let mut s = Session::new_with(&e, pinned()).expect("session");
+        for cell in 0..60 {
+            let mut src = String::new();
+            for f in 0..20 {
+                let _ = writeln!(
+                    src,
+                    "def f{f}(x):\n    return [x * {cell} + i for i in range({f})]"
+                );
+            }
+            let _ = writeln!(src, "keep{cell} = f3 if {cell} % 7 == 0 else None");
+            assert!(run_to_end(&mut s, &e, &src, "cell.py"));
+        }
+        let image = s.snapshot().expect("snapshot");
+        e.restore(&image).expect("restores checked");
+        images.push(image);
+    }
+    assert!(
+        images[0] == images[1],
+        "a copied session reclaimed code differently"
+    );
+}
+
+/// Whatever a session does to its builtins, type objects, interned
+/// strings, modules and prelude, the next session copied from the same
+/// engine starts as a built one: the copy shares nothing mutable with the
+/// kept state.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release --locked -p micro-monty --test golden"
+)]
+fn a_session_changes_nothing_in_the_next_copy() {
+    let e = copying_engine();
+    let fresh = Session::new(&engine())
+        .expect("session")
+        .snapshot()
+        .expect("snapshot");
+    let mut s = Session::new(&e).expect("session");
+    s.define(&HostModule::untyped("", &["extra"]))
+        .expect("define");
+    let src = "
+import sys, asyncio, json, dataclasses
+for t in (int, str, list, dict, ValueError, object):
+    try:
+        t.attr = 1
+    except (TypeError, AttributeError):
+        pass
+class C(Exception): pass
+C.attr = 1
+@dataclasses.dataclass
+class D:
+    x: int = 1
+async def f():
+    return 1
+asyncio.run(f())
+print(type(extra).__name__, len(sys.modules) > 1)
+";
+    // 5,000 new names: the intern table and the globals grow past what a
+    // new session reserved.
+    let mut names = String::new();
+    for i in 0..5000 {
+        let _ = writeln!(names, "n{i} = {i}");
+    }
+    let src = format!("{src}{names}");
+    let out = capture(&mut s);
+    assert!(run_to_end(&mut s, &e, &src, "mutate.py"));
+    let printed = out.lock().map_or_default(|o| o.clone());
+    assert!(printed.ends_with("True\n"), "{printed}");
+    drop(s);
+    for _ in 0..2 {
+        let mut s = Session::new(&e).expect("session");
+        assert_eq!(
+            s.snapshot().expect("snapshot"),
+            fresh,
+            "a copy saw an earlier session's changes"
+        );
+        let out = capture(&mut s);
+        let check = "
+import sys
+try:
+    extra
+    print('extra')
+except NameError:
+    print('no extra')
+print(sorted(sys.modules), hasattr(int, 'attr'), 'n4999' in globals())
+";
+        assert!(run_to_end(&mut s, &e, check, "check.py"));
+        assert_eq!(
+            out.lock().map_or_default(|o| o.clone()),
+            "no extra\n['sys'] False False\n"
+        );
+    }
+}
+
 /// An image whose id another build wrote (as after a layout change) is
 /// refused as `Incompatible` before anything else is read.
 #[test]

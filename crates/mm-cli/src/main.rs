@@ -45,6 +45,11 @@
 //!   with fuel left in a parked chain (`exec --snapshot-every`, `resume`;
 //!   `Session::set_gc_yield`, as `drive_async` sets it), for the gates:
 //!   `MM_GC_YIELD=1 cargo xtask durability`.
+//! - `MM_FRESH_COPY=1` makes every `mm exec` session a copy of the engine's
+//!   kept new-session state rather than a build of it (two sessions are
+//!   made and dropped first), so the gates judge copied sessions against
+//!   the recorded results of built ones (`cargo xtask check`'s
+//!   `fresh-copy` stage: `conformance` and `durability` with it set).
 //! - `MM_STEP_MS=N` makes `mm run` a step-time check (docs/spec.md §5,
 //!   bounded native steps): it parks at every safepoint past a 1 ms
 //!   deadline and resumes, and when a start or resume runs more than N ms
@@ -98,6 +103,20 @@ fn yielding(mut s: Session) -> Session {
         s.set_gc_yield(true);
     }
     s
+}
+
+/// A new session; with `MM_FRESH_COPY=1`, the engine's third, which
+/// copies the state its second built and kept.
+fn new_session(
+    engine: &Engine,
+    settings: SessionSettings,
+) -> Result<Session, micro_monty::PyException> {
+    if std::env::var("MM_FRESH_COPY").as_deref() == Ok("1") {
+        for _ in 0..2 {
+            drop(Session::new(engine)?);
+        }
+    }
+    Session::new_with(engine, settings)
 }
 
 /// The wall clock `--digest` pins (seconds since the Unix epoch).
@@ -485,7 +504,7 @@ fn exec_json(
                 "traceback": e.rendered,
             }),
         ),
-        Ok(code) => match Session::new_with(&engine, settings(entropy)) {
+        Ok(code) => match new_session(&engine, settings(entropy)) {
             Err(e) => (serde_json::Value::Null, exception_json(&e)),
             Ok(mut session) => {
                 session.set_local_timezone(local_zone());

@@ -129,9 +129,14 @@ pub(crate) trait Store {
     /// Copies little-endian bytes (whole units) in at unit `off`, zero-filling
     /// up to `off` first if the storage holds fewer units.
     fn load_units(&mut self, off: usize, bytes: &[u8]);
+    /// A copy with the same contents and capacity ([`crate::copy_vec`]).
+    fn fork(&self) -> Self;
 }
 
 impl Store for Vec<u64> {
+    fn fork(&self) -> Self {
+        crate::copy_vec(self)
+    }
     type Item = u64;
     // 64 KiB: a session's startup objects take about 32 KiB (4,019 units
     // after the prelude's comparison twins [M]); a 32 KiB start grew, and
@@ -216,6 +221,9 @@ impl Store for Vec<u64> {
 }
 
 impl Store for Vec<u8> {
+    fn fork(&self) -> Self {
+        crate::copy_vec(self)
+    }
     type Item = u8;
     const FIRST: usize = FIRST_UNITS;
     fn zeroed(units: usize) -> Self {
@@ -442,6 +450,34 @@ pub(crate) struct Seg<S> {
     pub(crate) cap: u32,
 }
 
+impl<S: Store + Clone> Seg<S> {
+    /// An exact copy, every buffer with the capacity it has here.
+    pub(crate) fn fork(&self) -> Self {
+        let Seg {
+            data,
+            starts,
+            top,
+            used,
+            present,
+            large,
+            unswept,
+            dirty,
+            cap,
+        } = self;
+        Seg {
+            data: S::fork(data),
+            starts: starts.clone(),
+            top: *top,
+            used: *used,
+            present: *present,
+            large: *large,
+            unswept: *unswept,
+            dirty: *dirty,
+            cap: *cap,
+        }
+    }
+}
+
 impl<S: Store> Seg<S> {
     /// Committed units. A normal segment's bitmaps have a bit for each; it
     /// is a power of two from `FIRST_UNITS` to `SEG_UNITS`.
@@ -507,6 +543,23 @@ pub(crate) fn med_class(units: usize) -> usize {
 }
 
 impl Lists {
+    fn fork(&self) -> Self {
+        let Lists {
+            small,
+            mask,
+            medium,
+            medium_mask,
+            free_units,
+        } = self;
+        Lists {
+            small: *small,
+            mask: *mask,
+            medium: crate::copy_vec(medium),
+            medium_mask: *medium_mask,
+            free_units: *free_units,
+        }
+    }
+
     fn new() -> Self {
         Lists {
             small: [NIL; SMALL_MAX + 1],
@@ -720,6 +773,37 @@ pub(crate) struct Space<S> {
     pub(crate) pending: Vec<usize>,
     /// Units the lazy sweeps freed since the heap last took the count.
     pub(crate) lazily_freed: u64,
+}
+
+impl<S: Store + Clone> Space<S> {
+    /// An exact copy: the same segments, bitmaps, lists and capacities.
+    #[inline(never)]
+    pub(crate) fn fork(&self) -> Self {
+        let Space {
+            segs,
+            marks,
+            vacant,
+            bump,
+            run,
+            lists,
+            committed,
+            pending,
+            lazily_freed,
+        } = self;
+        let mut copy = Vec::with_capacity(segs.capacity());
+        copy.extend(segs.iter().map(Seg::fork));
+        Space {
+            segs: copy,
+            marks: crate::copy_vec(marks),
+            vacant: crate::copy_vec(vacant),
+            bump: *bump,
+            run: *run,
+            lists: lists.fork(),
+            committed: *committed,
+            pending: crate::copy_vec(pending),
+            lazily_freed: *lazily_freed,
+        }
+    }
 }
 
 impl<S: Store> Space<S> {

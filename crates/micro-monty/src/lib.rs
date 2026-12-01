@@ -182,6 +182,79 @@ pub struct Engine {
     host_code_in_snapshots: bool,
 }
 
+/// Whether engines keep and copy a new-session VM ([`FreshVm`]).
+const FRESH_COPY: bool = cfg!(not(target_family = "wasm"));
+
+/// A new session's VM as [`mm_engine::Vm::new`] builds it, kept once an
+/// engine has made a second session, for the limits it was built with:
+/// [`Session::new`] then copies it ([`mm_engine::Vm::fork_fresh`]) instead
+/// of building the builtins, type objects and prelude bindings again. The
+/// copy is the session the build makes, byte for byte (its image, heap
+/// addresses, charge and fuel), and shares nothing mutable with the kept
+/// one. An engine's first session builds and keeps nothing, so a process
+/// with one session pays nothing for it. It lives in the engine's
+/// [`ModuleCache`], which its clones and [`Engine::with_limits`] engines
+/// share; an engine without a module cache (`max_bytes` 0) builds every
+/// session.
+///
+/// Native only ([`FRESH_COPY`]): the copy is about 12 KB of code, past what
+/// the wasm size budget has left, and the wasm hosts place one session in
+/// each instance by default, where an engine never makes a second.
+struct FreshVm {
+    /// A session was made: the next build is kept.
+    seen: AtomicBool,
+    vm: std::sync::Mutex<Option<(Limits, Vm)>>,
+}
+
+impl fmt::Debug for FreshVm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FreshVm").finish_non_exhaustive()
+    }
+}
+
+impl FreshVm {
+    fn new() -> FreshVm {
+        FreshVm {
+            seen: AtomicBool::new(false),
+            vm: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// A copy of the new-session VM kept for `limits`, if one is.
+    #[inline(never)]
+    fn copy(
+        &self,
+        limits: Limits,
+        cache: Option<Arc<dyn mm_engine::ModuleCache>>,
+    ) -> Option<Box<Vm>> {
+        if !FRESH_COPY {
+            return None;
+        }
+        let kept = self
+            .vm
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*kept {
+            Some((l, vm)) if *l == limits => Some(Box::new(vm.fork_fresh(cache))),
+            _ => None,
+        }
+    }
+
+    /// After a build: from the engine's second session on, keeps a copy of
+    /// `vm` (as built) for `limits`, without the module cache, which keeps
+    /// it: a copy that held the cache would keep the cache alive forever.
+    #[inline(never)]
+    fn keep(&self, limits: Limits, vm: &Vm) {
+        if FRESH_COPY && self.seen.swap(true, Ordering::Relaxed) {
+            *self
+                .vm
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((limits, vm.fork_fresh(None)));
+        }
+    }
+}
+
 /// The default [`Engine::with_module_cache`] limit: room for every bundled
 /// module, decoded (about 2.9 MB on x86-64).
 pub const DEFAULT_MODULE_CACHE: u64 = 8 << 20;
@@ -207,6 +280,9 @@ struct ModuleCache {
     host: std::sync::Mutex<Vec<Arc<mm_engine::HostProgram>>>,
     /// Bytes still free under the limit.
     free: AtomicU64,
+    /// The new-session VM its engines copy ([`FreshVm`]); outside the
+    /// byte limit, which counts code.
+    fresh: FreshVm,
 }
 
 /// A cached program: a restore's may lack its instructions until a
@@ -1229,6 +1305,7 @@ impl Engine {
                 decoders: std::sync::OnceLock::new(),
                 host: std::sync::Mutex::new(Vec::new()),
                 free: max_bytes.into(),
+                fresh: FreshVm::new(),
             })
         });
         Engine {
@@ -1640,6 +1717,40 @@ impl Session {
         Session::new_with(engine, SessionSettings::default())
     }
 
+    /// [`Session::new_with`] from `vm`, a copy of the engine's kept
+    /// new-session VM ([`FreshVm`]).
+    #[inline(never)]
+    fn copied(engine: &Engine, vm: Box<Vm>, settings: SessionSettings) -> Session {
+        let limits = engine.config.limits;
+        // The kept VM was kept with its known modules set, and the copy
+        // took the engine's module cache; only whether images store host
+        // code differs between engines ([`Engine::with_host_code_in_snapshots`]).
+        // Calling the other setters here too un-inlined them on the build
+        // path, one more move of the `Vm` there, +3k startup Ir [M].
+        let mut vm = *vm;
+        vm.set_host_code_in_snapshots(engine.host_code_in_snapshots);
+        let mut session = Session {
+            vm,
+            returns_last_expr: false,
+            want_value: true,
+            stop: Vec::new(),
+            stop_charge: None,
+            text_limit: usize::try_from(limits.memory)
+                .unwrap_or(usize::MAX)
+                .min(DEFAULT_TEXT_LIMIT),
+            text_cut: TextCut::Head,
+            int_bits_text: false,
+            cell_fuel: limits.fuel,
+            next_fuel: None,
+            fuel_total: None,
+            poisoned: None,
+            reset_mark: mm_engine::Counters::default(),
+        };
+        session.reset_mark = session.vm.counters();
+        session.apply(settings);
+        session
+    }
+
     /// [`Session::new`], with `settings` instead of the defaults
     /// ([`SessionSettings`]).
     ///
@@ -1647,6 +1758,23 @@ impl Session {
     ///
     /// The errors of [`Session::new`].
     pub fn new_with(engine: &Engine, settings: SessionSettings) -> Result<Session, PyException> {
+        if let Some(vm) = engine
+            .modules
+            .as_ref()
+            .and_then(|m| m.fresh.copy(engine.config.limits, engine.module_cache()))
+        {
+            return Ok(Session::copied(engine, vm, settings));
+        }
+        Session::built(engine, settings)
+    }
+
+    /// [`Session::new_with`] by building the VM ([`Vm::new`]), keeping a
+    /// copy from the engine's second session on ([`FreshVm`]). Its own
+    /// function, so the build path compiles as it did before the copy
+    /// path: sharing one body moved the `Vm` (about 3 KB) more often,
+    /// +3k to +6k startup Ir [M].
+    #[inline(never)]
+    fn built(engine: &Engine, settings: SessionSettings) -> Result<Session, PyException> {
         let limits = engine.config.limits;
         let config = VmConfig {
             heap: mm_core::HeapConfig {
@@ -1679,6 +1807,11 @@ impl Session {
                     poisoned: None,
                     reset_mark: mm_engine::Counters::default(),
                 };
+                // Kept from the session, as built and before the settings: a
+                // reference to the `Vm` before it moved in cost a move of it.
+                if let Some(m) = &engine.modules {
+                    m.fresh.keep(limits, &session.vm);
+                }
                 session.reset_mark = session.vm.counters();
                 session.apply(settings);
                 Ok(session)
@@ -2776,5 +2909,22 @@ mod tests {
             Ok(Progress::Parked { .. })
         ));
         assert!(s.stop.capacity() - s.stop.len() <= STOP_SLACK);
+    }
+
+    /// The kept new-session VM does not hold the module cache that keeps
+    /// it: once the engine's sessions are gone, the engine owns its cache
+    /// alone, so dropping the engine frees both.
+    #[test]
+    fn the_kept_new_session_does_not_keep_its_cache_alive() {
+        let engine = Engine::new(EngineConfig::new());
+        for _ in 0..3 {
+            drop(Session::new(&engine).expect("session"));
+        }
+        let cache = engine.modules.as_ref().expect("a module cache");
+        assert_eq!(
+            FRESH_COPY,
+            cache.fresh.copy(engine.config.limits, None).is_some()
+        );
+        assert_eq!(Arc::strong_count(cache), 1);
     }
 }

@@ -155,7 +155,10 @@ entropy, so the driving loop above is the whole integration.
   run many with independent limits. A new session is cheap: `mm run
   print(0)` costs 0.90M instructions for the whole process \[M\]. Sessions
   of one `Engine` (or its clones) share decoded stdlib bytecode, so keep one
-  `Engine` for the process.
+  `Engine` for the process. On native targets, from an Engine's second
+  session on, `Session::new` copies a new session the Engine keeps instead
+  of building one: 2.1 µs against 20.9 µs on a warm Engine \[M\] (spec
+  §10.3).
 
 ## Limits
 
@@ -1241,6 +1244,18 @@ session's limit, up to `Engine::with_module_cache(config, max_bytes)`
 (`Engine::new`: `DEFAULT_MODULE_CACHE`, 8 MiB; 0 turns it off; past it a
 session keeps its own copy). `Engine::module_cache_bytes()` reports its
 size, host code included; sizes and savings are in spec §10.3.
+
+**New sessions are copies.** On native targets the cache also keeps the
+session an Engine's second `Session::new` built, for the limits it was
+built with, and later sessions with those limits copy it instead of
+building the builtins and prelude bindings again. A copy is the built
+session exactly: the same image, charge and fuel, and nothing shared that
+either can change. The kept session takes 109,888 bytes \[M\] outside the
+cache's cap and `module_cache_bytes()`, and is freed with the Engine. A
+process with one session keeps nothing; an Engine without a module cache,
+or one whose sessions keep changing limits, builds each session. wasm
+builds always build: each instance usually holds one session, and the
+copy's code does not fit the size budget.
 
 **Bound CPU with fuel slices.** Run cells with a fuel budget and resume them
 slice by slice. On `Parked { reason: Fuel }`, read `Session::fuel_wanted()`

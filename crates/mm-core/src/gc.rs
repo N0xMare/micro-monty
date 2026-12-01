@@ -371,6 +371,45 @@ pub(crate) enum Mark {
 }
 
 impl Inc {
+    pub(crate) fn fork(&self) -> Inc {
+        let Inc {
+            mark,
+            cursor,
+            passes,
+            found,
+            prev,
+            first,
+            rescanned,
+            began,
+            paced,
+            forced,
+            backoff,
+            penalty,
+            slice,
+            min_live,
+            verify,
+            partial,
+        } = self;
+        Inc {
+            mark: *mark,
+            cursor: *cursor,
+            passes: *passes,
+            found: *found,
+            prev: *prev,
+            first: *first,
+            rescanned: *rescanned,
+            began: *began,
+            paced: *paced,
+            forced: *forced,
+            backoff: *backoff,
+            penalty: *penalty,
+            slice: *slice,
+            min_live: *min_live,
+            verify: *verify,
+            partial: crate::copy_vec(partial),
+        }
+    }
+
     /// Slices of [`SLICE`] work units, for heaps of [`MIN_LIVE`] live or
     /// more.
     pub(crate) fn new() -> Inc {

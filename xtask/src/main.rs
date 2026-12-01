@@ -735,6 +735,25 @@ fn check(args: &[String]) -> Result<(), String> {
             "--test",
             "golden",
         ])),
+        // Every session a copy of the engine's kept new session
+        // (`MM_FRESH_COPY=1`, mm-cli) rather than a build of it: the
+        // corpus against the committed results, and every case parked at
+        // the coarse policy, each compared with its unparked copied run.
+        // The golden stage compares copied and built sessions on every
+        // own case (output, fuel, image). After durability, whose times
+        // file it also writes.
+        Stage::new("fresh-copy")
+            .after(&["durability"])
+            .run({
+                let mut corpus = mm_task(&["conformance", "--engine", "micro-monty", "--check"]);
+                corpus.env("MM_FRESH_COPY", "1");
+                corpus
+            })
+            .run({
+                let mut parked = mm_task(&["durability", "--every", "5:50"]);
+                parked.env("MM_FRESH_COPY", "1");
+                parked
+            }),
         Stage::new("steps-build")
             .after(&["mm"])
             .run(steps_cargo(&[&steps[..], &["--no-run"]].concat())),
@@ -865,6 +884,7 @@ fn check(args: &[String]) -> Result<(), String> {
                     "shipped-mm",
                     "durability",
                     "durability-cross",
+                    "fresh-copy",
                     "wasm-host",
                     "js-host",
                 ])
@@ -1106,6 +1126,20 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
             "conformance/codemode/results/runs.jsonl",
         ],
         &["codemode"],
+    ),
+    // What makes a new session a copy of the engine's kept one: the
+    // engine and its module cache, `Vm::fork_fresh` and the heap's forks.
+    (
+        &[
+            "crates/micro-monty/src/lib.rs",
+            "crates/mm-engine/src/vm.rs",
+            "crates/mm-core/src/heap.rs",
+            "crates/mm-core/src/space.rs",
+            "crates/mm-core/src/gc",
+            "crates/mm-core/src/string.rs",
+            "crates/mm-core/src/lib.rs",
+        ],
+        &["fresh-copy"],
     ),
     (&["crates/mm-wasm-"], &["wasm", "wasm-host"]),
     // The worker's seccomp rules for musl's and mimalloc's system calls
@@ -1574,19 +1608,20 @@ mod tests {
         // The files of the musl-only copies and compares.
         assert_eq!(
             stages("crates/mm-core/src/heap.rs\ncrates/mm-engine/src/strmeth.rs\n"),
-            ["steps-build", "steps-fuel", "memory-probes"]
+            ["steps-build", "steps-fuel", "fresh-copy", "memory-probes"]
         );
         // `gc` is a prefix (gc.rs, gc_inc.rs); snapshot.rs of mm-engine is
         // an image path, not a dispatch one.
         assert_eq!(
             stages("crates/mm-core/src/gc_inc.rs\ncrates/mm-engine/src/snapshot.rs\n"),
-            ["durability-cross", "memory-probes"]
+            ["durability-cross", "fresh-copy", "memory-probes"]
         );
         assert_eq!(
             stages("README.md\ncrates/mm-wasm-host/src/lib.rs\ncrates/mm-engine/src/vm.rs\n"),
             [
                 "steps-build",
                 "steps-fuel",
+                "fresh-copy",
                 "wasm",
                 "wasm-host",
                 "memory-probes"

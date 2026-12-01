@@ -303,6 +303,60 @@ pub struct Heap {
     pub idle_collected: bool,
 }
 
+/// A copy of `v` with the same contents and capacity: a heap's charge and
+/// growth follow its buffers' capacities, which `Vec::clone` does not keep.
+#[must_use]
+pub fn copy_vec<T: Clone>(v: &Vec<T>) -> Vec<T> {
+    let mut copy = Vec::with_capacity(v.capacity());
+    copy.extend_from_slice(v);
+    copy
+}
+
+impl Heap {
+    /// An exact, independent copy of this heap: the same segments, objects,
+    /// addresses, free lists, statistics and buffer capacities, so the copy
+    /// allocates, collects and is charged as this heap would. It shares
+    /// nothing: the scratch counter is a new one holding the same count.
+    #[must_use]
+    #[inline(never)]
+    pub fn fork(&self) -> Heap {
+        let Heap {
+            words,
+            bytes,
+            config,
+            stats,
+            kept_since_gc,
+            intern_table,
+            mark_stack,
+            objects,
+            objects_at_gc,
+            external_bytes,
+            scratch,
+            refused,
+            str_pos,
+            inc,
+            idle_collected,
+        } = self;
+        Heap {
+            words: words.fork(),
+            bytes: bytes.fork(),
+            config: *config,
+            stats: *stats,
+            kept_since_gc: *kept_since_gc,
+            intern_table: *intern_table,
+            mark_stack: copy_vec(mark_stack),
+            objects: *objects,
+            objects_at_gc: *objects_at_gc,
+            external_bytes: *external_bytes,
+            scratch: Arc::new(AtomicUsize::new(scratch.load(Ordering::Relaxed))),
+            refused: AtomicU64::new(refused.load(Ordering::Relaxed)),
+            str_pos: str_pos.fork(),
+            inc: inc.fork(),
+            idle_collected: *idle_collected,
+        }
+    }
+}
+
 /// An owned reservation for native scratch storage. Keep it with the buffer;
 /// dropping it releases the charge without borrowing the heap. It does not
 /// allocate the buffer or root any values stored there.

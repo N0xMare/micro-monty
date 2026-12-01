@@ -168,7 +168,11 @@ unset.
   loader smoke test, overflow gate, package gate or synthetic code-mode
   inputs add their own stages. Parser, compiler, core, engine and facade
   sources, the bundled prelude and stdlib inputs, and the probes themselves
-  add `memory-probes` (compile, run, snapshot and restore heap bounds); a
+  add `memory-probes` (compile, run, snapshot and restore heap bounds);
+  what copies a new session (the facade's `lib.rs`, `mm-engine`'s
+  `vm.rs`, `mm-core`'s heap, space, gc, string and `lib.rs`) adds
+  `fresh-copy` (the corpus and every case's durability with every
+  session copied, `MM_FRESH_COPY=1`); a
   `crates/mm-wasm-*` crate adds `wasm` and `wasm-host`;
   `crates/mm-cell-worker/` adds `musl` (Linux), where the worker's
   musl-only seccomp rules are built and tested. **Release gate**:
