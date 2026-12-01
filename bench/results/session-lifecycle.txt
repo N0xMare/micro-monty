@@ -1287,3 +1287,134 @@ fn main() {
 {"kind":"tracebacks","n":100000,"samples_ns":{"before":[14796932,14466344,14356691,14590000,14552920,14400625,14571401,14872634,14355373,14701958,14510877,15794477,17224380,15904391,15390329,16747566,14168592,14582624,17023590,14804867,14382324,13582699,13522712,13699956,14252084,13773215,14058484,13653577,13352178,13850889,14847432,15011225,14572085,13106591,13298457,13670815,13695272,13445953,13466706,14520598,16493812,15635210,14606616,14213978,13759575,17478205,14746116,13388052,13196515,13438227,13346826,13627362,14073048,13857639,13465291,13363229,13184396,13369137,13297426,13114770,13214349,13631675,13259570],"after":[7368462,7444912,7827969,7905273,7650447,7712089,7829115,7848193,7742896,7726045,7876772,8295623,8084945,7988453,7867725,7951953,7700307,7715470,7571389,7577305,7734293,8085706,7913588,8318620,7838140,7967814,7800754,7843759,7818989,7849454,8067251,8145951,7918448,7878526,7755542,7730170,7824927,8110475,7835567,7904641,7808023,7850938,7721787,7379725,7443993,7753057,7607132,7720944,7667360,7633836,7722291,7753635,7663326,7926833,7621076,7627193,7677422,7582924,7678120,7794971,7598145,7666440,7619747]},"median_ms":{"before":14.168592,"after":7.755542},"snapshot_bytes":{"before":17204562,"after":17204562}}
 # cargo xtask check: every gate passed; 997 durability runs / 66784 fresh-process restores.
 # hello bytes: native=2213952 wasip1=1815477 unknown-unknown=1923924
+
+# [M] Typed define: Python wrappers (base 968c3f3) vs native binder (native-binder), 2026-12-01
+# Native: session_bench define()/calls(), release, pinned CPU 2, two runs each.
+# cold_ms: define on a fresh engine; warm_ms: on an engine that already compiled the module.
+# image_added_bytes: image growth over an empty session, with the host code stored in the
+# image (stored) or named by key (keyed, with_host_code_in_snapshots(false)); restore_ms
+# restores the stored image. Calls: fuel and ns per host call, 100,000 calls.
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+Model name:                              Intel(R) Xeon(R) Processor @ 2.60GHz
+# base
+[M] define 1 function: cold_ms=0.216 warm_ms=0.017 image_added_bytes stored=7543 keyed=3806 restore_ms=0.088
+[M] define 10 functions: cold_ms=1.016 warm_ms=0.122 image_added_bytes stored=43485 keyed=21726 restore_ms=0.348
+[M] define sdk surface: cold_ms=3.795 warm_ms=0.690 image_added_bytes stored=204513 keyed=115165 restore_ms=0.936
+[M] define 100 functions: cold_ms=8.548 warm_ms=1.038 image_added_bytes stored=418053 keyed=195322 restore_ms=1.796
+[M] define 1000 functions: cold_ms=127.960 warm_ms=21.365 image_added_bytes stored=4608624 keyed=2354752 restore_ms=27.939
+[M] define 100 classes: cold_ms=79.812 warm_ms=10.978 image_added_bytes stored=3030545 keyed=1445316 restore_ms=18.961
+[M] call untyped: fuel_per_call=0.00 ns_per_call=483
+[M] call typed positional: fuel_per_call=5.00 ns_per_call=880
+[M] call typed default: fuel_per_call=5.00 ns_per_call=942
+[M] call typed keywords: fuel_per_call=5.00 ns_per_call=1262
+[M] call dict_as_kwargs: fuel_per_call=8.00 ns_per_call=2662
+# head
+[M] define 1 function: cold_ms=0.007 warm_ms=0.007 image_added_bytes stored=1084 keyed=1084 restore_ms=0.040
+[M] define 10 functions: cold_ms=0.047 warm_ms=0.043 image_added_bytes stored=8640 keyed=8640 restore_ms=0.056
+[M] define sdk surface: cold_ms=2.080 warm_ms=0.375 image_added_bytes stored=137229 keyed=87690 restore_ms=0.566
+[M] define 100 functions: cold_ms=0.516 warm_ms=0.560 image_added_bytes stored=78100 keyed=78100 restore_ms=0.371
+[M] define 1000 functions: cold_ms=9.313 warm_ms=9.218 image_added_bytes stored=920804 keyed=920804 restore_ms=1.812
+[M] define 100 classes: cold_ms=39.087 warm_ms=10.291 image_added_bytes stored=1925395 keyed=1031124 restore_ms=10.418
+[M] call untyped: fuel_per_call=0.00 ns_per_call=510
+[M] call typed positional: fuel_per_call=0.00 ns_per_call=961
+[M] call typed default: fuel_per_call=0.00 ns_per_call=998
+[M] call typed keywords: fuel_per_call=0.00 ns_per_call=1061
+[M] call dict_as_kwargs: fuel_per_call=0.00 ns_per_call=1301
+# base
+[M] define 1 function: cold_ms=0.212 warm_ms=0.017 image_added_bytes stored=7543 keyed=3806 restore_ms=0.078
+[M] define 10 functions: cold_ms=1.006 warm_ms=0.102 image_added_bytes stored=43485 keyed=21726 restore_ms=0.247
+[M] define sdk surface: cold_ms=3.822 warm_ms=0.495 image_added_bytes stored=204513 keyed=115165 restore_ms=0.930
+[M] define 100 functions: cold_ms=8.857 warm_ms=1.038 image_added_bytes stored=418053 keyed=195322 restore_ms=1.867
+[M] define 1000 functions: cold_ms=130.695 warm_ms=25.698 image_added_bytes stored=4608624 keyed=2354752 restore_ms=29.675
+[M] define 100 classes: cold_ms=81.122 warm_ms=9.869 image_added_bytes stored=3030545 keyed=1445316 restore_ms=19.706
+[M] call untyped: fuel_per_call=0.00 ns_per_call=497
+[M] call typed positional: fuel_per_call=5.00 ns_per_call=966
+[M] call typed default: fuel_per_call=5.00 ns_per_call=990
+[M] call typed keywords: fuel_per_call=5.00 ns_per_call=1277
+[M] call dict_as_kwargs: fuel_per_call=8.00 ns_per_call=2849
+# head
+[M] define 1 function: cold_ms=0.007 warm_ms=0.007 image_added_bytes stored=1084 keyed=1084 restore_ms=0.039
+[M] define 10 functions: cold_ms=0.046 warm_ms=0.044 image_added_bytes stored=8640 keyed=8640 restore_ms=0.056
+[M] define sdk surface: cold_ms=2.196 warm_ms=0.392 image_added_bytes stored=137229 keyed=87690 restore_ms=0.618
+[M] define 100 functions: cold_ms=0.505 warm_ms=0.534 image_added_bytes stored=78100 keyed=78100 restore_ms=0.229
+[M] define 1000 functions: cold_ms=9.771 warm_ms=9.806 image_added_bytes stored=920804 keyed=920804 restore_ms=1.959
+[M] define 100 classes: cold_ms=42.727 warm_ms=6.696 image_added_bytes stored=1925395 keyed=1031124 restore_ms=8.863
+[M] call untyped: fuel_per_call=0.00 ns_per_call=524
+[M] call typed positional: fuel_per_call=0.00 ns_per_call=973
+[M] call typed default: fuel_per_call=0.00 ns_per_call=976
+[M] call typed keywords: fuel_per_call=0.00 ns_per_call=1084
+[M] call dict_as_kwargs: fuel_per_call=0.00 ns_per_call=1284
+# Wasm guest: hosts/js host.ts under node v26.13.1, 3 warm-up defines, two runs;
+# image_after is the whole session image (an empty session is 43743 bytes).
+# base mm_wasm_guest
+[M] {"shape":"1fn","define_ms":1.159,"image_before":43743,"image_after":51286}
+[M] {"shape":"10fn","define_ms":2.238,"image_before":43743,"image_after":87228}
+[M] {"shape":"sdk","define_ms":6.523,"image_before":43743,"image_after":245632}
+[M] {"shape":"100fn","define_ms":13.688,"image_before":43743,"image_after":461796}
+[M] {"shape":"500fn","define_ms":65.747,"image_before":43743,"image_after":2239791}
+[M] {"shape":"1000fn","define_ms":137.852,"image_before":43743,"image_after":4652367}
+[M] {"shape":"100cls","define_ms":89.799,"image_before":43743,"image_after":3020888}
+[M] {"shape":"untyped16","define_ms":0.162,"image_before":43743,"image_after":65405}
+# base mm_wasm_guest_bundle
+[M] {"shape":"1fn","define_ms":0.848,"image_before":43743,"image_after":51286}
+[M] {"shape":"10fn","define_ms":2.264,"image_before":43743,"image_after":87228}
+[M] {"shape":"sdk","define_ms":6.599,"image_before":43743,"image_after":245632}
+[M] {"shape":"100fn","define_ms":13.303,"image_before":43743,"image_after":461796}
+[M] {"shape":"500fn","define_ms":65.888,"image_before":43743,"image_after":2239791}
+[M] {"shape":"1000fn","define_ms":137.826,"image_before":43743,"image_after":4652367}
+[M] {"shape":"100cls","define_ms":89.784,"image_before":43743,"image_after":3020888}
+[M] {"shape":"untyped16","define_ms":0.167,"image_before":43743,"image_after":65405}
+# head mm_wasm_guest
+[M] {"shape":"1fn","define_ms":0.133,"image_before":43743,"image_after":44827}
+[M] {"shape":"10fn","define_ms":0.335,"image_before":43743,"image_after":52383}
+[M] {"shape":"sdk","define_ms":4.546,"image_before":43743,"image_after":179396}
+[M] {"shape":"100fn","define_ms":1.378,"image_before":43743,"image_after":121843}
+[M] {"shape":"500fn","define_ms":6.207,"image_before":43743,"image_after":465435}
+[M] {"shape":"1000fn","define_ms":14.563,"image_before":43743,"image_after":964547}
+[M] {"shape":"100cls","define_ms":51.896,"image_before":43743,"image_after":1934938}
+[M] {"shape":"untyped16","define_ms":0.161,"image_before":43743,"image_after":65405}
+# head mm_wasm_guest_bundle
+[M] {"shape":"1fn","define_ms":0.122,"image_before":43743,"image_after":44827}
+[M] {"shape":"10fn","define_ms":0.324,"image_before":43743,"image_after":52383}
+[M] {"shape":"sdk","define_ms":4.494,"image_before":43743,"image_after":179396}
+[M] {"shape":"100fn","define_ms":1.546,"image_before":43743,"image_after":121843}
+[M] {"shape":"500fn","define_ms":6.349,"image_before":43743,"image_after":465435}
+[M] {"shape":"1000fn","define_ms":14.304,"image_before":43743,"image_after":964547}
+[M] {"shape":"100cls","define_ms":50.982,"image_before":43743,"image_after":1934938}
+[M] {"shape":"untyped16","define_ms":0.148,"image_before":43743,"image_after":65405}
+# base mm_wasm_guest
+[M] {"shape":"1fn","define_ms":1.296,"image_before":43743,"image_after":51286}
+[M] {"shape":"10fn","define_ms":3.632,"image_before":43743,"image_after":87228}
+[M] {"shape":"sdk","define_ms":6.267,"image_before":43743,"image_after":245632}
+[M] {"shape":"100fn","define_ms":12.771,"image_before":43743,"image_after":461796}
+[M] {"shape":"500fn","define_ms":67.496,"image_before":43743,"image_after":2239791}
+[M] {"shape":"1000fn","define_ms":134.453,"image_before":43743,"image_after":4652367}
+[M] {"shape":"100cls","define_ms":86.531,"image_before":43743,"image_after":3020888}
+[M] {"shape":"untyped16","define_ms":0.162,"image_before":43743,"image_after":65405}
+# base mm_wasm_guest_bundle
+[M] {"shape":"1fn","define_ms":0.89,"image_before":43743,"image_after":51286}
+[M] {"shape":"10fn","define_ms":2.252,"image_before":43743,"image_after":87228}
+[M] {"shape":"sdk","define_ms":6.25,"image_before":43743,"image_after":245632}
+[M] {"shape":"100fn","define_ms":12.764,"image_before":43743,"image_after":461796}
+[M] {"shape":"500fn","define_ms":63.563,"image_before":43743,"image_after":2239791}
+[M] {"shape":"1000fn","define_ms":139.417,"image_before":43743,"image_after":4652367}
+[M] {"shape":"100cls","define_ms":86.289,"image_before":43743,"image_after":3020888}
+[M] {"shape":"untyped16","define_ms":0.158,"image_before":43743,"image_after":65405}
+# head mm_wasm_guest
+[M] {"shape":"1fn","define_ms":0.165,"image_before":43743,"image_after":44827}
+[M] {"shape":"10fn","define_ms":0.422,"image_before":43743,"image_after":52383}
+[M] {"shape":"sdk","define_ms":4.63,"image_before":43743,"image_after":179396}
+[M] {"shape":"100fn","define_ms":1.495,"image_before":43743,"image_after":121843}
+[M] {"shape":"500fn","define_ms":6.475,"image_before":43743,"image_after":465435}
+[M] {"shape":"1000fn","define_ms":14.93,"image_before":43743,"image_after":964547}
+[M] {"shape":"100cls","define_ms":51.155,"image_before":43743,"image_after":1934938}
+[M] {"shape":"untyped16","define_ms":0.185,"image_before":43743,"image_after":65405}
+# head mm_wasm_guest_bundle
+[M] {"shape":"1fn","define_ms":0.122,"image_before":43743,"image_after":44827}
+[M] {"shape":"10fn","define_ms":0.363,"image_before":43743,"image_after":52383}
+[M] {"shape":"sdk","define_ms":4.28,"image_before":43743,"image_after":179396}
+[M] {"shape":"100fn","define_ms":1.486,"image_before":43743,"image_after":121843}
+[M] {"shape":"500fn","define_ms":6.099,"image_before":43743,"image_after":465435}
+[M] {"shape":"1000fn","define_ms":15.264,"image_before":43743,"image_after":964547}
+[M] {"shape":"100cls","define_ms":49.82,"image_before":43743,"image_after":1934938}
+[M] {"shape":"untyped16","define_ms":0.141,"image_before":43743,"image_after":65405}
