@@ -792,7 +792,7 @@ big = list(range(200000))
 kw = {'k%d' % i: i for i in range(120000)}
 s = ','.join(['x' * 1000] * 3000)
 keep = [bytearray(1 << 20) for _ in range(200)]
-pad = bytearray(28000000)
+pad = bytearray(38125000)
 gc.collect()
 t = [0] * 300000
 t = None

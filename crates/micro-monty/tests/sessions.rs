@@ -969,12 +969,16 @@ fn a_start_refused_off_the_wall_reruns_over_the_last_refusal_garbage() {
 /// released, and what it leaves the next start collects.
 #[test]
 fn module_dunders_that_release_at_the_wall_leave_no_cell_stuck() {
-    let engine = wall_engine(4);
+    let engine =
+        Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(11_584 << 10)));
     let mut session = Session::new(&engine).expect("session");
     session
         .define(&HostModule::untyped("", &["h", "hf"]))
         .expect("defined");
-    let fill = "d = {}\nxs = []\ntry:\n    while True:\n        d[len(d)] = str(len(d))\nexcept MemoryError:\n    pass";
+    // The dict's growth stops the fill up to a table short of the wall;
+    // `top`, sized before it, takes the rest in strings, so the session
+    // reaches the wall whatever a string costs.
+    let fill = "top = [None] * 65536\nd = {}\nxs = []\ntry:\n    while True:\n        d[len(d)] = str(len(d))\nexcept MemoryError:\n    pass\ntry:\n    for i in range(65536):\n        top[i] = str(i)\nexcept MemoryError:\n    pass";
     for src in [
         fill,
         "print(len(xs))",
@@ -1104,7 +1108,7 @@ fn reset_and_dunders_refused_at_an_idle_wall_rerun_after_collecting() {
 /// built: the next start collects what it deleted.
 #[test]
 fn a_typed_redefinition_refused_at_the_wall_leaves_the_next_start_to_collect() {
-    let engine = wall_engine(8);
+    let engine = wall_engine(32);
     let mut session = Session::new(&engine).expect("session");
     session
         .define(&HostModule::untyped("", &["h", "hf"]))

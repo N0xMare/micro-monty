@@ -1282,7 +1282,7 @@ fn a_call_that_ran_user_code_is_not_rerun_after_memory_error() {
             "n = 0\n{def}{FILL}r = 'start'\ntry:\n    {call}\n    r = 'made'\n\
              except MemoryError:\n    r = 'ME'\nexcept TypeError:\n    r = 'TE'\n(r, n)\n"
         );
-        for mib in [8, 16, 64] {
+        for mib in [17, 32, 64] {
             let limits = Limits::new()
                 .with_memory(mib << 20)
                 .with_fuel(Some(100_000_000));
@@ -1435,7 +1435,7 @@ fn an_import_error_without_room_for_its_name_raises_memory_error() {
 /// session goes on: the next cell reads what the handler set.
 #[test]
 fn a_memory_error_handler_that_keeps_its_data_may_be_refused_again() {
-    for mib in [8, 16, 64] {
+    for mib in [17, 32, 64] {
         let ps = run_cells_at(
             mib,
             &[
@@ -3192,7 +3192,7 @@ fn scheduler_tables_share_the_memory_budget() {
 #[test]
 fn instance_shapes_share_the_memory_budget() {
     let source = "class Row: pass\nkeep = []\ntry:\n    for i in range(3000):\n        row = Row()\n        for j in range(5):\n            setattr(row, 'a' + str(j) + '_' + str((i >> (j * 3)) & 7), j)\n        keep.append(row)\n    print(len(keep), keep[-1].a4_0)\nexcept MemoryError:\n    print('bounded')\n";
-    for (memory, expected) in [(3392 << 10, "bounded\n"), (8 << 20, "3000 4\n")] {
+    for (memory, expected) in [(2176 << 10, "bounded\n"), (8 << 20, "3000 4\n")] {
         let (p, out) = run_with(Limits::new().with_memory(memory), source);
         assert_eq!(out, expected);
         assert!(matches!(p, Progress::Complete(_)), "{p:?}");
