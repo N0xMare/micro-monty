@@ -390,6 +390,13 @@ impl Vm {
                 return Err(i);
             };
             let (p, q) = (self.str_bytes_hot(x), self.str_bytes_hot(y));
+            // Long texts to the frame, whose `start_ord` compares them in
+            // chunks (`mm_core::bytes_cmp`): a call to it here took the
+            // `sort` bench 0.4% more wasmtime instructions [M].
+            #[cfg(any(target_env = "musl", target_arch = "wasm32"))]
+            if p.len().min(q.len()) >= 256 {
+                return Err(i);
+            }
             *left = rest;
             self.spend_text(left, p.len().min(q.len()));
             let o = p.cmp(q);
@@ -774,12 +781,12 @@ impl Vm {
             (T::str, T::str) => {
                 let (p, q) = (self.str_bytes_hot(a), self.str_bytes_hot(b));
                 self.spend_text(left, p.len().min(q.len()));
-                ord(Some(p.cmp(q)))
+                ord(Some(mm_core::bytes_cmp(p, q)))
             }
             (T::bytes | T::bytearray, T::bytes | T::bytearray) => {
                 let (p, q) = (self.bytes_data(a), self.bytes_data(b));
                 self.spend_text(left, p.len().min(q.len()));
-                ord(Some(p.cmp(q)))
+                ord(Some(mm_core::bytes_cmp(p, q)))
             }
             (T::list, T::list) | (T::tuple, T::tuple) => Push(Frame::OrdSeq {
                 a,

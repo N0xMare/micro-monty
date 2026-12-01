@@ -30,6 +30,15 @@ hashes are pre-release history, kept in the private archive
   block: each takes less memory, so a session near its memory limit fits
   more strings, and fuel can move where it depends on when collections
   run. Images move to a new format and every build id moves.
+- On musl and wasm32, ordering compares of `str` and `bytes` and the
+  candidate checks of searches (`find`, `in`, `count`, `split`,
+  `replace`, `partition`) skip equal 32-byte chunks before they compare
+  bytes, as equality already did on musl and now does on wasm32 too:
+  `memcmp` is a byte loop there. `sorted()` of 200 equal 8 MiB strings
+  took 36 to 42 ms a step on musl and takes 2.3 to 3.5 ms, and 6.9 s in
+  all under wasmtime against 0.62 s; finds of 8 to 16 MB needles took 10
+  to 20 ms a step on musl and take 5 to 10 ms [M]. glibc keeps its
+  `memcmp`, which is as fast or faster.
 
 ## 0.0.3 (2026-11-24)
 

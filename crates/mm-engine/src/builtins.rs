@@ -4757,7 +4757,7 @@ fn sort_lt(
             };
             *left = rest;
             *visits += n as u64;
-            Ok(p < q)
+            Ok(mm_core::bytes_cmp(p, q).is_lt())
         }
         kind::FLOATS => {
             // NaN is unordered: `<` is false either way, as in Python.

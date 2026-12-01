@@ -261,23 +261,74 @@ fn leads8(w: [u8; 8]) -> usize {
     8 - (cont.wrapping_mul(0x0101_0101_0101_0101) >> 56) as usize
 }
 
-/// `a == b`. On musl 32 bytes at a time: a slice compare is one libc
-/// `memcmp` call, a byte loop there (about 7× glibc's time on 60 MB
-/// \[M\]), where fixed-size compares inline to vector code. Elsewhere the
-/// libc's `memcmp` (or the wasm guest's) is faster than the chunks: 10%
-/// on glibc \[M\].
+/// `a == b`. On musl and wasm32, from 32 bytes on, the equal 32-byte
+/// chunks at the start are skipped first (`same_chunks`), so the slice
+/// compare that ends it reads at most one chunk: a slice compare is one
+/// `memcmp` call, a byte loop there (musl's, wasi-libc's and
+/// compiler-builtins'). Elsewhere the libc's `memcmp` is as fast as the
+/// chunks on 8 MiB and faster on less: 2.3× on 1 KiB and 1.2× on 64 KiB
+/// on glibc \[M\]. Out of line on wasm32, as `memcmp` was there: inlined
+/// into its callers, the chunks added 2,032 bytes to each guest \[M\].
 #[must_use]
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
-    #[cfg(target_env = "musl")]
+    #[cfg(any(target_env = "musl", target_arch = "wasm32"))]
     {
-        let ((wa, ta), (wb, tb)) = (a.as_chunks::<32>(), b.as_chunks::<32>());
-        a.len() == b.len() && wa.iter().zip(wb).all(|(x, y)| x == y) && ta == tb
+        if a.len() != b.len() {
+            return false;
+        }
+        if a.len() < 32 {
+            return a == b;
+        }
+        let k = same_chunks(a, b);
+        a.get(k..) == b.get(k..)
     }
-    #[cfg(not(target_env = "musl"))]
+    #[cfg(not(any(target_env = "musl", target_arch = "wasm32")))]
     {
         a == b
     }
+}
+
+/// `a.cmp(b)`, lexicographic, as [`bytes_eq`] does it. Inline up to the
+/// chunks (`cmp_chunks`): out of line as a whole on wasm32, it took the
+/// `sort` bench's short keys 1.4% more wasmtime instructions \[M\].
+#[must_use]
+#[inline]
+pub fn bytes_cmp(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
+    #[cfg(any(target_env = "musl", target_arch = "wasm32"))]
+    {
+        if a.len().min(b.len()) < 32 {
+            return a.cmp(b);
+        }
+        cmp_chunks(a, b)
+    }
+    #[cfg(not(any(target_env = "musl", target_arch = "wasm32")))]
+    {
+        a.cmp(b)
+    }
+}
+
+/// [`bytes_cmp`] from 32 bytes on: out of line on wasm32, as `memcmp`
+/// was there.
+#[cfg(any(target_env = "musl", target_arch = "wasm32"))]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn cmp_chunks(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
+    let k = same_chunks(a, b);
+    a.get(k..).cmp(&b.get(k..))
+}
+
+/// The bytes in the equal 32-byte chunks `a` and `b` start with. A
+/// fixed-size compare inlines to vector code natively and to four `i64`
+/// loads a side on wasm32, where `memcmp` is a byte loop: on 8 MiB that
+/// loop takes 10× the chunks' time on musl, 8× under wasmtime and 5.5×
+/// under V8, and 1 KiB 19×, 8× and 6× \[M\].
+#[cfg(any(target_env = "musl", target_arch = "wasm32"))]
+#[inline]
+fn same_chunks(a: &[u8], b: &[u8]) -> usize {
+    let (ca, cb) = (a.as_chunks::<32>().0, b.as_chunks::<32>().0);
+    32 * ca.iter().zip(cb).take_while(|(x, y)| x == y).count()
 }
 
 /// Appends `b` to `data`. On musl a short `b` (64 bytes or less) goes as

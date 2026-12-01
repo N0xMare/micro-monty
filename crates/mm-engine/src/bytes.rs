@@ -2262,7 +2262,10 @@ fn mismatch(a: &[u8], b: &[u8], rev: bool) -> Option<usize> {
     while i < n {
         let k = (n - i).min(32);
         let (x, y) = if rev { (n - i - k, n - i) } else { (i, i + k) };
-        if a.get(x..y) != b.get(x..y) {
+        if !mm_core::bytes_eq(
+            a.get(x..y).unwrap_or_default(),
+            b.get(x..y).unwrap_or_default(),
+        ) {
             return (i..i + k).find(|&t| at(a, t, rev) != at(b, t, rev));
         }
         i += k;
@@ -2327,7 +2330,7 @@ fn seek(hay: &[u8], nd: &[u8], rev: bool, s: &mut [u64], work: &mut usize) -> Hi
                 s[S_MEM] -= m as u64;
                 // A candidate costs about 15 ns [M]: a fuel unit at least.
                 *work = work.saturating_sub(m.max(64));
-                if span(hay, pos, pos + m, rev) == nd {
+                if mm_core::bytes_eq(span(hay, pos, pos + m, rev), nd) {
                     s[S_POS] = (pos + m) as u64;
                     return Hit::At(pos);
                 }
@@ -2377,7 +2380,7 @@ fn seek(hay: &[u8], nd: &[u8], rev: bool, s: &mut [u64], work: &mut usize) -> Hi
                 // The critical factorization: the later suffix.
                 let (crit, per) = if l1 > l { (l1, p1) } else { (l, p) };
                 let periodic = crit.saturating_add(per) <= m
-                    && span(nd, 0, crit, rev) == span(nd, per, per + crit, rev);
+                    && mm_core::bytes_eq(span(nd, 0, crit, rev), span(nd, per, per + crit, rev));
                 *work = work.saturating_sub(crit);
                 s[S_L] = crit as u64;
                 if periodic {
@@ -2420,7 +2423,10 @@ fn seek(hay: &[u8], nd: &[u8], rev: bool, s: &mut [u64], work: &mut usize) -> Hi
                 }
                 let lo = if long { 0 } else { mem };
                 *work = work.saturating_sub(m - lo.min(st));
-                if span(nd, lo, crit, rev) != span(hay, pos + lo, pos + crit, rev) {
+                if !mm_core::bytes_eq(
+                    span(nd, lo, crit, rev),
+                    span(hay, pos + lo, pos + crit, rev),
+                ) {
                     pos += per;
                     if !long {
                         s[S_MEM] = m.saturating_sub(per) as u64;
