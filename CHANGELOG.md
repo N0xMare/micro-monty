@@ -39,6 +39,30 @@ hashes are pre-release history, kept in the private archive
   all under wasmtime against 0.62 s; finds of 8 to 16 MB needles took 10
   to 20 ms a step on musl and take 5 to 10 ms [M]. glibc keeps its
   `memcmp`, which is as fast or faster.
+- A checked restore (`Engine::restore`) charges the session at least the
+  code and execution state it rebuilt, so an image that states a smaller
+  memory charge can no longer leave the guest more memory than its limit.
+  A trusted restore (`SessionTemplate::instantiate`, `reset_to`) charges
+  what the image states, as before. The one-char string cache is charged
+  when it is made, so an image's stated charge always covers it. Every
+  build id moves.
+- `Session::reset` clears the call log, as `start` does. Call ids keep
+  counting up across resets; they never restart.
+- Docs: an iterator moves past an item before it makes it, as CPython's
+  do, so after a caught `MemoryError` while a `str`, `range` or dict items
+  iterator made its next item, reading on gives the item after it. The
+  spec and user guide say so, and own case 1190 pins CPython's order.
+- mm-wasm `ABI_VERSION` 4: a snapshot `Mismatch` the guest raises (a
+  `reset_to` in the template's own instance whose limits or host
+  definitions are not the template's) reaches the Rust host as
+  `Error::Snapshot(SnapshotError::Mismatch)` and the JavaScript host as
+  `kind: "snapshot"` with `detail.kind: "mismatch"`, instead of an ABI
+  error. Guests and hosts of version 3 refuse each other.
+- The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
+  base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
+  the dispatch-codegen study found no spill in the builds the gates
+  measure, but some changes to the loop bring it back, such as making a
+  handler arm `#[inline(never)]` [S]. The 0.0.2 entry stays as published.
 
 ## 0.0.3 (2026-11-24)
 
