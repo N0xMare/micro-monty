@@ -331,6 +331,11 @@ impl<'a> ReprWriter<'a> {
 }
 
 impl Write for ReprWriter<'_> {
+    #[inline(never)]
+    fn write_fmt(&mut self, args: core::fmt::Arguments<'_>) -> core::fmt::Result {
+        core::fmt::write(self, args)
+    }
+
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         self.push_str(s);
         if self.full() {
@@ -949,6 +954,12 @@ impl Vm {
         Ok(self.dict_get(outer, id)?.is_some())
     }
 
+    #[inline(never)]
+    fn push_repr_work(&mut self, work: &mut NativeVec<Work>, item: Work) -> Result<(), Raised> {
+        let res = work.push(&mut self.heap, item);
+        self.hx(res)
+    }
+
     /// [`Vm::repr_into`] for a value at nesting `from` inside containers
     /// the prelude is rendering (`outer`, its `_REPR_IDS` dict from `id` to
     /// container, or `None`: shown as `...` if met again), doing at most
@@ -1033,42 +1044,29 @@ impl Vm {
                     } else {
                         Value::NONE
                     };
-                    let res =
-                        work.push(&mut self.heap, Work::Items(buf, at + stride, end, depth, t));
-                    self.hx_hot(res)?;
+                    self.push_repr_work(&mut work, Work::Items(buf, at + stride, end, depth, t))?;
                     match t {
                         T::dict => {
-                            let res = work.push(&mut self.heap, Work::Val(x, depth));
-                            self.hx_hot(res)?;
-                            let res = work.push(&mut self.heap, Work::Lit(": "));
-                            self.hx_hot(res)?;
-                            let res = work.push(&mut self.heap, Work::Val(k, depth));
-                            self.hx_hot(res)?;
+                            self.push_repr_work(&mut work, Work::Val(x, depth))?;
+                            self.push_repr_work(&mut work, Work::Lit(": "))?;
+                            self.push_repr_work(&mut work, Work::Val(k, depth))?;
                         }
                         T::dict_values => {
-                            let res = work.push(&mut self.heap, Work::Val(x, depth));
-                            self.hx_hot(res)?;
+                            self.push_repr_work(&mut work, Work::Val(x, depth))?;
                         }
                         T::dict_items => {
-                            let res = work.push(&mut self.heap, Work::Lit(")"));
-                            self.hx_hot(res)?;
-                            let res = work.push(&mut self.heap, Work::Val(x, depth));
-                            self.hx_hot(res)?;
-                            let res = work.push(&mut self.heap, Work::Lit(", "));
-                            self.hx_hot(res)?;
-                            let res = work.push(&mut self.heap, Work::Val(k, depth));
-                            self.hx_hot(res)?;
-                            let res = work.push(&mut self.heap, Work::Lit("("));
-                            self.hx_hot(res)?;
+                            self.push_repr_work(&mut work, Work::Lit(")"))?;
+                            self.push_repr_work(&mut work, Work::Val(x, depth))?;
+                            self.push_repr_work(&mut work, Work::Lit(", "))?;
+                            self.push_repr_work(&mut work, Work::Val(k, depth))?;
+                            self.push_repr_work(&mut work, Work::Lit("("))?;
                         }
                         _ => {
-                            let res = work.push(&mut self.heap, Work::Val(k, depth));
-                            self.hx_hot(res)?;
+                            self.push_repr_work(&mut work, Work::Val(k, depth))?;
                         }
                     }
                     if !first {
-                        let res = work.push(&mut self.heap, Work::Lit(", "));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Lit(", "))?;
                     }
                     continue;
                 }
@@ -1131,14 +1129,12 @@ impl Vm {
                 if matches!(self.type_of(b), T::set | T::frozenset) {
                     let name = String::from(self.class_name(self.class_of(v)));
                     let _ = write!(writer!(), "{name}(");
-                    let res = work.push(&mut self.heap, Work::Lit(")"));
-                    self.hx_hot(res)?;
+                    self.push_repr_work(&mut work, Work::Lit(")"))?;
                     if self.set_len(b) == 0 {
                         continue;
                     }
                 }
-                let res = work.push(&mut self.heap, Work::Val(b, depth));
-                self.hx_hot(res)?;
+                self.push_repr_work(&mut work, Work::Val(b, depth))?;
                 continue;
             }
             if let Some(kind) = v.obj_kind().map(u16::from)
@@ -1183,11 +1179,9 @@ impl Vm {
                             "?"
                         };
                         let _ = write!(writer!(), "<bound method {q} of ");
-                        let res = work.push(&mut self.heap, Work::Lit(">"));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Lit(">"))?;
                         let receiver = self.vslot_hot(v, 0);
-                        let res = work.push(&mut self.heap, Work::Val(receiver, depth + 1));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Val(receiver, depth + 1))?;
                     }
                     ty::GEN | ty::AGEN => writer!().push_str(&self.gen_repr(v)),
                     ty::AGENOP => {
@@ -1201,11 +1195,9 @@ impl Vm {
                             "classmethod"
                         };
                         let _ = write!(writer!(), "<{k}(");
-                        let res = work.push(&mut self.heap, Work::Lit(")>"));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Lit(")>"))?;
                         let wrapped = self.vslot_hot(v, 0);
-                        let res = work.push(&mut self.heap, Work::Val(wrapped, depth + 1));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Val(wrapped, depth + 1))?;
                     }
                     ty::SUPER => {
                         // CPython names both types by `tp_name`: a class's
@@ -1299,13 +1291,10 @@ impl Vm {
                         }
                     };
                     writer!().push_str(open);
-                    let res = work.push(&mut self.heap, Work::Leave(v));
-                    self.hx_hot(res)?;
-                    let res = work.push(&mut self.heap, Work::Lit(close));
-                    self.hx_hot(res)?;
+                    self.push_repr_work(&mut work, Work::Leave(v))?;
+                    self.push_repr_work(&mut work, Work::Lit(close))?;
                     if let Some((buf, end)) = self.text_items(v, t) {
-                        let res = work.push(&mut self.heap, Work::Items(buf, 0, end, depth + 1, t));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Items(buf, 0, end, depth + 1, t))?;
                     }
                 }
                 T::type_ => {
@@ -1314,15 +1303,6 @@ impl Vm {
                         "builtins" => _ = write!(writer!(), "<class '{}'>", t.name()),
                         m => _ = write!(writer!(), "<class '{m}.{}'>", t.name()),
                     }
-                }
-                T::function if v.is_obj_kind(ty::HOSTFN as u8) => {
-                    let q = self.vslot_hot(v, fn_slot::QUALNAME);
-                    let _ = write!(
-                        writer!(),
-                        "<function {} at 0x{:x}>",
-                        self.str_ref_hot(q),
-                        Vm::addr(v)
-                    );
                 }
                 T::function => {
                     let q = self.vslot_hot(v, fn_slot::QUALNAME);
@@ -1390,33 +1370,26 @@ impl Vm {
                 }
                 T::slice => {
                     writer!().push_str("slice(");
-                    let res = work.push(&mut self.heap, Work::Lit(")"));
-                    self.hx_hot(res)?;
+                    self.push_repr_work(&mut work, Work::Lit(")"))?;
                     for i in (0..3).rev() {
                         let part = self.vslot_hot(v, i);
-                        let res = work.push(&mut self.heap, Work::Val(part, depth + 1));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Val(part, depth + 1))?;
                         if i > 0 {
-                            let res = work.push(&mut self.heap, Work::Lit(", "));
-                            self.hx_hot(res)?;
+                            self.push_repr_work(&mut work, Work::Lit(", "))?;
                         }
                     }
                 }
                 _ if v.is_obj_kind(ty::EXC as u8) => {
                     let args = self.vslot_hot(v, exc_slot::ARGS);
                     writer!().push_str(self.type_name(v));
-                    let res = work.push(&mut self.heap, Work::Leave(v));
-                    self.hx_hot(res)?;
+                    self.push_repr_work(&mut work, Work::Leave(v))?;
                     if self.tuple_len(args) == 1 {
                         writer!().push_str("(");
-                        let res = work.push(&mut self.heap, Work::Lit(")"));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Lit(")"))?;
                         let arg = self.vslot_hot(args, 0);
-                        let res = work.push(&mut self.heap, Work::Val(arg, depth + 1));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Val(arg, depth + 1))?;
                     } else {
-                        let res = work.push(&mut self.heap, Work::Val(args, depth + 1));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Val(args, depth + 1))?;
                     }
                 }
                 #[cfg(feature = "re")]
@@ -1436,10 +1409,8 @@ impl Vm {
                         let cut = r.char_indices().nth(50).map_or(r.len(), |(i, _)| i);
                         let _ = write!(writer!(), "{}>", &r[..cut]);
                     } else {
-                        let res = work.push(&mut self.heap, Work::Lit(">"));
-                        self.hx_hot(res)?;
-                        let res = work.push(&mut self.heap, Work::Val(g, depth + 1));
-                        self.hx_hot(res)?;
+                        self.push_repr_work(&mut work, Work::Lit(">"))?;
+                        self.push_repr_work(&mut work, Work::Val(g, depth + 1))?;
                     }
                 }
                 T::module => {
