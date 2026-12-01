@@ -385,6 +385,22 @@ impl Vm {
         }
     }
 
+    /// Whether a `YIELD` of exception `e` passes it on to the resumer
+    /// (`_mm.raise_next` marked it); clears the mark.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn take_raise_next(&mut self, e: Value) -> bool {
+        let Some(r) = e.as_obj() else {
+            return false;
+        };
+        let fl = self.raw(r, exc_slot::FLAGS);
+        if fl & exc_slot::RAISE_NEXT == 0 {
+            return false;
+        }
+        self.set_raw(r, exc_slot::FLAGS, fl & !exc_slot::RAISE_NEXT);
+        true
+    }
+
     fn already_running(&mut self) -> Raised {
         self.err(T::ValueError, "generator already executing")
     }
@@ -759,6 +775,11 @@ impl Vm {
     /// becomes `RuntimeError` (PEP 479).
     pub(crate) fn gen_raised(&mut self, gn: Value) {
         let kind = gn.obj_kind().map(u16::from);
+        // An exception passed on by `_mm.raise_next` left a generator that
+        // suspended first: it stays so, and a `StopIteration` stays one.
+        if kind == Some(ty::GEN) && self.gen_state(gn) == g::SUSPENDED {
+            return;
+        }
         if kind == Some(ty::CORO) {
             self.coro_finished(gn);
         } else {

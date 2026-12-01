@@ -522,6 +522,26 @@ pub(crate) fn mm_exc_name(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(vm.exc_name_attr(e, "name").unwrap_or(Value::NONE))
 }
 
+/// `_mm.raise_next([e])`: exception `e`, else the one being handled,
+/// marked so that the generator that yields it next raises it from the
+/// `next()` (or `for` step, `send()`) that resumed it and stays suspended
+/// at that `yield`, which no `try` of its own may cover (`YIELD`). The
+/// prelude's builtin iterators pass exceptions on this way and stay
+/// usable, as CPython's do. Only bundled code reaches it.
+#[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
+pub(crate) fn mm_raise_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    use crate::vm::exc_slot;
+    let mut e = vm.arg_o(&a, 0);
+    if e == Value::UNDEFINED {
+        e = vm.handled;
+    }
+    if let Some(r) = e.as_obj().filter(|_| e.is_obj_kind(ty::EXC as u8)) {
+        let fl = vm.raw(r, exc_slot::FLAGS) | exc_slot::RAISE_NEXT;
+        vm.set_raw(r, exc_slot::FLAGS, fl);
+    }
+    Ok(e)
+}
+
 /// `_mm.exc_same_meta(a, b)`: CPython's `is_same_exception_metadata` for
 /// `except*`: the same cause and context, and the same traceback (entries
 /// here, as tracebacks are per-exception lists). CPython also compares a

@@ -731,14 +731,24 @@ async def _anext_default(it, default):
 
 
 def _seq_iter(v):
+    # CPython's sequence iterator ends at an IndexError or StopIteration
+    # from `__getitem__` and passes any other exception on, asking for the
+    # same index again at the next `next()`. A builtin iterator written as
+    # a generator stays usable so (see `_map_gen`).
     i = 0
     while True:
         try:
-            x = v[i]
-        except (IndexError, StopIteration):
-            return
-        yield x
-        i += 1
+            while True:
+                try:
+                    x = v[i]
+                except (IndexError, StopIteration):
+                    return
+                yield x
+                i += 1
+        except:
+            from _mm import raise_next
+            err = raise_next()
+        yield err
 
 
 # pack: binary operators
@@ -2468,9 +2478,17 @@ def _list_sort(a, key, reverse):
 
 
 def _enum_gen(it, n):
-    for x in it:
-        yield (n, x)
-        n += 1
+    # As `_map_gen`: the count goes on after an exception.
+    while True:
+        try:
+            for x in it:
+                yield (n, x)
+                n += 1
+            return
+        except:
+            from _mm import raise_next
+            err = raise_next()
+        yield err
 
 
 def _enumerate(a):
@@ -2488,27 +2506,35 @@ def _enumerate(a):
 
 
 def _zip_gen(iters, strict, name='zip'):
+    # As `_map_gen`; a strict zip's length error is passed on too, and the
+    # next `next()` reads the iterators again, as CPython's does.
     if not iters:
         return
     while True:
-        out = []
-        i = 0
-        for it in iters:
-            try:
-                out.append(next(it))
-            except StopIteration:
-                if strict:
-                    if i:
-                        raise ValueError(f'{name}() argument {i + 1} is shorter than argument{"s 1-" if i > 1 else " "}{i}') from None
-                    for k in range(1, len(iters)):
-                        try:
-                            next(iters[k])
-                        except StopIteration:
-                            continue
-                        raise ValueError(f'{name}() argument {k + 1} is longer than argument{"s 1-" if k > 1 else " "}{k}') from None
-                return
-            i += 1
-        yield tuple(out)
+        try:
+            while True:
+                out = []
+                i = 0
+                for it in iters:
+                    try:
+                        out.append(next(it))
+                    except StopIteration:
+                        if strict:
+                            if i:
+                                raise ValueError(f'{name}() argument {i + 1} is shorter than argument{"s 1-" if i > 1 else " "}{i}') from None
+                            for k in range(1, len(iters)):
+                                try:
+                                    next(iters[k])
+                                except StopIteration:
+                                    continue
+                                raise ValueError(f'{name}() argument {k + 1} is longer than argument{"s 1-" if k > 1 else " "}{k}') from None
+                        return
+                    i += 1
+                yield tuple(out)
+        except:
+            from _mm import raise_next
+            err = raise_next()
+        yield err
 
 
 def _zip(a, strict):
@@ -2516,23 +2542,44 @@ def _zip(a, strict):
 
 
 def _map_gen(f, iters):
-    if len(iters) == 1:
-        for x in iters[0]:
-            yield f(x)
-        return
+    # CPython's map is a plain iterator: an exception from `f` or from an
+    # iterator leaves it usable, and the next `next()` goes on with the
+    # next item. This generator catches the exception, passes it on to its
+    # resumer and stays suspended (`raise_next`, at a `yield` outside any
+    # `try`), then starts its loop again. Only an iterator's end ends it
+    # (CPython asks again, which only an iterator that goes on after its
+    # `StopIteration` tells apart).
     while True:
-        args = []
-        for it in iters:
-            try:
-                args.append(next(it))
-            except StopIteration:
+        try:
+            if len(iters) == 1:
+                for x in iters[0]:
+                    yield f(x)
                 return
-        yield f(*args)
+            while True:
+                args = []
+                for it in iters:
+                    try:
+                        args.append(next(it))
+                    except StopIteration:
+                        return
+                yield f(*args)
+        except:
+            from _mm import raise_next
+            err = raise_next()
+        yield err
 
 
 def _map_strict(f, iters):
-    for args in _zip_gen(iters, True, 'map'):
-        yield f(*args)
+    z = _zip_gen(iters, True, 'map')
+    while True:
+        try:
+            for args in z:
+                yield f(*args)
+            return
+        except:
+            from _mm import raise_next
+            err = raise_next()
+        yield err
 
 
 def map(*args, strict=False):
@@ -2545,14 +2592,22 @@ def map(*args, strict=False):
 
 
 def _filter_gen(f, it):
-    if f is None:
-        for x in it:
-            if x:
-                yield x
-    else:
-        for x in it:
-            if f(x):
-                yield x
+    # As `_map_gen`.
+    while True:
+        try:
+            if f is None:
+                for x in it:
+                    if x:
+                        yield x
+            else:
+                for x in it:
+                    if f(x):
+                        yield x
+            return
+        except:
+            from _mm import raise_next
+            err = raise_next()
+        yield err
 
 
 def filter(f, iterable, /):

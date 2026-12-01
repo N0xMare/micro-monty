@@ -16,6 +16,7 @@ const CORE: &[&str] = &[
     "caller",
     "exc_match_part",
     "exc_name",
+    "raise_next",
     "unicode_fields",
     "unicode_str",
     "make_class",

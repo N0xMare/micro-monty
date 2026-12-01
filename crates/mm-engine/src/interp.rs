@@ -5250,6 +5250,14 @@ impl Vm {
                 sync!();
                 if st.coro.is_obj_kind(ty::GEN as u8) {
                     self.gen_yield_fast(st, pc, code.code.nregs as usize);
+                    if acc.is_obj_kind(ty::EXC as u8) && self.take_raise_next(acc) {
+                        // `_mm.raise_next`: suspended here, the generator
+                        // passes `acc` on as a raise at this yield would,
+                        // with no `try` of its own around it, while
+                        // `gen_raised` leaves it suspended.
+                        self.exc = acc;
+                        fail!(true);
+                    }
                     // An inline iterator link has no continuation slot to
                     // return, and a yield only needs the caller's success pc.
                     if self.depth != 0

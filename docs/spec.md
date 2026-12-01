@@ -1768,6 +1768,25 @@ model turn:
 - **Host functions** declare signatures, so a bad call fails with a CPython-style
   `TypeError` before any host round trip.
 
+**Builtin iterators written as generators stay usable after an
+exception.** CPython's `map`, `filter`, `zip`, `enumerate`, sequence
+iterator (`iter(o)` over `__getitem__`) and `deque` iterator are plain
+iterators: an exception from the function they call or the iterator they
+read passes through `next()` and leaves them as they were, so the next
+`next()` goes on. Their prelude (and `collections`) generators catch the
+exception and yield it marked by `_mm.raise_next`: a `YIELD` of a marked
+exception (an exception flag bit, `exc_slot::RAISE_NEXT`, cleared there)
+suspends the generator as a yield does and then unwinds the exception from
+that `yield` without a new traceback entry, and `gen_raised` leaves a
+generator that is suspended as it is (no PEP 479 conversion), so the
+caller's `for`, `next()`, `send()` or `yield from` takes it as it takes
+one from a user `__next__`, a `StopIteration` included. The marked `yield`
+is outside every `try` of the generator, which then starts its loop again
+on its next resumption. Their source's end still ends them for good, where
+CPython asks the source again. A user generator cannot reach the mark
+(`_mm` is not importable), and every other generator's yield pays one type
+test of `acc`.
+
 ### 8.5 Async
 
 Coroutines are frames. The scheduler is a run queue in the VM: ready tasks

@@ -1395,6 +1395,15 @@ const DEFS: &[Def] = &[
     // because those are bound at startup (1,464 instructions [M]).
     m!("_mm", "exc_match_part", 4, 4, NO, NO, mm_exc_match_part),
     m!("_mm", "exc_name", 1, 1, NO, NO, crate::mmmod::mm_exc_name),
+    m!(
+        "_mm",
+        "raise_next",
+        0,
+        1,
+        NO,
+        NO,
+        crate::mmmod::mm_raise_next
+    ),
     // The prelude's, here because prelude natives are bound at startup.
     m!("_mm", "unicode_fields", 3, 3, NO, NO, mm_unicode_fields),
     m!("_mm", "unicode_str", 1, 2, NO, NO, mm_unicode_str),

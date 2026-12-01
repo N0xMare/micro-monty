@@ -1371,6 +1371,10 @@ pub(crate) mod exc_slot {
     /// prelude when it is reported uncaught.
     pub const STR: u32 = 7;
     pub const FLAGS: u32 = 8;
+    /// A `FLAGS` bit: the next `yield` of this exception raises it in the
+    /// generator's resumer (`_mm.raise_next`). Bit 0 is
+    /// `__suppress_context__`.
+    pub const RAISE_NEXT: u64 = 2;
 }
 
 /// Function slots.

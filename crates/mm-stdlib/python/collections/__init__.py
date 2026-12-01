@@ -216,10 +216,16 @@ _DEQUE_FIELDS = ('_items', '_head', '_maxlen', '_state')
 
 
 def _deque_iter(d, state):
+    # CPython's deque iterator stays usable after its mutation error and
+    # checks again at every `next()`, so it keeps raising: the error is
+    # passed on to the caller of `next()` while this generator stays
+    # suspended (`raise_next`).
     i = 0
     while True:
         if d._state != state:
-            raise RuntimeError('deque mutated during iteration')
+            from _mm import raise_next
+            yield raise_next(RuntimeError('deque mutated during iteration'))
+            continue
         if i >= len(d._items) - d._head:
             return
         yield d._items[d._head + i]

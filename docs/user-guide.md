@@ -2377,6 +2377,21 @@ differs:
     for both); neither has `__length_hint__`.
   - `type(iter(o))` of an object that has only `__getitem__` is
     `generator` (CPython: `iterator`).
+  - `map` and `filter` objects, and `zip` and `enumerate` objects over an
+    iterator that is not builtin (or a strict `zip`, or an `enumerate`
+    start with `__index__`), are generators too (`type(map(f, xs))` is
+    `generator`). They and the `__getitem__` iterator above behave as
+    CPython's iterators after an exception from the function or the
+    iterator they read: it reaches the caller of `next()`, and the next
+    `next()` goes on (a strict `zip` or `map` checks the lengths again).
+    Once their iterator has raised `StopIteration` they end for good,
+    where CPython asks it again, which only an iterator that goes on
+    after its `StopIteration` tells apart. `map` of one iterable, `filter`
+    and `enumerate` call the `__iter__` of the iterator they read once
+    more than CPython does, and again after each exception it raised.
+  - A `deque`'s iterator that has reached the end raises `StopIteration`
+    when the deque changes afterwards (CPython: `RuntimeError: deque
+    mutated during iteration`).
   - `list(o)`, `sorted(o)`, `bytes(o)` and `list.extend(o)`
     do not call `__len__` or `__length_hint__` as a length hint, so a
     hint that is negative (CPython: `ValueError: __len__() should return
