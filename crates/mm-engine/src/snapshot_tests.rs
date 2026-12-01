@@ -849,7 +849,7 @@ fn a_bundled_module_enters_inside_its_codes() {
 #[test]
 fn the_next_call_id_is_above_every_id_handed_out() {
     let mut vm = Vm::new(VmConfig::default()).expect("vm");
-    vm.define_host_module("", &["ask"], &[], &HostValue::None, None)
+    vm.define_host_module("", &["ask"], &[], HostValue::None, None)
         .expect("defines");
     let src = "x = ask()\n";
     let prog = mm_compile::compile(

@@ -596,7 +596,7 @@ impl Vm {
         name: &str,
         functions: &[&str],
         constants: &[(&str, HostValue)],
-        spec: &HostValue,
+        spec: HostValue,
         program: Option<&Arc<HostProgram>>,
     ) -> Result<(), Raised> {
         // A redefinition releases the module's imported copy and its stale
@@ -667,7 +667,7 @@ impl Vm {
                     .iter()
                     .map(|(k, v)| (String::from(*k), v.clone()))
                     .collect(),
-                spec: spec.clone(),
+                spec,
                 program: program.cloned(),
                 bytes,
                 scratch,

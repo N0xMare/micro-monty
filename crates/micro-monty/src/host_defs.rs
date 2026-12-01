@@ -755,7 +755,7 @@ impl Session {
             let vm = &mut s.vm;
             let defined = (|| {
                 vm.run_host_defs(name, program.as_ref(), &typed, &HostValue::List(data))?;
-                vm.define_host_module(name, &attrs, &constants, &spec, program.as_ref())?;
+                vm.define_host_module(name, &attrs, &constants, spec, program.as_ref())?;
                 let mut ids = Vec::with_capacity(calls.len());
                 for c in calls {
                     ids.push(HostFunctionRef::new(c.clone(), vm.host_id(&c)?));
