@@ -39,6 +39,7 @@ How micro-monty's local gates run and judge a change. AGENTS.md has the rules an
 - The Wasmtime Ir gate and its floors (`wasm-ir`), the glibc loader smoke test (`glibc-loader`, glibc hosts), the overflow gate (`overflow-wasip1`), the package gate (`package`), and the synthetic code-mode inputs (`codemode`, Linux).
 - What copies a new session (the facade's `lib.rs`, `mm-engine`'s `vm.rs`, `mm-core`'s heap, space, gc, string and `lib.rs`): `fresh-copy`, the corpus and every case's durability with every session copied (`MM_FRESH_COPY=1`).
 - A `crates/mm-wasm-*` crate: `wasm` and `wasm-host`.
+- The JS host (`hosts/js/`): `wasm-host` and `js-host`. The recorded real sessions (`conformance/codemode/real/`): `real-replay`. v8-ir, which hashes the host's JS, and replay-ir, which counts the same traces, judge them in the release gate after the push.
 - `crates/mm-cell-worker/`: `musl` (Linux), where the worker's musl-only seccomp rules are built and tested.
 - Parser, compiler, core, engine and facade sources, the bundled prelude and stdlib inputs, and the probes themselves: `memory-probes` (compile, run, snapshot and restore heap bounds).
 
@@ -46,7 +47,7 @@ How micro-monty's local gates run and judge a change. AGENTS.md has the rules an
 
 Plain `check` runs every stage, and says why, when the files changed since the merge base with `--base` (committed or not, untracked included, both names of a rename) include:
 
-- a path of `RELEASE_GATE_PATHS` in `xtask/src/main.rs`: the shipped recipe (`xtask/src/wasm.rs`, `shipped.rs`); the release-gate-only Ir gates' code and data (`v8_ir.rs`, `replay_ir.rs`, `replay_worker.rs`, `tag_reference.rs`, `xtask/tag-reference/`, `accept.rs`, `floors.rs`, `xtask/ir-floors/v8-ir.txt` and `replay-ir.txt`) and what only they read (`conformance/codemode/real/gate.py`, `carry.py`, `traces.tar.xz`; `hosts/js/src/`, `hosts/js/bench/count.ts`, `hosts/js/test/`, `hosts/js/package.json`); `rust-toolchain.toml`, `Cargo.lock`, `.cargo/` or `.agents/setup`;
+- a path of `RELEASE_GATE_PATHS` in `xtask/src/main.rs`: the shipped recipe (`xtask/src/wasm.rs`, `shipped.rs`); the release-gate-only Ir gates' code and data (`v8_ir.rs`, `replay_ir.rs`, `replay_worker.rs`, `tag_reference.rs`, `xtask/tag-reference/`, `accept.rs`, `floors.rs`, `xtask/ir-floors/v8-ir.txt` and `replay-ir.txt`); `rust-toolchain.toml`, `Cargo.lock`, `.cargo/` or `.agents/setup`;
 - a line of a `[profile.*]` table in `Cargo.toml`;
 - an `optimize` mark (`size`, `speed` or `none`, bare or in `cfg_attr`) added, removed, edited or moved to another function: a changed line under `crates/` that names `optimize(`, or a `.rs` file under `crates/` whose `optimize` attributes, each with the next `fn` outside comments and attributes, differ from the merge base's;
 - or no merge base to tell.

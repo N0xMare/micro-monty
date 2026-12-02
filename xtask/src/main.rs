@@ -1180,6 +1180,14 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
         &["fresh-copy"],
     ),
     (&["crates/mm-wasm-"], &["wasm", "wasm-host"]),
+    // The JS host and its tests, on the guests `size-head` builds and
+    // `wasm-host`'s second build. v8-ir, which hashes the host's JS into
+    // its keys, judges it in the release gate after the push.
+    (&["hosts/js/"], &["wasm-host", "js-host"]),
+    // The recorded sessions' replay and its results. replay-ir, which
+    // counts the same traces, judges them in the release gate after the
+    // push.
+    (&["conformance/codemode/real/"], &["real-replay"]),
     // The worker's seccomp rules for musl's and mimalloc's system calls
     // are compiled for musl only, with their tests: no other dev-tier
     // stage builds them.
@@ -1294,16 +1302,6 @@ const RELEASE_GATE_PATHS: &[&str] = &[
     "xtask/src/floors.rs",
     "xtask/ir-floors/v8-ir.txt",
     "xtask/ir-floors/replay-ir.txt",
-    // What only they read: replay-ir's workload and lockstep driver, and
-    // v8-ir's host JS, which every v8-ir key hashes.
-    "conformance/codemode/real/gate.py",
-    "conformance/codemode/real/carry.py",
-    "conformance/codemode/real/traces.tar.xz",
-    "hosts/js/src/",
-    "hosts/js/bench/count.ts",
-    // The JS host's tests, which only the release gate's `js-host` runs.
-    "hosts/js/test/",
-    "hosts/js/package.json",
     "rust-toolchain.toml",
     "Cargo.lock",
     ".cargo/",
@@ -1755,11 +1753,32 @@ mod tests {
                 "{path}"
             );
         }
+        // The JS host's tests need `wasm-host`'s second guest.
+        for path in ["hosts/js/src/session.ts", "hosts/js/test/abi.test.ts"] {
+            assert_eq!(dev_adds(path), [(&["wasm-host", "js-host"][..], path)]);
+            assert!(
+                !super::RELEASE_GATE_PATHS
+                    .iter()
+                    .any(|p| path.starts_with(p)),
+                "{path}"
+            );
+        }
+        for path in [
+            "conformance/codemode/real/gate.py",
+            "conformance/codemode/real/results/gate.jsonl",
+        ] {
+            assert_eq!(dev_adds(path), [(&["real-replay"][..], path)]);
+            assert!(
+                !super::RELEASE_GATE_PATHS
+                    .iter()
+                    .any(|p| path.starts_with(p)),
+                "{path}"
+            );
+        }
         // These are not inputs to the synthetic gate's --check.
         for path in [
             "conformance/codemode/timing.py",
             "conformance/codemode/results/summary.md",
-            "conformance/codemode/real/gate.py",
         ] {
             assert!(dev_adds(path).is_empty(), "{path}");
         }
