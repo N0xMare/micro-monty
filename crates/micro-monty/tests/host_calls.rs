@@ -523,7 +523,7 @@ P(x=1, y=2, z=3)
     // The class is shared, so a cell can neither replace nor delete its
     // `__new__`: CPython's error for an immutable type, "set" for a
     // deletion too (a guest namedtuple's `__new__` can be written, as in
-    // CPython). A reset drops the cache (`Vm::reset`), and the class built
+    // CPython). A reset drops the cache, and the class built
     // again after it behaves the same.
     let cell = "R = type(echo())
 for f in (lambda: setattr(R, '__new__', lambda *a: 0), lambda: delattr(R, '__new__')):

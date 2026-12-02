@@ -141,21 +141,6 @@ pub enum HostValue {
 }
 
 impl HostValue {
-    /// A value with no container or instance in it: what Python gets for
-    /// it is immutable, so cells can share one.
-    fn is_scalar(&self) -> bool {
-        matches!(
-            self,
-            Self::None
-                | Self::Bool(_)
-                | Self::Int(_)
-                | Self::BigInt(_)
-                | Self::Float(_)
-                | Self::Str(_)
-                | Self::Bytes(_)
-        )
-    }
-
     /// Owned buffers after cloning, whose capacities equal their lengths.
     /// Check depth before the derived Clone can recurse on the Rust stack.
     fn clone_bytes(&self, depth: u32, max_depth: &mut u32) -> Option<u64> {
@@ -1642,7 +1627,7 @@ impl Vm {
             key.push(self.new_str(k)?);
         }
         let key = self.alloc_tuple(&key)?;
-        // A reset drops the cache (`Vm::reset`). A record the host's
+        // A reset drops the cache with the rest of the session. A record the host's
         // definitions hold (a default) keeps its class, which no cell can
         // reach: it goes to the host by the class's name and fields, as a
         // record of the next class of that name does.
@@ -1898,44 +1883,6 @@ impl Vm {
         }
     }
 
-    /// Builds the builtins module's constants again, those that hold more
-    /// than a scalar: a list or dict a cell changed in place, or a record
-    /// whose class a cell changed, would reach the cells after a `reset`.
-    /// [`Vm::drop_builtin_constants`] unbound them.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn rebuild_builtin_constants(&mut self) -> Result<(), Raised> {
-        let Some(m) = self.host_modules.iter().find(|m| m.name.is_empty()) else {
-            return Ok(());
-        };
-        let m = Arc::clone(m);
-        let b = self.builtins;
-        for (k, h) in m.constants.iter().filter(|(_, h)| !h.is_scalar()) {
-            let k = self.intern(k)?;
-            // A rerun after a collection skips those already built.
-            if self.dict_get_str(b, k).is_none() {
-                let v = self.py_value(h)?;
-                self.dict_set(b, k, v)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Unbinds the constants [`Vm::rebuild_builtin_constants`] builds
-    /// again, allocating nothing.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn drop_builtin_constants(&mut self) {
-        let Some(m) = self.host_modules.iter().find(|m| m.name.is_empty()) else {
-            return;
-        };
-        let m = Arc::clone(m);
-        let b = self.builtins;
-        for (k, _) in m.constants.iter().filter(|(_, h)| !h.is_scalar()) {
-            if let Some(k) = self.find_interned(k) {
-                let _ = self.dict_del(b, k);
-            }
-        }
-    }
-
     /// Whether `other` defines the same host modules, by name, functions,
     /// constants and the embedder's spec, in the same order.
     #[must_use]
@@ -1950,6 +1897,12 @@ impl Vm {
             .iter()
             .map(key)
             .eq(other.host_modules.iter().map(key))
+    }
+
+    /// Whether host module `name` is defined.
+    #[must_use]
+    pub fn host_module_defined(&self, name: &str) -> bool {
+        self.host_modules.iter().any(|m| m.name == name)
     }
 
     /// Every host module: its name, constants and the embedder's spec.

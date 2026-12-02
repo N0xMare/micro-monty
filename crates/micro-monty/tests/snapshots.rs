@@ -1954,6 +1954,9 @@ fn the_host_time_zone_and_its_dst_rules_survive_restore() {
     let want = "complete Some(\"(13, 1, 'BST', 0, 0, 'GMT', ('GMT', 'BST'))\")";
     assert_eq!(outcome(&s.start(&code)), want);
     assert_eq!(outcome(&r.start(&code)), want);
+    // A reset keeps it, as the host set it.
+    s.reset().expect("resets");
+    assert_eq!(outcome(&s.start(&code)), want);
 }
 
 #[test]
@@ -3531,8 +3534,7 @@ fn run_cell(s: &mut Session, e: &Engine, out: &Arc<Mutex<String>>, src: &str, ru
 }
 
 /// `reset_to` is a fresh session and the setup, with the counters, limits,
-/// settings and hint overrides a reset keeps; it is reset and the setup
-/// exactly when the cells before it loaded nothing the setup did not.
+/// settings and hint overrides a reset keeps, and a reset and the setup.
 #[test]
 fn reset_to_a_template_is_a_fresh_session_and_its_setup() {
     let engine =
@@ -3612,18 +3614,15 @@ fn reset_to_a_template_is_a_fresh_session_and_its_setup() {
         let expected = fill(&mut fresh, &out);
         let mut s = session(&out);
         setup(&mut s, &out);
-        // The earlier template was captured after a reset, which keeps
-        // the arena's layout. Compare a fresh setup to a fresh capture.
-        let fresh_template = SessionTemplate::capture(&engine, &mut s).expect("captures");
         run_cell(&mut s, &engine, &out, LOADING, run);
-        s.reset_to(&fresh_template).expect("resets to the template");
+        s.reset_to(&template).expect("resets to the template");
         assert_eq!(fill(&mut s, &out), expected, "{run:?}");
-        // Where a reset keeps what the cells loaded.
-        s.reset_to(&fresh_template).expect("resets to the template");
+        // A reset keeps nothing the cells loaded either.
+        s.reset_to(&template).expect("resets to the template");
         run_cell(&mut s, &engine, &out, LOADING, run);
         s.reset().expect("resets");
         setup(&mut s, &out);
-        assert_ne!(fill(&mut s, &out), expected, "{run:?}");
+        assert_eq!(fill(&mut s, &out), expected, "{run:?}");
     }
     // Refused, the session unchanged, under other limits or host definitions.
     let out = Arc::new(Mutex::new(String::new()));
@@ -3645,6 +3644,129 @@ fn reset_to_a_template_is_a_fresh_session_and_its_setup() {
         Run::Plain,
     );
     assert!(log.starts_with("1 True\n"), "{log}");
+}
+
+/// A reset, the setup and `setup_done` are a new session, the setup and
+/// `setup_done`, after cells that held and dropped data, loaded modules and
+/// moved the safepoint phase: at every buffer size of the fill, the same
+/// output, count and fuel, which a heap with the cells' layout, phase or
+/// collector counts left would miss at some.
+#[test]
+fn a_reset_and_the_setup_are_a_new_session_and_the_setup() {
+    let engine =
+        Engine::new(EngineConfig::default().with_limits(Limits::new().with_memory(3 << 20)));
+    let mut tools = HostModule::untyped("", &["tool"]);
+    tools.constants = vec![("CONF".to_owned(), HostValue::List(vec![HostValue::Int(1)]))];
+    let out = Arc::new(Mutex::new(String::new()));
+    let setup = |s: &mut Session| {
+        s.define(&tools).expect("defines");
+        run_cell(s, &engine, &out, SETUP, Run::Plain);
+        s.setup_done();
+    };
+    let session = || {
+        let mut s = Session::new_with(&engine, counting_settings(&out)).expect("session");
+        s.set_hint(micro_monty::HintGroup::DataLibraries, Some("use a tool"))
+            .expect("hint");
+        setup(&mut s);
+        s
+    };
+    let mut reset = session();
+    for size in (3000..=6000).step_by(20) {
+        let fill = FILL.replace("4000", &size.to_string());
+        let expected = run_cell(&mut session(), &engine, &out, &fill, Run::Plain);
+        for cell in BEFORE.iter().chain([&LOADING]) {
+            run_cell(&mut reset, &engine, &out, cell, Run::Plain);
+        }
+        reset.reset().expect("resets");
+        setup(&mut reset);
+        assert_eq!(
+            run_cell(&mut reset, &engine, &out, &fill, Run::Plain),
+            expected,
+            "{size}"
+        );
+    }
+}
+
+/// A reset of a session that ran no cell is a new session with the same
+/// definitions, given in their order, in its image; then the setup and
+/// `setup_done` leave the same image, output, count and fuel. Whether the
+/// reset keeps the session as it is (made, its modules defined once after
+/// its hints) or makes it again (a module defined twice, a hint set after
+/// a definition, `setup_done`, `__name__` set, a compile, and two modules,
+/// the second adding host call names, which a reset must not count
+/// before it defines them).
+#[test]
+fn a_reset_before_any_cell_and_the_setup_are_a_new_session_and_the_setup() {
+    let engine =
+        Engine::new(EngineConfig::default().with_limits(Limits::new().with_memory(3 << 20)));
+    let mut tools = HostModule::untyped("", &["tool", "a"]);
+    tools.constants = vec![("CONF".to_owned(), HostValue::List(vec![HostValue::Int(1)]))];
+    let other = HostModule::untyped("m", &["tool", "b"]);
+    let out = Arc::new(Mutex::new(String::new()));
+    // A new session with `modules` defined.
+    let session = |modules: &[&HostModule]| {
+        let mut s = Session::new_with(&engine, counting_settings(&out)).expect("session");
+        s.set_hint(micro_monty::HintGroup::DataLibraries, Some("use a tool"))
+            .expect("hint");
+        for m in modules {
+            s.define(m).expect("defines");
+        }
+        s
+    };
+    let setup_and_fill = |s: &mut Session| {
+        s.define(&tools).expect("defines");
+        let mut log = run_cell(s, &engine, &out, SETUP, Run::Plain);
+        s.setup_done();
+        let image = s.snapshot().expect("snapshot");
+        log += &run_cell(s, &engine, &out, FILL, Run::Plain);
+        (image, log)
+    };
+    let define = |s: &mut Session| drop(s.define(&tools).expect("defines"));
+    for name in [
+        "made",
+        "defined",
+        "defined twice",
+        "hint after",
+        "setup_done",
+        "__name__",
+        "compiled",
+        "two modules",
+    ] {
+        let modules: &[&HostModule] = match name {
+            "made" => &[],
+            "two modules" => &[&tools, &other],
+            _ => &[&tools],
+        };
+        let mut s = session(&[]);
+        if name != "made" {
+            define(&mut s);
+        }
+        match name {
+            "defined twice" => define(&mut s),
+            "hint after" => s
+                .set_hint(micro_monty::HintGroup::DataLibraries, Some("use a tool"))
+                .expect("hint"),
+            "setup_done" => s.setup_done(),
+            "__name__" => s.set_module_dunders(Some("m"), Some("m.py")).expect("sets"),
+            "compiled" => drop(s.compile("x = 1", "cell.py").expect("compiles")),
+            "two modules" => {
+                s.define(&other).expect("defines");
+                s.setup_done();
+            }
+            _ => {}
+        }
+        s.reset().expect("resets");
+        let mut expected = session(modules);
+        assert!(
+            s.snapshot().expect("snapshot") == expected.snapshot().expect("snapshot"),
+            "{name}: the reset"
+        );
+        // A reset gives the definitions again: the setup's is then a second.
+        assert!(
+            setup_and_fill(&mut s) == setup_and_fill(&mut expected),
+            "{name}"
+        );
+    }
 }
 
 /// `reset_to` keeps what the session's host set (output, wall clock,

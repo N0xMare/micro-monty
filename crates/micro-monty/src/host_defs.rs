@@ -16,7 +16,7 @@
 //! each module's definition as a plain value, for [`Session::stubs`] and
 //! [`Session::host_modules`].
 
-use crate::{PyException, Session};
+use crate::{PyException, Session, Since};
 use mm_engine::text::debug_quoted;
 use mm_engine::{HostBindParam, HostBinding, HostCheck, HostErrorKind, HostProgram, HostValue};
 use std::fmt::Write as _;
@@ -637,6 +637,22 @@ fn probe_code() -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The host call names of `module`'s functions and methods, in the order
+/// [`Session::define`] gives them ids.
+pub(crate) fn call_names(module: &HostModule) -> Vec<String> {
+    let name = module.name.as_str();
+    module
+        .functions
+        .iter()
+        .map(|f| key(name, &f.name))
+        .chain(module.classes.iter().flat_map(|c| {
+            c.methods
+                .iter()
+                .map(|m| key(name, &format!("{}.{}", c.name, m.name)))
+        }))
+        .collect()
+}
+
 /// `module.attr`, or `attr` for the builtins module.
 fn key(module: &str, attr: &str) -> String {
     if module.is_empty() {
@@ -741,16 +757,11 @@ impl Session {
             .iter()
             .map(|(k, v)| (k.as_str(), v.clone()))
             .collect();
-        let calls: Vec<String> = module
-            .functions
-            .iter()
-            .map(|f| key(name, &f.name))
-            .chain(module.classes.iter().flat_map(|c| {
-                c.methods
-                    .iter()
-                    .map(|m| key(name, &format!("{}.{}", c.name, m.name)))
-            }))
-            .collect();
+        let calls = call_names(module);
+        // A first definition is what a reset gives again; a redefinition or
+        // a failed one is not ([`Session::reset`]).
+        let first = self.since != Since::More && !self.vm.host_module_defined(name);
+        self.since = Since::More;
         self.guarded(|s| {
             let vm = &mut s.vm;
             let defined = (|| {
@@ -763,6 +774,9 @@ impl Session {
                     .map(|(c, id)| HostFunctionRef::new(c, id))
                     .collect())
             })();
+            if first && defined.is_ok() {
+                s.since = Since::Defines;
+            }
             defined.map_err(|_: mm_engine::Raised| DefineError::Raised(s.exception()))
         })
         .unwrap_or_else(|e| Err(DefineError::Poisoned(e.message)))
@@ -801,6 +815,20 @@ impl Session {
             }
         }
         out
+    }
+
+    /// Every host module defined, as given to [`Session::define`], in the
+    /// order they were last defined: what [`Session::reset`] defines again.
+    pub(crate) fn host_modules_defined(&self) -> Vec<HostModule> {
+        self.vm
+            .host_module_specs()
+            .into_iter()
+            .filter_map(|(_, constants, spec)| {
+                let mut m = decode_module(&spec)?;
+                m.constants = constants;
+                Some(m)
+            })
+            .collect()
     }
 
     /// The id of host function `call_name` (as

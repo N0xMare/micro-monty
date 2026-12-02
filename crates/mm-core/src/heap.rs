@@ -1520,14 +1520,6 @@ impl Heap {
         self.bytes.release_empty_bump();
     }
 
-    /// Gives back committed memory no live block needs, without moving
-    /// any (`Space::shrink`): for a reset, right after a full collection.
-    pub fn shrink(&mut self) {
-        self.finish_sweep();
-        self.words.shrink();
-        self.bytes.shrink();
-    }
-
     /// Sweeps what the last collection left to allocation, so that every
     /// block with a start bit is live: before walking objects. A snapshot
     /// does not sweep; the image holds the pending segments as they are.

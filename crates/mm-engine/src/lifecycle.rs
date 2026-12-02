@@ -5,7 +5,7 @@
 use alloc::sync::Arc;
 use core::mem::size_of;
 use mm_compile::bytecode::Code;
-use mm_core::{ObjectCursor, Ref, Value};
+use mm_core::{ObjectCursor, Ref, Value, copy_vec};
 
 use crate::class::{Shape, inst};
 use crate::generator::g;
@@ -33,11 +33,12 @@ impl CodeObj {
     }
 }
 
-/// What a session keeps counting across [`Vm::reset`] that a host or a
-/// cell can observe: the next host call id, the tasks numbered (`Task-N`)
-/// and the safepoint phase, where regular checks fall
-/// (`Vm::reset_ticks`). A session that restarts from a state captured
-/// elsewhere ([`Vm::adopt`]) continues these, not the capture's.
+/// What a session counts that a host or a cell can observe: the next host
+/// call id, the tasks numbered (`Task-N`) and the safepoint phase, where
+/// regular checks fall (`Vm::reset_ticks`). A session that restarts from
+/// a state captured elsewhere ([`Vm::adopt`]) continues the call ids and
+/// task numbers, not the capture's; a reset's new VM keeps its own phase,
+/// a new session's ([`Vm::replace_for_reset`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     calls: u64,
@@ -46,6 +47,12 @@ pub struct Counters {
 }
 
 impl Counters {
+    /// These counters with a new session's safepoint phase.
+    #[must_use]
+    pub fn with_new_phase(self) -> Counters {
+        Counters { phase: 0, ..self }
+    }
+
     /// These counters moved on as they did from `from` to `to`.
     #[must_use]
     #[cfg_attr(mm_shipped, optimize(size))]
@@ -69,6 +76,50 @@ impl Vm {
             tasks: self.task_counter,
             phase: (self.sp_phase + used) % TICKS,
         }
+    }
+
+    /// A new session's VM takes the place of `old` as its reset
+    /// ([`Vm::adopt`]): the host side and settings move over, and the call
+    /// ids, task numbers and the count of outside reads
+    /// ([`Vm::outside_reads`]) continue, and the local time zone stays;
+    /// the safepoint phase and the collector's counts stay a new
+    /// session's. The host function ids stay: when `redefined`, the ids
+    /// the host's definitions give again in their order, are `old`'s, the
+    /// definitions make them as in a new session; else (a definition
+    /// dropped or replaced a function) `old`'s are kept with their table's
+    /// capacity, so no id changes.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Vm::adopt`]; `old` is untouched then.
+    pub fn replace_for_reset(
+        &mut self,
+        old: &mut Vm,
+        redefined: &[alloc::string::String],
+    ) -> Result<(), Raised> {
+        let counters = Counters {
+            calls: old.next_call,
+            tasks: old.task_counter,
+            phase: self.counters().phase,
+        };
+        // Counted before the definitions that make them, they moved the
+        // reclamation count (`code_kept`) from a new session's.
+        let ids = if old.host_ids == redefined {
+            core::mem::take(&mut old.host_ids)
+        } else {
+            self.host_ids = copy_vec(&old.host_ids);
+            self.reserve_code(0)?;
+            alloc::vec::Vec::new()
+        };
+        self.outside_reads = old.outside_reads;
+        if let Err(e) = self.adopt(old, counters) {
+            if !ids.is_empty() {
+                old.host_ids = ids;
+            }
+            return Err(e);
+        }
+        self.local_zone = old.local_zone.take();
+        Ok(())
     }
 
     /// This VM, read from an image, takes the place of `old` between

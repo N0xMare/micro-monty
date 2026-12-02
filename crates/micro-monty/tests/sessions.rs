@@ -515,7 +515,7 @@ big = [Stop(), Blob()]";
     }
 }
 
-/// A reset gives back what earlier cells committed (`Heap::shrink`): after
+/// A reset gives back what earlier cells committed (a new session's VM): after
 /// a heap filled with 4 KB buffers, 1 MB and 2 MB fit again and 200 KB
 /// buffers fit as many times as in a new session with the same imports, on
 /// either side of a snapshot and restore; after `reset_to`, as in a new

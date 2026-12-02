@@ -115,27 +115,23 @@ entropy, so the driving loop above is the whole integration.
   type_name, value }`, where `value` is the result as a `HostValue` when it
   converts. `set_last_expr_value(false)` turns that off for scripts, so no
   user `__repr__` runs. `start` cancels a cell that is still stopped.
-- **Reset.** `Session::reset()` clears globals and imported modules, also
-  when they fill the memory limit with live data. Host
-  functions and host modules stay. It is a boundary: the next cell reports
-  what it reports in a new session with the same definitions, as nothing a
-  cell can change is shared across it ("Other differences from CPython":
-  the stdlib's and the host's functions and classes are read-only). Two
-  things a cell can see continue, host call ids and `Task-N` numbers, and
-  code loaded for earlier cells stays loaded, so an import charges less
-  fuel the second time; `reset_to` a template or a new session shares
-  nothing at all. It gives back the memory earlier cells
-  committed and no longer use, and an intern table grown for names the
-  cells no longer hold is replaced by a small one, so after a cell that
-  filled the heap the session has nearly the room a new one has, and the
-  same after each further reset; the code of the modules earlier cells
-  imported stays loaded (above) and takes room of its own. At a 64 MiB
-  limit the largest `bytearray` that fits was 16,305 pages of 4 KiB in a
-  new session; after cells that filled the heap with a deep copy of
-  100,000 lists, stdlib imports with their defaults written, 20,000
-  echoed records, interned names or 20,000 classes it was 16,094 to
-  16,288 after one reset (at most 1.3% less), and the same after two and
-  three \[M\]. `set_module_dunders` sets `__name__` and
+- **Reset.** `Session::reset()` makes the session a new session of its
+  engine and gives it the host's definitions again, in the order they
+  were last defined: the next cell reports, is charged and spends the
+  fuel it would in a new session with the same definitions, at the
+  memory limit too (the heap is a new session's, so is its layout). It
+  is a boundary: nothing a cell did stays, its globals, imports and the
+  code it loaded included, so an import after a reset charges what a
+  first import does. The session keeps its host side (limits, settings,
+  the local time zone, hint overrides, host arguments, fuel state, host
+  function ids, `outside_reads`), and
+  two things a cell can see continue: host call ids and `Task-N`
+  numbers. A reset takes the VM `Session::new` takes, a copy the engine
+  keeps from its second session on (natively) or a new build, and gives
+  the old session's memory back whole. A reset of a session that has run
+  no cell since it was made or last reset returns at once when the session
+  is already what it would make (each module defined once, after the hint
+  overrides). `set_module_dunders` sets `__name__` and
   `__file__` (a new session runs as `__main__`).
 - **Errors.** `CompileError` (a `SyntaxError`, including "micro-monty does not
   support X", or a `RecursionError` for nesting too deep) carries the line,
@@ -659,8 +655,8 @@ first few cells and free nothing. `setup_done` takes the code loaded so
 far out of the count, and collects the session in full, uncharged, as
 `SessionTemplate::capture` does, so the garbage the setup left is freed
 once, before the first cell: `reset()`, the setup and `setup_done()` then
-leave the usable memory a `reset_to` of a template captured after them
-leaves. It keeps the setup's code: that stays charged to the memory
+leave what a new session, the same setup and `setup_done()` leave, and
+what a `reset_to` of a template captured after them leaves. It keeps the setup's code: that stays charged to the memory
 limit, and if a cell later drops part of it (`del helper`), the next
 reclamation frees it. The mark is
 part of a snapshot: a session restored from an image taken after the call
@@ -948,19 +944,10 @@ the session it already holds, so its output callback, clock, entropy,
 deadline, park handle, limits, fuel total, host arguments and hint
 overrides stay as a reset leaves them, and call ids and `Task-N` names
 continue; the setup's recursion limit and call log are restored with
-the session's call ids. Unlike `reset`, which keeps the bundled code and
-prelude parts earlier cells loaded (charged to the session, so re-imports
-cost less fuel), `reset_to` keeps none of that code from the session it
-replaces. For an exact match to a new session at the memory limit, capture
-the template after setup in a new session. A template captured after
-`reset()` can leave less usable space even at the same memory charge:
-`reset()` does not move live heap blocks, so a free fragment can be too
-small for the next allocation. In the template fill probe with an 8 MiB
-limit, one fewer 4,008 B buffer fit \[M\]; this is not a general bound.
-When earlier cells loaded nothing beyond the setup, the post-reset
-template matches `reset()` and a rerun of the setup in output, host calls,
-fuel total and memory charge; only where the first fuel period's safepoint
-checks fall can differ. A setup that reads the clock or entropy
+the session's call ids. As after `reset`, nothing earlier cells loaded
+stays, and a template captured after `reset()` and the setup is the one a
+new session and the setup give: the next cells report, are charged and
+spend fuel as after `reset()` and a rerun of the setup. A setup that reads the clock or entropy
 (`import random`, `time.time()`) would give every cell the captured values:
 `Session::outside_reads` tells a host when its setup did. The session must
 have the limits, host definitions and local time zone the template was
@@ -2140,8 +2127,6 @@ differs:
   function's, though the messages name a builtin. Subclassing a stdlib
   or host class works as in CPython. A subclass of one of your own
   classes that you delete stays in memory as long as its base does.
-  `id()` values and the addresses in default `repr`s are not
-  the same after a reset as in a new session.
 
 - **Sorting.** `sorted` and `list.sort` are a stable merge sort that calls
   only `<`. For a total order the result is CPython's, but `__lt__` is

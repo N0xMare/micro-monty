@@ -1494,6 +1494,8 @@ impl Engine {
             fuel_total,
             poisoned: None,
             reset_mark: mm_engine::Counters::default(),
+            modules: self.modules.clone(),
+            since: Since::More,
         };
         session.reset_mark = session.vm.counters();
         session.apply(settings);
@@ -1702,6 +1704,29 @@ pub struct Session {
     /// session was made or restored): a template captured from it holds
     /// how far its setup moved them ([`Session::reset_to`]).
     reset_mark: mm_engine::Counters,
+    /// The module cache of the engine that made or restored the session,
+    /// which holds its kept new-session VM: a reset takes one from it.
+    modules: Option<Arc<ModuleCache>>,
+    /// What the session did since it was made or last reset.
+    since: Since,
+}
+
+/// What a session did since it was made or last reset ([`Session::reset`]
+/// keeps a session it would make again as it is).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Since {
+    /// At most settings a reset keeps and hint overrides: a new session's
+    /// state.
+    Nothing,
+    /// Also first definitions of host modules, each defined once, after
+    /// every hint override and setting a definition depends on: what a
+    /// reset makes, which applies those and then defines the modules in
+    /// their order.
+    Defines,
+    /// More: a cell, a compile, `setup_done`, `set_module_dunders`, a
+    /// module defined again, a hint override or setting changed after a
+    /// definition, or a restore or `reset_to`.
+    More,
 }
 
 impl fmt::Debug for Session {
@@ -1748,6 +1773,8 @@ impl Session {
             fuel_total: None,
             poisoned: None,
             reset_mark: mm_engine::Counters::default(),
+            modules: engine.modules.clone(),
+            since: Since::Nothing,
         };
         session.reset_mark = session.vm.counters();
         session.apply(settings);
@@ -1809,6 +1836,8 @@ impl Session {
                     fuel_total: None,
                     poisoned: None,
                     reset_mark: mm_engine::Counters::default(),
+                    modules: engine.modules.clone(),
+                    since: Since::Nothing,
                 };
                 // Kept from the session, as built and before the settings: a
                 // reference to the `Vm` before it moved in cost a move of it.
@@ -1885,6 +1914,7 @@ impl Session {
         name: Option<&str>,
         file: Option<&str>,
     ) -> Result<(), PyException> {
+        self.since = Since::More;
         self.vm
             .set_module_dunders(name, file)
             .map_err(|_| self.exception())
@@ -1895,6 +1925,7 @@ impl Session {
     /// raises in Python (the default) or reaches the host as
     /// [`HostValue::Unconverted`] for it to decide.
     pub fn set_host_args(&mut self, args: HostArgs) {
+        self.before_defines();
         self.vm.set_host_args(args);
     }
 
@@ -1931,6 +1962,7 @@ impl Session {
     ///
     /// A `MemoryError` if the heap is full.
     pub fn set_hint(&mut self, group: HintGroup, text: Option<&str>) -> Result<(), PyException> {
+        self.before_defines();
         self.vm.set_hint(group, text).map_err(|_| self.exception())
     }
 
@@ -1973,6 +2005,7 @@ impl Session {
     /// each 1/64 of the live bytes is allocated. Very slow. Not saved in
     /// snapshots ([`SessionSettings::gc_stress`]).
     pub fn set_gc_stress(&mut self, on: bool) {
+        self.before_defines();
         self.vm.set_gc_stress(on);
     }
 
@@ -1989,6 +2022,7 @@ impl Session {
     /// budget running out must not set it; [`Session::drive_async`] turns
     /// it on while it slices. Not saved in snapshots.
     pub fn set_gc_yield(&mut self, on: bool) {
+        self.before_defines();
         self.vm.gc_yield = on;
     }
 
@@ -1999,6 +2033,7 @@ impl Session {
     /// ([`SessionSettings::gc_inc_stress`]).
     #[doc(hidden)]
     pub fn set_gc_inc_stress(&mut self, on: bool) {
+        self.before_defines();
         self.vm.set_gc_inc_stress(on);
     }
 
@@ -2007,6 +2042,7 @@ impl Session {
     /// saved in snapshots ([`SessionSettings::gc_incremental`]).
     #[doc(hidden)]
     pub fn set_gc_incremental(&mut self, slice: u64, min_live: u64) {
+        self.before_defines();
         self.vm.heap.set_incremental(slice, min_live);
     }
 
@@ -2301,6 +2337,7 @@ impl Session {
     /// [`Engine::compile`]'s errors, and a [`CompileError`] whose
     /// `type_name` is `MemoryError` when the reservation does not fit.
     pub fn compile(&mut self, source: &str, filename: &str) -> Result<Code, CompileError> {
+        self.since = Since::More;
         if u64::try_from(source.len()).unwrap_or(u64::MAX) > MAX_SOURCE_BYTES {
             return Engine::compile_unguarded(source, filename);
         }
@@ -2338,6 +2375,7 @@ impl Session {
     /// [`Session::start`], giving the cell its fuel first or not (the
     /// async driver has, and set its first slice).
     fn start_cell(&mut self, code: &Code, refuel: bool) -> Progress {
+        self.since = Since::More;
         self.guarded(|s| {
             // The stopped cell, if any, is cancelled here, also when the new
             // one is then refused: its stop and charge go now, and its stop
@@ -2499,38 +2537,81 @@ impl Session {
         image::write(self, max_bytes)
     }
 
-    /// Cancels any stopped cell and clears globals and imported modules.
-    /// Unreachable user code is reclaimed; host functions and host modules stay.
-    /// A boundary for the program: the next cell reports what it reports in
-    /// a new session with the same host definitions. Nothing guest code can
-    /// change is shared across it (the stdlib's and the host's functions
-    /// and classes, the classes of the host's records included, refuse
-    /// attribute writes); the recursion limit and the int-to-str digit
-    /// limit are restored, and the builtins module's constants that are
-    /// not scalars are built again from the host's definition. Host
-    /// call ids and task numbers continue; the call log starts empty.
-    /// The session also keeps what it loaded for earlier cells: the bundled
-    /// modules' code and the prelude's parts, charged to its memory limit,
-    /// so importing a module again after a reset charges less fuel than its
-    /// first import did. [`Session::reset_to`] keeps none of it.
-    /// Memory the cells committed and no longer use is given back without
-    /// moving any object: each heap segment keeps the smallest capacity
-    /// that covers its last live block, and an empty one is released.
+    /// Makes the session a new session of its engine with the same host
+    /// definitions, cancelling any stopped cell: the next cell reports, is
+    /// charged and spends the fuel it would in a session that
+    /// [`Session::new`] made, the host's definitions given to it in the
+    /// order they were last defined here. A boundary for the program:
+    /// nothing a cell did stays (its globals, imports, the bundled modules
+    /// and prelude parts it loaded, the heap's layout), and nothing guest
+    /// code can change is shared across it. The safepoint phase and the
+    /// collector's counts start where a new session's do. The session
+    /// keeps its host side: the limits, settings, local time zone, the
+    /// count of [`Session::outside_reads`], hint overrides, host
+    /// arguments, fuel set for the next cell and fuel total, the host
+    /// function ids (stable for the session's lifetime), and the call ids
+    /// and task numbers, which continue; the call log starts empty.
+    /// [`Session::reset_to`] goes on to the setup a template holds.
+    ///
+    /// A session that has run no cell since it was made or last reset is
+    /// kept as it is, at no cost, when it is what a reset would make: its
+    /// modules each defined once, after its hint overrides and the
+    /// settings a definition depends on. A compile, [`Session::setup_done`],
+    /// [`Session::set_module_dunders`], a module defined again, or such a
+    /// setting changed after a definition makes the reset a full one.
     ///
     /// # Errors
     ///
-    /// A `MemoryError` if the heap is full even after the old globals were
-    /// released. The session is reset all the same; `__name__` is unset, or
-    /// the builtins module's constants that did not fit again are.
+    /// A `MemoryError` if a host definition does not fit a new session;
+    /// the session is reset all the same, without the definitions from
+    /// that one on.
     pub fn reset(&mut self) -> Result<(), PyException> {
+        if self.since != Since::More && self.poisoned.is_none() {
+            return Ok(());
+        }
+        let defined = self.host_modules_defined();
+        // The host function ids the definitions give again, in order.
+        let ids: Vec<String> = defined.iter().flat_map(host_defs::call_names).collect();
         self.guarded(|s| {
             s.drop_stop();
-            let reset = s.vm.reset().map_err(|_| s.exception());
+            // The engine's flags move over with the host side (`Vm::adopt`).
+            let engine = Engine {
+                config: EngineConfig::new().with_limits(s.limits()),
+                modules: s.modules.clone(),
+                host_code_in_snapshots: false,
+            };
+            let mut new = Session::new_with(&engine, SessionSettings::default())?;
+            if new.vm.replace_for_reset(&mut s.vm, &ids).is_err() {
+                return Err(new.exception());
+            }
+            s.vm = new.vm;
             s.reset_mark = s.vm.counters();
             test_hooks::point("reset");
-            reset
+            Ok(())
         })
-        .unwrap_or_else(Err)
+        .unwrap_or_else(Err)?;
+        for module in &defined {
+            self.define(module).map_err(|e| match e {
+                DefineError::Raised(e) => e,
+                DefineError::Invalid(m) | DefineError::Poisoned(m) => PyException {
+                    type_name: "SystemError".to_owned(),
+                    traceback: format!("SystemError: {m}\n"),
+                    message: m,
+                    truncated: false,
+                },
+                DefineError::Busy => memory_error(),
+            })?;
+        }
+        self.since = Since::Defines;
+        Ok(())
+    }
+
+    /// A hint override or setting a definition depends on changes: after a
+    /// definition, a reset would apply it before that definition.
+    fn before_defines(&mut self) {
+        if self.since == Since::Defines {
+            self.since = Since::More;
+        }
     }
 
     /// [`Session::reset`], then the setup `template` was captured after,
@@ -2541,23 +2622,17 @@ impl Session {
     /// host-side settings, deadline and park handle, the limits (memory,
     /// fuel, recursion ceiling), the fuel total and a fuel set for the
     /// next cell, the last-expression flag, text limit and cut, host
-    /// arguments and hint overrides. The call ids, task numbers and
-    /// safepoint phase continue from this session's, moved on as the
-    /// setup moved them between the captured session's last reset (or its
-    /// restore) and the capture; the call log is the setup's, with these
-    /// ids.
+    /// arguments and hint overrides. The call ids and task numbers
+    /// continue from this session's, and the safepoint phase from a new
+    /// session's, moved on as the setup moved them between the captured
+    /// session's last reset (or its making or restore) and the capture;
+    /// the call log is the setup's, with these ids.
     ///
-    /// Nothing earlier cells loaded stays (unlike [`Session::reset`]):
-    /// when the template was captured from a new session after its setup,
-    /// the next cell's output, host calls, fuel total and memory charge
-    /// are those of a new session after that setup, as after any restore;
-    /// they are those of `reset` and a re-run of the setup when the cells
-    /// since the last reset loaded nothing the setup did not. This holds
-    /// for a setup that reads no clock or entropy. Where the first fuel
-    /// period's safepoint checks fall (the fuel left at a deadline or
-    /// park) can differ: the native work counted toward the next check is
-    /// the template's. The setup's fuel is not charged to the fuel total
-    /// again.
+    /// Nothing earlier cells loaded stays, as after [`Session::reset`]:
+    /// the next cell's output, host calls, fuel and memory charge are
+    /// those of a new session after the setup, and of `reset` and a
+    /// re-run of the setup. This holds for a setup that reads no clock or
+    /// entropy. The setup's fuel is not charged to the fuel total again.
     ///
     /// # Errors
     ///
@@ -2594,13 +2669,14 @@ impl Session {
             return Err(SnapshotError::Mismatch);
         }
         let (from, to) = template.setup;
-        let now = self.vm.counters();
+        let now = self.vm.counters().with_new_phase();
         let mut vm = image.vm;
         vm.adopt(&mut self.vm, now.advanced(from, to))
             .map_err(|_| SnapshotError::TooLarge)?;
         self.vm = vm;
         self.drop_stop();
         self.reset_mark = now;
+        self.since = Since::More;
         Ok(())
     }
 
@@ -2632,6 +2708,7 @@ impl Session {
     /// usable memory [`Session::reset_to`] a template captured after them
     /// leaves.
     pub fn setup_done(&mut self) {
+        self.since = Since::More;
         self.vm.setup_done();
         if self.phase() == Phase::Idle && self.poisoned.is_none() && !self.vm.heap.idle() {
             self.vm.collect_now();

@@ -338,9 +338,7 @@ functional form instead. The check does not consult function-local bindings.
     object, by a reset or when the cell drops it. A deleted subclass of
     a guest's own class stays held by its base's list while the base
     lives (CPython's list is weak).
-  - Not covered: `id()` and the address in a default `repr` after a
-    reset depend on where earlier cells left the heap; they are equal
-    to a new session's only by chance. An exception's `__init__` called
+  - Not covered: an exception's `__init__` called
     through another exception class than the instance's
     (`OSError.__init__(ValueError('v'), 1)`) is accepted where CPython
     raises `TypeError`; a dunder that is a method descriptor in CPython
@@ -354,18 +352,27 @@ functional form instead. The check does not consult function-local bindings.
 
   Their instances, subclasses and the modules' own attributes
   (`json.dumps = f`) stay writable: a reset drops the modules, so the next
-  import has the originals. A reset also restores the recursion limit and
-  the limit `sys.set_int_max_str_digits` set, builds the builtins
-  module's constants that are not scalars again from the host's
-  definition (a list or dict a cell changed in place, a record a cell
-  set attributes on). What a reset keeps counting is not
-  program state: host call ids and `Task-N` numbers continue, the entropy
-  source goes on, and code loaded for earlier cells stays loaded (an
-  import charges less fuel the second time). `Session::reset_to` and a new
-  session share nothing with the cells before. A reset, the setup and
-  `Session::setup_done` leave the usable memory a `reset_to` of a template
-  captured after them leaves: `setup_done` collects in full, uncharged, as
-  `SessionTemplate::capture` does. Checked by
+  import has the originals. A reset makes the session a new session of
+  its engine (the VM `Session::new` copies or builds) and gives it the
+  host's definitions again, in the order they were last defined; it keeps
+  the host side (limits, settings, the local time zone, hint overrides,
+  host arguments, fuel state, host function ids, the count of clock and
+  entropy reads). A session that ran no cell, compile, `setup_done` or
+  `set_module_dunders` since it was made or last reset, and defined each
+  module once after its hint overrides and the settings a definition
+  depends on, is what a reset makes: the reset keeps it and returns.
+  Nothing else stays: the recursion limit, the
+  limit `sys.set_int_max_str_digits` set and the builtins module's
+  constants are a new session's, code earlier cells loaded is loaded
+  again (an import charges its first import's fuel), and the heap's
+  layout, the safepoint phase and the collector's counts are a new
+  session's. What it keeps counting is not program state: host call ids
+  and `Task-N` numbers continue, and the entropy source goes on. So a
+  reset, the setup and `Session::setup_done` leave what a new session,
+  the same setup and `setup_done` leave, and what a `reset_to` of a
+  template captured after them leaves: the next cells report, are
+  charged and spend fuel the same (`setup_done` collects in full,
+  uncharged, as `SessionTemplate::capture` does). Checked by
   `conformance/reset`: probes, and a walk that writes to everything a cell
   can reach by attribute and item from the builtins, the host's
   definitions and every importable module, then looks for the writes
@@ -1522,14 +1529,10 @@ Growing the table and pruning it are each one step, linear in its slots; a
 growth is sized for the name that found no slot, so chosen names can force up
 to one growth per table size. Code and shape metadata explicitly trace the
 names they own; builtin names remain reachable through the builtins and prelude.
-The table retains its high-water capacity inside the arena budget until the
-session is reset: no prune shrinks it, since a guest could then grow and
-shrink it in a loop, a linear step each. `reset` replaces a table of at least
-16 times the slots of one a quarter full of the names left (`INTERN_SHRINK_FROM`,
-`INTERN_SHRINK_ROOM`) by that one, laid out sorted by bucket, and collects
-again; it keeps the table where a name would lie past the cap in the small
-one or there is no memory for it, and succeeds either way. `reset_to` and a
-template restore replace the heap, and the table with it.
+The table retains its high-water capacity inside the arena budget for the
+session's life: no prune shrinks it, since a guest could then grow and
+shrink it in a loop, a linear step each. `reset`, `reset_to` and a template
+restore replace the heap, and the table with it.
 
 ### 7.4 `bytearray`
 
@@ -2458,21 +2461,16 @@ timer deadlines.
   its doubling (4 bytes a slot) is more than the memory left. That
   collection is code reclamation's (Session lifetime), on a condition no snapshot
   resets, so whether dead code is dropped before the next load does not
-  depend on whether the host snapshotted. A start, a `reset`'s new
-  globals, a hint or a module dunder refused for room anyway runs once
-  more after one, unless the heap was idle (below) before it (`reset`, a
-  hint and a module dunder release before they allocate, so they end
+  depend on whether the host snapshotted. A start, a hint or a module
+  dunder refused for room anyway runs once more after one, unless the
+  heap was idle (below) before it (a hint and a module dunder release
+  before they allocate, so they end
   the idle state first, as does a typed host definition): the
   constants of the code reclamation drops after its collection are
   freed this way, so a start whose reclamation dropped code and that is
   then refused collects twice. That reclamation also drops the names
   only the dead code held, so a later cell that uses one again can be
-  refused at the wall where the dead code, kept, would have let it run.
-  `reset` first empties the old globals and modules in place, allocating
-  nothing, so that collection frees what they held; if new tables still
-  do not fit, the emptied ones stay, and the session is reset all the
-  same; only `__name__`, if its interned name was collected and still
-  finds no room, is left unset, and `reset` reports the `MemoryError`. A
+  refused at the wall where the dead code, kept, would have let it run. A
   module body's name is interned when a function is made from it, not
   when it loads, so a cell such as `del xs` loads without allocating.
   None runs twice unless, since the last, code ran, something held
@@ -2861,7 +2859,7 @@ Session::start(&Code) -> Progress
 Session::resume(Resume) -> Result<Progress, ResumeError>          // Unexpected | UnknownCall | AlreadySettled
 Session::cancel() -> bool                                         // drops the cell's frames, tasks, futures; keeps globals
 Session::snapshot(&mut self) / snapshot_with_limit(max_bytes) -> Result<Vec<u8>, SnapshotError>   // output capped at the memory limit by default
-Session::reset() -> Result<(), PyException>                       // keeps loaded bundled code and prelude parts; gives back committed memory
+Session::reset() -> Result<(), PyException>                       // a new session of the engine, the host definitions given again; keeps host settings and continues call ids and task numbers
 Session::reset_to(&SessionTemplate) -> Result<(), SnapshotError> // takes the template's guest state; keeps host settings and continues counters
 Session::setup_done()                                             // the code so far is the setup; between cells, a full uncharged collection as capture runs
 SessionTemplate::capture(&Engine, &mut Session) / instantiate() / image() / from_image(..)
@@ -2877,11 +2875,9 @@ enum Progress {
 enum Resume { Value(HostValue), Error(HostError), Future, Batch(Vec<(u64, Result<HostValue, HostError>)>), Continue }
 ```
 
-For exact fresh-session behavior at the memory limit, capture the template
-from a new session after setup. A template captured after `reset()` keeps
-that arena layout: `reset()` does not move live blocks, so free space can
-be split into fragments too small for a later allocation, even when the
-memory charge matches a fresh session's.
+A template captured after `reset()` and the setup holds a new session's
+arena layout after the setup, as one captured from a new session does:
+`reset()` gives the session a new session's heap.
 
 A yield window is a deadline; cancel is `Session::cancel()`. A park request
 stays until the park it causes takes it, across `start` and `cancel`, so a
@@ -2972,12 +2968,11 @@ a contained panic or wrong state, never memory unsafety (§5). The hash was
 restores it into an existing session in place of `reset` and a re-run of
 the setup: the session keeps its host-side settings, park handle, limits,
 fuel state, host arguments and hint overrides, takes the setup's recursion
-limit and call log, and its call ids, task numbers and safepoint phase
-continue, moved on as the setup moved them. Unlike `reset`, which keeps the
-bundled code and prelude parts earlier cells loaded (charged to the
-session), it keeps nothing they loaded: the next cell's output, host calls,
-fuel total and memory charge are a new session's after the setup (where
-the first period's safepoint checks fall can differ). It refuses
+limit and call log, and its call ids and task numbers continue, moved on
+as the setup moved them; its safepoint phase is a new session's moved on
+as the setup moved it. As after `reset`, nothing earlier cells loaded
+stays: the next cell's output, host calls, fuel total and memory charge
+are a new session's after the setup. It refuses
 (`SnapshotError::Mismatch`) a template captured under other limits, host
 definitions, function ids or local time zone than the session's, and
 `Busy` for an image of a stopped session; every error leaves the session
@@ -3186,8 +3181,8 @@ reclaims user compilation units not referenced by live functions,
 generators or saved tracebacks; dead code below that threshold stays, in
 the session and in its images. Keeping a unit keeps its nested function
 bodies too. Code, source and cache indices are compacted only between
-cells, never under suspended frames. Reset also reclaims unreachable user
-code. The cost includes a heap scan.
+cells, never under suspended frames. A reset drops all user code with
+the rest of the session. The cost includes a heap scan.
 
 The count starts anew at each reclamation and at `Session::reset`, and at
 `Session::setup_done`, by which a host says the code loaded so far is the
@@ -3266,7 +3261,7 @@ bound owned capacities, not an allocator's transient peak or process RSS.
   so guest mutation does not change retained definitions.
 - **Synthesized methods.** Namedtuple and dataclass signature code is hidden
   from tracebacks but is not permanent prelude code: only reachable
-  functions retain it between cells and across reset. Its cache holds sorted
+  functions retain it between cells, and a reset drops it. Its cache holds sorted
   code indices, shares the budget, and is in the image, validated on read,
   so a restore keeps the same signature codes and counts toward the 4,096
   limit (`MAX_SYNTH`) from where it was (`conformance/own/532`).

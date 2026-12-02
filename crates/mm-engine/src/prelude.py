@@ -4207,8 +4207,7 @@ __name__ = 'asyncio.runners'
 
 # The loop object that stands for the engine's loop while it runs, and the
 # one set_event_loop() set. Names of the prelude, not attributes of the
-# loop's class: a reset shares the class, so no function here may write it,
-# and a reset binds both back to None (`Vm::reset`).
+# loop's class: sessions share the class, so no function here may write it.
 _aio_the = None
 _aio_set = None
 

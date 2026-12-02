@@ -1918,9 +1918,9 @@ impl Vm {
     }
 
     /// New globals (`__name__` = `'__main__'`) and an empty module table.
-    /// Made whole before either replaces the session's: a refusal leaves
-    /// the old ones in place, never new globals without `__name__` beside
-    /// the old modules.
+    /// Out of line: inlined into its one caller, `Vm::new`, it took the
+    /// heap's allocation paths out of line, +190 startup Ir [M].
+    #[inline(never)]
     fn fresh_globals(&mut self) -> Result<(), Raised> {
         let g = self.new_globals_dict(8)?;
         let modules = self.new_dict_hot()?;
@@ -1997,102 +1997,6 @@ impl Vm {
         self.gver = self.gver.wrapping_add(1);
         self.ics.fill(Ic::Empty);
         Ok(())
-    }
-
-    /// Ends any running cell and clears globals and imported modules.
-    /// Unreachable user code is reclaimed; host functions and modules stay.
-    pub fn reset(&mut self) -> Result<(), Raised> {
-        self.cancel();
-        // The log ends with the program it recorded; call ids go on.
-        // Released before the allocations below.
-        self.clear_call_log();
-        // `sys.setrecursionlimit` is the session's program state too.
-        self.recursion_limit = self.recursion_ceiling;
-        self.handled = Value::NONE;
-        self.context = Value::NONE;
-        self.exc = Value::NONE;
-        self.post = None;
-        // The old globals and modules let go of what they hold first, in
-        // place and allocating nothing: over a heap full of it, the new
-        // globals were refused and the rerun's collection freed nothing,
-        // as they still held it. From here the session is reset.
-        let (g, modules) = (self.globals, self.modules);
-        self.dict_empty(g);
-        self.dict_empty(modules);
-        // The limit `sys.set_int_max_str_digits` set goes back to what the
-        // prelude's unit binds, in place and allocating nothing. The
-        // builtins module's constants that a cell can change in place are
-        // unbound, and built again below. The cache of the host's record
-        // classes is unbound too, without a look at what it holds (a cell
-        // makes as many classes as the host echoes names): the next
-        // record builds it again from its unit (`Vm::record_class`).
-        let pg = self.prelude_globals;
-        let digits = Value::int(crate::intops::MAX_STR_DIGITS as i64).unwrap_or(Value::NONE);
-        for (name, v) in [
-            ("_int_max_str_digits", digits),
-            // asyncio's loop objects: the running loop's and the one
-            // `set_event_loop` set.
-            ("_aio_the", Value::NONE),
-            ("_aio_set", Value::NONE),
-        ] {
-            if let Some(k) = self.find_interned(name)
-                && self.dict_lookup_str(pg, k).is_some()
-            {
-                let _ = self.dict_set(pg, k, v);
-            }
-        }
-        if let Some(k) = self.find_interned("_host_records") {
-            let _ = self.dict_del(pg, k);
-        }
-        self.drop_builtin_constants();
-        // Released without allocating (`Heap::idle`): the reruns below may
-        // collect it.
-        self.heap.idle_collected = false;
-        self.std_globals.fill(Value::NONE);
-        self.gver = self.gver.wrapping_add(1);
-        self.ics.fill(Ic::Empty);
-        // `__name__` back to '__main__' in the emptied table, which has room
-        // for it. Its names may need room (a deleted `__name__` may have
-        // been collected): after a collection, which now frees the old
-        // data, they fit unless the session's own tables fill the limit.
-        // Refused even then, the session stays reset without `__name__`,
-        // as after `set_module_dunders(None, None)`.
-        self.between_cells(|vm| {
-            let n = vm.intern("__name__")?;
-            let m = vm.intern("__main__")?;
-            vm.dict_set(g, n, m)
-        })?;
-        self.reclaim_code();
-        // A reclamation: the trigger counts what is loaded from here on,
-        // not from wherever the count stood before the code went.
-        self.code_kept = self.code_charge;
-        // What the cells committed and no longer need is given back, so a
-        // reset session has the room a new one has (`Heap::shrink`): after
-        // a collection, as code reclamation leaves its constants to the
-        // next one.
-        self.collect_now();
-        // An intern table far larger than the names left need (names
-        // crowded on one place grow it to 32 MiB) is replaced by a small
-        // one, and collected. Without memory for that it stays.
-        if self.heap.shrink_interned() {
-            self.collect_now();
-        }
-        // New tables as a new session's when they fit, after a collection
-        // if they did not: else the emptied ones, as big as the old, stay.
-        // Built after the old data is collected and the intern table
-        // shrunk, so they take pages the cells freed instead of pinning
-        // pages among the cells' garbage that `shrink` cannot give back.
-        let _ = self.between_cells(Vm::fresh_globals);
-        // Refused (the session's own tables fill the limit), the constants
-        // not built stay unbound; the reset goes on and reports it.
-        let constants = self.between_cells(Vm::rebuild_builtin_constants);
-        if constants.is_ok() {
-            self.exc = Value::NONE;
-        }
-        // The emptied tables, if new ones replaced them, are released.
-        self.heap.idle_collected = false;
-        self.heap.shrink();
-        constants
     }
 
     /// Sets the callback that receives `print` and stream output.

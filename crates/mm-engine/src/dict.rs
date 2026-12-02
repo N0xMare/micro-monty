@@ -2221,8 +2221,7 @@ impl Vm {
 
     /// Removes every entry in place and keeps the tables, so it allocates
     /// nothing, where [`Vm::dict_clear`] gives an indexed dict new small
-    /// ones: `Vm::reset` lets go of what a full heap's globals hold before
-    /// it collects.
+    /// ones.
     pub(crate) fn dict_empty(&mut self, d: Value) {
         let Some(r) = d.as_obj() else { return };
         let Some(dv) = self.dv(r) else { return };
