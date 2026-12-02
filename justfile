@@ -57,7 +57,7 @@ bench *args:
 # Then, with the owner's approval (it runs on GitHub), `just release-dry-run`;
 # once the tag is pushed, `just seed-floors` is the first commit after it.
 pretag base=prev_tag:
-    cargo xtask check --release-gate
+    cargo xtask check --release-gate --timed-steps
     cargo check --manifest-path fuzz/Cargo.toml --features memory-probes --bins
     cargo deny --all-features check
     cargo deny --all-features --manifest-path fuzz/Cargo.toml check
@@ -65,6 +65,7 @@ pretag base=prev_tag:
     {{ if base == "none" { "true" } else { "cargo xtask wasm-ir --base " + base } }}
     {{ if base == "none" { "true" } else { "cargo xtask native-ir --base " + base } }}
     {{ if base == "none" { "true" } else { "cargo xtask replay-ir --base " + base } }}
+    {{ if base == "none" { "true" } else { "cargo xtask step-ir --base " + base } }}
     cargo xtask native-ir --plain
     {{ if base == "none" { "true" } else { "cargo xtask v8-ir --base " + base } }}
 
@@ -75,6 +76,7 @@ seed-floors tag=prev_tag:
     cargo xtask wasm-ir --base {{tag}} --write-floors
     cargo xtask v8-ir --base {{tag}} --write-floors
     cargo xtask replay-ir --base {{tag}} --write-floors
+    cargo xtask step-ir --base {{tag}} --write-floors
 
 # release.yml as a dry run on GitHub (a manual dispatch builds every artifact
 # and uploads the bundle as a workflow artifact, with no release), on `ref`

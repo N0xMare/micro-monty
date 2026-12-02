@@ -33,6 +33,8 @@
 //!   against a base revision (callgrind; deterministic).
 //! - `replay-ir`: the recorded real sessions' instructions on the replay
 //!   worker against a base revision (callgrind).
+//! - `step-ir`: each step-oracle row's largest step in instructions
+//!   against its floor (callgrind; the release gate's step bound).
 //! - `gc-stress`: own cases, the corpus and durability on the own cases
 //!   with `MM_GC_STRESS=1` (a collection at every safepoint).
 //! - `handoffs`: the native-to-Python hand-off sites (`need_py()` calls)
@@ -48,9 +50,9 @@
 //!   memory-bound probes, the shipped own cases, wasm, conformance `--check`
 //!   on both engines and on mm for wasm32-wasip1, the real session replay,
 //!   durability (same-target, then native <-> wasm32-wasip1 on the own
-//!   cases), bench `--quick`, wasmtime's guest instructions) as stages
-//!   run at the same time where they can, then the step-time oracle alone
-//!   (`check.rs`).
+//!   cases), bench `--quick`, wasmtime's guest instructions, the step
+//!   instructions) as stages run at the same time where they can; with
+//!   `--timed-steps`, then the step-time oracle alone (`check.rs`).
 
 #![allow(
     clippy::doc_markdown,
@@ -76,6 +78,7 @@ mod replay_worker;
 mod restack;
 mod shipped;
 mod size;
+mod step_ir;
 mod tag_reference;
 mod v8_ir;
 mod wasm;
@@ -117,6 +120,10 @@ tasks:
                              touches the shipped recipe, the release-gate
                              Ir gates, the toolchain, Cargo.lock, .cargo/,
                              a profile or an optimize mark; AGENTS.md)
+      --timed-steps          with --release-gate: the step oracle's wall-time
+                             half too, without and with fuel, on glibc and
+                             musl, each alone (`just pretag`); step-ir judges
+                             the steps per push
       --dev-only             the dev tier, even for a change that would make
                              plain `check` the release gate: a lane's gate,
                              where the split gate on main is the only
@@ -236,6 +243,19 @@ tasks:
       --base <rev>           the revision to compare with (default origin/main)
       --write-floors         write the floor file the head must have (at a
                              v* tag: seeded from the tag's counts)
+  step-ir [options]          each bounded step-oracle row's largest step in
+                             callgrind Ir, restored from a snapshot on a
+                             warmed engine with fuel set (tests/steps.rs as
+                             shipped; glibc, musl and mimalloc), against its
+                             floor in xtask/ir-floors/step-ir.txt (in the
+                             release gate): fails past +1% unless a
+                             `Step-IR-Accepted:` line covers it
+      --base <rev>           whose floor file to judge against (default
+                             origin/main; at a v* tag the floors are checked
+                             against it)
+      --libc <a,b>           glibc, musl, mimalloc (default all three)
+      --write-floors         write the floor file the head must have (at a
+                             v* tag: seeded from the tag's counts)
   v8-ir [options]            V8's instructions (node --no-liftoff
                              --single-threaded, generated code, the second
                              of two runs) on bench/*.py in
@@ -319,6 +339,7 @@ fn main() -> ExitCode {
         Some("wasm-wall") => wasm_wall::run(&rest),
         Some("wasm-ir") => wasm_ir::run(&rest),
         Some("native-ir") => native_ir::run(&rest),
+        Some("step-ir") => step_ir::run(&rest),
         Some("replay-ir") => replay_ir::run(&rest),
         Some("replay-ir-build") if rest.is_empty() => {
             let root = workspace_root();
@@ -368,7 +389,8 @@ fn main() -> ExitCode {
 #[allow(clippy::too_many_lines, reason = "one flat list of stages")]
 fn check(args: &[String]) -> Result<(), String> {
     let (pilot, args) = pilot::parse(args)?;
-    let (mut serial, mut release_gate, mut dev_only) = (false, false, false);
+    let (mut serial, mut release_gate, mut dev_only, mut timed_steps) =
+        (false, false, false, false);
     let (mut base, mut ir_base) = (None, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -376,6 +398,7 @@ fn check(args: &[String]) -> Result<(), String> {
             "--serial" => serial = true,
             "--release-gate" => release_gate = true,
             "--dev-only" => dev_only = true,
+            "--timed-steps" => timed_steps = true,
             "--base" => base = Some(args.next().ok_or("check: --base needs a revision")?),
             "--ir-base" => {
                 ir_base = Some(args.next().ok_or("check: --ir-base needs a revision")?);
@@ -385,6 +408,9 @@ fn check(args: &[String]) -> Result<(), String> {
     }
     if dev_only && release_gate {
         return Err("check: --dev-only and --release-gate pick opposite tiers".into());
+    }
+    if timed_steps && !release_gate {
+        return Err("check: --timed-steps adds to the release gate; give --release-gate".into());
     }
     let root = workspace_root();
     if pilot.is_some() && (!release_gate || serial || !cfg!(target_os = "linux")) {
@@ -989,12 +1015,16 @@ fn check(args: &[String]) -> Result<(), String> {
     // deterministic), its wall-time half in release and alone.
     // `check::step_tests` verifies the named libtest results, not just
     // cargo's exit code (an ignored test is not a failing test to cargo).
+    // The timed stages skip the fuel half and `step_instructions`, which
+    // only `step-ir` runs (with `--ignored`; here it would list as ignored).
     let timed = [
         "--",
         "--format=pretty",
         "--color=never",
         "--skip",
         "slice_charges",
+        "--skip",
+        "step_instructions",
         "--test-threads=1",
     ];
     stages.push(
@@ -1056,6 +1086,24 @@ fn check(args: &[String]) -> Result<(), String> {
                         &[&both[..], &["--no-fail-fast"], &timed].concat(),
                     )),
             );
+        }
+    }
+    if release_gate && cfg!(target_os = "linux") {
+        // The step bound by instructions (`step_ir.rs`): deterministic, so
+        // beside the other stages, after the suites with wall bounds.
+        // In the pilot, a lane of its own on a 16-CPU orb (owner,
+        // 2026-12-02): its 350 CPU-minutes would stretch the untimed lane.
+        stages.push(
+            Stage::new("step-ir")
+                .after(&["durability", "durability-cross", "fresh-copy", "js-host"])
+                .own_lane()
+                .run(task(&["step-ir", "--base", ir_base])),
+        );
+        if !timed_steps {
+            // The wall-time half runs in `just pretag` and on demand
+            // (`--timed-steps`): on a gate orb its rows moved about 1.7
+            // times between builds with the same instructions [M].
+            stages.retain(|s| !s.name.starts_with("steps-musl") && s.name != "steps");
         }
     }
     if release_gate {
@@ -1320,12 +1368,14 @@ const RELEASE_GATE_PATHS: &[&str] = &[
     "xtask/src/v8_ir.rs",
     "xtask/src/replay_ir.rs",
     "xtask/src/replay_worker.rs",
+    "xtask/src/step_ir.rs",
     "xtask/src/tag_reference.rs",
     "xtask/tag-reference/",
     "xtask/src/accept.rs",
     "xtask/src/floors.rs",
     "xtask/ir-floors/v8-ir.txt",
     "xtask/ir-floors/replay-ir.txt",
+    "xtask/ir-floors/step-ir.txt",
     "rust-toolchain.toml",
     "Cargo.lock",
     ".cargo/",

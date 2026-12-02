@@ -160,6 +160,7 @@ fn build_identity(root: &Path) -> Result<Value, String> {
         "MM_IR_ACCEPT",
         "MM_WASM_IR_ACCEPT",
         "MM_V8_IR_ACCEPT",
+        "MM_STEP_IR_ACCEPT",
         "MM_BLESS",
     ] {
         if env::var_os(name).is_some() {
@@ -381,5 +382,37 @@ mod tests {
         let mut wrong_stage = timed;
         wrong_stage["report"]["rows"][0]["stage"] = json!("fuel");
         assert!(matches!(trial(&[untimed, wrong_stage]), Err(e) if e.contains("mismatched stage")));
+    }
+
+    /// step-ir is lane 1 whatever it waits for in one `check`; the timed
+    /// lanes follow it only when the timed stages are in the graph.
+    #[test]
+    fn an_own_lane_stage_is_lane_one_and_the_timed_lanes_follow() {
+        use check::Stage;
+        let graph = |timed: bool| {
+            let mut stages = vec![
+                Stage::new("durability"),
+                Stage::new("steps-build"),
+                Stage::new("step-ir").after(&["durability"]).own_lane(),
+            ];
+            if timed {
+                stages.push(Stage::new("steps").after(&["steps-build"]).alone());
+            }
+            stages
+        };
+        assert_eq!(
+            check::pilot_lanes(&graph(false)),
+            Ok(vec![vec!["durability", "steps-build"], vec!["step-ir"]])
+        );
+        assert_eq!(
+            check::pilot_lanes(&graph(true)),
+            Ok(vec![
+                vec!["durability", "steps-build"],
+                vec!["step-ir"],
+                vec!["steps"]
+            ])
+        );
+        let bad = vec![Stage::new("a"), Stage::new("b").after(&["a"]).alone()];
+        assert!(check::pilot_lanes(&bad).is_err());
     }
 }

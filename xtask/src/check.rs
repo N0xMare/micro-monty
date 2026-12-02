@@ -34,6 +34,7 @@ pub(crate) struct Stage {
     /// Stages that must pass before this one starts.
     after: Vec<&'static str>,
     alone: bool,
+    own_lane: bool,
     urgent: bool,
     commands: Vec<Command>,
 }
@@ -44,6 +45,7 @@ impl Stage {
             name,
             after: Vec::new(),
             alone: false,
+            own_lane: false,
             urgent: false,
             commands: Vec::new(),
         }
@@ -57,6 +59,14 @@ impl Stage {
     /// Runs once every other stage has passed, and nothing runs beside it.
     pub(crate) fn alone(mut self) -> Self {
         self.alone = true;
+        self
+    }
+
+    /// In the pilot, runs in a lane of its own, on its own orb; in one
+    /// `check`, beside the others. Its `after` stages only order it there:
+    /// it builds what it runs.
+    pub(crate) fn own_lane(mut self) -> Self {
+        self.own_lane = true;
         self
     }
 
@@ -93,8 +103,12 @@ pub(crate) fn keep(stages: Vec<Stage>, kept: &[&str]) -> Result<Vec<Stage>, Stri
 /// Keep all producer/consumer pairs together in the untimed lane. Each
 /// timed command is `cargo test`, so it can build its own binary.
 pub(crate) fn pilot_lanes(stages: &[Stage]) -> Result<Vec<Vec<&'static str>>, String> {
-    let untimed: Vec<_> = stages.iter().filter(|s| !s.alone).map(|s| s.name).collect();
-    for stage in stages {
+    let untimed: Vec<_> = stages
+        .iter()
+        .filter(|s| !s.alone && !s.own_lane)
+        .map(|s| s.name)
+        .collect();
+    for stage in stages.iter().filter(|s| !s.own_lane) {
         for dep in &stage.after {
             if !untimed.contains(dep)
                 || (stage.alone && (stage.name, *dep) != ("steps", "steps-build"))
@@ -107,6 +121,7 @@ pub(crate) fn pilot_lanes(stages: &[Stage]) -> Result<Vec<Vec<&'static str>>, St
         }
     }
     let mut lanes = vec![untimed];
+    lanes.extend(stages.iter().filter(|s| s.own_lane).map(|s| vec![s.name]));
     lanes.extend(stages.iter().filter(|s| s.alone).map(|s| vec![s.name]));
     Ok(lanes)
 }

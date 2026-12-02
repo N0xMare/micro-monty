@@ -1,7 +1,7 @@
 //! The step-time oracle: no native step runs longer than [`LIMIT`] between
 //! two safepoints at the default limits, with or without a fuel limit set
-//! (docs/spec.md §5, "Bounded native steps"; rows made with [`with_fuel`]
-//! set one). Each row runs with a deadline already past, set again after
+//! (docs/spec.md §5, "Bounded native steps"; [`gaps`] runs every row both
+//! ways). Each row runs with a deadline already past, set again after
 //! every park, so every safepoint that reads the clock parks; the longest
 //! wall time between two parks is the row's longest step. Release builds
 //! only: `cargo xtask check` builds it as shipped (std rebuilt,
@@ -199,47 +199,49 @@ impl Row {
 /// The row that must park with a mark held: [`gaps`]' third count.
 const HELD_MARK_ROW: &str = "k = d.items() - e";
 
-/// A row's setup with a fuel limit set: [`gaps`] sets one too large to
-/// park, so the row's steps include the estimates natives make only
-/// under a limit (`Vm::native_short`). The bound holds with a fuel limit
-/// set as at the default limits (docs/spec.md §5).
+/// Marks a row that exists for its steps under a fuel limit, where natives
+/// make estimates they make only under a limit (`Vm::native_short`).
+/// [`gaps`] and `step_instructions` run every row with a fuel total set,
+/// so the mark only labels the row (its setup, hence its key, says so).
 macro_rules! with_fuel {
     ($setup:expr) => {
         concat!("# with a fuel limit\n", $setup)
     };
 }
-const WITH_FUEL: &str = with_fuel!("");
 
 /// The longest wall time between two safepoints while `src` runs after
-/// `setup`, the number of parks, and how many of them held a mark.
-/// With [`with_fuel`], under a fuel limit too large to park.
+/// `setup`, the most parks of a run, and how many parks held a mark. It
+/// runs twice: without fuel, and with a fuel total set, where fuel-only
+/// paths run too, such as pricing a builtin's work before it starts.
 fn gaps(engine: &Engine, setup: &str, src: &str) -> (Duration, usize, usize) {
-    let mut s = Session::new(engine).expect("session");
-    let p = s.start(&engine.compile(setup, "setup.py").expect("setup compiles"));
-    assert!(matches!(p, Progress::Complete(_)), "setup: {p:?}");
     let code = engine.compile(src, "step.py").expect("compiles");
-    if setup.starts_with(WITH_FUEL) {
-        s.set_fuel(Some(u64::MAX / 2));
-    }
-    let (mut worst, mut parks, mut marked) = (Duration::ZERO, 0, 0);
-    let mut t = Instant::now();
-    s.set_deadline(Some(t));
-    let mut p = s.start(&code);
-    loop {
-        worst = worst.max(t.elapsed());
-        if p != (Progress::Parked {
-            reason: ParkReason::Deadline,
-        }) {
-            break;
-        }
-        parks += 1;
-        marked += usize::from(s.gc_marking());
-        t = Instant::now();
+    let (mut worst, mut most, mut marked) = (Duration::ZERO, 0, 0);
+    for fuel in [None, Some(u64::MAX / 2)] {
+        let mut s = Session::new(engine).expect("session");
+        let p = s.start(&engine.compile(setup, "setup.py").expect("setup compiles"));
+        assert!(matches!(p, Progress::Complete(_)), "setup: {p:?}");
+        s.set_fuel_total(fuel);
+        let mut parks = 0;
+        let mut t = Instant::now();
         s.set_deadline(Some(t));
-        p = s.resume(Resume::Continue).expect("resumes");
+        let mut p = s.start(&code);
+        loop {
+            worst = worst.max(t.elapsed());
+            if p != (Progress::Parked {
+                reason: ParkReason::Deadline,
+            }) {
+                break;
+            }
+            parks += 1;
+            marked += usize::from(s.gc_marking());
+            t = Instant::now();
+            s.set_deadline(Some(t));
+            p = s.resume(Resume::Continue).expect("resumes");
+        }
+        assert!(matches!(p, Progress::Complete(_)), "{src}: {p:?}");
+        most = most.max(parks);
     }
-    assert!(matches!(p, Progress::Complete(_)), "{src}: {p:?}");
-    (worst, parks, marked)
+    (worst, most, marked)
 }
 
 /// The most fuel one run between two safepoints may charge past the budget
@@ -3766,6 +3768,178 @@ fn no_slice_charges_more_than_one_step_past_its_fuel() {
         over.is_empty(),
         "native steps {OVERDRAFT} units past a slice: {over:#?}"
     );
+}
+
+/// The instruction half of the oracle, for `cargo xtask step-ir`. Each
+/// step runs from a safepoint to the next that checks the deadline, as the
+/// timed half's steps do, on a clock that never moves and with a fuel total
+/// set (the bound holds with fuel set too, so fuel-only paths count), so a
+/// step's edges are the same in every run. With `MM_STEP_ROWS` unset it
+/// lists the rows: `index name kind shown`, the name a hash of the row's
+/// setup and program, the kind `bounded` or `open` as the timed half judges
+/// it on this allocator. Else it runs the rows `MM_STEP_ROWS` names,
+/// `;`-separated (`12` in the main table, `o3` among the opt-in modules'):
+///
+/// - the plan: each row's targets, its first step, the first that charged
+///   the most fuel, and its last, each as `step:fuel`;
+/// - with `MM_STEP_IMAGES` set to a directory, rows as `index:step,step`:
+///   a snapshot before each target step, `<index>-<step>.img`;
+/// - with `MM_STEP_COUNT` set to that directory, the same rows, under
+///   callgrind with collection on only in [`counted_first`],
+///   [`counted_most`] and [`counted_last`]: each target step runs once,
+///   restored from its image on an engine the row's setup warmed, so the
+///   bundled code it decoded is in the engine's cache as in a live run.
+#[test]
+#[ignore = "cargo xtask step-ir runs it"]
+fn step_instructions() {
+    #[cfg_attr(
+        not(any(feature = "mod-unicodedata", feature = "mod-ast")),
+        allow(unused_mut, reason = "the opt-in rows are added with their modules")
+    )]
+    let mut rows: Vec<(String, Row, &str, String, String)> = SITES
+        .iter()
+        .enumerate()
+        .map(|(i, &(row, setup, op, times))| {
+            let src = format!("{op}\n").repeat(times);
+            (i.to_string(), row.timed(), setup, src, shown(op, times))
+        })
+        .collect();
+    #[cfg(any(feature = "mod-unicodedata", feature = "mod-ast"))]
+    rows.extend(
+        OPT_IN.iter().enumerate().map(|(i, &(row, setup, op))| {
+            (format!("o{i}"), row, setup, op.to_owned(), shown(op, 1))
+        }),
+    );
+    let Ok(wanted) = std::env::var("MM_STEP_ROWS") else {
+        for (index, row, setup, src, shown) in &rows {
+            // FNV-1a over the setup, a NUL and the program.
+            let mut h = 0xcbf2_9ce4_8422_2325_u64;
+            for b in setup.bytes().chain([0]).chain(src.bytes()) {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            let kind = if *row == Row::Open { "open" } else { "bounded" };
+            println!("step-ir\t{index}\t{h:016x}\t{kind}\t{shown}");
+        }
+        return;
+    };
+    let images = std::env::var("MM_STEP_IMAGES").ok();
+    let count = std::env::var("MM_STEP_COUNT").ok();
+    raise_mmap_threshold();
+    let engine = Engine::new(EngineConfig::default());
+    for spec in wanted.split(';') {
+        let (index, targets) = spec.split_once(':').unwrap_or((spec, ""));
+        let targets: Vec<usize> = targets
+            .split(',')
+            .filter(|t| !t.is_empty())
+            .map(|t| t.parse().expect("a step index"))
+            .collect();
+        let (_, _, setup, src, _) = rows
+            .iter()
+            .find(|row| row.0 == index)
+            .unwrap_or_else(|| panic!("no row {index}"));
+        let code = engine.compile(src, "step.py").expect("compiles");
+        let mut s = Session::new(&engine).expect("session");
+        let p = s.start(&engine.compile(setup, "setup.py").expect("setup compiles"));
+        assert!(matches!(p, Progress::Complete(_)), "setup: {p:?}");
+        if let Some(dir) = &count {
+            // The setup's session warmed the engine; it is not counted.
+            drop(s);
+            count_from_images(&engine, &format!("{dir}/{index}"), &targets, &code);
+            println!("step-ir-counted\t{index}");
+            continue;
+        }
+        s.set_fuel_total(Some(u64::MAX / 2));
+        // The fuel of each step.
+        let mut seen: Vec<u64> = Vec::new();
+        let mut first = Some(&code);
+        let p = loop {
+            if let Some(dir) = &images
+                && targets.contains(&seen.len())
+            {
+                let image = s.snapshot().expect("snapshot");
+                std::fs::write(format!("{dir}/{index}-{}.img", seen.len()), image)
+                    .expect("writes the image");
+                if targets.last() == Some(&seen.len()) {
+                    break None;
+                }
+            }
+            let fuel = s.fuel_total().unwrap_or(0);
+            let p = plain_step(&mut s, first);
+            seen.push(fuel - s.fuel_total().unwrap_or(0));
+            first = None;
+            if p != (Progress::Parked {
+                reason: ParkReason::Deadline,
+            }) {
+                break Some(p);
+            }
+        };
+        let Some(p) = p else {
+            println!("step-ir-images\t{index}");
+            continue;
+        };
+        assert!(matches!(p, Progress::Complete(_)), "{src}: {p:?}");
+        // The first step that charged the most fuel.
+        let most = (0..seen.len())
+            .max_by_key(|&i| (seen[i], std::cmp::Reverse(i)))
+            .unwrap_or(0);
+        let mut picked = vec![0, most, seen.len() - 1];
+        picked.dedup();
+        let picked = picked
+            .iter()
+            .map(|&i| format!("{i}:{}", seen[i]))
+            .collect::<Vec<_>>()
+            .join(",");
+        println!("step-ir-plan\t{index}\t{}\t{picked}", seen.len());
+    }
+}
+
+/// Restores each target step of a row from its image (`<prefix>-<step>.img`)
+/// on `engine` and runs it in the function callgrind counts it in.
+fn count_from_images(engine: &Engine, prefix: &str, targets: &[usize], code: &micro_monty::Code) {
+    for &t in targets {
+        let image = std::fs::read(format!("{prefix}-{t}.img")).expect("an image");
+        let mut s = engine.restore(&image).expect("restores");
+        let counted = if Some(&t) == targets.first() {
+            counted_first
+        } else if Some(&t) == targets.last() {
+            counted_last
+        } else {
+            counted_most
+        };
+        counted(&mut s, (t == 0).then_some(code));
+    }
+}
+
+/// One step of [`step_instructions`]: `code` started, or the session
+/// resumed, until the next safepoint that checks the deadline.
+fn plain_step(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
+    s.set_deadline_with(Box::new(|| 1), 0);
+    match code {
+        Some(code) => s.start(code),
+        None => s.resume(Resume::Continue).expect("resumes"),
+    }
+}
+
+/// [`plain_step`] for a row's first target step, the one callgrind counts.
+#[inline(never)]
+fn counted_first(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
+    // Its own body, so no pass merges the three into one symbol.
+    std::hint::black_box(1_u8);
+    plain_step(s, code)
+}
+
+/// [`plain_step`] for a row's target step between its first and its last.
+#[inline(never)]
+fn counted_most(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
+    std::hint::black_box(2_u8);
+    plain_step(s, code)
+}
+
+/// [`plain_step`] for a row's last target step.
+#[inline(never)]
+fn counted_last(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
+    std::hint::black_box(3_u8);
+    plain_step(s, code)
 }
 
 /// A row's operation as its report shows it: its first line, and how many

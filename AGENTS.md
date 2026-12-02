@@ -38,7 +38,7 @@ just release-dry-run     release.yml dispatched on GitHub, no release (after pre
 - **Dev tier**: `cargo xtask check` before every push to main, rebased onto the latest main. It runs a fixed set of stages plus the stages that guard the paths the change touches, and runs the whole release gate by itself when the change touches what no dev stage judges (the shipped recipe, the release-gate-only gates, the toolchain, `Cargo.lock`, `.cargo/`, a `[profile.*]` line or an `optimize` mark); it prints which and why. Some such changes it cannot see; docs/gates.md lists them, and they need `--release-gate` by hand. A lane runs `cargo xtask check --dev-only`, which never escalates: the split gate on main's tip is its release gate.
 - Gate a stack whose parent is not on main yet with `--base <parent>`, and push it once the parent is main.
 - A facade API or snapshot format change also needs `cargo xtask wasm-host`.
-- **Release gate**: `cargo xtask check --release-gate`, every stage. It runs on main's tip after each push, in the background (on Linux split across four orbs, docs/gates.md), and before every tag. Main may be pushed on the dev tier; a release-gate failure on main is fixed or reverted in the next push, before anything else lands.
+- **Release gate**: `cargo xtask check --release-gate`, every stage. It runs on main's tip after each push, in the background (on Linux split across two orbs, docs/gates.md), and before every tag. Main may be pushed on the dev tier; a release-gate failure on main is fixed or reverted in the next push, before anything else lands.
 - **Before a tag**: `just pretag` and the long runs (`gc-stress`, `difffuzz`, the fuzz targets, the correctness sweeps). The first commit after a tag is `just seed-floors`.
 
 ## Ir gates
@@ -49,10 +49,11 @@ Instruction counts on Linux, judged against the base and against each count's fl
 - `wasm-ir` (release gate; the shipped wasip1 `mm` under wasmtime): a program +1.0%, the geomean +0.5%, `startup` +300 instructions.
 - `v8-ir` (release gate; V8's generated code on both `wasm32-unknown-unknown` guests): a program +0.5%, a guest's geomean +0.3%.
 - `replay-ir` (release gate; the recorded real sessions on the replay worker): a session +0.5%, the sessions' median ratio +0.3% (`sessions`), a session's allocator calls +0.5% (`sessions-calls`), and any session that diverged on the head only.
+- `step-ir` (release gate; each bounded `tests/steps.rs` row's largest step, restored from a snapshot with fuel set, on glibc, musl and mimalloc; against its floor only): a row past both +1.0% and +10,000 instructions (the 10,000 absorbs mimalloc's randomized mappings, up to 378 Ir between runs [M], and is microseconds against the bound; mimalloc counts with `MIMALLOC_PURGE_DELAY=-1`, as its clocked purges followed wall time). It judges the step bound per push; the timed oracle judges the 50 ms itself at `just pretag`.
 
-An intended rise says why in its commit, with the table, and carries an accept line `<Prefix> <names> <ceiling> <reason>`: `Native-IR-Accepted:` (native-ir and replay-ir), `Wasm-IR-Accepted:` or `V8-IR-Accepted:`, such as `Native-IR-Accepted: dict,startup 1.006 <reason>`. It passes only the names it lists (programs, `geomean`, `sessions` or `sessions-calls`; v8-ir may put `plain/` or `bundle/` before one) up to the ceiling ratio, and raises only their floors. `MM_IR_ACCEPT`, `MM_WASM_IR_ACCEPT` and `MM_V8_IR_ACCEPT` with the same text stand for the line in an uncommitted tree only.
+An intended rise says why in its commit, with the table, and carries an accept line `<Prefix> <names> <ceiling> <reason>`: `Native-IR-Accepted:` (native-ir and replay-ir), `Wasm-IR-Accepted:`, `V8-IR-Accepted:` or `Step-IR-Accepted:` (rows as `<libc>/<hash>`), such as `Native-IR-Accepted: dict,startup 1.006 <reason>`. It passes only the names it lists (programs, `geomean`, `sessions` or `sessions-calls`; v8-ir may put `plain/` or `bundle/` before one) up to the ceiling ratio, and raises only their floors. `MM_IR_ACCEPT`, `MM_WASM_IR_ACCEPT`, `MM_V8_IR_ACCEPT` and `MM_STEP_IR_ACCEPT` with the same text stand for the line in an uncommitted tree only.
 
-- A commit that expects a wasm-ir, v8-ir or replay-ir rise runs that gate by hand first, for its accept line and floor.
+- A commit that expects a wasm-ir, v8-ir, replay-ir or step-ir rise runs that gate by hand first, for its accept line and floor.
 - When you report native-ir, report the whole-process count `bench/callgrind.py` prints second too.
 
 ## Snapshots

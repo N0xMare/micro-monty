@@ -862,7 +862,10 @@ messages; copy wording where behaviour matches.
   steps), and
   fails if a `Bounded` row's longest gap between two safepoints passes
   50 ms on the reference machine, scaled to the one running it (§5.1
-  clause 2; release; `cargo xtask check` runs it alone). A row marked
+  clause 2; release; `just pretag` and `cargo xtask check --release-gate
+  --timed-steps` run it alone). Each row runs twice, without fuel and with
+  a fuel total set. Per push the release gate judges the same steps by
+  instructions (`cargo xtask step-ir`, §13). A row marked
   `Open` is reported without failing; none is. Fuel is bounded the same
   way: on slices of 1,000 units, no slice of a bounded row charges more
   than 2^21 + 2^17 units past what it was given (a chunked step charges
@@ -1205,7 +1208,8 @@ message. Shipped builds also pass `--cfg mm_shipped`, which turns on
 rejects it, `E0658` [M]), so only `RUSTC_BOOTSTRAP=1` builds enable it.
 Shipped codegen has two native gates in `cargo xtask check`: the own
 cases and the corpus run on a natively built shipped `mm` (`cargo xtask
-shipped-mm`), and the step-time oracle (§5.1) is built fully as shipped,
+shipped-mm`), and the step oracle (§5.1; timed, and counted by
+`step-ir`) is built fully as shipped,
 std and libtest rebuilt, each test in its own process
 (`-Zpanic-abort-tests`), so a failing row aborts without its panic
 message but its `OVER` line is printed. Bench Ir (§12) measures the shipped `mm` too:
@@ -3967,22 +3971,34 @@ opens a draft release.
   from `results/gate.jsonl`.
   `conformance/codemode/run.py --check` runs the synthetic code-mode tasks
   on CPython and mm, in the release gate and for changes to its inputs.
-- **Memory and steps:** the memory probes (§11) and the step-time oracle
+- **Memory and steps:** the memory probes (§11) and the step oracle
   (`crates/micro-monty/tests/steps.rs`, §5.1, built fully as shipped in
-  `target/check/steps`: its fuel half beside the
-  other stages, its wall-time half last, alone). A stage passes only when
-  libtest reports each named oracle test passed, not skipped.
+  `target/check/steps`). Its fuel half runs beside the other stages. Per
+  push the release gate judges the steps by instructions (`step-ir`): for
+  glibc, musl's `malloc` and mimalloc, a native pass with a fuel total set
+  picks each bounded row's first step, the first that charged the most
+  fuel and its last, and snapshots the session before each; callgrind
+  then counts each of those steps alone, restored from its image on an
+  engine the row's setup warmed. A row's largest is judged against its
+  floor (`xtask/ir-floors/step-ir.txt`): past +1% and +10,000
+  instructions both it fails unless a
+  `Step-IR-Accepted:` line covers it; a floor moves only past 0.001% of
+  it. A count does not move with code layout or the machine, where the
+  timed oracle's rows moved about 1.7 times between builds with the same
+  instructions [M]. The wall-time half, which judges the 50 ms bound
+  itself, runs in `just pretag` and on demand (`check --release-gate
+  --timed-steps`), last and alone. A stage passes only when libtest
+  reports each named oracle test passed, not skipped.
 - **musl** (Linux; the release gate, and the dev tier for a change under
   `crates/mm-cell-worker/`): the `musl` stage builds `mm` as shipped for
   `<arch>-unknown-linux-musl`, runs the own cases and Monty's corpus on
   it, runs the worker's tests built for that target, then builds the
   worker as shipped and runs its protocol suite on that binary, under its
   seccomp filter, as mimalloc runs on one NUMA node and on two
-  (`MIMALLOC_USE_NUMA_NODES=2`). In the release gate, `steps-musl` runs
-  the step-time oracle's wall-time half there, alone, twice: on musl's
-  `malloc` (`tests/steps.rs`) and on mimalloc
-  (`tests/steps_mimalloc.rs`), the allocator `mm` and the worker
-  register on musl; a failure on one still runs the other.
+  (`MIMALLOC_USE_NUMA_NODES=2`). `step-ir` counts the steps there twice,
+  on musl's `malloc` (`tests/steps.rs`) and on mimalloc
+  (`tests/steps_mimalloc.rs`), the allocator `mm` and the worker register
+  on musl; `just pretag` times them there too.
 - **GC stress** (not in `check`): `cargo xtask gc-stress` reruns the own
   cases, the corpus and durability collecting at every safepoint
   (`--incremental`: an incremental mark in tiny slices at every safepoint,
