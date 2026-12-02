@@ -877,8 +877,11 @@ impl SessionTemplate {
         if session.phase() != Phase::Idle {
             return Err(SnapshotError::Busy);
         }
-        session.vm.collect_now();
-        session.vm.heap.finish_sweep();
+        // After `setup_done` the heap is collected already: once is enough.
+        if !session.vm.heap.idle() {
+            session.vm.collect_now();
+            session.vm.heap.finish_sweep();
+        }
         Ok(SessionTemplate {
             engine: engine.clone(),
             image: session.snapshot()?,
@@ -2621,8 +2624,19 @@ impl Session {
     /// cell drops of it is freed by the next reclamation, which comes
     /// after as much new code as before, at the memory limit, or at a
     /// reset.
+    ///
+    /// Between cells it also collects the session in full, uncharged, as
+    /// [`SessionTemplate::capture`] does, unless nothing was allocated
+    /// since the last collection: the garbage the setup left is freed once
+    /// here, so [`Session::reset`], the setup and this call leave the
+    /// usable memory [`Session::reset_to`] a template captured after them
+    /// leaves.
     pub fn setup_done(&mut self) {
         self.vm.setup_done();
+        if self.phase() == Phase::Idle && self.poisoned.is_none() && !self.vm.heap.idle() {
+            self.vm.collect_now();
+            self.vm.heap.finish_sweep();
+        }
     }
 
     /// The limits the session was made or restored with.

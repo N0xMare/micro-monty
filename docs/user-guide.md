@@ -656,9 +656,13 @@ with a full collection, once enough code was loaded since it last did
 (docs/spec.md §11, "Session lifetime"); a setup's code is in use for the
 whole session, so counting it only makes that collection run during the
 first few cells and free nothing. `setup_done` takes the code loaded so
-far out of the count. It frees and keeps nothing by itself: the setup's
-code is still charged to the memory limit, and if a cell later drops part
-of it (`del helper`), the next such collection frees it. The mark is
+far out of the count, and collects the session in full, uncharged, as
+`SessionTemplate::capture` does, so the garbage the setup left is freed
+once, before the first cell: `reset()`, the setup and `setup_done()` then
+leave the usable memory a `reset_to` of a template captured after them
+leaves. It keeps the setup's code: that stays charged to the memory
+limit, and if a cell later drops part of it (`del helper`), the next
+reclamation frees it. The mark is
 part of a snapshot: a session restored from an image taken after the call
 (a template's `instantiate`, `reset_to`, `Engine::restore`) is marked as
 the original was, and needs no call; one restored from an image taken
@@ -924,7 +928,8 @@ written natively restores on both wasm targets of the same build id.
 
 `capture` collects the setup session first (in full, uncharged), so the
 template holds none of the garbage the setup left: every session made from
-it reads the whole image.
+it reads the whole image. `setup_done` runs the same collection, and a
+capture right after it does not collect again.
 
 **Say the template is the setup.** Call `session.setup_done()` before
 capturing the template ("Driving a session"). The template holds the

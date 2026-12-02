@@ -3539,9 +3539,12 @@ fn reset_to_a_template_is_a_fresh_session_and_its_setup() {
         Engine::new(EngineConfig::default().with_limits(Limits::new().with_memory(3 << 20)));
     let mut tools = HostModule::untyped("", &["tool"]);
     tools.constants = vec![("CONF".to_owned(), HostValue::List(vec![HostValue::Int(1)]))];
+    // `setup_done` frees what the setup left, as the capture does.
     let setup = |s: &mut Session, out: &Arc<Mutex<String>>| {
         s.define(&tools).expect("defines");
-        run_cell(s, &engine, out, SETUP, Run::Plain)
+        let log = run_cell(s, &engine, out, SETUP, Run::Plain);
+        s.setup_done();
+        log
     };
     let session = |out: &Arc<Mutex<String>>| {
         let mut s = Session::new_with(&engine, counting_settings(out)).expect("session");

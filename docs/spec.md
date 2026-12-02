@@ -362,7 +362,10 @@ functional form instead. The check does not consult function-local bindings.
   program state: host call ids and `Task-N` numbers continue, the entropy
   source goes on, and code loaded for earlier cells stays loaded (an
   import charges less fuel the second time). `Session::reset_to` and a new
-  session share nothing with the cells before. Checked by
+  session share nothing with the cells before. A reset, the setup and
+  `Session::setup_done` leave the usable memory a `reset_to` of a template
+  captured after them leaves: `setup_done` collects in full, uncharged, as
+  `SessionTemplate::capture` does. Checked by
   `conformance/reset`: probes, and a walk that writes to everything a cell
   can reach by attribute and item from the builtins, the host's
   definitions and every importable module, then looks for the writes
@@ -2852,6 +2855,7 @@ Session::cancel() -> bool                                         // drops the c
 Session::snapshot(&mut self) / snapshot_with_limit(max_bytes) -> Result<Vec<u8>, SnapshotError>   // output capped at the memory limit by default
 Session::reset() -> Result<(), PyException>                       // keeps loaded bundled code and prelude parts; gives back committed memory
 Session::reset_to(&SessionTemplate) -> Result<(), SnapshotError> // takes the template's guest state; keeps host settings and continues counters
+Session::setup_done()                                             // the code so far is the setup; between cells, a full uncharged collection as capture runs
 SessionTemplate::capture(&Engine, &mut Session) / instantiate() / image() / from_image(..)
 Engine::with_module_cache(bytes) / with_host_code_in_snapshots(bool)
 
@@ -3179,7 +3183,10 @@ code. The cost includes a heap scan.
 
 The count starts anew at each reclamation and at `Session::reset`, and at
 `Session::setup_done`, by which a host says the code loaded so far is the
-session's setup (host definitions, a bootstrap cell's functions). A setup
+session's setup (host definitions, a bootstrap cell's functions). Between
+cells `setup_done` also collects in full, uncharged, as a template's
+capture does, unless nothing was allocated since the last collection (a
+capture after it then collects nothing again); it reclaims no code. A setup
 stays reachable, so counted, it brings the first reclamation forward to
 the session's first cells, where the collection frees nothing; a new
 session's count starts at zero, with the prelude's and the host modules'
