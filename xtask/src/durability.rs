@@ -46,6 +46,9 @@
 //! in-process modes on wasm (`wasm`, `wasm-parks`, `wasm-snapshot`), each
 //! compared with the native unparked run.
 //!
+//! The cross-target modes may differ in the digest in every case
+//! ([`CROSS_DIGEST`]); `RESULTS` holds no digest entry for them.
+//!
 //! `--record` only shrinks `RESULTS`: it rewrites it without the entries no
 //! run differed in. It runs the subset at both gates' policies (`1:100`
 //! and `1:1000`, beside `5:50`), takes no other policy or filter, and
@@ -119,6 +122,14 @@ const SCRATCH_PREFIX: &str = "mm-durability-";
 const NATIVE_MODES: [&str; 4] = ["parks", "snapshot", "restore", "restore-vs-snapshot"];
 const CROSS_MODES: [&str; 4] = ["cross", "wasm", "wasm-parks", "wasm-snapshot"];
 const COLUMNS: [&str; 4] = ["report", "fuel", "digest", "refused"];
+/// The one rule for the cross-target modes' digests: an image holds the
+/// bytes charged outside the arena as the target that wrote it counts
+/// them (`Vec` capacities, the word size), so the final image follows the
+/// target in every case that charges any (the accounting cause in
+/// `RESULTS`). The gate allows it in every case instead of an entry per
+/// case and mode; report, fuel and `refused` stay per case.
+const CROSS_DIGEST: &str =
+    "the cross-target modes (cross, wasm, wasm-parks, wasm-snapshot) may differ in digest";
 
 /// A recorded difference: the columns and why.
 struct Recorded {
@@ -439,7 +450,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         for (mode, columns) in &o.diffs {
             let allowed = recorded.get(&(o.file.clone(), mode.clone()));
             for column in columns {
-                if no_digest && column == "digest" {
+                // The cross-target modes may differ in the digest, every
+                // case: no entry allows it ([`CROSS_DIGEST`]).
+                if column == "digest" && (no_digest || CROSS_MODES.contains(&mode.as_str())) {
                     continue;
                 }
                 let entry = seen.entry((o.file.clone(), mode.clone())).or_default();
@@ -584,6 +597,13 @@ fn read_results(path: &Path) -> Result<BTreeMap<(String, String), Recorded>, Str
             || !columns.iter().all(|c| COLUMNS.contains(&c.as_str()))
         {
             return Err(bad());
+        }
+        if CROSS_MODES.contains(&mode) && columns.iter().any(|c| c == "digest") {
+            return Err(format!(
+                "{}:{}: {file} {mode}: {CROSS_DIGEST}, so no entry names it",
+                path.display(),
+                n + 1
+            ));
         }
         // A snapshot never changes the session (docs/spec.md §9.3): within
         // a target and GC mode, report and fuel do not depend on parks,

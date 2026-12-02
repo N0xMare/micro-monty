@@ -73,7 +73,7 @@ An intended rise says why in its commit, with the table, and carries an accept l
 ## Results
 
 - Results that move on purpose are rerun and committed: `conformance/results/` (`cargo xtask conformance`), and `conformance/codemode/real/results/gate.jsonl` with a `why`.
-- `conformance/durability-results.txt` is recorded once per push, on the stack's tip (`cargo xtask durability --record`, then `--cross-target --record`). A `report` or `fuel` difference is a bug and is not recorded.
+- `conformance/durability-results.txt` is recorded once per push, on the stack's tip (`cargo xtask durability --record`, then `--cross-target --record`). A `report` or `fuel` difference is a bug and is not recorded. The cross-target modes may differ in `digest` in every case, so the file holds no digest entry for them.
 - The idle-state census and the carry gate are not in `check`; docs/gates.md says how to run them.
 
 ## Working agreements
