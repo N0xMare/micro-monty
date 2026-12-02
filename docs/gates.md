@@ -58,7 +58,7 @@ Plain `check` runs every stage, and says why, when the files changed since the m
 
 ### Release gate
 
-`cargo xtask check --release-gate` runs every stage `check` defines, including those the dev tier leaves out: the timed step oracle (on musl too), memory probes, package, wasm-ir, v8-ir, replay-ir, the wasip1 runs, `durability-short` on the shipped native `mm`, wasm-host, js-host, codemode and the real replay.
+`cargo xtask check --release-gate` runs every stage `check` defines, including those the dev tier leaves out: the timed step oracle (on musl too), memory probes, package, wasm-ir, v8-ir, replay-ir, the wasip1 runs, `durability-short` on the shipped native `mm`, wasm-host, js-host, codemode and the real replay. It runs Monty's corpus natively once, on the shipped `mm` (`shipped-cases`); `conformance-mm`, on the release-profile `mm`, is the dev tier's.
 
 ### Release gate on Linux: the split
 

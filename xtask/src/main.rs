@@ -575,6 +575,7 @@ fn check(args: &[String]) -> Result<(), String> {
                 &["durability", "--fine", durability::DEV_FINE]
             })),
         Stage::new("conformance").run(task(&["conformance", "--check"])),
+        // The dev tier's corpus run; the release gate's is `shipped-cases`'.
         Stage::new("conformance-mm").after(&["mm"]).run(mm_task(&[
             "conformance",
             "--engine",
@@ -1039,6 +1040,12 @@ fn check(args: &[String]) -> Result<(), String> {
                     )),
             );
         }
+    }
+    if release_gate {
+        // The release gate runs the corpus natively once, on the shipped
+        // `mm` (`shipped-cases`): the same `conformance --check` against
+        // the same results, on the binary that ships.
+        stages.retain(|s| s.name != "conformance-mm");
     }
     if let Some(pilot) = pilot {
         return pilot.execute(&root, stages, &head, base, ir_base, &host);
