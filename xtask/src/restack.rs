@@ -53,8 +53,40 @@ use crate::{wasm_wall::git, workspace_root};
 const GOLDEN: &str = "crates/micro-monty/tests/golden";
 const GOLDEN_RS: &str = "crates/micro-monty/tests/golden.rs";
 const USAGE: &str = "usage: cargo xtask restack [--resolved <commit>] <commit|a..b>...";
-/// The author and committer of every commit in the repository.
-const IDENTITY: &str = "n0x <54751288+N0xMare@users.noreply.github.com>";
+/// The author and committer email of every commit in the repository;
+/// any name.
+pub(crate) const IDENTITY: &str = "54751288+N0xMare@users.noreply.github.com";
+/// Trailers no commit carries.
+const FORBIDDEN: [&str; 2] = ["amp-thread-id:", "co-authored-by:"];
+
+/// What is wrong with the commits of `range` (`A..B`) by the
+/// repository's commit rule: an author or committer email other than [`IDENTITY`], or an
+/// `Amp-Thread-ID` or `Co-authored-by` line. Empty when nothing.
+pub(crate) fn identity_errors(root: &Path, range: &str) -> Result<Vec<String>, String> {
+    let log = git(
+        root,
+        &["log", "--format=%h %s%x1f%ae%x1f%ce%x1f%B%x1d", range],
+    )?;
+    let mut errors = Vec::new();
+    for record in log.split('\x1d').map(str::trim).filter(|r| !r.is_empty()) {
+        let [subject, author, committer, body] = record.splitn(4, '\x1f').collect::<Vec<_>>()[..]
+        else {
+            return Err(format!("cannot read the commits of {range}"));
+        };
+        if author != IDENTITY || committer != IDENTITY {
+            errors.push(format!(
+                "{subject}: authored by {author} and committed by {committer}, not {IDENTITY}"
+            ));
+        }
+        if let Some(line) = body.lines().find(|l| {
+            let l = l.trim_start().to_ascii_lowercase();
+            FORBIDDEN.iter().any(|f| l.starts_with(f))
+        }) {
+            errors.push(format!("{subject}: carries `{}`", line.trim()));
+        }
+    }
+    Ok(errors)
+}
 
 /// Each image's snapshot build id by file name (`None`: not an image).
 type Ids = BTreeMap<String, Option<[u8; 32]>>;
@@ -236,10 +268,7 @@ fn prepare(
     let commits = commits(root, resolved, rest)?;
     // A hand commit, as a stop can ask for, takes the local identity
     // unless told otherwise; restack goes on only on top of the rule's.
-    let who = git(
-        root,
-        &["log", "-1", "--format=%h %s%n%an <%ae>%n%cn <%ce>", "HEAD"],
-    )?;
+    let who = git(root, &["log", "-1", "--format=%h %s%n%ae%n%ce", "HEAD"])?;
     let [subject, author, committer] = who.lines().collect::<Vec<_>>()[..] else {
         return Err("restack: cannot read HEAD's author and committer".to_owned());
     };
@@ -247,7 +276,7 @@ fn prepare(
         // `--reset-author` also takes a new author date: only for another's.
         return Err(format!(
             "restack: HEAD ({subject}) is authored by {author} and committed by {committer}; \
-             the repository's identity is {IDENTITY}. Mend it (`git -c user.name=n0x -c \
+             the repository's email is {IDENTITY}. Mend it (`git -c user.name=n0x -c \
              user.email=54751288+N0xMare@users.noreply.github.com commit --amend \
              --cleanup=verbatim --no-edit{}`) before restacking onto it",
             if author == IDENTITY {
@@ -303,15 +332,7 @@ fn commits(root: &Path, resolved: Option<&String>, args: &[String]) -> Result<Ve
         }
     }
     for commit in &commits {
-        let log = git(
-            root,
-            &[
-                "log",
-                "-1",
-                "--format=%h %s%n%P%n%an <%ae>%n%cn <%ce>",
-                commit,
-            ],
-        )?;
+        let log = git(root, &["log", "-1", "--format=%h %s%n%P%n%ae%n%ce", commit])?;
         let [subject, parents, author, committer] = log.lines().collect::<Vec<_>>()[..] else {
             return Err(format!("restack: cannot read {commit}"));
         };
@@ -324,7 +345,7 @@ fn commits(root: &Path, resolved: Option<&String>, args: &[String]) -> Result<Ve
         if author != IDENTITY || committer != IDENTITY {
             return Err(format!(
                 "restack: {subject} is authored by {author} and committed by {committer}; \
-                 the repository's identity is {IDENTITY}, and restack copies both"
+                 the repository's email is {IDENTITY}, and restack copies both"
             ));
         }
     }
@@ -819,6 +840,56 @@ fn commit_as(root: &Path, picked: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_commit_needs_the_rule_s_email_and_no_agent_trailer() {
+        let dir = env::temp_dir().join(format!("mm-identity-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_default();
+        let run = |args: &[&str], name: &str, email: &str| {
+            let ok = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_AUTHOR_NAME", name)
+                .env("GIT_AUTHOR_EMAIL", email)
+                .env("GIT_COMMITTER_NAME", name)
+                .env("GIT_COMMITTER_EMAIL", email)
+                .output()
+                .is_ok_and(|o| o.status.success());
+            assert!(ok, "git {args:?}");
+        };
+        let commit = |message: &str, name: &str, email: &str| {
+            run(
+                &["commit", "-q", "--allow-empty", "-m", message],
+                name,
+                email,
+            );
+        };
+        run(&["init", "-q"], "", "");
+        commit("base", "n0x", IDENTITY);
+        // Any name passes with the email.
+        commit("renamed", "someone else", IDENTITY);
+        let errors = |dir: &Path| identity_errors(dir, "HEAD~1..HEAD");
+        assert_eq!(errors(&dir), Ok(Vec::new()));
+        commit("mine", "n0x", "n0x@example.com");
+        assert_eq!(errors(&dir).map(|e| e.len()), Ok(1));
+        commit(
+            "body\n\nAmp-Thread-ID: https://ampcode.com/threads/T-x",
+            "n0x",
+            IDENTITY,
+        );
+        assert_eq!(errors(&dir).map(|e| e.len()), Ok(1));
+        commit(
+            "body\n\nco-authored-by: Amp <amp@ampcode.com>",
+            "n0x",
+            IDENTITY,
+        );
+        assert_eq!(errors(&dir).map(|e| e.len()), Ok(1));
+        // A line that only mentions a trailer passes.
+        commit("Say Amp-Thread-ID: lines are refused", "n0x", IDENTITY);
+        assert_eq!(errors(&dir), Ok(Vec::new()));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn blessing_under_the_id_an_image_carries_is_no_move() {

@@ -23,6 +23,7 @@ How micro-monty's local gates run and judge a change. AGENTS.md has the rules an
 ## How `check` runs
 
 - Stages run at the same time where their order allows (`xtask/src/check.rs`). `mm`, `durability` and the workspace tests run at normal priority, the rest at `nice` 10. In the release gate the step oracle's wall-time half (`steps`, and on Linux `steps-musl` on musl's `malloc` and on mimalloc) runs last, with the machine to itself; the dev tier runs only its fuel half, when the change adds it. Each stage logs to `target/check/logs/<stage>.log`; the first failure stops the rest and prints the end of its log.
+- Before any stage, `check` refuses a commit since the merge base whose author or committer email is not `54751288+N0xMare@users.noreply.github.com` (any name passes), or that carries an `Amp-Thread-ID` or `Co-authored-by` line. `restack` checks the same email.
 - `check` prints the base and head it judged. `--base <rev>` measures from `rev` instead of `origin/main`: the tier's paths, size and the Ir gates. It refuses a `--base` that already holds HEAD when the tree is clean.
 - `--ir-base <tag>` makes only the four Ir gates measure from a tag, for a floor seed that lands late (`cargo xtask check --release-gate --ir-base <tag>`); size and the tier's paths stay on `--base`.
 - Durability parks the own cases and the corpus subset at `1:100` in the dev tier and at `1:1000` in the release gate, or in the dev tier when the change touches what an image holds.

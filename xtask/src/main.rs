@@ -428,6 +428,19 @@ fn check(args: &[String]) -> Result<(), String> {
     if ir_base != base {
         println!("check: the Ir gates measure from {ir_base}");
     }
+    // Every commit since the base has the repository's identity, without an
+    // Amp-Thread-ID or Co-authored-by line: refused before any stage runs.
+    if let Some(merge_base) = &merge_base {
+        let errors = restack::identity_errors(&root, &format!("{merge_base}..HEAD"))?;
+        if !errors.is_empty() {
+            return Err(format!(
+                "check: commits since {merge_base} break the repository's commit rule (email {}, \
+                 no Amp-Thread-ID or Co-authored-by):\n  {}",
+                restack::IDENTITY,
+                errors.join("\n  ")
+            ));
+        }
+    }
     // The files the change touches, for the stages its paths add.
     let changed = merge_base
         .as_deref()
