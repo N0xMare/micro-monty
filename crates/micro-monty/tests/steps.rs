@@ -1,6 +1,7 @@
 //! The step-time oracle: no native step runs longer than [`LIMIT`] between
-//! two safepoints at the default limits (docs/spec.md §5, "Bounded native
-//! steps"). Each row runs with a deadline already past, set again after
+//! two safepoints at the default limits, with or without a fuel limit set
+//! (docs/spec.md §5, "Bounded native steps"; rows made with [`with_fuel`]
+//! set one). Each row runs with a deadline already past, set again after
 //! every park, so every safepoint that reads the clock parks; the longest
 //! wall time between two parks is the row's longest step. Release builds
 //! only: `cargo xtask check` builds it as shipped (std rebuilt,
@@ -198,13 +199,28 @@ impl Row {
 /// The row that must park with a mark held: [`gaps`]' third count.
 const HELD_MARK_ROW: &str = "k = d.items() - e";
 
+/// A row's setup with a fuel limit set: [`gaps`] sets one too large to
+/// park, so the row's steps include the estimates natives make only
+/// under a limit (`Vm::native_short`). The bound holds with a fuel limit
+/// set as at the default limits (docs/spec.md §5).
+macro_rules! with_fuel {
+    ($setup:expr) => {
+        concat!("# with a fuel limit\n", $setup)
+    };
+}
+const WITH_FUEL: &str = with_fuel!("");
+
 /// The longest wall time between two safepoints while `src` runs after
 /// `setup`, the number of parks, and how many of them held a mark.
+/// With [`with_fuel`], under a fuel limit too large to park.
 fn gaps(engine: &Engine, setup: &str, src: &str) -> (Duration, usize, usize) {
     let mut s = Session::new(engine).expect("session");
     let p = s.start(&engine.compile(setup, "setup.py").expect("setup compiles"));
     assert!(matches!(p, Progress::Complete(_)), "setup: {p:?}");
     let code = engine.compile(src, "step.py").expect("compiles");
+    if setup.starts_with(WITH_FUEL) {
+        s.set_fuel(Some(u64::MAX / 2));
+    }
     let (mut worst, mut parks, mut marked) = (Duration::ZERO, 0, 0);
     let mut t = Instant::now();
     s.set_deadline(Some(t));
@@ -3524,6 +3540,30 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         Row::Bounded,
         "xs = [65] * 8_388_608; b = bytearray(b'xyz')",
         "b[1:2] = xs\nassert len(b) == len(xs) + 2 and b[:2] == b'xA' and b[-2:] == b'Az'",
+        1,
+    ),
+    // Rows #13 and #173 and a sum of distinct heap ints, with a fuel
+    // limit. `sum` and `math.prod` of a list or tuple priced every item
+    // before the call, in one step: 11 and 23 ms more than without a
+    // limit, and 93 to 106 ms for 3M distinct or 8M equal heap ints [M].
+    // Now each addition or product that may park first starts a step of
+    // its own, priced at its `_more` call (`Vm::costly`).
+    (
+        Row::Bounded,
+        with_fuel!("xs = [float(i) for i in range(4_000_000)]"),
+        "t = sum(xs)",
+        1,
+    ),
+    (
+        Row::Bounded,
+        with_fuel!("import math\nxs = [1.5] * 8_000_000"),
+        "y = math.prod(xs)",
+        1,
+    ),
+    (
+        Row::Bounded,
+        with_fuel!("xs = [(1 << 64) + i for i in range(3_000_000)]"),
+        "t = sum(xs)",
         1,
     ),
 ];

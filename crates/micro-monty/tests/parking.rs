@@ -1395,10 +1395,13 @@ fn big_int_builtins_the_fuel_cannot_pay_park_before_they_start() {
     // functions over big ints park as the operators do. The operands are built in a cell
     // without a fuel limit, so only the builtin can park. A builtin called
     // by a native (`map`) runs, charging after. What a builtin asks for is
-    // its charge, within a factor of two of what the cell spends unparked.
+    // its charge, within a factor of two of what the cell spends unparked;
+    // `sum` and `math.prod` ask for one addition or product at a time, so
+    // a sum of additions that each cost less than 2^16 units never parks
+    // first, and three additions of `b` ask for one's charge.
     let engine = Engine::new(EngineConfig::default());
     // Each under the 50 ms one operation may take (`intops::WORK_MAX`).
-    let setup = "import math\nm = 3 ** 1_500 + 2\nx = 3 ** 40_000\ny = x * x\nz = 3 ** 20_000\nw = 3 ** 10_000\n";
+    let setup = "import math\nm = 3 ** 1_500 + 2\nx = 3 ** 40_000\ny = x * x\nz = 3 ** 20_000\nw = 3 ** 10_000\nb = 1 << 17_000_000\n";
     for (src, want) in [
         ("print(pow(m - 2, m, m) % 1000)", "717"),
         ("print(pow(x, 3).bit_length())", "190196"),
@@ -1412,6 +1415,7 @@ fn big_int_builtins_the_fuel_cannot_pay_park_before_they_start() {
         ("print(math.isqrt(z).bit_length())", "15850"),
         ("print(math.gcd(z, w * 2).bit_length())", "15850"),
         ("print(sum([x] * 3_000).bit_length())", "63411"),
+        ("print(sum([b] * 3).bit_length())", "17000002"),
         ("print(math.prod([x, x, x]).bit_length())", "190196"),
         (
             "print([r % 1000 for r in map(pow, [m - 2], [m], [m])])",
@@ -1440,8 +1444,13 @@ fn big_int_builtins_the_fuel_cannot_pay_park_before_they_start() {
         let p = s.start(&engine.compile(src, "big.py").expect("compiles"));
         assert!(matches!(p, Progress::Complete(_)), "{src}: {p:?}");
         let spent = u64::MAX / 2 - s.fuel().expect("fuel");
-        if src.contains("map(") {
+        if src.contains("map(") || src.contains("[x] * 3_000") {
             assert_eq!(wanted, 0, "{src}");
+        } else if src.contains("[b] * 3") {
+            assert!(
+                (1 << 16..=spent / 3).contains(&wanted),
+                "{src}: wanted {wanted}, spent {spent}"
+            );
         } else {
             assert!(wanted >= 1 << 16, "{src}: wanted {wanted}");
             assert!(

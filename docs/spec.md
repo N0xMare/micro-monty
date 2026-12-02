@@ -514,13 +514,24 @@ messages; copy wording where behaviour matches.
 - **Natives charge fuel** in proportion to work (sort, replace, join, bigint,
   json, re), so a long native call still reaches the deadline check. Int
   `*`, `**`, `/`, `//` and `%`, and the big-int builtins a `CALL` runs
-  directly (`pow`, `divmod`, `sum`/`math.prod` of a list or tuple,
-  `math.factorial`/`perm`/`comb`/`isqrt`/`gcd`/`lcm`, `sorted` and
-  `list.sort` of a list or tuple; `Vm::native_short`), estimate their
-  charge first; one of at least 2^16 units that the fuel left cannot pay
-  parks with the instruction not started (`Vm::fuel_short`,
-  `Session::fuel_wanted`), and the next `resume` runs it (only after such a
-  park: after any other, the next one still checks). `factorial`'s product
+  directly (`pow`, `divmod`, `math.factorial`/`perm`/`comb`/`isqrt`/
+  `gcd`/`lcm`, `sorted` and `list.sort` of a list or tuple;
+  `Vm::native_short`), estimate their charge first; one of at least 2^16
+  units that the fuel left cannot pay parks with the instruction not
+  started (`Vm::fuel_short`, `Session::fuel_wanted`), and the next
+  `resume` runs it (only after such a park: after any other, the next one
+  still checks). `sum` and `math.prod` estimate each big-int addition or
+  product on its own (`Vm::costly`): under a fuel limit a fold step ends
+  before one of at least 2^16 units unless the step's `_more` call
+  estimated it as the step's first, so each such operation starts a step
+  of its own, whose `_more` call estimates it and parks the same way. A
+  sum puts the item it took back into its list's or tuple's iterator; a
+  sum over any other iterator, which takes nothing back, charges its
+  additions after, as an unchunked native does (`math.prod` reads any
+  iterable into a list first). After such a park `fuel_wanted` is that one
+  operation's charge, not the call's: estimating every item before the
+  call was one native step over the whole list (360M Ir for 8M floats,
+  270 to 350 ms for 2M heap ints [M]). `factorial`'s product
   tree is charged at Karatsuba's cost (`math::product_cost`: 9–10 ns per
   unit from n = 50,000 to 800,000, where a loop iteration is about 10 [M]).
   Superlinear int work estimated past 45 ms (`intops::WORK_MAX`) and ints
@@ -652,9 +663,9 @@ messages; copy wording where behaviour matches.
 - **Bounded native steps.** On every site
   `crates/micro-monty/tests/steps.rs` lists as `Bounded`, no native step
   runs longer than about 50 ms between two safepoints at the default
-  limits, so a deadline, a park request or mm-wasm's epoch grace (100 ms
-  plus 0.75 ms per MiB of the memory limit, in wall time and in epoch
-  ticks the guest runs through) waits at most that long on one. It is not an invariant: full collections (§5.1 clause 2) and sites
+  limits, with or without a fuel limit set, so a deadline, a park request
+  or mm-wasm's epoch grace (100 ms plus 0.75 ms per MiB of the memory
+  limit, in wall time and in epoch ticks the guest runs through) waits at most that long on one. It is not an invariant: full collections (§5.1 clause 2) and sites
   no row covers can run longer.
 
   A native whose work grows with its data runs its first step itself,
@@ -842,7 +853,10 @@ messages; copy wording where behaviour matches.
     tasks or builds a gather of many children.
 
   `crates/micro-monty/tests/steps.rs` is the oracle: each row runs a site
-  near the default limits with a deadline set again after every park, and
+  near the default limits with a deadline set again after every park (a
+  row whose setup is `with_fuel!` also under a fuel limit too large to
+  park, so the estimates natives make only under a limit are in its
+  steps), and
   fails if a `Bounded` row's longest gap between two safepoints passes
   50 ms on the reference machine, scaled to the one running it (§5.1
   clause 2; release; `cargo xtask check` runs it alone). A row marked
@@ -946,7 +960,8 @@ are the rules above. Where the code falls short, the clause says so under
    heap, where a collection, a park or a snapshot sees it.
 2. **A step is short.** Between two safepoints a native does at most
    about 50 ms of work in a native release build at the default limits
-   (256 MiB memory, no object over 64 MiB, `mm_core::MAX_OBJECT_BYTES`):
+   (256 MiB memory, no object over 64 MiB, `mm_core::MAX_OBJECT_BYTES`),
+   with or without a fuel limit set:
    at most `nstep::STEP_WORK` (2^17) units for a chunked step, or one
    operation over one object at the cap. On wasm the bound is the host's
    epoch grace, 100 ms plus 0.75 ms per MiB of the memory limit in wall
@@ -3133,7 +3148,7 @@ One limit per resource the engine can exhaust:
 | Wall time | deadline | the host's clock (`set_deadline`, or `set_deadline_with` and the host's own `now()`) read at each safepoint check (§8.6); one-shot, parks (`Parked{Deadline}`) | host-set (none by default) |
 | Python stack | frame depth | `RecursionError` | 1000 |
 | Rust stack | native nesting depth | parser and compiler depth-counted (`MAX_NESTING`); run-time nesting on arena stacks (§5) | 256 KiB host thread to run, about 650 KiB to compile [M] |
-| CPU in one native call | int ↔ str digits; fuel charged by natives | CPython's 4300-digit limit; proportional fuel; an operation estimated at 65,536 units or more parks before starting when the fuel left cannot pay (`Session::fuel_wanted`): the int operators `*`, `**`, `/`, `//`, `%` and, called straight from Python code, `pow`, `divmod`, `sum` and `math.prod` of a list or tuple, `math.factorial`/`perm`/`comb`/`isqrt`/`gcd`/`lcm`, `sorted` and `list.sort`; other long natives run in steps of at most 2^17 units (§5) | 4300 |
+| CPU in one native call | int ↔ str digits; fuel charged by natives | CPython's 4300-digit limit; proportional fuel; an operation estimated at 65,536 units or more parks before starting when the fuel left cannot pay (`Session::fuel_wanted`): the int operators `*`, `**`, `/`, `//`, `%` and, called straight from Python code, `pow`, `divmod`, each big-int addition or product of `sum` and `math.prod` of a list or tuple, `math.factorial`/`perm`/`comb`/`isqrt`/`gcd`/`lcm`, `sorted` and `list.sort`; other long natives run in steps of at most 2^17 units (§5) | 4300 |
 | Int size and superlinear int work | bits; estimated native time | an int past 2^26 bits (`intops::MAX_BITS`; linear operations on it take at most about 21 ms [M]) and a superlinear operation (`*`, `//`, `%`, `divmod`, `**`, `pow(a, e, m)`, `str()` and `int()` with the digit limit off, `math.factorial`/`comb`/`perm`/`isqrt`/`gcd`/`lcm`, `round(x, -k)`) whose time, estimated from its algorithm (Karatsuba's products, the squarings of `**`), is past 45 ms (`intops::WORK_MAX`) raise `MemoryError` before starting (the latter with "integer operation too large"), so no such step runs past 50 ms. Reducing an int at the cap by a modulus of up to 128 bits (`%`, `//`, `divmod`, `pow(a, e, m)`'s base, `math.gcd`) takes short division and is not refused [M]. CPython computes these: `3 ** (2 ** 22)` in 0.61 s, `math.factorial(50_000)` | 2^26 bits; 45 ms |
 | Output | byte cap | host callback | host-set |
 | Completion text | `repr`/`str` of a cell's result | cut by the facade (`Session::set_text_limit`, `set_text_cut`) | 1 MiB, or the memory limit if less |

@@ -2967,6 +2967,35 @@ impl Vm {
         self.set_slot_hot(r, 0, Value::NONE);
     }
 
+    /// The item `next` would take from a list's or tuple's iterator,
+    /// left in it; `None` for other iterators and at the end.
+    pub(crate) fn iter_peek(&self, itv: Value) -> Option<Value> {
+        let r = itv.as_obj().filter(|_| itv.is_obj_kind(ty::ITER as u8))?;
+        let &[seq, kind, a, ..] = self.heap.slot_words(r).ok()? else {
+            return None;
+        };
+        if !matches!(kind, it::LIST | it::TUPLE) {
+            return None;
+        }
+        let w = self.seq_words(Value::from_bits(seq)?);
+        Value::from_bits(*w.get(usize::try_from(a).ok()?)?)
+    }
+
+    /// Puts the item [`Vm::iter_next`] just took back into a list's or
+    /// tuple's iterator; false, taking nothing back, for other iterators.
+    pub(crate) fn iter_unpull(&mut self, itv: Value) -> bool {
+        let Some(r) = itv.as_obj().filter(|_| itv.is_obj_kind(ty::ITER as u8)) else {
+            return false;
+        };
+        match self.heap.slot_words(r) {
+            Ok(&[_, it::LIST | it::TUPLE, a, ..]) if a > 0 => {
+                self.set_raw(r, 2, a - 1);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// `next(it)`: `None` when exhausted.
     pub(crate) fn iter_next(&mut self, itv: Value) -> Result<Option<Value>, Raised> {
         if itv.is_obj_kind(ty::ITER as u8) {

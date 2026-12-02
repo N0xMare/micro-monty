@@ -117,6 +117,6 @@ Always the owner's call:
 - No `unsafe`: the workspace forbids it. The spec §5 exceptions are the mm-wasm guest's import block, `mm-wasm-alloc` (temporary) and the `mm-cell-worker` binary's seccomp FFI; a new one needs a spec change.
 - One dispatch loop on the Rust stack: builtins that can reach user code hand off to prelude bytecode, never a nested `run`, so a cell can pause anywhere.
 - Every guest-reachable error is a Python exception, never a panic, and every Rust recursion is iterative or depth-counted (`RecursionError`).
-- Native steps are bounded: about 50 ms between safepoints at the default limits (`tests/steps.rs`, timed on shipped codegen).
+- Native steps are bounded: about 50 ms between safepoints at the default limits and with any fuel limit set (`tests/steps.rs`, timed on shipped codegen).
 - CPython 3.14 is the oracle.
 - No serde or new engine dependency unless it wins on size.

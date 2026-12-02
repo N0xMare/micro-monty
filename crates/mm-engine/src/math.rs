@@ -956,7 +956,7 @@ impl Vm {
         }
         let mut i = 0;
         let mut partials = Vec::new();
-        if let Some(v) = self.fold_run(kind, &mut vals, &mut i, &mut raw, &mut partials)? {
+        if let Some(v) = self.fold_run(kind, &mut vals, &mut i, &mut raw, &mut partials, false)? {
             return Ok(v);
         }
         if kind == FSUM {
@@ -971,6 +971,19 @@ impl Vm {
         let mut words = alloc::vec![kind, i as u64];
         words.extend_from_slice(&raw);
         self.chunk_rest(crate::nstep::op::MATH_FOLD, &vals, &words)
+    }
+
+    /// The product so far and the next item of the `math.prod` fold in
+    /// `state` (`_more`'s argument): the first multiplication its next
+    /// step runs.
+    pub(crate) fn fold_next_product(&self, state: Value) -> Option<(Value, Value)> {
+        let (vals, w) = self.nstate_get::<3, 11>(crate::nstep::op::MATH_FOLD, state)?;
+        let i = usize::try_from(w[2]).ok()?;
+        let x = self
+            .seq_words(vals[0])
+            .get(i)
+            .and_then(|&w| Value::from_bits(w))?;
+        (w[1] == PROD).then_some((vals[1], x))
     }
 
     /// One step of a long fold.
@@ -1007,7 +1020,7 @@ impl Vm {
                     .map(|c| f64::from_le_bytes(*c)),
             );
         }
-        if let Some(v) = self.fold_run(kind, &mut vals, &mut i, &mut raw, &mut partials)? {
+        if let Some(v) = self.fold_run(kind, &mut vals, &mut i, &mut raw, &mut partials, true)? {
             return Ok(Step::Done(v));
         }
         if let (FSUM, Some(b)) = (kind, block) {
@@ -1032,7 +1045,9 @@ impl Vm {
     /// Runs fold `kind` from item `*i` for up to `nstep::STEP_WORK` units:
     /// its value, or `None` with the progress kept in `vals`, `raw` and
     /// `partials`. An item that needs Python code runs the whole call
-    /// again in `_mcall`, as the native would have. One unit per item,
+    /// again in `_mcall`, as the native would have. `priced` when the
+    /// step's `_more` call priced its first product (`Vm::native_short`).
+    /// One unit per item,
     /// charged at the end in one go, as `Vm::seq_in_scan` does (a charge
     /// over 64 units brings the next safepoint's check forward).
     #[cfg_attr(mm_shipped, optimize(size))]
@@ -1043,13 +1058,15 @@ impl Vm {
         i: &mut usize,
         raw: &mut [u64; 8],
         partials: &mut Vec<f64>,
+        priced: bool,
     ) -> Result<Option<Value>, Raised> {
         let mut n = 0;
-        let r = self.fold_items(kind, vals, i, raw, partials, &mut n);
+        let r = self.fold_items(kind, vals, i, raw, partials, &mut n, priced);
         self.burn(n);
         r
     }
 
+    #[allow(clippy::too_many_arguments, reason = "one fold step's state")]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn fold_items(
         &mut self,
@@ -1059,6 +1076,7 @@ impl Vm {
         raw: &mut [u64; 8],
         partials: &mut Vec<f64>,
         n: &mut u64,
+        priced: bool,
     ) -> Result<Option<Value>, Raised> {
         let start = self.work;
         let r = loop {
@@ -1076,6 +1094,16 @@ impl Vm {
                     None => break self.fsum_total(partials, raw),
                 },
                 PROD => match x {
+                    // A product that may park first starts a step of its
+                    // own, priced at its `_more` call (`Vm::costly`).
+                    Some(x)
+                        if *n > u64::from(priced)
+                            && self.fuel.is_some()
+                            && self.costly(mm_compile::ast::BinOp::Mul, vals[1], x) =>
+                    {
+                        *n -= 1;
+                        return Ok(None);
+                    }
                     Some(x) => self
                         .binop(mm_compile::ast::BinOp::Mul, vals[1], x, false)
                         .and_then(|v| self.steps_done(v))

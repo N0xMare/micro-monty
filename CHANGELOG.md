@@ -58,6 +58,17 @@ hashes are pre-release history, kept in the private archive
   `Error::Snapshot(SnapshotError::Mismatch)` and the JavaScript host as
   `kind: "snapshot"` with `detail.kind: "mismatch"`, instead of an ABI
   error. Guests and hosts of version 3 refuse each other.
+- Under a fuel limit, `sum` and `math.prod` of a list or tuple no longer
+  estimate every item before the call starts. Each big-int addition or
+  product of at least 2^16 units starts a fold step of its own and parks
+  before it when the fuel left cannot pay, so `Session::fuel_wanted` after
+  such a park is that one operation's charge, not the whole call's. The
+  estimate was one native step over the whole list, with no safepoint:
+  with a fuel limit set, the first step of `math.prod` of 8M floats took
+  26–29 ms against 3.5 ms without one, a sum of 3M distinct heap ints
+  92 ms, of 2M shuffled ones 270–350 ms; now each is within 1 ms of its
+  step without a limit [M]. The step bound (about 50 ms) now holds with a
+  fuel limit set too: `tests/steps.rs` times rows under one.
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates

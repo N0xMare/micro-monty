@@ -1273,13 +1273,15 @@ copy's code does not fit the size budget.
 **Bound CPU with fuel slices.** Run cells with a fuel budget and resume them
 slice by slice. On `Parked { reason: Fuel }`, read `Session::fuel_wanted()`
 before granting more: it is non-zero when the next native operation (a
-large int operation, a big-int builtin, `sorted` of a long list) parked
+large int operation, a big-int builtin, one big-int addition or product of
+`sum` or `math.prod`, `sorted` of a long list) parked
 before starting because it needs more fuel than was left, and resuming runs
 it whatever fuel is then set. A host that enforces a budget stops the cell
 instead when the wanted fuel is more than the cell may still spend. Any
 other native operation runs in bounded steps: a slice is overdrawn by at
 most 2^21 + 2^17 units, and a park request or deadline waits at most about
-50 ms at the default limits on every measured row \[M\]
+50 ms at the default limits, with or without a fuel limit, on every
+measured row \[M\]
 (`crates/micro-monty/tests/steps.rs`).
 The membership table for `str.strip(chars)` is built in steps and counts
 against the same session memory limit as its inputs. So does the whitespace

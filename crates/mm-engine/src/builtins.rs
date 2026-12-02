@@ -4358,10 +4358,28 @@ fn fold_start(
     if kind == fold::SUM {
         raw[1] = sum_enter(vm, acc, stage::INT, &mut raw);
     }
-    if let Some(v) = fold_run(vm, it, &mut st, &mut raw)? {
+    if let Some(v) = fold_run(vm, it, &mut st, &mut raw, false)? {
         return Ok(v);
     }
     vm.chunk_rest(nstep::op::FOLD, &[it, st[0], st[1]], &raw)
+}
+
+impl Vm {
+    /// The total and the next item of the `sum` fold in `state` (`_more`'s
+    /// argument), while its total is an int, when its iterator is a
+    /// list's or tuple's: the first addition its next step may run. A
+    /// total in a machine word counts as 0: an addition of at least
+    /// `STOP_MIN` units is the item's size whatever it adds to.
+    pub(crate) fn fold_next_addition(&self, state: Value) -> Option<(Value, Value)> {
+        let ([it, acc, _], [_, kind, stg, ..]) = self.nstate_get::<3, 7>(nstep::op::FOLD, state)?;
+        let acc = match stg {
+            _ if kind != fold::SUM => return None,
+            stage::INT => Value::int(0)?,
+            stage::ANY => acc,
+            _ => return None,
+        };
+        Some((acc, self.iter_peek(it)?))
+    }
 }
 
 /// One step of a fold ([`fold_start`]).
@@ -4375,7 +4393,7 @@ pub(crate) fn fold_step(vm: &mut Vm, state: Value) -> Result<nstep::Step, Raised
     };
     let mut st = [acc, extra];
     let mut raw = [kind, stg, w0, w1, w2, w3];
-    if let Some(v) = fold_run(vm, it, &mut st, &mut raw)? {
+    if let Some(v) = fold_run(vm, it, &mut st, &mut raw, true)? {
         return Ok(nstep::Step::Done(v));
     }
     if let Some(r) = state.as_obj() {
@@ -4471,14 +4489,16 @@ fn sum_total(vm: &mut Vm, acc: Value, raw: &[u64; 6]) -> Result<(Value, Value), 
 }
 
 /// A step of a fold: `st` its result so far and `default`, `raw` its
-/// kind and `sum`'s stage and totals ([`stage`]). The value, or `None`
-/// with more to go.
+/// kind and `sum`'s stage and totals ([`stage`]); `priced` when its
+/// `_more` call priced its first addition (`Vm::native_short`). The
+/// value, or `None` with more to go.
 #[cfg_attr(mm_shipped, optimize(size))]
 fn fold_run(
     vm: &mut Vm,
     it: Value,
     st: &mut [Value; 2],
     raw: &mut [u64; 6],
+    priced: bool,
 ) -> Result<Option<Value>, Raised> {
     let start = vm.work;
     let kind = raw[0];
@@ -4603,6 +4623,17 @@ fn fold_run(
                 // The stage ends at this item: its total as a value, `+`
                 // the item, the next stage from the sum's type.
                 let acc = sum_value(vm, st[0], raw)?;
+                // An addition that may park first starts a step of its own,
+                // priced at its `_more` call (`Vm::costly`): the item goes
+                // back into its list's or tuple's iterator.
+                if n > u64::from(priced)
+                    && vm.fuel.is_some()
+                    && vm.costly(mm_compile::ast::BinOp::Add, acc, x)
+                    && vm.iter_unpull(it)
+                {
+                    vm.burn(n - 1);
+                    return Ok(None);
+                }
                 match vm.binop(mm_compile::ast::BinOp::Add, acc, x, false) {
                     Ok(v) => {
                         st[0] = v;

@@ -500,7 +500,9 @@ impl Vm {
     /// park before it starts, as [`Vm::fuel_short`] for an operator: the
     /// big-int builtins whose one native step can take seconds (`pow`,
     /// `divmod`, `math.factorial`, `comb`, `perm`, `isqrt`, `gcd`, `lcm`),
-    /// and `sorted`/`list.sort` of a long list or tuple.
+    /// `sorted`/`list.sort` of a long list or tuple, and each costly
+    /// big-int addition or product of `sum` and `math.prod` at the `_more`
+    /// call of the step it starts ([`Vm::costly`]).
     #[cold]
     #[inline(never)]
     pub(crate) fn native_short(&mut self, n: &crate::builtins::Native, a: &CallArgs) -> bool {
@@ -614,31 +616,14 @@ impl Vm {
                 let len = self.seq_words(x).len() as u64;
                 len.saturating_mul(u64::from(64 - len.leading_zeros()))
             }
-            (None, "sum") | (Some("math"), "prod")
-                if self.fuel.is_some()
-                    && (x.is_obj_kind(ty::LIST as u8) || x.is_obj_kind(ty::TUPLE as u8)) =>
-            {
-                // The charges of the additions or multiplications, the
-                // running total at most the sizes so far (lists and tuples
-                // only: other iterables are not read twice).
-                let sum = n.name() == "sum";
-                let start = if sum { y } else { self.kwarg(a, 0) };
-                let mut total = limbs(self, start);
-                let mut cost = 0u64;
-                for &w in self.seq_words(x) {
-                    let l = Value::from_bits(w).map_or(0, |v| limbs(self, v));
-                    cost = cost.saturating_add(if sum {
-                        total.max(l) / 8
-                    } else {
-                        total.saturating_mul(l) / 8
-                    });
-                    total = if sum {
-                        total.max(l)
-                    } else {
-                        total.saturating_add(l)
-                    };
+            // A costly addition or product of `sum` or `math.prod`, which
+            // starts the step (`Vm::costly`).
+            (Some("_prelude"), "_more") if a.n == 1 => {
+                match (self.fold_next_addition(x), self.fold_next_product(x)) {
+                    (Some((acc, v)), _) => self.op_cost(BinOp::Add, acc, v),
+                    (_, Some((acc, v))) => self.op_cost(BinOp::Mul, acc, v),
+                    _ => return false,
                 }
-                cost
             }
             _ => return false,
         };
@@ -662,6 +647,24 @@ impl Vm {
         true
     }
 
+    /// Whether `a <op> b` on ints may park before it starts: a fold under
+    /// a fuel limit (`sum`, `math.prod`) ends its step before such an
+    /// operation unless its `_more` call priced it as the step's first, so
+    /// the next step's `_more` call prices it ([`Vm::native_short`]) and
+    /// parks there if the fuel left cannot pay. Pricing every item before
+    /// the call instead was one native step over the whole list: 360M Ir
+    /// for 8M floats, 270 to 350 ms for 2M heap ints [M]. Inline, it
+    /// answers a float at the fold's item without a call, as `op_cost`
+    /// would: 0, so not costly.
+    #[allow(
+        clippy::inline_always,
+        reason = "the size-optimized folds call it otherwise: 16 Ir an item of math.prod [M]"
+    )]
+    #[inline(always)]
+    pub(crate) fn costly(&self, op: BinOp, a: Value, b: Value) -> bool {
+        !a.is_float() && !b.is_float() && self.op_cost(op, a, b) >= STOP_MIN
+    }
+
     /// The fuel `big_binop`/`big_pow` charge for `a <op> b` (0 for other
     /// operands, and for results too large to build, which fail at once).
     fn op_cost(&self, op: BinOp, a: Value, b: Value) -> u64 {
@@ -678,6 +681,7 @@ impl Vm {
             // Work the cap refuses fails at once (`Vm::big_work`).
             BinOp::Mul if mul_ns(la, lb) > WORK_MAX => 0,
             BinOp::FloorDiv | BinOp::Mod if div_ns(la, lb) > WORK_MAX => 0,
+            BinOp::Add => la.max(lb) / 8,
             BinOp::Mul => la * lb / 8,
             BinOp::FloorDiv | BinOp::Mod => div_units(la, lb),
             // `big_truediv` scales its quotient to 55 bits.
