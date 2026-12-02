@@ -29,12 +29,12 @@
 //! cell can change what runs before its park, which only its image holds.
 //! A stop that asks for a hand commit prints it whole, and every run
 //! refuses a HEAD authored or committed by another identity than
-//! AGENTS.md's.
+//! [`IDENTITY`].
 //!
 //! Each commit is written by `git commit-tree` with the picked commit's
 //! message byte for byte, its author, author date and committer: no hook,
 //! message cleanup or local identity touches it. A picked commit authored
-//! or committed by another identity than AGENTS.md's is refused before
+//! or committed by another identity than [`IDENTITY`] is refused before
 //! the first pick.
 //!
 //! The durability results are not recorded per commit: the gate judges the
@@ -53,7 +53,7 @@ use crate::{wasm_wall::git, workspace_root};
 const GOLDEN: &str = "crates/micro-monty/tests/golden";
 const GOLDEN_RS: &str = "crates/micro-monty/tests/golden.rs";
 const USAGE: &str = "usage: cargo xtask restack [--resolved <commit>] <commit|a..b>...";
-/// AGENTS.md's author and committer of every commit.
+/// The author and committer of every commit in the repository.
 const IDENTITY: &str = "n0x <54751288+N0xMare@users.noreply.github.com>";
 
 /// Each image's snapshot build id by file name (`None`: not an image).
@@ -225,7 +225,7 @@ fn report(
     ))
 }
 
-/// The commits to restack, once HEAD is AGENTS.md's identity's and, with
+/// The commits to restack, once HEAD is [`IDENTITY`]'s and, with
 /// `--resolved`, the record names HEAD and the commit.
 fn prepare(
     root: &Path,
@@ -247,7 +247,7 @@ fn prepare(
         // `--reset-author` also takes a new author date: only for another's.
         return Err(format!(
             "restack: HEAD ({subject}) is authored by {author} and committed by {committer}; \
-             AGENTS.md's identity is {IDENTITY}. Mend it (`git -c user.name=n0x -c \
+             the repository's identity is {IDENTITY}. Mend it (`git -c user.name=n0x -c \
              user.email=54751288+N0xMare@users.noreply.github.com commit --amend \
              --cleanup=verbatim --no-edit{}`) before restacking onto it",
             if author == IDENTITY {
@@ -280,7 +280,7 @@ fn count(commits: usize) -> String {
 
 /// The commits `resolved` and `args` name, oldest first in each range.
 /// Each must have one parent (a merge's own changes would be lost) and
-/// AGENTS.md's author and committer, which restack copies.
+/// [`IDENTITY`] as author and committer, which restack copies.
 fn commits(root: &Path, resolved: Option<&String>, args: &[String]) -> Result<Vec<String>, String> {
     let mut commits = Vec::new();
     for arg in resolved.into_iter().chain(args) {
@@ -324,7 +324,7 @@ fn commits(root: &Path, resolved: Option<&String>, args: &[String]) -> Result<Ve
         if author != IDENTITY || committer != IDENTITY {
             return Err(format!(
                 "restack: {subject} is authored by {author} and committed by {committer}; \
-                 AGENTS.md's identity is {IDENTITY}, and restack copies both"
+                 the repository's identity is {IDENTITY}, and restack copies both"
             ));
         }
     }
@@ -629,11 +629,11 @@ fn bless_if_moved(root: &Path, commit: &str, subject: &str, before: &Ids) -> Res
 }
 
 /// What a stop asks for when the scenarios changed: bless, stage the
-/// directory and commit `commit`'s message as AGENTS.md's identity.
+/// directory and commit `commit`'s message as [`IDENTITY`].
 fn hand_commit(commit: &str) -> String {
     format!(
         "bless (`MM_BLESS=1 cargo test --release --locked -p micro-monty --test golden`), \
-         `git add {GOLDEN}`, then commit it as AGENTS.md's identity: `git -c user.name=n0x \
+         `git add {GOLDEN}`, then commit it as the repository's identity: `git -c user.name=n0x \
          -c user.email=54751288+N0xMare@users.noreply.github.com commit --cleanup=verbatim \
          -C {commit}`"
     )

@@ -4,8 +4,9 @@ Status: released as 0.0.3; this file describes `main`. Owner: n0x.
 
 This is the architecture of micro-monty: how it works, the rules it keeps,
 its contracts with hosts and its limits. Read it before changing engine
-code. The repository's `AGENTS.md` has the commands and gates;
-`docs/user-guide.md` is the embedder's guide.
+code. The repository's `AGENTS.md` has the commands and the rules for
+changes, `docs/gates.md` how the gates run; `docs/user-guide.md` is the
+embedder's guide.
 
 Labels on every number:
 
@@ -3430,7 +3431,7 @@ Outside the bound:
 
 Enforcement: the release gate always runs `memory-probes`; the dev tier
 adds it for changes to the code or inputs it measures (`DEV_ADDS`,
-`AGENTS.md`). It replays `fuzz/memory_probes/*.py` under a counting allocator
+`docs/gates.md`). It replays `fuzz/memory_probes/*.py` under a counting allocator
 (§5), snapshots and restores each session after its cell, and fails on any
 probe over the run, snapshot, restore or compile bound. The `memory_bound`
 fuzz target, at an 8 MiB limit, searches for inputs that break these bounds.
@@ -3871,7 +3872,7 @@ Every gate is local: GitHub runs none. `cargo xtask check` (the dev tier:
 a subset before each push, plus the stages that guard what the change
 touches) and `cargo xtask check --release-gate` (every stage, on main's
 tip after pushes and before a tag) run them; `AGENTS.md` says which tier
-a change needs and lists the commands. A `v*` tag runs only
+a change needs and lists the commands, `docs/gates.md` how each runs. A `v*` tag runs only
 `.github/workflows/release.yml`, which builds the release artifacts and
 opens a draft release.
 
