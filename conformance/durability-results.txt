@@ -32,8 +32,10 @@
 # when the difference is one of the causes below (or a new cause the
 # commit names and whose closing step it gives). Each line names its
 # cause and the step that closes it, as the lines below do, and the
-# commit message says which entries it adds and why. A difference that
-# is none of these is a bug to fix, not an entry.
+# commit message carries `Durability-Accepted: <file> <mode> <columns>
+# <reason>` for each entry it adds or widens: the gate compares this file
+# with the base's and fails on an added column no such line names. A
+# difference that is none of these is a bug to fix, not an entry.
 #
 # Causes and the steps that close them:
 #   accounting: bytes charged outside the arena, the VM's vectors among

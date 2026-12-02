@@ -49,6 +49,15 @@
 //! The cross-target modes may differ in the digest in every case
 //! ([`CROSS_DIGEST`]); `RESULTS` holds no digest entry for them.
 //!
+//! The change against the base (`--base REV`, default `origin/main`;
+//! judged by a whole native run at the default policy, which `check`'s
+//! `durability` stage is): an entry the head's `RESULTS` adds or widens
+//! over the base's fails unless a commit since the base carries
+//! `Durability-Accepted: <file> <mode> <columns> <reason>` naming at least
+//! the added columns (`MM_DURABILITY_ACCEPT`, a line each, stands for them
+//! in a tree with uncommitted changes); removing or narrowing one always
+//! passes.
+//!
 //! `--record` only shrinks `RESULTS`: it rewrites it without the entries no
 //! run differed in. It runs the subset at both gates' policies (`1:100`
 //! and `1:1000`, beside `5:50`), takes no other policy or filter, and
@@ -77,7 +86,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::{micro_monty_binary, python, workspace_root};
+use crate::{micro_monty_binary, python, wasm_wall::git, workspace_root};
 
 /// Parks for every case: every 5 units, at most about 50 parks.
 const COARSE: &str = "5:50";
@@ -131,6 +140,17 @@ const COLUMNS: [&str; 4] = ["report", "fuel", "digest", "refused"];
 const CROSS_DIGEST: &str =
     "the cross-target modes (cross, wasm, wasm-parks, wasm-snapshot) may differ in digest";
 
+/// The trailer that lets the commits since the base add an entry to
+/// `RESULTS` or widen one: `Durability-Accepted: <file> <mode> <columns>
+/// <reason>`, the columns at least those added.
+const ACCEPTED: &str = "Durability-Accepted:";
+/// Stands for [`ACCEPTED`] lines, one a line, while the tree has
+/// uncommitted changes.
+const ACCEPTED_VAR: &str = "MM_DURABILITY_ACCEPT";
+
+/// Recorded differences by case and mode.
+type Results = BTreeMap<(String, String), Recorded>;
+
 /// A recorded difference: the columns and why.
 struct Recorded {
     columns: Vec<String>,
@@ -176,6 +196,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut built = false;
     let mut record = false;
     let mut no_digest = false;
+    let mut base_rev = "origin/main".to_owned();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -190,6 +211,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             "--no-digest" => no_digest = true,
             "--every" => every = Some(it.next().ok_or("--every needs N or N:M")?.clone()),
             "--fine" => fine.clone_from(it.next().ok_or("--fine needs N:M")?),
+            "--base" => base_rev.clone_from(it.next().ok_or("--base needs a revision")?),
             "--timeout" => {
                 let value = it.next().ok_or("--timeout needs seconds")?;
                 timeout = value
@@ -214,6 +236,23 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     let root = workspace_root();
     let recorded = read_results(&root.join(RESULTS))?;
+    let base = git(&root, &["merge-base", &base_rev, "HEAD"])
+        .map_err(|e| format!("durability: no merge base with {base_rev} to compare with: {e}"))?;
+    // The change against the base: the entries the head's `RESULTS` adds
+    // or widens. Judged once per `check`, by the run at the default
+    // policy; `--cross-target` and the other stages read the same file.
+    let judge_change = filter.is_none()
+        && every.is_none()
+        && !cross
+        && !short_corpus
+        && !record
+        && !no_digest
+        && std::env::var_os("MM_GC_STRESS").is_none_or(|v| v.is_empty());
+    let unaccepted = if judge_change {
+        entries_since(&root, &base, &recorded)?
+    } else {
+        Vec::new()
+    };
     let mm = micro_monty_binary()?;
     let python = python();
     let oracle = root.join("conformance/oracle.py");
@@ -552,11 +591,18 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             stale.len()
         );
     }
+    let entry_count = unaccepted.len();
+    failed.extend(unaccepted);
     if failed.is_empty() {
         return Ok(());
     }
     for f in &failed {
         println!("  FAIL {f}");
+    }
+    if entry_count == failed.len() {
+        return Err(format!(
+            "{label}: {entry_count} unaccepted {RESULTS} entries"
+        ));
     }
     println!(
         "  A difference that is a known cause (the causes in {RESULTS}'s header) is \
@@ -568,9 +614,16 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// `RESULTS`: the recorded columns and reason by case and mode.
-fn read_results(path: &Path) -> Result<BTreeMap<(String, String), Recorded>, String> {
+fn read_results(path: &Path) -> Result<Results, String> {
     let text =
         fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    parse_results(&text, &path.display().to_string(), false)
+}
+
+/// The entries of a `RESULTS` file's `text` (named `path` in errors). A
+/// base's file (`base`) may still hold the cross-target digests the rule
+/// [`CROSS_DIGEST`] replaced: they are dropped, not refused.
+fn parse_results(text: &str, path: &str, base: bool) -> Result<Results, String> {
     let mut recorded = BTreeMap::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim_end();
@@ -580,7 +633,7 @@ fn read_results(path: &Path) -> Result<BTreeMap<(String, String), Recorded>, Str
         let bad = || {
             format!(
                 "{}:{}: want `FILE<TAB>MODE<TAB>COLUMNS<TAB>reason`",
-                path.display(),
+                path,
                 n + 1
             )
         };
@@ -590,7 +643,13 @@ fn read_results(path: &Path) -> Result<BTreeMap<(String, String), Recorded>, Str
         else {
             return Err(bad());
         };
-        let columns: Vec<String> = columns.split(',').map(str::to_owned).collect();
+        let mut columns: Vec<String> = columns.split(',').map(str::to_owned).collect();
+        if base && CROSS_MODES.contains(&mode) {
+            columns.retain(|c| c != "digest");
+            if columns.is_empty() {
+                continue;
+            }
+        }
         let known = NATIVE_MODES.contains(&mode) || CROSS_MODES.contains(&mode);
         if !known
             || reason.trim().is_empty()
@@ -601,7 +660,7 @@ fn read_results(path: &Path) -> Result<BTreeMap<(String, String), Recorded>, Str
         if CROSS_MODES.contains(&mode) && columns.iter().any(|c| c == "digest") {
             return Err(format!(
                 "{}:{}: {file} {mode}: {CROSS_DIGEST}, so no entry names it",
-                path.display(),
+                path,
                 n + 1
             ));
         }
@@ -611,7 +670,7 @@ fn read_results(path: &Path) -> Result<BTreeMap<(String, String), Recorded>, Str
         if NATIVE_MODES.contains(&mode) && columns.iter().any(|c| c == "report" || c == "fuel") {
             return Err(format!(
                 "{}:{}: {file} {mode}: the native modes compare report and fuel strictly",
-                path.display(),
+                path,
                 n + 1
             ));
         }
@@ -619,7 +678,7 @@ fn read_results(path: &Path) -> Result<BTreeMap<(String, String), Recorded>, Str
         if recorded.contains_key(&key) {
             return Err(format!(
                 "{}:{}: {file} {mode} is recorded twice",
-                path.display(),
+                path,
                 n + 1
             ));
         }
@@ -681,6 +740,116 @@ fn write_results(
         }
     }
     fs::write(path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// The values of the `prefix` trailer lines in the commits since `base`,
+/// each with its commit's short id, and each line of `var` (commit `var`)
+/// while the tree has uncommitted changes: the way `accept.rs` reads the
+/// Ir gates' lines.
+fn trailer_lines(
+    root: &Path,
+    prefix: &str,
+    base: &str,
+    var: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let range = format!("{base}..HEAD");
+    let log = git(root, &["log", "--reverse", "--format=%H%x1f%B%x1d", &range])?;
+    let mut out = Vec::new();
+    for record in log.split('\x1d').map(str::trim).filter(|r| !r.is_empty()) {
+        let (sha, body) = record.split_once('\x1f').unwrap_or((record, ""));
+        let short = &sha[..sha.len().min(10)];
+        for line in body.lines() {
+            if let Some(value) = line.strip_prefix(prefix) {
+                out.push((short.to_owned(), value.trim().to_owned()));
+            }
+        }
+    }
+    if let Some(value) = std::env::var(var).ok().filter(|v| !v.trim().is_empty()) {
+        let dirty = !git(root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty();
+        if dirty {
+            out.extend(
+                value
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(|l| (var.to_owned(), l.to_owned())),
+            );
+        } else {
+            println!("{var} is ignored in a clean tree: only a committed `{prefix}` line counts");
+        }
+    }
+    Ok(out)
+}
+
+/// The columns each entry of `head` has that `base`'s same entry lacks
+/// (all of them for a new entry), by case and mode.
+fn widened(base: &Results, head: &Results) -> Vec<((String, String), Vec<String>)> {
+    head.iter()
+        .filter_map(|(key, r)| {
+            let before = base.get(key).map_or(&[][..], |b| &b.columns[..]);
+            let added: Vec<String> = r
+                .columns
+                .iter()
+                .filter(|c| !before.contains(c))
+                .cloned()
+                .collect();
+            (!added.is_empty()).then(|| (key.clone(), added))
+        })
+        .collect()
+}
+
+/// The widened entries no `Durability-Accepted: <file> <mode> <columns>
+/// <reason>` line in `lines` (commit, value) covers, each as a failure;
+/// a malformed line is one too.
+fn entry_verdict(
+    widened: &[((String, String), Vec<String>)],
+    lines: &[(String, String)],
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut accepted = Vec::new();
+    for (at, value) in lines {
+        let f: Vec<&str> = value.split_whitespace().collect();
+        if f.len() < 4 || !f[2].split(',').all(|c| COLUMNS.contains(&c)) {
+            failures.push(format!(
+                "{ACCEPTED} in {at}: `{value}` is not `<file> <mode> <columns> <reason>`"
+            ));
+            continue;
+        }
+        accepted.push((f[0], f[1], f[2].split(',').collect::<Vec<_>>(), at));
+    }
+    for ((file, mode), added) in widened {
+        let by = accepted.iter().find(|(f, m, columns, _)| {
+            f == file && m == mode && added.iter().all(|c| columns.contains(&c.as_str()))
+        });
+        match by {
+            Some((.., at)) => println!(
+                "durability: {RESULTS} adds {file} {mode} {}, accepted by {at}",
+                added.join(",")
+            ),
+            None => failures.push(format!(
+                "{RESULTS} adds {file} {mode} {} over the base's; if the difference is \
+                 intended, put `{ACCEPTED} {file} {mode} {} <reason>` in the commit message \
+                 ({ACCEPTED_VAR} with the same text stands for it before committing)",
+                added.join(","),
+                added.join(",")
+            )),
+        }
+    }
+    failures
+}
+
+/// The base's `RESULTS` against the head's: each entry the head adds or
+/// widens without an accepting line, as a failure. Removing or narrowing
+/// an entry always passes.
+fn entries_since(root: &Path, base: &str, head: &Results) -> Result<Vec<String>, String> {
+    let text = git(root, &["show", &format!("{base}:{RESULTS}")]).unwrap_or_default();
+    let base_results = parse_results(&text, &format!("{base}:{RESULTS}"), true)?;
+    let widened = widened(&base_results, head);
+    if widened.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lines = trailer_lines(root, ACCEPTED, base, ACCEPTED_VAR)?;
+    Ok(entry_verdict(&widened, &lines))
 }
 
 /// A job's key in the times file: its case and parking policy.
@@ -1012,6 +1181,52 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(output.stdout, vec![b'a'; 262_144]);
         assert_eq!(output.stderr, vec![b'b'; 393_216]);
+    }
+
+    fn results(text: &str, base: bool) -> Results {
+        parse_results(text, "RESULTS", base).unwrap()
+    }
+
+    #[test]
+    fn a_new_or_widened_entry_needs_a_line_that_names_its_columns() {
+        // The base still holds a cross-target digest, which the rule
+        // replaced: dropping it is no change, and the head may not name it.
+        let base = results(
+            "a.py\twasm\tfuel,digest\tx\nb.py\tcross\tdigest\tx\nc.py\tcross\trefused\tx\n",
+            true,
+        );
+        assert!(parse_results("b.py\tcross\tdigest\tx\n", "R", false).is_err());
+        let head = results(
+            "a.py\twasm\tfuel\tx\nb.py\tcross\trefused\tx\nd.py\tparks\tdigest\tx\n",
+            false,
+        );
+        // c.py's entry went (always passes); b.py's is new, d.py's too.
+        let w = widened(&base, &head);
+        let keys: Vec<(&str, &str, String)> = w
+            .iter()
+            .map(|((f, m), c)| (f.as_str(), m.as_str(), c.join(",")))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("b.py", "cross", "refused".to_owned()),
+                ("d.py", "parks", "digest".to_owned())
+            ]
+        );
+        let line = |v: &str| ("abc".to_owned(), v.to_owned());
+        assert_eq!(entry_verdict(&w, &[]).len(), 2);
+        // A line for another mode, or without the column, covers nothing.
+        let partly = [
+            line("b.py cross refused why"),
+            line("d.py snapshot digest why"),
+        ];
+        assert_eq!(entry_verdict(&w, &partly).len(), 1);
+        let both = [
+            line("b.py cross refused,fuel why"),
+            line("d.py parks digest why"),
+        ];
+        assert_eq!(entry_verdict(&w, &both), Vec::<String>::new());
+        assert_eq!(entry_verdict(&[], &[line("b.py cross")]).len(), 1);
     }
 
     #[test]

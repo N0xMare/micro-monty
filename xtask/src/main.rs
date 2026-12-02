@@ -586,10 +586,10 @@ fn check(args: &[String]) -> Result<(), String> {
         Stage::new("durability")
             .after(&["mm"])
             .urgent()
-            .run(mm_task(if fine {
-                &["durability"]
+            .run(mm_task(&if fine {
+                vec!["durability", "--base", base]
             } else {
-                &["durability", "--fine", durability::DEV_FINE]
+                vec!["durability", "--fine", durability::DEV_FINE, "--base", base]
             })),
         Stage::new("conformance").run(task(&["conformance", "--check"])),
         // The dev tier's corpus run; the release gate's is `shipped-cases`'.
