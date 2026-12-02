@@ -56,7 +56,9 @@ reference run stays native. It prints
    "unparked_fuel", "reason"}
 The fourth form, `--fuel-only`, runs only the unparked run, as the third
 runs it, and prints {"file", "status", "unparked_fuel"} (the durability
-gate's fuel diff, `cargo xtask durability`, measures a base's mm with it).
+gate's fuel diff, `cargo xtask durability`, measures a base's mm with it);
+"status" is "unrun" where mm exited with its own status 2 (a command line
+it rejects, a case it cannot read), else as the third form's.
 
 Prints one JSON object per case on stdout:
   {"file", "status": "pass"|"fail"|"error"|"skip", "kind", "reason",
@@ -617,13 +619,15 @@ MM_UNSUPPORTED = re.compile(r'micro-monty does not support (.*)')
 
 
 class MmAbnormal(Exception):
-    """mm did not report a result: `crash` (panic, signal, bad exit or no JSON) or `timeout`."""
+    """mm did not report a result: `crash` (panic, signal, bad exit or no JSON) or `timeout`;
+    `returncode` is mm's exit status where it exited."""
 
-    def __init__(self, status, reason, detail):
+    def __init__(self, status, reason, detail, returncode=None):
         super().__init__(reason)
         self.status = status
         self.reason = reason
         self.detail = detail
+        self.returncode = returncode
 
 
 def run_limited(command, cwd, timeout, zone, env=None):
@@ -920,7 +924,7 @@ def mm_json_lines(command, cwd, timeout, zone=None, env=None):
     if proc.returncode != 0:
         parks = sum(isinstance(line, dict) and 'park' in line for line in lines)
         where = f' after park {parks}' if parks else ''
-        raise MmAbnormal('crash', describe_crash(proc.returncode, stderr) + where, stderr)
+        raise MmAbnormal('crash', describe_crash(proc.returncode, stderr) + where, stderr, proc.returncode)
     if not lines or None in lines:
         raise MmAbnormal('crash', 'mm printed no JSON line', stdout + stderr)
     return lines
@@ -1082,7 +1086,10 @@ def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, 
         runs[mode] = line
     except MmAbnormal as abnormal:
         where = f' after park {len(parks)}' if parks else ''
-        return {'file': name, 'status': abnormal.status, 'parks': len(parks),
+        # mm's own exit status 2: it rejected the command line or could not
+        # read the case, so it never ran it (the fuel diff fails on these).
+        status = 'unrun' if fuel_only and abnormal.returncode == 2 else abnormal.status
+        return {'file': name, 'status': status, 'parks': len(parks),
                 'reason': f'{mode}: {abnormal.reason}{where}', 'detail': clip(abnormal.detail, 2000)}
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

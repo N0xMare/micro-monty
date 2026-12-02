@@ -916,6 +916,65 @@ fn fuel_moves(base: &BTreeMap<String, u64>, head: &BTreeMap<String, u64>) -> Vec
         .collect()
 }
 
+/// Why the base has no fuel count for a case.
+#[derive(Debug)]
+enum Uncounted {
+    /// The base ran the case and it failed there (the oracle's status:
+    /// `crash`, `timeout`, ...): no count to move from, which a push that
+    /// fixes the case on the head brings.
+    Failed(String),
+    /// The base could not run it: its `mm` rejected the oracle's command
+    /// line (`unrun`, the CLI's exit status 2) or is missing, or the oracle
+    /// printed no line for it.
+    Unrun(String),
+}
+
+/// Prints how many of the head's cases the base counted, how many it ran
+/// but that failed there and how many it could not run, and returns the
+/// failure that names the first few it could not run: a move is judged
+/// only where the base has a count, so a base that cannot be measured
+/// would otherwise pass every case.
+fn base_coverage(
+    base: &BTreeMap<String, u64>,
+    head: &BTreeMap<&String, String>,
+    uncounted: &BTreeMap<String, Uncounted>,
+) -> Vec<String> {
+    let mut failed = Vec::new();
+    let mut unrun = Vec::new();
+    for c in head.keys().filter(|c| !base.contains_key(c.as_str())) {
+        match uncounted.get(c.as_str()) {
+            Some(Uncounted::Failed(status)) => failed.push(format!("{c}: {status}")),
+            Some(Uncounted::Unrun(why)) => unrun.push(format!("{c} ({why})")),
+            None => unrun.push(format!("{c} (no report from the oracle)")),
+        }
+    }
+    println!(
+        "durability: the base counted {} of the head's {} cases; {} uncounted on the base (they \
+         failed there), {} it could not run",
+        head.len() - failed.len() - unrun.len(),
+        head.len(),
+        failed.len(),
+        unrun.len()
+    );
+    for f in &failed {
+        println!("durability: uncounted on the base: {f}");
+    }
+    if unrun.is_empty() {
+        return Vec::new();
+    }
+    let more = unrun.len().saturating_sub(5);
+    let mut named = unrun.iter().take(5).cloned().collect::<Vec<_>>();
+    if more > 0 {
+        named.push(format!("{more} more"));
+    }
+    vec![format!(
+        "the base could not run {} of the head's {} cases, so their fuel is not judged: {}",
+        unrun.len(),
+        head.len(),
+        named.join("; ")
+    )]
+}
+
 /// Prints the table of `moves` and returns, as failures, each move no
 /// `Fuel: <case> <base> <head> <cause>` line in `lines` (commit, value)
 /// names with its numbers, and each malformed line.
@@ -1056,6 +1115,7 @@ impl FuelGate<'_> {
             .filter(|c| !base.contains_key(c.as_str()))
             .filter_map(|c| cases.get(*c).copied())
             .collect();
+        let mut uncounted = BTreeMap::new();
         if !missing.is_empty() {
             let short = &self.base[..self.base.len().min(10)];
             println!(
@@ -1064,9 +1124,19 @@ impl FuelGate<'_> {
                 missing.len()
             );
             let mm = self.base_mm()?;
-            base.extend(self.count(&mm, &missing)?);
+            for (case, got) in self.count(&mm, &missing)? {
+                match got {
+                    Ok(n) => {
+                        base.insert(case, n);
+                    }
+                    Err(why) => {
+                        uncounted.insert(case, why);
+                    }
+                }
+            }
             save_fuel(&file, &header, &base, &hashes);
         }
+        failures.extend(base_coverage(&base, &hashes, &uncounted));
         let moves = fuel_moves(&base, &head);
         let lines = trailer_lines(self.root, FUEL, self.base, FUEL_VAR)?;
         failures.extend(fuel_verdict(&moves, &lines));
@@ -1105,9 +1175,14 @@ impl FuelGate<'_> {
         Ok(target.join("release/mm"))
     }
 
-    /// Each case's unparked fuel on `mm`, the cases split over the
-    /// workers; a case `mm` did not finish has none.
-    fn count(&self, mm: &Path, cases: &[&PathBuf]) -> Result<BTreeMap<String, u64>, String> {
+    /// Each case's unparked fuel on `mm`, or why it has none, the cases
+    /// split over the workers; a case the oracle printed no line for is
+    /// left out.
+    fn count(
+        &self,
+        mm: &Path,
+        cases: &[&PathBuf],
+    ) -> Result<BTreeMap<String, Result<u64, Uncounted>>, String> {
         let chunk = cases.len().div_ceil(self.workers.max(1));
         let out = Mutex::new(BTreeMap::new());
         let error = Mutex::new(None);
@@ -1135,10 +1210,21 @@ impl FuelGate<'_> {
                                 .lines()
                                 .filter_map(|l| serde_json::from_str::<Value>(l).ok())
                             {
-                                if let (Some(f), Some(n)) =
-                                    (v["file"].as_str(), v["unparked_fuel"].as_u64())
-                                {
-                                    all.insert(f.to_owned(), n);
+                                if let Some(f) = v["file"].as_str() {
+                                    let status = v["status"].as_str().unwrap_or("?");
+                                    let why = || {
+                                        let r = v["reason"].as_str().unwrap_or("no reason");
+                                        let r: String = r.chars().take(160).collect();
+                                        if status == "unrun" {
+                                            Uncounted::Unrun(r)
+                                        } else {
+                                            Uncounted::Failed(format!("{status}: {r}"))
+                                        }
+                                    };
+                                    all.insert(
+                                        f.to_owned(),
+                                        v["unparked_fuel"].as_u64().ok_or_else(why),
+                                    );
                                 }
                             }
                         }
@@ -1609,6 +1695,46 @@ mod tests {
         let named = [line("a.py 100 101 a cause")];
         assert_eq!(fuel_verdict(&moves, &named), Vec::<String>::new());
         assert_eq!(fuel_verdict(&[], &[line("a.py 100")]).len(), 1);
+    }
+
+    #[test]
+    fn a_base_that_could_not_run_a_case_fails() {
+        let (a, b, c) = ("a.py".to_owned(), "b.py".to_owned(), "c.py".to_owned());
+        let head: BTreeMap<&String, String> = [
+            (&a, String::new()),
+            (&b, String::new()),
+            (&c, String::new()),
+        ]
+        .into();
+        let base: BTreeMap<String, u64> = [(a.clone(), 5)].into();
+        let why = [(
+            b.clone(),
+            Uncounted::Unrun("mm exited with status 2".to_owned()),
+        )]
+        .into();
+        let failed = base_coverage(&base, &head, &why);
+        assert_eq!(failed.len(), 1);
+        // b.py with the oracle's reason, c.py with no line at all.
+        assert!(failed[0].contains("2 of the head's 3"), "{failed:?}");
+        assert!(
+            failed[0].contains("b.py (mm exited with status 2)"),
+            "{failed:?}"
+        );
+        assert!(failed[0].contains("c.py (no report"), "{failed:?}");
+    }
+
+    #[test]
+    fn a_case_that_failed_on_the_base_is_uncounted_and_passes() {
+        let (a, b) = ("a.py".to_owned(), "b.py".to_owned());
+        let head: BTreeMap<&String, String> = [(&a, String::new()), (&b, String::new())].into();
+        let base: BTreeMap<String, u64> = [(a.clone(), 5)].into();
+        let why = [(b.clone(), Uncounted::Failed("timeout: 30 s".to_owned()))].into();
+        assert_eq!(base_coverage(&base, &head, &why), Vec::<String>::new());
+        let both: BTreeMap<String, u64> = [(a.clone(), 5), (b.clone(), 7)].into();
+        assert_eq!(
+            base_coverage(&both, &head, &BTreeMap::new()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
