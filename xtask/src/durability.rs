@@ -51,12 +51,20 @@
 //!
 //! The change against the base (`--base REV`, default `origin/main`;
 //! judged by a whole native run at the default policy, which `check`'s
-//! `durability` stage is): an entry the head's `RESULTS` adds or widens
-//! over the base's fails unless a commit since the base carries
-//! `Durability-Accepted: <file> <mode> <columns> <reason>` naming at least
-//! the added columns (`MM_DURABILITY_ACCEPT`, a line each, stands for them
-//! in a tree with uncommitted changes); removing or narrowing one always
-//! passes.
+//! `durability` stage is):
+//! - an entry the head's `RESULTS` adds or widens over the base's fails
+//!   unless a commit since the base carries `Durability-Accepted: <file>
+//!   <mode> <columns> <reason>` naming at least the added columns
+//!   (`MM_DURABILITY_ACCEPT`, a line each, stands for them in a tree with
+//!   uncommitted changes); removing or narrowing one always passes;
+//! - each case's unparked fuel is compared with the base's (the base's
+//!   `mm`, built in a worktree outside the checkout, run through this
+//!   oracle in the same scratch directory; cached in
+//!   `target/durability/fuel/` by the base's build inputs). A move fails
+//!   unless a commit names it as `Fuel: <case> <base> <head> <cause>`
+//!   (`MM_FUEL_ACCEPT` the same way), and the table of moves is printed.
+//!   Which moves are acceptable is the lead's rule; the gate checks only
+//!   that every move is named with its numbers.
 //!
 //! `--record` only shrinks `RESULTS`: it rewrites it without the entries no
 //! run differed in. It runs the subset at both gates' policies (`1:100`
@@ -86,7 +94,11 @@ use std::{
 
 use serde_json::Value;
 
-use crate::{micro_monty_binary, python, wasm_wall::git, workspace_root};
+use crate::{
+    micro_monty_binary, python,
+    wasm_wall::{checkout, git},
+    workspace_root,
+};
 
 /// Parks for every case: every 5 units, at most about 50 parks.
 const COARSE: &str = "5:50";
@@ -123,7 +135,7 @@ const SCRATCH_PER_JOB: u64 = 320 << 20;
 /// The tmpfs the jobs' scratch goes to when it has room.
 const TMPFS: &str = "/dev/shm";
 /// A run's scratch directory, under [`TMPFS`] or the system's temporary
-/// directory: this, then the pid of the xtask that made it.
+/// directory: this, then the pid of the xtask that made it (ten digits).
 const SCRATCH_PREFIX: &str = "mm-durability-";
 /// The parked modes, and the columns each is compared in.
 /// `restore-vs-snapshot` compares the restore chain with the session that
@@ -147,6 +159,15 @@ const ACCEPTED: &str = "Durability-Accepted:";
 /// Stands for [`ACCEPTED`] lines, one a line, while the tree has
 /// uncommitted changes.
 const ACCEPTED_VAR: &str = "MM_DURABILITY_ACCEPT";
+/// The trailer that names a case whose unparked fuel moved from the
+/// base's: `Fuel: <case> <base> <head> <cause>`.
+const FUEL: &str = "Fuel:";
+/// Stands for [`FUEL`] lines, one a line, while the tree has uncommitted
+/// changes.
+const FUEL_VAR: &str = "MM_FUEL_ACCEPT";
+/// What a cached fuel count means: change it when the way it is measured
+/// changes (the oracle's unparked run, which the key holds, aside).
+const FUEL_RECIPE: &str = "unparked fuel 1";
 
 /// Recorded differences by case and mode.
 type Results = BTreeMap<(String, String), Recorded>;
@@ -180,6 +201,8 @@ struct Outcome {
     reason: String,
     /// Mode -> the columns in which it differed from the unparked run.
     diffs: BTreeMap<String, Vec<String>>,
+    /// The fuel the unparked run spent, when it ran.
+    unparked_fuel: Option<u64>,
 }
 
 #[allow(
@@ -239,8 +262,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let base = git(&root, &["merge-base", &base_rev, "HEAD"])
         .map_err(|e| format!("durability: no merge base with {base_rev} to compare with: {e}"))?;
     // The change against the base: the entries the head's `RESULTS` adds
-    // or widens. Judged once per `check`, by the run at the default
-    // policy; `--cross-target` and the other stages read the same file.
+    // or widens, and the fuel diff, which needs every case's unparked run
+    // as the base's runs (no collection at every safepoint). Judged once
+    // per `check`, by the run at the default policy; `--cross-target`
+    // and the other stages read the same file.
     let judge_change = filter.is_none()
         && every.is_none()
         && !cross
@@ -458,10 +483,26 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     write_times(&times_file, &timed);
     let mut outcomes: Vec<Outcome> = timed.into_iter().map(|(_, _, o)| o).collect();
     outcomes.sort_by(|a, b| (&a.file, &a.spec).cmp(&(&b.file, &b.spec)));
+    // The fuel gate counts the base in the jobs' scratch directory.
+    let fuel_failed = if judge_change {
+        let gate = FuelGate {
+            root: &root,
+            base: &base,
+            python: &python,
+            oracle: &oracle,
+            scratch: scratch.as_deref(),
+            timeout,
+            workers,
+        };
+        gate.judge(own.iter().chain(&corpus), &outcomes)
+    } else {
+        Ok(Vec::new())
+    };
     if let Some(dir) = &scratch {
         // Empty unless a job was killed before its oracle cleaned up.
         let _ = fs::remove_dir_all(dir);
     }
+    let fuel_failed = fuel_failed?;
     let label = if cross {
         "durability (cross-target)"
     } else {
@@ -593,15 +634,17 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     let entry_count = unaccepted.len();
     failed.extend(unaccepted);
+    let fuel_count = fuel_failed.len();
+    failed.extend(fuel_failed);
     if failed.is_empty() {
         return Ok(());
     }
     for f in &failed {
         println!("  FAIL {f}");
     }
-    if entry_count == failed.len() {
+    if entry_count + fuel_count == failed.len() {
         return Err(format!(
-            "{label}: {entry_count} unaccepted {RESULTS} entries"
+            "{label}: {entry_count} unaccepted {RESULTS} entries, {fuel_count} unnamed fuel moves"
         ));
     }
     println!(
@@ -852,6 +895,338 @@ fn entries_since(root: &Path, base: &str, head: &Results) -> Result<Vec<String>,
     Ok(entry_verdict(&widened, &lines))
 }
 
+/// A case whose unparked fuel moved from the base's.
+#[derive(Debug, PartialEq)]
+struct Move {
+    case: String,
+    base: u64,
+    head: u64,
+}
+
+/// The cases whose fuel differs between `base` and `head`, by name; a
+/// case only one side counted is no move.
+fn fuel_moves(base: &BTreeMap<String, u64>, head: &BTreeMap<String, u64>) -> Vec<Move> {
+    head.iter()
+        .filter_map(|(case, &h)| {
+            let &b = base.get(case)?;
+            (b != h).then(|| Move {
+                case: case.clone(),
+                base: b,
+                head: h,
+            })
+        })
+        .collect()
+}
+
+/// Prints the table of `moves` and returns, as failures, each move no
+/// `Fuel: <case> <base> <head> <cause>` line in `lines` (commit, value)
+/// names with its numbers, and each malformed line.
+fn fuel_verdict(moves: &[Move], lines: &[(String, String)]) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut named = Vec::new();
+    for (at, value) in lines {
+        let f: Vec<&str> = value.split_whitespace().collect();
+        match f[..] {
+            [case, base, head, _, ..]
+                if base.parse::<u64>().is_ok() && head.parse::<u64>().is_ok() =>
+            {
+                named.push((
+                    case,
+                    base.parse::<u64>().unwrap_or(0),
+                    head.parse::<u64>().unwrap_or(0),
+                    at,
+                ));
+            }
+            _ => failures.push(format!(
+                "{FUEL} in {at}: `{value}` is not `<case> <base> <head> <cause>`"
+            )),
+        }
+    }
+    if moves.is_empty() {
+        println!("durability: no case's unparked fuel moved from the base's");
+        return failures;
+    }
+    println!(
+        "durability: {} cases' unparked fuel moved from the base's:",
+        moves.len()
+    );
+    println!(
+        "  {:<44} {:>12} {:>12} {:>9}  named by",
+        "case", "base", "head", "change"
+    );
+    for m in moves {
+        let by = named
+            .iter()
+            .find(|(c, b, h, _)| *c == m.case && *b == m.base && *h == m.head)
+            .map(|(.., at)| at.as_str());
+        #[allow(clippy::cast_precision_loss, reason = "a percentage of fuel")]
+        let change = (m.head as f64 / m.base.max(1) as f64 - 1.0) * 100.0;
+        println!(
+            "  {:<44} {:>12} {:>12} {:>+8.2}%  {}",
+            m.case,
+            m.base,
+            m.head,
+            change,
+            by.unwrap_or("-")
+        );
+        if by.is_none() {
+            failures.push(format!(
+                "{} spends {} fuel unparked, the base {}; if the move is intended, put \
+                 `{FUEL} {} {} {} <cause>` in the commit message ({FUEL_VAR} with the same \
+                 text stands for it before committing)",
+                m.case, m.head, m.base, m.case, m.base, m.head
+            ));
+        }
+    }
+    failures
+}
+
+/// The fuel diff against the base: the base's `mm` runs every case the
+/// head ran unparked, through the head's oracle (`--fuel-only`) and in
+/// the same scratch directory, so only the engine moves a count. The
+/// counts are cached in `target/durability/fuel/` by the hash of the
+/// base's build inputs (`xtask/src/size.rs`'s), the oracle, the scratch
+/// path's shape and each case, and a clean head caches its own, so a
+/// change's base is usually counted already.
+struct FuelGate<'a> {
+    root: &'a Path,
+    base: &'a str,
+    python: &'a Path,
+    oracle: &'a Path,
+    /// The head's jobs' scratch directory: the base counts there too.
+    scratch: Option<&'a Path>,
+    timeout: u64,
+    workers: usize,
+}
+
+impl FuelGate<'_> {
+    /// The failures: moves `Fuel:` lines do not name, and a case whose
+    /// unparked fuel differed between the head's jobs.
+    fn judge<'c>(
+        &self,
+        cases: impl Iterator<Item = &'c PathBuf>,
+        outcomes: &[Outcome],
+    ) -> Result<Vec<String>, String> {
+        let cases: BTreeMap<String, &PathBuf> = cases
+            .filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p)))
+            .collect();
+        let mut failures = Vec::new();
+        let mut head: BTreeMap<String, u64> = BTreeMap::new();
+        for o in outcomes {
+            let Some(fuel) = o.unparked_fuel else {
+                continue;
+            };
+            match head.insert(o.file.clone(), fuel) {
+                Some(other) if other != fuel => failures.push(format!(
+                    "{}: the unparked run spent {other} fuel in one job and {fuel} in another",
+                    o.file
+                )),
+                _ => {}
+            }
+        }
+        let hashes: BTreeMap<&String, String> = head
+            .keys()
+            .filter_map(|c| {
+                let bytes = fs::read(cases.get(c)?).ok()?;
+                Some((c, crate::wasm_ir::source_hash(&bytes)))
+            })
+            .collect();
+        let oracle = crate::wasm_ir::source_hash(
+            &fs::read(self.oracle).map_err(|e| format!("{}: {e}", self.oracle.display()))?,
+        );
+        // A case that takes `__file__` apart spends fuel by the lengths of
+        // the scratch path's components (`conformance/oracle.py`'s
+        // `durability_scratch`), so the counts hold for one shape of it.
+        let shape = self.scratch.map_or_else(
+            || "default".to_owned(),
+            |d| {
+                d.to_string_lossy()
+                    .split('/')
+                    .map(|c| c.len().to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            },
+        );
+        let header = format!("# {FUEL_RECIPE}; oracle {oracle}; scratch {shape}");
+        let cache = self.root.join("target/durability/fuel");
+        let clean = git(
+            self.root,
+            &["status", "--porcelain", "--untracked-files=no"],
+        )?
+        .is_empty();
+        if clean {
+            let file = cache.join(format!("{}.tsv", crate::size::inputs(self.root, "HEAD")?));
+            let counts: BTreeMap<String, u64> = head
+                .iter()
+                .filter(|(c, _)| hashes.contains_key(c))
+                .map(|(c, &f)| (c.clone(), f))
+                .collect();
+            save_fuel(&file, &header, &counts, &hashes);
+        }
+        let file = cache.join(format!(
+            "{}.tsv",
+            crate::size::inputs(self.root, self.base)?
+        ));
+        let mut base = load_fuel(&file, &header, &hashes);
+        let missing: Vec<&PathBuf> = hashes
+            .keys()
+            .filter(|c| !base.contains_key(c.as_str()))
+            .filter_map(|c| cases.get(*c).copied())
+            .collect();
+        if !missing.is_empty() {
+            let short = &self.base[..self.base.len().min(10)];
+            println!(
+                "durability: counting {} cases' unparked fuel on the base, {short} (cached \
+                 afterwards)",
+                missing.len()
+            );
+            let mm = self.base_mm()?;
+            base.extend(self.count(&mm, &missing)?);
+            save_fuel(&file, &header, &base, &hashes);
+        }
+        let moves = fuel_moves(&base, &head);
+        let lines = trailer_lines(self.root, FUEL, self.base, FUEL_VAR)?;
+        failures.extend(fuel_verdict(&moves, &lines));
+        Ok(failures)
+    }
+
+    /// The base's release `mm`, built in a worktree outside the checkout
+    /// with its own toolchain.
+    fn base_mm(&self) -> Result<PathBuf, String> {
+        let refs = crate::shipped::refs_dir("durability");
+        let tree = refs.join("base-src");
+        let target = refs.join("base-target");
+        checkout(self.root, &tree, self.base)?;
+        // rustup's `cargo`, not `$CARGO`, so the tree's
+        // rust-toolchain.toml picks its toolchain.
+        let status = Command::new("cargo")
+            .args([
+                "build",
+                "--release",
+                "--locked",
+                "--quiet",
+                "--package",
+                "mm-cli",
+            ])
+            .current_dir(&tree)
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .env_remove("CARGO_BUILD_TARGET_DIR")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("CARGO_TARGET_DIR", &target)
+            .status()
+            .map_err(|e| format!("cannot run cargo: {e}"))?;
+        if !status.success() {
+            return Err(format!("the base's mm did not build in {}", tree.display()));
+        }
+        Ok(target.join("release/mm"))
+    }
+
+    /// Each case's unparked fuel on `mm`, the cases split over the
+    /// workers; a case `mm` did not finish has none.
+    fn count(&self, mm: &Path, cases: &[&PathBuf]) -> Result<BTreeMap<String, u64>, String> {
+        let chunk = cases.len().div_ceil(self.workers.max(1));
+        let out = Mutex::new(BTreeMap::new());
+        let error = Mutex::new(None);
+        let (shared, failed) = (&out, &error);
+        thread::scope(|scope| {
+            for part in cases.chunks(chunk.max(1)) {
+                scope.spawn(move || {
+                    let mut command = Command::new(self.python);
+                    if let Some(dir) = self.scratch {
+                        command.env("TMPDIR", dir);
+                    }
+                    let got = command
+                        .arg(self.oracle)
+                        .args(["--engine", "micro-monty", "--fuel-only", "--timeout"])
+                        .arg(self.timeout.to_string())
+                        .arg("--mm")
+                        .arg(mm)
+                        .args(part)
+                        .stdin(Stdio::null())
+                        .stderr(Stdio::inherit())
+                        .output();
+                    match got {
+                        Ok(o) => {
+                            let text = String::from_utf8_lossy(&o.stdout);
+                            let mut all = shared
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            for v in text
+                                .lines()
+                                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                            {
+                                if let (Some(f), Some(n)) =
+                                    (v["file"].as_str(), v["unparked_fuel"].as_u64())
+                                {
+                                    all.insert(f.to_owned(), n);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            *failed
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                Some(format!("cannot run the oracle: {e}"));
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(e) = error
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return Err(e);
+        }
+        Ok(out
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
+/// The counts in a fuel cache file whose header is `header`, each for the
+/// case hash in `hashes`.
+fn load_fuel(
+    path: &Path,
+    header: &str,
+    hashes: &BTreeMap<&String, String>,
+) -> BTreeMap<String, u64> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let mut lines = text.lines();
+    if lines.next() != Some(header) {
+        return BTreeMap::new();
+    }
+    lines
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (case, hash, fuel) = (f.next()?, f.next()?, f.next()?);
+            (hashes.iter().find(|(c, _)| c.as_str() == case)?.1 == hash)
+                .then(|| Some((case.to_owned(), fuel.parse().ok()?)))?
+        })
+        .collect()
+}
+
+/// Writes `counts` to a fuel cache file, each with its case's hash; best
+/// effort.
+fn save_fuel(
+    path: &Path,
+    header: &str,
+    counts: &BTreeMap<String, u64>,
+    hashes: &BTreeMap<&String, String>,
+) {
+    let mut text = format!("{header}\n");
+    for (case, fuel) in counts {
+        if let Some(hash) = hashes.get(case) {
+            let _ = writeln!(text, "{case}\t{hash}\t{fuel}");
+        }
+    }
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(path, text);
+}
+
 /// A job's key in the times file: its case and parking policy.
 fn job_key(job: &Job) -> String {
     format!(
@@ -971,7 +1346,9 @@ fn scratch_dir(jobs: usize) -> (Option<PathBuf>, String) {
         let line = m.lines().find(|l| l.starts_with("MemAvailable:"))?;
         Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
     });
-    let own = format!("{SCRATCH_PREFIX}{}", std::process::id());
+    // The pid at a fixed width, so the path's shape, which a case's fuel
+    // follows (`FuelGate`), is the same from run to run.
+    let own = format!("{SCRATCH_PREFIX}{:010}", std::process::id());
     let disk = |why: String| {
         let dir = std::env::temp_dir().join(&own);
         match fs::create_dir_all(&dir) {
@@ -1043,6 +1420,7 @@ fn run_job(
         parks: 0,
         reason,
         diffs: BTreeMap::new(),
+        unparked_fuel: None,
     };
     let mut command = Command::new(python);
     command
@@ -1098,6 +1476,7 @@ fn run_job(
     Outcome {
         status: v["status"].as_str().unwrap_or("error").to_owned(),
         parks: v["parks"].as_u64().unwrap_or(0),
+        unparked_fuel: v["unparked_fuel"].as_u64(),
         reason: v["reason"].as_str().unwrap_or("").to_owned(),
         diffs: v["diffs"].as_object().map_or_else(BTreeMap::new, |d| {
             d.iter()
@@ -1227,6 +1606,32 @@ mod tests {
         ];
         assert_eq!(entry_verdict(&w, &both), Vec::<String>::new());
         assert_eq!(entry_verdict(&[], &[line("b.py cross")]).len(), 1);
+    }
+
+    #[test]
+    fn every_fuel_move_must_be_named_with_its_numbers() {
+        let counts = |pairs: &[(&str, u64)]| -> BTreeMap<String, u64> {
+            pairs.iter().map(|&(c, n)| (c.to_owned(), n)).collect()
+        };
+        let base = counts(&[("a.py", 100), ("b.py", 200), ("gone.py", 5)]);
+        let head = counts(&[("a.py", 101), ("b.py", 200), ("new.py", 7)]);
+        let moves = fuel_moves(&base, &head);
+        assert_eq!(
+            moves,
+            [Move {
+                case: "a.py".to_owned(),
+                base: 100,
+                head: 101
+            }]
+        );
+        let line = |v: &str| ("abc".to_owned(), v.to_owned());
+        assert_eq!(fuel_verdict(&moves, &[]).len(), 1);
+        // The numbers must match, both ways round.
+        assert_eq!(fuel_verdict(&moves, &[line("a.py 101 100 why")]).len(), 1);
+        assert_eq!(fuel_verdict(&moves, &[line("a.py 100 102 why")]).len(), 1);
+        let named = [line("a.py 100 101 a cause")];
+        assert_eq!(fuel_verdict(&moves, &named), Vec::<String>::new());
+        assert_eq!(fuel_verdict(&[], &[line("a.py 100")]).len(), 1);
     }
 
     #[test]

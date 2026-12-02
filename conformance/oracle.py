@@ -15,6 +15,7 @@ Usage: python3.14 conformance/oracle.py CASE.py [CASE.py ...]
        python3.14 conformance/oracle.py --engine micro-monty --durability N[:M] [--mm MM] [--timeout S]
            [--max-fuel F] [--restore-chain processes|in-process]
            [--alternate MODULE --wasmtime WASMTIME [--alternate-first native|wasm]] CASE.py [...]
+       python3.14 conformance/oracle.py --engine micro-monty --fuel-only [--mm MM] [--timeout S] CASE.py [...]
 
 The second form runs each case through micro-monty's `mm exec --json` (`--mm`,
 else `$MM`) instead of CPython and checks the same expectations against mm's
@@ -51,7 +52,11 @@ native mm and MODULE under wasmtime, starting with `--alternate-first`
 modes also run on MODULE ("wasm", "wasm-parks", "wasm-snapshot"); the
 reference run stays native. It prints
   {"file", "status": "pass"|"differs"|"crash"|"timeout"|"skip", "parks", "every",
-   "diffs": {MODE: ["report"|"fuel"|"digest"|"refused", ...]}, "fuel": {MODE: parked - unparked}, "reason"}
+   "diffs": {MODE: ["report"|"fuel"|"digest"|"refused", ...]}, "fuel": {MODE: parked - unparked},
+   "unparked_fuel", "reason"}
+The fourth form, `--fuel-only`, runs only the unparked run, as the third
+runs it, and prints {"file", "status", "unparked_fuel"} (the durability
+gate's fuel diff, `cargo xtask durability`, measures a base's mm with it).
 
 Prints one JSON object per case on stdout:
   {"file", "status": "pass"|"fail"|"error"|"skip", "kind", "reason",
@@ -975,7 +980,10 @@ def durability_diffs(plain, got):
 # `TMPDIR` is: `mm exec --main-module` keeps the script's absolute path in
 # the heap (`__file__`), so its length moves the heap by a few bytes, and a
 # case that fills memory to the limit then spends other fuel (own case 535:
-# 19 units at some lengths [M]).
+# 19 units at some lengths [M]). A case that takes the path apart spends
+# fuel by the lengths of its components too (`module__dunders.py`: 556 to
+# 558 units at the same length and depth [M]), so the gate's fuel diff
+# counts the base and the head under one `TMPDIR` of one shape.
 SCRATCH_PATH_LENGTH = 96
 
 
@@ -988,9 +996,11 @@ def durability_scratch():
     return root, scratch
 
 
-def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, max_fuel=None, in_process=False):
+def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, max_fuel=None, in_process=False,
+                        fuel_only=False):
     """`alternate`: None, or (wasmtime, module, wasm_first) for a cross-target chain;
-    `in_process`: the restore chain in one mm process (`--restore-in-process`)."""
+    `in_process`: the restore chain in one mm process (`--restore-in-process`);
+    `fuel_only`: only the unparked run, for its fuel (`--fuel-only`)."""
     name = os.path.basename(path)
     with open(path, encoding='utf-8', newline='') as f:
         content = f.read()
@@ -1019,8 +1029,11 @@ def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, 
             f.write(code)
         plain = mm_json_line([mm, 'exec', '--json', '--report-fuel', '--digest', *flags, name], scratch, timeout, zone)
         fuel = plain.get('fuel', 0)
+        if fuel_only:
+            return {'file': name, 'status': 'pass', 'unparked_fuel': fuel}
         if max_fuel is not None and fuel > max_fuel:
-            return {'file': name, 'status': 'skip', 'parks': 0, 'reason': f'{fuel} fuel exceeds {max_fuel}'}
+            return {'file': name, 'status': 'skip', 'parks': 0, 'reason': f'{fuel} fuel exceeds {max_fuel}',
+                    'unparked_fuel': fuel}
         if max_parks:
             every = max(every, -(-fuel // max_parks))
         # One process runs what the parked chain splits over up to about M
@@ -1106,7 +1119,7 @@ def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, 
             detail += f': {first_difference(report_of(ref), report_of(run))}'
         reasons.append(f'{m}: {detail}')
     return {'file': name, 'status': 'differs' if diffs else 'pass', 'parks': len(parks), 'every': every,
-            'diffs': diffs, 'fuel': fuel, 'reason': '; '.join(reasons)}
+            'diffs': diffs, 'fuel': fuel, 'unparked_fuel': plain.get('fuel', 0), 'reason': '; '.join(reasons)}
 
 
 def run_case(path, mm=None, timeout=MM_TIMEOUT):
@@ -1179,7 +1192,8 @@ usage: python3.14 conformance/oracle.py CASE.py [CASE.py ...]
            [--timeout S] CASE.py [...]
        python3.14 conformance/oracle.py --engine micro-monty --durability N[:M] [--mm MM] [--timeout S]
            [--max-fuel F] [--restore-chain processes|in-process]
-           [--alternate MODULE --wasmtime WASMTIME [--alternate-first native|wasm]] CASE.py [...]"""
+           [--alternate MODULE --wasmtime WASMTIME [--alternate-first native|wasm]] CASE.py [...]
+       python3.14 conformance/oracle.py --engine micro-monty --fuel-only [--mm MM] [--timeout S] CASE.py [...]"""
 
 
 def main(argv):
@@ -1188,7 +1202,11 @@ def main(argv):
     durability = None
     max_parks, max_fuel, in_process = None, None, False
     alternate, wasmtime, wasm_first, wasm = None, None, 0, False
+    fuel_only = False
     while args and args[0].startswith('--') and len(args) > 1:
+        if args[0] == '--fuel-only':
+            fuel_only, args = True, args[1:]
+            continue
         option, value, args = args[0], args[1], args[2:]
         if option == '--engine' and value in ('cpython', 'micro-monty'):
             engine = value
@@ -1219,6 +1237,7 @@ def main(argv):
         or paths[0] in ('-h', '--help')
         or (durability is not None and engine != 'micro-monty')
         or ((max_fuel is not None or in_process) and durability is None)
+        or (fuel_only and (engine != 'micro-monty' or durability is not None or alternate is not None))
         or (in_process and alternate is not None)
         or (alternate is not None and not wasmtime)
         or (alternate is not None and (durability is None) != wasm)
@@ -1234,6 +1253,10 @@ def main(argv):
             print('oracle.py: --engine micro-monty needs --mm or $MM (the mm binary)', file=sys.stderr)
             return 2
         mm = os.path.realpath(mm)
+        if fuel_only:
+            for path in paths:
+                print(json.dumps(run_durability_case(path, mm, 1, None, timeout, fuel_only=True)), flush=True)
+            return 0
         if durability is not None:
             for path in paths:
                 cross = (wasmtime, alternate, wasm_first) if alternate else None

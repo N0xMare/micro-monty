@@ -599,7 +599,7 @@ const INPUTS: [&str; 5] = [
 ];
 
 /// A name for `rev`'s build inputs: a hash of the blob ids of [`INPUTS`].
-fn inputs(root: &Path, rev: &str) -> Result<String, String> {
+pub(crate) fn inputs(root: &Path, rev: &str) -> Result<String, String> {
     let mut args = vec!["ls-tree", "-r", rev, "--"];
     args.extend(INPUTS);
     let listing = git(root, &args)?;

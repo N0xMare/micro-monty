@@ -3921,7 +3921,9 @@ opens a draft release.
   digest in the cross-target modes, which follows the target (one rule,
   not an entry per case). Against the base, an entry the head's file adds
   or widens fails without a `Durability-Accepted: <file> <mode> <columns>
-  <reason>` trailer. Every case
+  <reason>` trailer, and a case whose unparked fuel moved from the base's
+  (the base's `mm` counted and cached by its build inputs) fails without a
+  `Fuel: <case> <base> <head> <cause>` trailer. Every case
   parks at `5:50` (every 5 units, or every ⌈fuel / 50⌉ for a long case); the
   own cases and every third corpus case also park at `1:100` in the dev
   tier and `1:1000` in the release gate. The release-only
