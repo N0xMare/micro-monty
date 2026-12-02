@@ -142,9 +142,11 @@ tasks:
                              origin/main) and the release's, each with its
                              own toolchain in a worktree outside the checkout
                              (cached per commit); a rise
-                             past the base needs committed trailers `Size:
-                             <artifact> +<bytes> <why>` that sum to cover it, past the
-                             release a budget in xtask/size-budget.txt
+                             past the base needs a committed trailer `Size:
+                             <artifact> +<bytes> <why>` giving its reason (the
+                             measured net change is judged, not the
+                             trailers' sum), past the release a budget in
+                             xtask/size-budget.txt
                              (`check` runs it as --references, --head and
                              --judge, so the base builds beside the head)
   docs                       docs/user-guide.md's examples run as micro-monty's doctests;
@@ -195,7 +197,9 @@ tasks:
                              the release gate)
   wasm-host                  the shipped mm-wasm guest (both targets) against
                              crates/mm-wasm-host's release tests, in that
-                             separate workspace (not in check)
+                             separate workspace (check's wasm-host stage:
+                             the release gate, and the dev tier for a
+                             change under crates/mm-wasm-* or hosts/js/)
   wasm-wall [options]        wasm wall time of bench/*.py against a base
                              revision, on wasmtime and V8 (advisory; not in
                              check)

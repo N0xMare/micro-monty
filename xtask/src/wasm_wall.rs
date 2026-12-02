@@ -24,8 +24,9 @@
 //! head / base in the same round; it fails when a program's median ratio
 //! exceeds `PROGRAM_LIMIT` with its lower quartile above 1, or an engine's
 //! geometric mean of the medians exceeds
-//! `GEOMEAN_LIMIT` (calibrated in AGENTS.md: the same build against
-//! itself). Faster never fails. Run it alone on an idle machine.
+//! `GEOMEAN_LIMIT`. Both are calibrated on the same build against itself,
+//! 11 rounds: geomeans 0.991 (V8) and 0.999 (wasmtime), every program
+//! within ±4.7% [M]. Faster never fails. Run it alone on an idle machine.
 //!
 //! Every run writes its rounds to `target/wasm-wall/rounds/` (one line per
 //! engine, program and round: head ms, base ms), headed by the base commit
