@@ -6152,8 +6152,8 @@ def globals():
     # Decision G2 (docs/spec.md §4): a read-only view of the calling
     # module's globals. Reads work as on CPython's dict; writes raise.
     from _mm import caller
-    c = caller(1, ())
-    return _GlobalsView(c[2] if c is not None else {})
+    g = caller(1, None)
+    return _GlobalsView(g if g is not None else {})
 
 
 def _locals():

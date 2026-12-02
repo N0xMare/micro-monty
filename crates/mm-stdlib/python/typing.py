@@ -750,8 +750,9 @@ class TypedDict(dict):
         ann.update(own)
         if own and not _functional:
             from _mm import caller
-            frame = caller(1, ())
-            namespace = frame[2] if frame else {}
+            namespace = caller(1, None)
+            if namespace is None:
+                namespace = {}
         for name, field in own.items():
             if not _functional and type(field) is str:
                 # Annotations are source text. Only inspect the leading

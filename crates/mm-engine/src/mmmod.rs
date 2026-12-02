@@ -274,13 +274,19 @@ pub(crate) fn mm_gc_wait(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
 /// the caller of the Python function that calls this; each further level
 /// steps to the next frame whose filename starts with none of the
 /// prefixes. Prelude frames are skipped: CPython runs that code in C.
+/// With `None` for the prefixes, it returns only that frame's globals
+/// (`globals()`, class-syntax `TypedDict`), without copying the file name
+/// into a new string or building the tuple.
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mm_caller(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let level = vm.int_arg(vm.arg_o(&a, 0), "")?;
+    let only_globals = vm.arg_o(&a, 1) == Value::NONE;
     let mut prefixes: Vec<String> = Vec::new();
-    for &p in &vm.collect(vm.arg_o(&a, 1))? {
-        if Vm::is_str(p) {
-            prefixes.push(String::from(vm.str_ref(p)));
+    if !only_globals {
+        for &p in &vm.collect(vm.arg_o(&a, 1))? {
+            if Vm::is_str(p) {
+                prefixes.push(String::from(vm.str_ref(p)));
+            }
         }
     }
     let frames =
@@ -310,6 +316,9 @@ pub(crate) fn mm_caller(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let Some(c) = vm.codes.get(f.code as usize).cloned() else {
         return Ok(Value::NONE);
     };
+    if only_globals {
+        return Ok(vm.globals_of(&c));
+    }
     let line = c.code.position(f.call_pc).map_or(0, |p| p.pos.line);
     let name = String::from(file(f.code));
     let parts = [
