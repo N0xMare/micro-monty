@@ -674,7 +674,11 @@ messages; copy wording where behaviour matches.
   A native whose work grows with its data runs its first step itself,
   allocating nothing while the work is short, and stops after
   `nstep::STEP_WORK` (2^17) fuel units of it (`Vm::work` counts every unit
-  `burn` charges, fuel limit or not). It then keeps its progress in an
+  `burn` charges, fuel limit or not, and, charging no fuel, the limbs each
+  heap-int operation reads, 4 for a 128-bit operand: its loads and new
+  result take longer than its fuel says, so a `sum`, `math.prod` or
+  `math.sumprod` over heap ints ends its steps sooner; 2^17 additions of
+  65-bit ints were one 44 ms step [M]). It then keeps its progress in an
   `NSTATE` object, raw word 0 naming the operation (`nstep::op`,
   `nstep::STEPS`, part of the build id), and requests `_steps(state)`,
   which calls `_more(state)` until it gives something other than `state`

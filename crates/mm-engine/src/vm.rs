@@ -1008,8 +1008,10 @@ pub struct Vm {
     /// Text comparisons inside a comparison walk past its visit budget
     /// (`spend_text`), charged with the walk's visits by `walked_of`.
     pub(crate) text_over: core::cell::Cell<u64>,
-    /// Every fuel unit `burn` has charged, fuel limit or not (wrapping): a
-    /// chunked native's step stops after [`crate::nstep::STEP_WORK`] of it.
+    /// Every fuel unit `burn` has charged, fuel limit or not, and the limbs
+    /// each heap-int operation reads, which take time but no fuel
+    /// (`Vm::binop_in`), wrapping: a chunked native's step stops after
+    /// [`crate::nstep::STEP_WORK`] of it.
     pub(crate) work: u64,
     /// Set by the dispatch loop's `CALL` just before it calls a builtin,
     /// taken by [`Vm::call_native`]: only such a call may park before it

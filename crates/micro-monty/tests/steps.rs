@@ -3568,6 +3568,15 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "t = sum(xs)",
         1,
     ),
+    // A heap-int product and addition an item: a step of 2^17 units was
+    // 27 to 48 ms; each heap-int operation now counts the limbs it reads
+    // as step work (`Vm::work`), as row #476's additions do [M].
+    (
+        Row::Bounded,
+        "import math\nxs = [(1 << 64) + i for i in range(2_000_000)]",
+        "t = math.sumprod(xs, xs)",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has

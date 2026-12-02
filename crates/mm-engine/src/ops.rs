@@ -440,7 +440,13 @@ impl Vm {
             return self.int_op(op, x, y);
         }
         if Vm::is_intlike(a) && Vm::is_intlike(b) {
+            // A heap int's operation takes longer than its fuel says: the
+            // loads of its operands and a new result. It counts the limbs
+            // it reads (4 for a 128-bit operand) as work toward the step a
+            // chunked native runs it in (`sum`, `math.prod`), charging no
+            // fuel: 131,072 additions of 65-bit ints were one 44 ms step [M].
             if let (Some(x), Some(y)) = (self.int128_of(a), self.int128_of(b)) {
+                self.work = self.work.wrapping_add(8);
                 if op == BinOp::Pow {
                     if let Some(r) = self.int128_pow(x, y) {
                         return r;
@@ -453,6 +459,8 @@ impl Vm {
                 self.big_of(a).unwrap_or_default(),
                 self.big_of(b).unwrap_or_default(),
             );
+            let limbs = x.mag.len() + y.mag.len();
+            self.work = self.work.wrapping_add(limbs as u64);
             return self.big_binop(op, &x, &y);
         }
         if (Vm::is_heap_int(a) && b.is_float()) || (a.is_float() && Vm::is_heap_int(b)) {

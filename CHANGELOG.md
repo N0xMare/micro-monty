@@ -69,6 +69,11 @@ hashes are pre-release history, kept in the private archive
   92 ms, of 2M shuffled ones 270–350 ms; now each is within 1 ms of its
   step without a limit [M]. The step bound (about 50 ms) now holds with a
   fuel limit set too: `tests/steps.rs` times rows under one.
+- `sum`, `math.prod` and `math.sumprod` over heap ints end their native
+  steps sooner, with or without a fuel limit: each heap-int operation
+  counts the limbs it reads toward the step's work, charging no fuel. A
+  step of 2^17 additions of 65-bit ints took 44 ms, of `math.sumprod`'s
+  products and additions 48 ms; now each step takes 2–9 ms [M].
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates
