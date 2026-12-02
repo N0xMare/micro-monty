@@ -7,8 +7,14 @@
 //! parked every N fuel units (one unit is one safepoint) in one process
 //! (`parks`); the same with a snapshot at every stop and the session going
 //! on (`snapshot`); and parked every N units and at every host call, each
-//! park saved to a FULL snapshot by one `mm` process and continued by a new
-//! one (`restore`). Each parked mode's report (stdout, the result and the
+//! park saved to a FULL snapshot and continued in a new engine (`restore`):
+//! at `COARSE` by a new `mm` process, so moving between processes stays
+//! covered for every case; at the finer policies by the same process
+//! (`mm exec --restore-in-process`), which restores the image into a new
+//! `Engine` sharing nothing with the one that wrote it, so the hundreds of
+//! parks of a long case do not each start a process (own case 466 at
+//! 1:1000: 297 s alone in processes, 101 s in one [M]). Each parked mode's
+//! report (stdout, the result and the
 //! exception), fuel and final-state digest (the checksum of the session's
 //! image at the end) are compared with the unparked run's (docs/spec.md §5.1,
 //! clause 4), and `restore`'s with `snapshot`'s (`restore-vs-snapshot`: a
@@ -90,7 +96,8 @@ const MM_TIMEOUT_SECS: u64 = 20;
 /// on a loaded orb [M], so 300 s failed `check` on a busy machine. On
 /// 4b32aa2 it takes 196 s alone, mostly in the kernel (757 restores in new
 /// processes), and 774–879 s while the rest of the parallel `check` runs
-/// on 16 cores [M], so 15 minutes left too little room.
+/// on 16 cores [M], so 15 minutes left too little room. Restored in one
+/// process, the chain takes 101 s alone and 123 s in a whole run [M].
 const CASE_TIMEOUT: Duration = Duration::from_mins(30);
 /// The differences the gate allows: `FILE<TAB>MODE<TAB>COLUMNS<TAB>reason`
 /// per line, `COLUMNS` a comma-separated subset of `report`, `fuel`,
@@ -353,9 +360,14 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
         ),
     };
+    let chains = if cross {
+        "one mm process per park".to_owned()
+    } else {
+        format!("at {COARSE} one mm process per park, finer in one process")
+    };
     println!(
         "durability: {} own + {} corpus cases ({} runs), parked {policy} and at every host \
-         call, one mm process per park ({}), {workers} workers, scratch {place}",
+         call, {chains} ({}), {workers} workers, scratch {place}",
         own.iter().filter(|p| keep(p)).count(),
         if short_corpus {
             jobs.len()
@@ -390,16 +402,16 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             });
         }
     });
-    if let Some(dir) = &scratch {
-        // Empty unless a job was killed before its oracle cleaned up.
-        let _ = fs::remove_dir_all(dir);
-    }
     let timed = outcomes
         .into_inner()
         .map_err(|_| "a worker thread panicked".to_owned())?;
     write_times(&times_file, &timed);
     let mut outcomes: Vec<Outcome> = timed.into_iter().map(|(_, _, o)| o).collect();
     outcomes.sort_by(|a, b| (&a.file, &a.spec).cmp(&(&b.file, &b.spec)));
+    if let Some(dir) = &scratch {
+        // Empty unless a job was killed before its oracle cleaned up.
+        let _ = fs::remove_dir_all(dir);
+    }
     let label = if cross {
         "durability (cross-target)"
     } else {
@@ -453,7 +465,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let ran = outcomes.len() - skipped;
     println!(
         "{label}: {} of {ran} runs equal to an unparked run in every mode, {skipped} skipped, \
-         {parks} parks (= {parks} snapshots restored in a new process), {:.1} s",
+         {parks} parks (= {parks} snapshots restored in a new engine), {:.1} s",
         outcomes.iter().filter(|o| o.status == "pass").count(),
         started.elapsed().as_secs_f64()
     );
@@ -857,6 +869,9 @@ fn run_job(
     if let Some(dir) = scratch {
         // The oracle's scratch directories (`tempfile.mkdtemp`).
         command.env("TMPDIR", dir);
+    }
+    if job.first.is_none() && job.spec != COARSE {
+        command.args(["--restore-chain", "in-process"]);
     }
     if let (Some(alt), Some(first)) = (alternate, job.first) {
         command

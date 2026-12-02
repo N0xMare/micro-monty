@@ -97,6 +97,12 @@ AGENTS.md has each gate's limits and the accept-line rule. The details of each c
 
 `cargo xtask size` (`xtask/src/size.rs`) builds each shipped artifact for the head, the base and the last `v*` tag, the references in worktrees outside the checkout, each with its own recipe where its xtask has `size --head`. Budgets in `xtask/size-budget.txt` are read from the base. A reverted commit's `Size:` trailer counts for nothing, and growth in a tree with uncommitted changes always fails. The `Size-Marks:` check names the trailer it wants when it fails.
 
+## Durability
+
+`cargo xtask durability` (`xtask/src/durability.rs`, `conformance/oracle.py --durability`) runs each case unparked, parked in one process (`parks`), parked with a snapshot at every stop (`snapshot`) and restored at every park (`restore`), and compares their reports, fuel and final-state digests (spec §13).
+
+- **Restore chains.** At `5:50`, every case's `restore` chain saves each park to files and continues it in a new `mm` process (`mm resume`), so moving between processes stays covered. At the finer policies (`1:100`, `1:1000`, the short corpus's `1`) one `mm` process runs the chain (`mm exec --snapshot-every N --restore-in-process`): it hands the image and the host's side over in memory and restores each into a new `Engine`, after dropping the engine and session that wrote it. Nothing process-global carries session state: the engine's module cache and kept new-session VM belong to an `Engine`, and the remaining statics are constants, the build id, and feature-gated test hooks `mm` does not build. The native runs set `GLIBC_TUNABLES` so glibc's malloc reuses freed memory instead of faulting in fresh pages for each image. The `cross` chain alternates between native `mm` and wasm under wasmtime, so it stays one process per park.
+
 ## Snapshots and `restack`
 
 `cargo xtask restack` (`xtask/src/restack.rs`) cherry-picks a stack onto HEAD and blesses each commit whose images fail where the build id moved from HEAD's. It stops where blessing would keep HEAD's id (the commit changes what an image means, so a `SNAPSHOT_EPOCH` bump is missing; it brings a scenario blessed elsewhere; or it changes a scenario itself), and at a commit whose image moves while the build id does not; a person decides there between a bump and a re-bless, then runs `restack --resolved`. It copies each commit's author and committer, and its errors say what to mend.

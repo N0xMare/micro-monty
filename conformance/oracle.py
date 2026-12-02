@@ -13,7 +13,7 @@ Usage: python3.14 conformance/oracle.py CASE.py [CASE.py ...]
        python3.14 conformance/oracle.py --engine micro-monty [--mm MM | --wasm MODULE --wasmtime WASMTIME]
            [--timeout S] CASE.py [...]
        python3.14 conformance/oracle.py --engine micro-monty --durability N[:M] [--mm MM] [--timeout S]
-           [--max-fuel F]
+           [--max-fuel F] [--restore-chain processes|in-process]
            [--alternate MODULE --wasmtime WASMTIME [--alternate-first native|wasm]] CASE.py [...]
 
 The second form runs each case through micro-monty's `mm exec --json` (`--mm`,
@@ -32,7 +32,9 @@ in four modes: unparked; parked every N fuel units in one process ("parks",
 session going on ("snapshot", `--snapshot-continue`); and parked every N
 fuel units and at every host call, each park saved to a snapshot by one `mm`
 process and continued by a new one ("restore", `mm exec --snapshot-every N`,
-then `mm resume` until done). With `N:M`, a case whose unparked run uses
+then `mm resume` until done; with `--restore-chain in-process`, one mm
+process restores each park into a new engine and goes on, `mm exec
+--restore-in-process`). With `N:M`, a case whose unparked run uses
 more than N * M fuel parks every ceil(fuel / M) units instead, so no case
 parks much more than M times. With `--max-fuel F`, skip cases whose
 unparked run spends more than F fuel. Each parked mode's report (stdout, result,
@@ -619,9 +621,10 @@ class MmAbnormal(Exception):
         self.detail = detail
 
 
-def run_limited(command, cwd, timeout, zone):
-    """Runs one mm process with `timeout` seconds of CPU time (MM_TIMEOUT);
-    returns the finished process, or raises MmAbnormal('timeout')."""
+def run_limited(command, cwd, timeout, zone, env=None):
+    """Runs one mm process with `timeout` seconds of CPU time (MM_TIMEOUT),
+    in `mm_env(zone)` and `env`; returns the finished process, or raises
+    MmAbnormal('timeout')."""
     import math
     import resource
     import signal
@@ -638,7 +641,7 @@ def run_limited(command, cwd, timeout, zone):
     try:
         proc = subprocess.run(
             command, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=wall,
-            env=mm_env(zone), preexec_fn=limit
+            env=mm_env(zone) | (env or {}), preexec_fn=limit
         )
     except subprocess.TimeoutExpired as expired:
         stderr = (expired.stderr or b'').decode('utf-8', 'replace')
@@ -884,17 +887,43 @@ def run_mm_case(name, code, expectation, header, mm, timeout):
 CROSS_TOO_LARGE = 'the snapshot needs more memory than allowed'
 
 
-def mm_json_line(command, cwd, timeout, zone=None):
-    """Runs one mm process; returns its last stdout line parsed, or raises MmAbnormal."""
-    proc = run_limited(command, cwd, timeout, zone)
+# glibc's malloc keeps freed memory instead of returning it (no `mmap`ped
+# blocks, no trimming), so a process that writes and restores large
+# images one after another does not fault in fresh pages for each: own
+# case 466's chain at 1:1000 in one process took 90 s, 23 s of it in the
+# kernel, and with this 66 s, 0.2 s in the kernel, at a lower peak (365
+# against 490 MB) [M]. Only a native mm reads it (musl and wasm ignore
+# it); what a run reports does not depend on its allocator.
+HEAP_REUSE = {'GLIBC_TUNABLES': 'glibc.malloc.mmap_max=0:glibc.malloc.trim_threshold=4294967295'}
+
+
+def mm_json_lines(command, cwd, timeout, zone=None, env=None):
+    """Runs one mm process; returns its stdout lines parsed (a
+    `--restore-in-process` chain prints a line per park, then the report),
+    or raises MmAbnormal."""
+    proc = run_limited(command, cwd, timeout, zone, env)
     stdout = proc.stdout.decode('utf-8', 'replace')
     stderr = proc.stderr.decode('utf-8', 'replace')
+
+    def parse(line):
+        try:
+            return json.loads(line)
+        except ValueError:
+            return None
+
+    lines = [parse(line) for line in stdout.strip().splitlines()]
     if proc.returncode != 0:
-        raise MmAbnormal('crash', describe_crash(proc.returncode, stderr), stderr)
-    try:
-        return json.loads(stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        raise MmAbnormal('crash', 'mm printed no JSON line', stdout + stderr) from None
+        parks = sum(isinstance(line, dict) and 'park' in line for line in lines)
+        where = f' after park {parks}' if parks else ''
+        raise MmAbnormal('crash', describe_crash(proc.returncode, stderr) + where, stderr)
+    if not lines or None in lines:
+        raise MmAbnormal('crash', 'mm printed no JSON line', stdout + stderr)
+    return lines
+
+
+def mm_json_line(command, cwd, timeout, zone=None, env=None):
+    """Runs one mm process; returns its last stdout line parsed, or raises MmAbnormal."""
+    return mm_json_lines(command, cwd, timeout, zone, env)[-1]
 
 
 def report_of(doc):
@@ -959,8 +988,9 @@ def durability_scratch():
     return root, scratch
 
 
-def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, max_fuel=None):
-    """`alternate`: None, or (wasmtime, module, wasm_first) for a cross-target chain."""
+def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, max_fuel=None, in_process=False):
+    """`alternate`: None, or (wasmtime, module, wasm_first) for a cross-target chain;
+    `in_process`: the restore chain in one mm process (`--restore-in-process`)."""
     name = os.path.basename(path)
     with open(path, encoding='utf-8', newline='') as f:
         content = f.read()
@@ -998,42 +1028,55 @@ def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, 
         # each of 1,000 parks took own case 466 past 20 s [M]. The chain's
         # backstop in xtask is 15 times `timeout` too.
         long = timeout * 15
-        in_process = [('parks', ['--park-every', str(every)]),
-                      ('snapshot', ['--park-every', str(every), '--snapshot-continue'])]
+        one_process = [('parks', ['--park-every', str(every)]),
+                       ('snapshot', ['--park-every', str(every), '--snapshot-continue'])]
         if alternate is None:
-            for mode, extra in in_process:
-                runs[mode] = mm_json_line([mm, 'exec', '--json', '--digest', *extra, *flags, name], scratch, long, zone)
+            for mode, extra in one_process:
+                runs[mode] = mm_json_line([mm, 'exec', '--json', '--digest', *extra, *flags, name], scratch, long, zone,
+                                          HEAP_REUSE)
         elif alternate[2]:
-            for mode, extra in [('wasm', ['--report-fuel']), *(('wasm-' + m, e) for m, e in in_process)]:
+            for mode, extra in [('wasm', ['--report-fuel']), *(('wasm-' + m, e) for m, e in one_process)]:
                 command = wasm_command(alternate[0], alternate[1], scratch,
                                        ['exec', '--json', '--digest', *extra, *flags, name], zone)
                 runs[mode] = mm_json_line(command, scratch, timeout if mode == 'wasm' else long, zone)
         mode = 'cross' if alternate else 'restore'
-        snap = os.path.join(scratch, 'snap')
-        args = ['exec', '--json', '--digest', *flags, '--snapshot-every', str(every), '--snapshot-dir', snap, name]
-        while True:
-            # Process k of the chain is native unless it is wasm's turn.
-            if alternate and (len(parks) + alternate[2]) % 2 == 1:
-                command = wasm_command(alternate[0], alternate[1], scratch, args, zone)
-            else:
-                command = [mm, *args]
-            try:
-                line = mm_json_line(command, scratch, timeout, zone)
-            except MmAbnormal as abnormal:
-                # The targets charge different bytes for the same state
-                # (step 4), so a park near the memory limit may not fit on
-                # the other one: the chain ends there, in its own column
-                # (`refused`), which only an entry allows.
-                if not (alternate and parks and CROSS_TOO_LARGE in abnormal.detail):
-                    raise
-                line = {'refused': True}
-                break
-            if 'park' not in line:
-                break
-            parks.append(line)
-            if len(parks) > 100_000:
-                raise MmAbnormal('timeout', 'more than 100000 parks', '')
-            args = ['resume', '--json', snap]
+        if in_process:
+            # The chain in one process: each park restored into a new
+            # engine, as a new process would restore it, without the
+            # process start and the image's trip through files. It does
+            # what the chain's processes do, each with `timeout`: about
+            # twice the snapshot mode's work.
+            command = [mm, 'exec', '--json', '--digest', *flags, '--snapshot-every', str(every),
+                       '--restore-in-process', name]
+            *parks, line = mm_json_lines(command, scratch, 2 * long, zone, HEAP_REUSE)
+            if 'park' in line or not all('park' in p for p in parks):
+                raise MmAbnormal('crash', 'the in-process chain did not end in a report', '')
+        else:
+            snap = os.path.join(scratch, 'snap')
+            args = ['exec', '--json', '--digest', *flags, '--snapshot-every', str(every), '--snapshot-dir', snap, name]
+            while True:
+                # Process k of the chain is native unless it is wasm's turn.
+                if alternate and (len(parks) + alternate[2]) % 2 == 1:
+                    command = wasm_command(alternate[0], alternate[1], scratch, args, zone)
+                else:
+                    command = [mm, *args]
+                try:
+                    line = mm_json_line(command, scratch, timeout, zone)
+                except MmAbnormal as abnormal:
+                    # The targets charge different bytes for the same state
+                    # (step 4), so a park near the memory limit may not fit on
+                    # the other one: the chain ends there, in its own column
+                    # (`refused`), which only an entry allows.
+                    if not (alternate and parks and CROSS_TOO_LARGE in abnormal.detail):
+                        raise
+                    line = {'refused': True}
+                    break
+                if 'park' not in line:
+                    break
+                parks.append(line)
+                if len(parks) > 100_000:
+                    raise MmAbnormal('timeout', 'more than 100000 parks', '')
+                args = ['resume', '--json', snap]
         runs[mode] = line
     except MmAbnormal as abnormal:
         where = f' after park {len(parks)}' if parks else ''
@@ -1135,7 +1178,7 @@ usage: python3.14 conformance/oracle.py CASE.py [CASE.py ...]
        python3.14 conformance/oracle.py --engine micro-monty [--mm MM | --wasm MODULE --wasmtime WASMTIME]
            [--timeout S] CASE.py [...]
        python3.14 conformance/oracle.py --engine micro-monty --durability N[:M] [--mm MM] [--timeout S]
-           [--max-fuel F]
+           [--max-fuel F] [--restore-chain processes|in-process]
            [--alternate MODULE --wasmtime WASMTIME [--alternate-first native|wasm]] CASE.py [...]"""
 
 
@@ -1143,7 +1186,7 @@ def main(argv):
     args = argv[1:]
     engine, mm, timeout = 'cpython', os.environ.get('MM') or None, MM_TIMEOUT
     durability = None
-    max_parks, max_fuel = None, None
+    max_parks, max_fuel, in_process = None, None, False
     alternate, wasmtime, wasm_first, wasm = None, None, 0, False
     while args and args[0].startswith('--') and len(args) > 1:
         option, value, args = args[0], args[1], args[2:]
@@ -1165,6 +1208,8 @@ def main(argv):
             durability, max_parks = int(durability), int(cap) if cap else None
         elif option == '--max-fuel' and re.fullmatch(r'[1-9]\d*', value):
             max_fuel = int(value)
+        elif option == '--restore-chain' and value in ('processes', 'in-process'):
+            in_process = value == 'in-process'
         else:
             print(USAGE, file=sys.stderr)
             return 2
@@ -1173,7 +1218,8 @@ def main(argv):
         not paths
         or paths[0] in ('-h', '--help')
         or (durability is not None and engine != 'micro-monty')
-        or (max_fuel is not None and durability is None)
+        or ((max_fuel is not None or in_process) and durability is None)
+        or (in_process and alternate is not None)
         or (alternate is not None and not wasmtime)
         or (alternate is not None and (durability is None) != wasm)
     ):
@@ -1191,7 +1237,8 @@ def main(argv):
         if durability is not None:
             for path in paths:
                 cross = (wasmtime, alternate, wasm_first) if alternate else None
-                result = run_durability_case(path, mm, durability, max_parks, timeout, cross, max_fuel=max_fuel)
+                result = run_durability_case(path, mm, durability, max_parks, timeout, cross, max_fuel=max_fuel,
+                                             in_process=in_process)
                 print(json.dumps(result), flush=True)
             return 0
         # Each case is its own mm process; nothing runs in this interpreter.

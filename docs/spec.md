@@ -1055,7 +1055,7 @@ are the rules above. Where the code falls short, the clause says so under
    left. `cargo xtask durability` (in `check`) compares the report, the fuel
    total and a final-state digest (the image's checksum at the end) of each
    case unparked, parked in one process, parked with a snapshot at every
-   stop and parked with every park restored in a new process (and, with
+   stop and parked with every park restored into a new engine (and, with
    `--cross-target`, on and across both targets), and the restore chain also
    against the session that took the same snapshots and went on
    (`restore-vs-snapshot`), and fails
@@ -3909,8 +3909,11 @@ opens a draft release.
 - **Durability:** `cargo xtask durability` runs every own case and every
   corpus case `micro-monty.jsonl` records as passing through `oracle.py
   --durability`: once unparked, and once parked every few fuel units and at
-  every host call, each park saved to a FULL snapshot by one `mm` process
-  and continued by a new one. It compares each mode's report (stdout, the
+  every host call, each park saved to a FULL snapshot and continued in a
+  new engine: at `5:50` by a new `mm` process, at the finer policies by the
+  same process, which restores the image into a new `Engine` that shares
+  nothing with the one that wrote it (`mm exec --restore-in-process`). It
+  compares each mode's report (stdout, the
   result, the exception), fuel total and final-state digest with the
   unparked run's, and the restore chain's with the session's that took the
   same snapshots and went on (§5.1 clause 4); a difference
@@ -3922,7 +3925,8 @@ opens a draft release.
   cases whose unparked run spends at most 1,000 fuel units [S]. Together
   the release durability stages cover all 502 such corpus cases at stride
   1 [M]. The short-corpus stage runs on shipped native `mm`, also parks
-  at every host call, and restores every park in a fresh process.
+  at every host call, and restores every park into a new engine in the
+  same process (the `5:50` stage restores each in a new one).
   `--cross-target` runs the own cases with every snapshot restored on the
   other target: the chain alternates between the native `mm` and `mm` for
   `wasm32-wasip1` under wasmtime, once starting on each.

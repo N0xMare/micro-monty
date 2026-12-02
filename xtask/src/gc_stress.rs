@@ -12,7 +12,8 @@
 //! - the corpus: `conformance --engine micro-monty --check` under stress
 //!   (mm timeout 600 s), so every case keeps its committed outcome;
 //! - durability on the own cases under stress (mm timeout 3,600 s): every
-//!   park snapshotted and continued in a new process, collecting at every
+//!   park snapshotted and continued in a new engine (at `5:50` in a new
+//!   process, finer in the same one), collecting at every
 //!   safepoint of each, with reports and fuel equal to the unparked run's
 //!   under the same stress (`--no-digest`).
 //!

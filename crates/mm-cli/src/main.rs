@@ -24,6 +24,11 @@
 //!   prints for an unparked run, with the fuel the whole chain spent
 //!   (`"fuel"`). `--report-fuel` adds the fuel an unparked run spent to its
 //!   report the same way, so the two compare (`oracle.py --durability`).
+//!   `--snapshot-every N --restore-in-process` runs the same chain in one
+//!   process, the image and the host's side handed over in memory: after
+//!   each park it restores them into a new `Engine` (nothing kept from the
+//!   engine or session that wrote them) and goes on, printing each park
+//!   line and then the report, as the chain of processes would.
 //!   `--park-every N` runs the cell in this process instead, parked every
 //!   N fuel units and resumed (with `--host-fixtures`, the fixtures
 //!   answered as above), and reports its fuel; `--snapshot-continue` with
@@ -86,7 +91,8 @@ use std::{
 const USAGE: &str = "usage: mm run FILE
        mm version
        mm exec --json [--recursion-limit N] [--host-fixtures] [--report-fuel]
-                      [--main-module] [--digest] [--snapshot-every N --snapshot-dir DIR]
+                      [--main-module] [--digest]
+                      [--snapshot-every N (--snapshot-dir DIR | --restore-in-process)]
                       [--park-every N [--snapshot-continue]] FILE
        mm resume --json DIR";
 
@@ -214,6 +220,8 @@ fn main() -> ExitCode {
     // `--snapshot-every N --snapshot-dir DIR` and `--park-every N`,
     // anywhere after `exec`.
     let mut durable: (Option<u64>, Option<String>) = (None, None);
+    let in_process = refs.contains(&"--restore-in-process");
+    refs.retain(|a| *a != "--restore-in-process");
     let positive = |option: &str, value: &str| match value.parse() {
         Ok(n) if n > 0 => Some(n),
         _ => {
@@ -241,13 +249,13 @@ fn main() -> ExitCode {
         refs.drain(k..k + 2);
     }
     let durable = match durable {
-        (Some(every), Some(dir)) => Some(Durable {
+        (Some(every), dir) if dir.is_some() != in_process => Some(Durable {
             every,
-            dir: dir.into(),
+            dir: dir.map(Into::into),
         }),
-        (None, None) => None,
+        (None, None) if !in_process => None,
         _ => {
-            eprintln!("mm: --snapshot-every and --snapshot-dir go together\n{USAGE}");
+            eprintln!("mm: --snapshot-every takes --snapshot-dir or --restore-in-process\n{USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -272,9 +280,12 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["run", file] if !flags.any() && durable.is_none() => run(file),
-        ["resume", "--json", dir] if !flags.any() && durable.is_none() => resume_json(dir.as_ref()),
+        ["resume", "--json", dir] if !flags.any() && durable.is_none() => {
+            resume_json(dir.as_ref()).exit_code()
+        }
         ["exec", "--json", file] => {
             exec_json(file, EngineConfig::default(), &flags, durable.as_ref())
+                .finish(durable.as_ref())
         }
         ["exec", "--json", "--recursion-limit", depth, file] => {
             let Ok(recursion_depth) = depth.parse() else {
@@ -288,6 +299,7 @@ fn main() -> ExitCode {
                 &flags,
                 durable.as_ref(),
             )
+            .finish(durable.as_ref())
         }
         _ => {
             eprintln!("{USAGE}");
@@ -476,17 +488,12 @@ fn run_in_steps(
     }
 }
 
-fn exec_json(
-    file: &str,
-    config: EngineConfig,
-    flags: &Flags,
-    durable: Option<&Durable>,
-) -> ExitCode {
+fn exec_json(file: &str, config: EngineConfig, flags: &Flags, durable: Option<&Durable>) -> Step {
     let source = match read_source(file) {
         Ok(s) => s,
         Err(msg) => {
             eprintln!("{msg}");
-            return ExitCode::from(2);
+            return Step::Done(ExitCode::from(2));
         }
     };
     let engine = Engine::new(config);
@@ -522,7 +529,7 @@ fn exec_json(
                         None,
                         None,
                     );
-                    return ExitCode::SUCCESS;
+                    return Step::Done(ExitCode::SUCCESS);
                 }
                 let sink = Arc::clone(&stdout);
                 session.set_output(Box::new(move |s: &str| lock(&sink).push_str(s)));
@@ -580,7 +587,7 @@ fn exec_json(
         fuel_used,
         digest.as_deref(),
     );
-    ExitCode::SUCCESS
+    Step::Done(ExitCode::SUCCESS)
 }
 
 /// The final-state digest (`--digest`): the checksum that ends the
@@ -658,10 +665,52 @@ fn print_report(
     println!("{doc}");
 }
 
-/// Where and how often a durable run saves itself.
+/// Where and how often a durable run saves itself: to `dir`, for the next
+/// process (`mm resume`), or, without one (`--restore-in-process`), in
+/// memory for this one.
 struct Durable {
     every: u64,
-    dir: std::path::PathBuf,
+    dir: Option<std::path::PathBuf>,
+}
+
+/// A park as `drive_durable` saved it: the session's image and the host's
+/// side (`state.json`'s text).
+struct Saved {
+    image: Vec<u8>,
+    state: String,
+}
+
+/// How a durable run's start or resume ended: parked (saved, its line
+/// printed), or done with this exit code (the report printed, or why not).
+enum Step {
+    Parked(Saved),
+    Done(ExitCode),
+}
+
+impl Step {
+    /// A process's exit: a park is saved in its directory for the next one.
+    fn exit_code(self) -> ExitCode {
+        match self {
+            Step::Parked(_) => ExitCode::SUCCESS,
+            Step::Done(code) => code,
+        }
+    }
+
+    /// With `--restore-in-process`, restores each park and goes on until
+    /// done, each restore into a new `Engine` with nothing kept from the
+    /// one that wrote it: `exec_json` has dropped its engine and session,
+    /// and `resume` makes its own, as a new process would. Otherwise the
+    /// process exits at the first park.
+    fn finish(self, d: Option<&Durable>) -> ExitCode {
+        let in_process = d.is_some_and(|d| d.dir.is_none());
+        let mut step = self;
+        loop {
+            step = match step {
+                Step::Parked(saved) if in_process => resume(saved, None),
+                end => return end.exit_code(),
+            };
+        }
+    }
 }
 
 /// The host's side of a durable run, saved beside the snapshot: what the
@@ -720,7 +769,7 @@ fn drive_durable(
     progress: Progress,
     mut host: HostSide,
     stdout: &Arc<Mutex<String>>,
-) -> ExitCode {
+) -> Step {
     let (answer, reason) = match progress {
         Progress::Parked { .. } => (serde_json::json!("continue"), "fuel"),
         Progress::HostCall {
@@ -759,7 +808,7 @@ fn drive_durable(
                     "the cell waits on calls the fixtures never saw",
                 ));
                 print_report(&lock(stdout), &result, &error, None, None);
-                return ExitCode::SUCCESS;
+                return Step::Done(ExitCode::SUCCESS);
             }
             (serde_json::json!({"batch": batch}), "waiting")
         }
@@ -768,7 +817,7 @@ fn drive_durable(
             let fuel = spent(&session);
             let digest = host.entropy.is_some().then(|| final_digest(&mut session));
             print_report(&lock(stdout), &result, &error, fuel, digest.as_deref());
-            return ExitCode::SUCCESS;
+            return Step::Done(ExitCode::SUCCESS);
         }
     };
     host.park += 1;
@@ -776,7 +825,7 @@ fn drive_durable(
         Ok(b) => b,
         Err(e) => {
             eprintln!("mm: snapshot failed: {e}");
-            return ExitCode::FAILURE;
+            return Step::Done(ExitCode::FAILURE);
         }
     };
     let later: Vec<serde_json::Value> = host
@@ -795,12 +844,15 @@ fn drive_durable(
         "digest": host.entropy.is_some(),
         "entropy": host.entropy.as_ref().map_or(0, |e| e.load(Ordering::Relaxed)),
     });
-    let written = std::fs::create_dir_all(&d.dir)
-        .and_then(|()| write_image(&d.dir.join(SNAPSHOT_FILE), &bytes))
-        .and_then(|()| std::fs::write(d.dir.join(STATE_FILE), state.to_string()));
-    if let Err(e) = written {
-        eprintln!("mm: cannot save to {}: {e}", d.dir.display());
-        return ExitCode::FAILURE;
+    let state = state.to_string();
+    if let Some(dir) = &d.dir {
+        let written = std::fs::create_dir_all(dir)
+            .and_then(|()| write_image(&dir.join(SNAPSHOT_FILE), &bytes))
+            .and_then(|()| std::fs::write(dir.join(STATE_FILE), &state));
+        if let Err(e) = written {
+            eprintln!("mm: cannot save to {}: {e}", dir.display());
+            return Step::Done(ExitCode::FAILURE);
+        }
     }
     let line = serde_json::json!({
         "park": host.park,
@@ -809,27 +861,43 @@ fn drive_durable(
         "stdout": lock(stdout).as_str(),
     });
     println!("{line}");
-    ExitCode::SUCCESS
+    Step::Parked(Saved {
+        image: bytes,
+        state,
+    })
 }
 
-/// `mm resume --json DIR`: restores what `drive_durable` saved and
-/// continues with the answer it recorded.
-fn resume_json(dir: &std::path::Path) -> ExitCode {
+/// `mm resume --json DIR`: reads what `drive_durable` saved there and
+/// [`resume`]s it.
+fn resume_json(dir: &std::path::Path) -> Step {
     let fail = |msg: String| {
         eprintln!("mm: {msg}");
-        ExitCode::FAILURE
+        Step::Done(ExitCode::FAILURE)
     };
-    let state: serde_json::Value = match std::fs::read_to_string(dir.join(STATE_FILE))
-        .map_err(|e| e.to_string())
-        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
-    {
-        Ok(v) => v,
+    let state = match std::fs::read_to_string(dir.join(STATE_FILE)) {
+        Ok(t) => t,
         Err(e) => return fail(format!("{}: {e}", dir.join(STATE_FILE).display())),
     };
-    let bytes = match read_image(&dir.join(SNAPSHOT_FILE)) {
+    let image = match read_image(&dir.join(SNAPSHOT_FILE)) {
         Ok(b) => b,
         Err(e) => return fail(format!("{}: {e}", dir.join(SNAPSHOT_FILE).display())),
     };
+    resume(Saved { image, state }, Some(dir))
+}
+
+/// Restores a park `drive_durable` saved, in a new engine, and continues
+/// with the answer it recorded; the next park is saved to `dir`, or in
+/// memory without one.
+fn resume(saved: Saved, dir: Option<&std::path::Path>) -> Step {
+    let fail = |msg: String| {
+        eprintln!("mm: {msg}");
+        Step::Done(ExitCode::FAILURE)
+    };
+    let state: serde_json::Value = match serde_json::from_str(&saved.state) {
+        Ok(v) => v,
+        Err(e) => return fail(format!("{STATE_FILE}: {e}")),
+    };
+    let bytes = saved.image;
     let entropy = (state["digest"] == true)
         .then(|| Arc::new(AtomicU64::new(state["entropy"].as_u64().unwrap_or(0))));
     let engine = Engine::new(EngineConfig::default());
@@ -838,8 +906,9 @@ fn resume_json(dir: &std::path::Path) -> ExitCode {
         .map(yielding)
     {
         Ok(s) => s,
-        Err(e) => return fail(format!("cannot restore {}: {e}", dir.display())),
+        Err(e) => return fail(format!("cannot restore the park: {e}")),
     };
+    drop(bytes);
     session.set_zone_source(Some(zone_source()));
     let mut later = BTreeMap::new();
     for entry in state["later"].as_array().into_iter().flatten() {
@@ -878,10 +947,7 @@ fn resume_json(dir: &std::path::Path) -> ExitCode {
                 .collect(),
         )
     } else {
-        return fail(format!(
-            "{}: no answer recorded",
-            dir.join(STATE_FILE).display()
-        ));
+        return fail(format!("{STATE_FILE}: no answer recorded"));
     };
     let progress = match session.resume(resume) {
         Ok(p) => p,
@@ -889,7 +955,7 @@ fn resume_json(dir: &std::path::Path) -> ExitCode {
     };
     let d = Durable {
         every: host.every,
-        dir: dir.to_owned(),
+        dir: dir.map(std::path::Path::to_owned),
     };
     drive_durable(&d, session, progress, host, &stdout)
 }
