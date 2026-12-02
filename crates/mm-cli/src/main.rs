@@ -68,6 +68,12 @@
 //!   runs it as the datatest's CPython side does, in a namespace without
 //!   `__name__` (code sees `'builtins'`, as with `exec(code, {})`), unless
 //!   `--main-module` (the `cpython-main-module` header) sets both.
+//!   `--as PATH` names the program PATH instead of FILE's absolute path:
+//!   the file of its code (tracebacks, warnings) and, with
+//!   `--main-module`, `__file__`. A program spends fuel on that text
+//!   (`pathlib` splits `__file__`, `traceback` copies the file name), so
+//!   the durability gate runs every case as one fixed path and its fuel
+//!   does not move with the directory the case is in.
 
 #![allow(clippy::doc_markdown, reason = "the docs name CPython in prose")]
 
@@ -91,7 +97,7 @@ use std::{
 const USAGE: &str = "usage: mm run FILE
        mm version
        mm exec --json [--recursion-limit N] [--host-fixtures] [--report-fuel]
-                      [--main-module] [--digest]
+                      [--main-module] [--as PATH] [--digest]
                       [--snapshot-every N (--snapshot-dir DIR | --restore-in-process)]
                       [--park-every N [--snapshot-continue]] FILE
        mm resume --json DIR";
@@ -165,13 +171,20 @@ struct Flags {
     digest: bool,
     /// `--park-every N`.
     park_every: Option<u64>,
+    /// `--as PATH`: the path the program sees for its file.
+    shown: Option<String>,
     snapshot_continue: bool,
 }
 
 impl Flags {
-    /// The switches in `refs`, which it removes; `park_every` is left
-    /// unset.
+    /// The switches in `refs`, which it removes, and `--as PATH`;
+    /// `park_every` is left unset.
     fn take(refs: &mut Vec<&str>) -> Flags {
+        let shown = refs.iter().position(|a| *a == "--as").and_then(|k| {
+            let path = (*refs.get(k + 1)?).to_owned();
+            refs.drain(k..k + 2);
+            Some(path)
+        });
         let dataclass_fixtures = refs.contains(&"--dataclass-fixtures");
         let flags = Flags {
             fixtures: dataclass_fixtures || refs.contains(&"--host-fixtures"),
@@ -180,6 +193,7 @@ impl Flags {
             main_module: refs.contains(&"--main-module"),
             digest: refs.contains(&"--digest"),
             park_every: None,
+            shown,
             snapshot_continue: refs.contains(&"--snapshot-continue"),
         };
         refs.retain(|a| {
@@ -202,6 +216,7 @@ impl Flags {
             || self.main_module
             || self.digest
             || self.park_every.is_some()
+            || self.shown.is_some()
             || self.snapshot_continue
     }
 }
@@ -502,7 +517,9 @@ fn exec_json(file: &str, config: EngineConfig, flags: &Flags, durable: Option<&D
     let mut digest = None;
     let entropy = Arc::new(AtomicU64::new(0));
     let entropy = flags.digest.then_some(&entropy);
-    let (result, error) = match engine.compile(&source, &display_path(file)) {
+    let shown = flags.shown.clone().unwrap_or_else(|| display_path(file));
+    let main = flags.shown.clone().unwrap_or_else(|| absolute(file));
+    let (result, error) = match engine.compile(&source, &shown) {
         Err(e) => (
             serde_json::Value::Null,
             serde_json::json!({
@@ -517,7 +534,7 @@ fn exec_json(file: &str, config: EngineConfig, flags: &Flags, durable: Option<&D
                 session.set_local_timezone(local_zone());
                 session.set_zone_source(Some(zone_source()));
                 let dunders = if flags.main_module {
-                    session.set_module_dunders(Some("__main__"), Some(&absolute(file)))
+                    session.set_module_dunders(Some("__main__"), Some(&main))
                 } else {
                     session.set_module_dunders(None, None)
                 };

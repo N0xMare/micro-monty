@@ -976,24 +976,12 @@ def durability_diffs(plain, got):
     ) if not same]
 
 
-# The length of a durability case's scratch directory path, whatever
-# `TMPDIR` is: `mm exec --main-module` keeps the script's absolute path in
-# the heap (`__file__`), so its length moves the heap by a few bytes, and a
-# case that fills memory to the limit then spends other fuel (own case 535:
-# 19 units at some lengths [M]). A case that takes the path apart spends
-# fuel by the lengths of its components too (`module__dunders.py`: 556 to
-# 558 units at the same length and depth [M]), so the gate's fuel diff
-# counts the base and the head under one `TMPDIR` of one shape.
-SCRATCH_PATH_LENGTH = 96
-
-
-def durability_scratch():
-    """(the directory to remove, the scratch directory inside it, its path
-    SCRATCH_PATH_LENGTH long unless the temporary directory's is longer)."""
-    root = os.path.realpath(tempfile.mkdtemp())
-    scratch = os.path.join(root, 'p' * max(1, SCRATCH_PATH_LENGTH - len(root) - 1))
-    os.mkdir(scratch)
-    return root, scratch
+# The path every durability run shows its case as (`mm exec --as`), not
+# its scratch file's: a program spends fuel on the text of its path
+# (`pathlib` splits `__file__`, `_mm.caller` and `traceback` copy the
+# file name, and a case that fills memory to its limit holds `__file__`),
+# so 36 of the 1,129 cases' fuel moved with the directory they ran in [M].
+SHOWN_DIR = '/durability'
 
 
 def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, max_fuel=None, in_process=False,
@@ -1020,7 +1008,8 @@ def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, 
             flags.append(fixture_flag(name))
         flags.extend(mm_module_flags(expectation, header))
         zone = header['timezone']
-    root, scratch = durability_scratch()
+    flags += ['--as', f'{SHOWN_DIR}/{name}']
+    scratch = os.path.realpath(tempfile.mkdtemp())
     parks = []
     runs = {}
     mode = 'unparked'
@@ -1096,7 +1085,7 @@ def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, 
         return {'file': name, 'status': abnormal.status, 'parks': len(parks),
                 'reason': f'{mode}: {abnormal.reason}{where}', 'detail': clip(abnormal.detail, 2000)}
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
     want = report_of(plain)
     # Each mode against the unparked run, and the restore chain against the
     # session that took the same snapshots and went on (restore fidelity).

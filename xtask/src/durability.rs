@@ -59,7 +59,7 @@
 //!   uncommitted changes); removing or narrowing one always passes;
 //! - each case's unparked fuel is compared with the base's (the base's
 //!   `mm`, built in a worktree outside the checkout, run through this
-//!   oracle in the same scratch directory; cached in
+//!   oracle, which shows every case as one fixed path; cached in
 //!   `target/durability/fuel/` by the base's build inputs). A move fails
 //!   unless a commit names it as `Fuel: <case> <base> <head> <cause>`
 //!   (`MM_FUEL_ACCEPT` the same way), and the table of moves is printed.
@@ -135,7 +135,7 @@ const SCRATCH_PER_JOB: u64 = 320 << 20;
 /// The tmpfs the jobs' scratch goes to when it has room.
 const TMPFS: &str = "/dev/shm";
 /// A run's scratch directory, under [`TMPFS`] or the system's temporary
-/// directory: this, then the pid of the xtask that made it (ten digits).
+/// directory: this, then the pid of the xtask that made it.
 const SCRATCH_PREFIX: &str = "mm-durability-";
 /// The parked modes, and the columns each is compared in.
 /// `restore-vs-snapshot` compares the restore chain with the session that
@@ -483,14 +483,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     write_times(&times_file, &timed);
     let mut outcomes: Vec<Outcome> = timed.into_iter().map(|(_, _, o)| o).collect();
     outcomes.sort_by(|a, b| (&a.file, &a.spec).cmp(&(&b.file, &b.spec)));
-    // The fuel gate counts the base in the jobs' scratch directory.
     let fuel_failed = if judge_change {
         let gate = FuelGate {
             root: &root,
             base: &base,
             python: &python,
             oracle: &oracle,
-            scratch: scratch.as_deref(),
             timeout,
             workers,
         };
@@ -982,19 +980,17 @@ fn fuel_verdict(moves: &[Move], lines: &[(String, String)]) -> Vec<String> {
 }
 
 /// The fuel diff against the base: the base's `mm` runs every case the
-/// head ran unparked, through the head's oracle (`--fuel-only`) and in
-/// the same scratch directory, so only the engine moves a count. The
-/// counts are cached in `target/durability/fuel/` by the hash of the
-/// base's build inputs (`xtask/src/size.rs`'s), the oracle, the scratch
-/// path's shape and each case, and a clean head caches its own, so a
-/// change's base is usually counted already.
+/// head ran unparked, through the head's oracle (`--fuel-only`), which
+/// shows each case as the same fixed path (`mm exec --as`) wherever its
+/// scratch directory is, so only the engine moves a count. The counts are
+/// cached in `target/durability/fuel/` by the hash of the base's build
+/// inputs (`xtask/src/size.rs`'s), the oracle and each case, and a clean
+/// head caches its own, so a change's base is usually counted already.
 struct FuelGate<'a> {
     root: &'a Path,
     base: &'a str,
     python: &'a Path,
     oracle: &'a Path,
-    /// The head's jobs' scratch directory: the base counts there too.
-    scratch: Option<&'a Path>,
     timeout: u64,
     workers: usize,
 }
@@ -1034,20 +1030,7 @@ impl FuelGate<'_> {
         let oracle = crate::wasm_ir::source_hash(
             &fs::read(self.oracle).map_err(|e| format!("{}: {e}", self.oracle.display()))?,
         );
-        // A case that takes `__file__` apart spends fuel by the lengths of
-        // the scratch path's components (`conformance/oracle.py`'s
-        // `durability_scratch`), so the counts hold for one shape of it.
-        let shape = self.scratch.map_or_else(
-            || "default".to_owned(),
-            |d| {
-                d.to_string_lossy()
-                    .split('/')
-                    .map(|c| c.len().to_string())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            },
-        );
-        let header = format!("# {FUEL_RECIPE}; oracle {oracle}; scratch {shape}");
+        let header = format!("# {FUEL_RECIPE}; oracle {oracle}");
         let cache = self.root.join("target/durability/fuel");
         let clean = git(
             self.root,
@@ -1132,11 +1115,7 @@ impl FuelGate<'_> {
         thread::scope(|scope| {
             for part in cases.chunks(chunk.max(1)) {
                 scope.spawn(move || {
-                    let mut command = Command::new(self.python);
-                    if let Some(dir) = self.scratch {
-                        command.env("TMPDIR", dir);
-                    }
-                    let got = command
+                    let got = Command::new(self.python)
                         .arg(self.oracle)
                         .args(["--engine", "micro-monty", "--fuel-only", "--timeout"])
                         .arg(self.timeout.to_string())
@@ -1346,9 +1325,7 @@ fn scratch_dir(jobs: usize) -> (Option<PathBuf>, String) {
         let line = m.lines().find(|l| l.starts_with("MemAvailable:"))?;
         Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
     });
-    // The pid at a fixed width, so the path's shape, which a case's fuel
-    // follows (`FuelGate`), is the same from run to run.
-    let own = format!("{SCRATCH_PREFIX}{:010}", std::process::id());
+    let own = format!("{SCRATCH_PREFIX}{}", std::process::id());
     let disk = |why: String| {
         let dir = std::env::temp_dir().join(&own);
         match fs::create_dir_all(&dir) {
