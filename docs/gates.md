@@ -25,7 +25,7 @@ How micro-monty's local gates run and judge a change. AGENTS.md has the rules an
 - Stages run at the same time where their order allows (`xtask/src/check.rs`). `mm`, `durability` and the workspace tests run at normal priority, the rest at `nice` 10. In the release gate the step oracle's wall-time half (`steps`, and on Linux `steps-musl` on musl's `malloc` and on mimalloc) runs last, with the machine to itself; the dev tier runs only its fuel half, when the change adds it. Each stage logs to `target/check/logs/<stage>.log`; the first failure stops the rest and prints the end of its log.
 - `check` prints the base and head it judged. `--base <rev>` measures from `rev` instead of `origin/main`: the tier's paths, size and the Ir gates. It refuses a `--base` that already holds HEAD when the tree is clean.
 - `--ir-base <tag>` makes only the four Ir gates measure from a tag, for a floor seed that lands late (`cargo xtask check --release-gate --ir-base <tag>`); size and the tier's paths stay on `--base`.
-- Durability parks the own cases and the corpus subset at `1:100` in the dev tier and at `1:1000` in the release gate, or in the dev tier when the change adds `durability-cross`.
+- Durability parks the own cases and the corpus subset at `1:100` in the dev tier and at `1:1000` in the release gate, or in the dev tier when the change touches what an image holds.
 
 ### Dev tier
 
@@ -34,6 +34,7 @@ How micro-monty's local gates run and judge a change. AGENTS.md has the rules an
 `DEV_ADDS` adds the stages that guard the paths a change touches; `check` prints each with the path that added it. The groups:
 
 - What an image holds (`mm-engine`'s and `mm-core`'s `snapshot.rs`, `mm-core/src/gc*`, `micro-monty/src/image.rs`, the golden images, `mm-compile/src/encode.rs`): `durability-cross` and durability at `1:1000`.
+- An own case or its rows (`conformance/own/`, `conformance/durability-results.txt`): `durability-cross` on the cases the change names, each changed case that still exists and each case whose lines in the results file changed, one `durability --cross-target --filter` run apiece. Only that run judges an own case's cross-target rows, so a new case without them passes native durability.
 - Dispatch, park state and the native operations with chunked-step rows, plus the copies and compares that take another path on musl (`mm-core`'s `heap.rs` and `string.rs`): the step oracle's fuel half (`steps-build`, `steps-fuel`).
 - The Wasmtime Ir gate and its floors (`wasm-ir`), the glibc loader smoke test (`glibc-loader`, glibc hosts), the overflow gate (`overflow-wasip1`), the package gate (`package`), and the synthetic code-mode inputs (`codemode`, Linux).
 - What copies a new session (the facade's `lib.rs`, `mm-engine`'s `vm.rs`, `mm-core`'s heap, space, gc, string and `lib.rs`): `fresh-copy`, the corpus and every case's durability with every session copied (`MM_FRESH_COPY=1`).

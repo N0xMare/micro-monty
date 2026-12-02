@@ -440,12 +440,21 @@ fn check(args: &[String]) -> Result<(), String> {
             }
         }
     }
-    // Durability's fine setting with the cross-target run: in the release
-    // gate, and in the dev tier for a change to what an image holds.
+    // Durability's fine setting with every own case's cross-target run: in
+    // the release gate, and in the dev tier for a change to what an image
+    // holds. A change to own cases or their rows alone runs those cases
+    // across targets (`own_rows_cases`).
     let fine = release_gate
-        || adds
-            .iter()
-            .any(|(stages, _)| stages.contains(&"durability-cross"));
+        || adds.iter().any(|(stages, path)| {
+            stages.contains(&"durability-cross") && !OWN_ROWS.iter().any(|p| path.starts_with(p))
+        });
+    let cross_cases = if fine {
+        Vec::new()
+    } else {
+        merge_base
+            .as_deref()
+            .map_or_default(|base| own_rows_cases(&root, base, &changed))
+    };
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     // Stages run a copy of this binary, which no stage's build replaces.
     let xtask = root.join("target/check/xtask");
@@ -637,13 +646,18 @@ fn check(args: &[String]) -> Result<(), String> {
             ])),
         // After durability too, whatever the cache holds: beside it, at
         // `nice` 10, its heaviest cases ran past the 120 s wall limit [M].
-        Stage::new("durability-cross")
-            .after(&["conformance-wasip1", "durability"])
-            .run(mm_task(if release_gate {
-                &["durability", "--cross-target-built"]
+        {
+            let stage = Stage::new("durability-cross").after(&["conformance-wasip1", "durability"]);
+            if release_gate {
+                stage.run(mm_task(&["durability", "--cross-target-built"]))
+            } else if fine {
+                stage.run(mm_task(&["durability", "--cross-target"]))
             } else {
-                &["durability", "--cross-target"]
-            })),
+                cross_cases.iter().fold(stage, |stage, case| {
+                    stage.run(mm_task(&["durability", "--cross-target", "--filter", case]))
+                })
+            }
+        },
         // Every recorded real cell replayed through mm-cell-worker.
         Stage::new("real-replay")
             .after(&["size-head"])
@@ -1017,6 +1031,10 @@ fn check(args: &[String]) -> Result<(), String> {
     if !release_gate {
         let mut kept = DEV_STAGES.to_vec();
         kept.extend(adds.iter().flat_map(|(stages, _)| stages.iter().copied()));
+        if !fine && cross_cases.is_empty() {
+            // Own cases removed, or rows of cases that are gone: nothing to run.
+            kept.retain(|name| *name != "durability-cross");
+        }
         kept.retain(|name| match *name {
             "native-ir" | "wasm-ir" | "musl" | "codemode" => cfg!(target_os = "linux"),
             "glibc-loader" => glibc_host,
@@ -1064,6 +1082,11 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
         ],
         &["durability-cross"],
     ),
+    // The own cases' rows in the results file for the cross-target modes,
+    // which only that run judges: a new case without them, or a row
+    // removed, passes native durability. It runs the cases the change
+    // names (`own_rows_cases`).
+    (&OWN_ROWS, &["durability-cross"]),
     // Dispatch, park state, and the native operations with chunked-step
     // rows (steps.rs), including their prelude loop.
     (
@@ -1170,6 +1193,45 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
         &["memory-probes"],
     ),
 ];
+
+/// The own cases and their rows in the results file: a change to them adds
+/// the cross-target run of the cases it names ([`own_rows_cases`]).
+const OWN_ROWS: [&str; 2] = ["conformance/own/", "conformance/durability-results.txt"];
+
+/// The own cases a change to [`OWN_ROWS`] names, as `durability --filter`
+/// takes them: each changed case that still exists, and each case whose
+/// lines in the results file changed since `base`.
+fn own_rows_cases(root: &Path, base: &str, changed: &str) -> Vec<String> {
+    let rows = wasm_wall::git(
+        root,
+        &[
+            "diff",
+            "-U0",
+            base,
+            "--",
+            "conformance/durability-results.txt",
+        ],
+    )
+    .unwrap_or_default();
+    let named = rows
+        .lines()
+        .filter(|l| !l.starts_with("+++") && !l.starts_with("---"))
+        .filter_map(|l| l.strip_prefix('+').or_else(|| l.strip_prefix('-')))
+        .filter_map(|l| l.split('\t').next())
+        .map(|file| format!("conformance/own/{file}"));
+    let mut cases: Vec<String> = changed
+        .lines()
+        .filter(|path| path.starts_with("conformance/own/"))
+        .map(str::to_owned)
+        .chain(named)
+        .filter(|path| {
+            Path::new(path).extension().is_some_and(|x| x == "py") && root.join(path).is_file()
+        })
+        .collect();
+    cases.sort();
+    cases.dedup();
+    cases
+}
 
 /// The stages [`DEV_ADDS`] adds for `changed` (a path a line), each group
 /// with the first path that asked for it.
@@ -1632,6 +1694,16 @@ mod tests {
         assert_eq!(
             stages("crates/mm-cell-worker/src/seccomp.rs\ncrates/mm-cli/src/main.rs\n"),
             ["musl"]
+        );
+        // An own case's cross-target rows are judged only on both targets.
+        assert_eq!(stages("conformance/own/536_new.py\n"), ["durability-cross"]);
+        assert_eq!(
+            stages("conformance/durability-results.txt\n"),
+            ["durability-cross"]
+        );
+        assert_eq!(
+            stages("conformance/owners.md\nconformance/monty/x.py\n"),
+            [] as [&str; 0]
         );
         assert_eq!(
             dev_adds("a\ncrates/mm-wasm-abi/x.rs\ncrates/mm-wasm-host/y.rs\n")[0].1,
