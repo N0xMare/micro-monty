@@ -543,15 +543,17 @@ impl Vm {
             }
             (Some("math"), "gcd" | "lcm") => {
                 // `gcd_all`'s charges, the running value at most the
-                // largest size (lcm: the sizes so far).
-                let vs: Vec<Value> = (0..a.n).map(|i| arg(self, i)).collect();
-                if !ints(self, &vs) {
+                // largest size (lcm: the sizes so far). Read in place: a
+                // starred call's arguments are guest-sized, and a copy
+                // would be a Rust buffer the memory limit never sees.
+                let vs = || (0..a.n).map(|i| arg(self, i));
+                if a.n == 0 || !vs().all(Vm::is_intlike) {
                     return false;
                 }
                 let lcm = n.name() == "lcm";
                 // The running value starts at 0 (gcd) or 1 (lcm).
                 let (mut acc, mut cost) = (u64::from(lcm), 0u64);
-                for &v in &vs {
+                for v in vs() {
                     let l = limbs(self, v);
                     let mut ns = gcd_ns(acc, l);
                     if lcm {
