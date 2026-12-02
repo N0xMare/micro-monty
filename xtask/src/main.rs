@@ -117,6 +117,10 @@ tasks:
                              touches the shipped recipe, the release-gate
                              Ir gates, the toolchain, Cargo.lock, .cargo/,
                              a profile or an optimize mark; AGENTS.md)
+      --dev-only             the dev tier, even for a change that would make
+                             plain `check` the release gate: a lane's gate,
+                             where the split gate on main is the only
+                             release gate
       --base <rev>           the revision the change is measured from: the
                              tier's paths, size and the Ir gates (default
                              origin/main; a stack's parent while the parent
@@ -360,19 +364,23 @@ fn main() -> ExitCode {
 #[allow(clippy::too_many_lines, reason = "one flat list of stages")]
 fn check(args: &[String]) -> Result<(), String> {
     let (pilot, args) = pilot::parse(args)?;
-    let (mut serial, mut release_gate) = (false, false);
+    let (mut serial, mut release_gate, mut dev_only) = (false, false, false);
     let (mut base, mut ir_base) = (None, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--serial" => serial = true,
             "--release-gate" => release_gate = true,
+            "--dev-only" => dev_only = true,
             "--base" => base = Some(args.next().ok_or("check: --base needs a revision")?),
             "--ir-base" => {
                 ir_base = Some(args.next().ok_or("check: --ir-base needs a revision")?);
             }
             other => return Err(format!("check: unknown option `{other}`\n{USAGE}")),
         }
+    }
+    if dev_only && release_gate {
+        return Err("check: --dev-only and --release-gate pick opposite tiers".into());
     }
     let root = workspace_root();
     if pilot.is_some() && (!release_gate || serial || !cfg!(target_os = "linux")) {
@@ -426,10 +434,17 @@ fn check(args: &[String]) -> Result<(), String> {
         .map_or_default(|base| changed_files(&root, base));
     let mut adds = Vec::new();
     if !release_gate {
-        if let Some(why) = release_gate_reason(&root, base) {
+        let why = release_gate_reason(&root, base);
+        if let Some(why) = why.as_deref().filter(|_| !dev_only) {
             println!("check: the release gate, as the change touches {why} (AGENTS.md)");
             release_gate = true;
         } else {
+            if let Some(why) = why {
+                println!(
+                    "check: --dev-only: the dev tier, though the change touches {why}, which \
+                     only the release gate judges"
+                );
+            }
             adds = dev_adds(&changed);
             println!("check: the dev tier (AGENTS.md); --release-gate runs every stage");
             for (stages, path) in &adds {

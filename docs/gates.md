@@ -51,6 +51,8 @@ Plain `check` runs every stage, and says why, when the files changed since the m
 - an `optimize` mark (`size`, `speed` or `none`, bare or in `cfg_attr`) added, removed, edited or moved to another function: a changed line under `crates/` that names `optimize(`, or a `.rs` file under `crates/` whose `optimize` attributes, each with the next `fn` outside comments and attributes, differ from the merge base's;
 - or no merge base to tell.
 
+`check --dev-only` keeps the dev tier anyway and prints the path it would have escalated for. Lanes gate their stacks with it; the split gate on main's tip is then their only release gate.
+
 `check` cannot see these, so they need `--release-gate` by hand: a mark chosen by a macro invocation, by a cfg set in `build.rs` or by a feature list; in a file under `crates/` that is not `.rs` (an `include!`d one), a mark in an untracked file, a multi-line condition edited or a mark moved to another function (a mark added on one line of a tracked file is seen); and a change around a mark on a closure or an async block, which is paired with the next function of the file.
 
 ### Release gate
