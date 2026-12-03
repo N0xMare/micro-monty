@@ -23,7 +23,7 @@
 //!   (`null_bytes_are_refused_where_the_oracle_differs`).
 //! - `wasm`: shipped builds of the facade for `wasm32-wasip1` and
 //!   `wasm32-unknown-unknown` (`wasm-opt` included), their sizes, and a
-//!   snapshot round trip under wasmtime when it is installed.
+//!   snapshot round trip under wasmtime, which it needs.
 //! - `wasm-opt`: binaryen's `wasm-opt` with the shipped arguments
 //!   for a target (`wasm::wasm_opt_args`, their one owner) for scripts
 //!   outside xtask.

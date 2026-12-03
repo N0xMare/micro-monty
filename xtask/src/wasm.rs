@@ -5,9 +5,9 @@
 //! `wasm32-unknown-unknown`, runs binaryen's `wasm-opt` with the shipped
 //! arguments ([`wasm_opt_args`]) on the `hello` and `roundtrip` examples
 //! ([`optimize`]), reports `hello`'s size on each
-//! before and after, and, when wasmtime is found (`$WASMTIME`,
-//! `~/.local/bin/wasmtime`, else `wasmtime` on `PATH`), runs the optimized
-//! `roundtrip` example on both: a cell parked on fuel, snapshotted,
+//! before and after, and runs the optimized `roundtrip` example on both
+//! under wasmtime (`$WASMTIME`, `~/.local/bin/wasmtime`, else `wasmtime`
+//! on `PATH`; it fails without one): a cell parked on fuel, snapshotted,
 //! restored into a new session and finished. On `wasm32-unknown-unknown`
 //! std has no clock or randomness, so the example provides them as an
 //! embedder would; it runs through its exported `main`. There it also runs
@@ -107,10 +107,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             file_size(&shipped)?
         );
     }
-    let Some(wasmtime) = tool("WASMTIME", "wasmtime") else {
-        println!("wasm: wasmtime not found ($WASMTIME, ~/.local/bin, PATH); not run");
-        return Ok(());
-    };
+    // The round trips are the gate: without wasmtime it fails, rather than
+    // passing on the builds alone.
+    let wasmtime = tool("WASMTIME", "wasmtime").ok_or(
+        "wasm: wasmtime not found ($WASMTIME, ~/.local/bin, PATH), so the round trips \
+         cannot run; run .agents/setup",
+    )?;
     let wasi = shipped_path(&example(&root, "wasm32-wasip1", "roundtrip"));
     let output = Command::new(&wasmtime)
         .arg(&wasi)
