@@ -3805,22 +3805,14 @@ fn step_instructions() {
             .enumerate()
             .map(|(i, &(row, setup, op, times))| {
                 let src = format!("{op}\n").repeat(times);
-                (i.to_string(), row.timed(), setup, src, shown(op, times))
+                (i.to_string(), row, setup, src, shown(op, times))
             })
             .collect();
         #[cfg(any(feature = "mod-unicodedata", feature = "mod-ast"))]
         rows.extend(OPT_IN.iter().enumerate().map(|(i, &(row, setup, op))| {
             (format!("o{i}"), row, setup, op.to_owned(), shown(op, 1))
         }));
-        for (index, row, setup, src, shown) in &rows {
-            // FNV-1a over the setup, a NUL and the program.
-            let mut h = 0xcbf2_9ce4_8422_2325_u64;
-            for b in setup.bytes().chain([0]).chain(src.bytes()) {
-                h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-            }
-            let kind = if *row == Row::Open { "open" } else { "bounded" };
-            println!("step-ir\t{index}\t{h:016x}\t{kind}\t{shown}");
-        }
+        list_rows(&rows);
         return;
     };
     let images = std::env::var("MM_STEP_IMAGES").ok();
@@ -3889,6 +3881,36 @@ fn step_instructions() {
             .collect::<Vec<_>>()
             .join(",");
         println!("step-ir-plan\t{index}\t{}\t{picked}", seen.len());
+    }
+}
+
+/// [`step_instructions`]' listing of `rows`.
+fn list_rows(rows: &[(String, Row, &str, String, String)]) {
+    // The listing; with `MM_STEP_LIST` set, written to that file too,
+    // for `cargo xtask step-ir --rows`. A row open on mimalloc only
+    // also gets a `step-ir-mimalloc-open` line, so one listing tells
+    // every libc's rows (no row differs by libc otherwise).
+    use std::fmt::Write as _;
+    let mut listed = String::new();
+    for (index, row, setup, src, shown) in rows {
+        // FNV-1a over the setup, a NUL and the program.
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        for b in setup.bytes().chain([0]).chain(src.bytes()) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let kind = if row.timed() == Row::Open {
+            "open"
+        } else {
+            "bounded"
+        };
+        writeln!(listed, "step-ir\t{index}\t{h:016x}\t{kind}\t{shown}").expect("a String");
+        if *row == Row::OpenOnMimalloc {
+            writeln!(listed, "step-ir-mimalloc-open\t{h:016x}").expect("a String");
+        }
+    }
+    print!("{listed}");
+    if let Ok(path) = std::env::var("MM_STEP_LIST") {
+        std::fs::write(path, listed).expect("writes the listing");
     }
 }
 

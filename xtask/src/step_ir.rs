@@ -156,13 +156,14 @@ struct Libc {
 )]
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut base_rev = "origin/main".to_owned();
-    let (mut write, mut only, mut reads) = (false, None, READS);
+    let (mut write, mut only, mut reads, mut listing) = (false, None, READS, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--write-floors" => write = true,
             "--base" => base_rev = args.next().cloned().ok_or("--base needs a revision")?,
             "--libc" => only = Some(args.next().cloned().ok_or("--libc needs a name")?),
+            "--rows" => listing = Some(args.next().cloned().ok_or("--rows needs a listing")?),
             "--reads" => {
                 reads = args
                     .next()
@@ -212,6 +213,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         version(&valgrind),
         floors::host(&valgrind)
     );
+    if let Some(listing) = listing {
+        return rows_have_floors(&root, &method, Path::new(&listing));
+    }
     let base = git(&root, &["merge-base", &base_rev, "HEAD"])?;
     let tag = git(
         &root,
@@ -238,12 +242,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         .iter()
         .map(|(name, row)| {
             let libc = name.split('/').next().unwrap_or_default();
-            let mut counting = format!("{method}; {libc}");
-            for (k, v) in pinned(libc) {
-                counting.extend([" ", k, "=", v]);
-            }
-            let key = floors::key(&counting, &row.hash);
-            (name.clone(), key)
+            (name.clone(), key(&method, libc, &row.hash))
         })
         .collect();
     if write {
@@ -376,6 +375,81 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         ),
         &errors,
     )
+}
+
+/// A count's floor key: the counting `method`, the libc with the
+/// environment [`pinned`] for it, and the row's hash.
+fn key(method: &str, libc: &str, hash: &str) -> String {
+    let mut counting = format!("{method}; {libc}");
+    for (k, v) in pinned(libc) {
+        counting.extend([" ", k, "=", v]);
+    }
+    floors::key(&counting, hash)
+}
+
+/// The dev tier's check (`step-ir-rows`, no callgrind): every bounded row
+/// of the head's `listing` (`step_instructions` with `MM_STEP_LIST`) has
+/// a line under its key in the working tree's floor file, on each libc.
+/// The release gate's step-ir fails a row without one ("a new count"),
+/// so a lane that adds or edits a row writes its floors in the same
+/// change. The listing is read once and removed, so a run that did not
+/// write one fails here rather than passing on a stale file.
+fn rows_have_floors(root: &Path, method: &str, listing: &Path) -> Result<(), String> {
+    let text = fs::read_to_string(listing).map_err(|e| {
+        format!(
+            "step-ir: no row listing at {} ({e}): did `step_instructions` run?",
+            listing.display()
+        )
+    })?;
+    let _ = fs::remove_file(listing);
+    let open_on_mimalloc: BTreeSet<&str> = tagged(&text, "step-ir-mimalloc-open\t")
+        .into_iter()
+        .filter_map(|f| f.first().copied())
+        .collect();
+    let bounded: Vec<(&str, &str)> = tagged(&text, "step-ir\t")
+        .into_iter()
+        .filter_map(|f| match f[..] {
+            [index, hash, "bounded", _] => Some((index, hash)),
+            _ => None,
+        })
+        .collect();
+    if bounded.is_empty() {
+        return Err(format!(
+            "step-ir: {} lists no bounded row",
+            listing.display()
+        ));
+    }
+    let floors = floors::here(root, "step-ir")?;
+    let mut missing = Vec::new();
+    for libc in ["glibc", "musl", "mimalloc"] {
+        for &(index, hash) in &bounded {
+            if libc == "mimalloc" && open_on_mimalloc.contains(hash) {
+                continue;
+            }
+            let name = format!("{libc}/{hash}");
+            match floors.get(&name) {
+                Some(f) if f.key == key(method, libc, hash) => {}
+                Some(_) => missing.push(format!(
+                    "#{index} {name}: its line has another key (another counting \
+                     method, valgrind or host)"
+                )),
+                None => missing.push(format!("#{index} {name}: no line")),
+            }
+        }
+    }
+    let rows = bounded.len();
+    if missing.is_empty() {
+        println!("step-ir: every bounded row ({rows}) has a floor line on each libc");
+        return Ok(());
+    }
+    Err(format!(
+        "step-ir: {} of the head's counts have no floor line under their key in \
+         xtask/ir-floors/step-ir.txt, so the release gate's step-ir would fail on \
+         \"a new count\":\n  {}\nwrite them with `cargo xtask step-ir --write-floors` \
+         and commit the file with the change",
+        missing.len(),
+        missing.join("\n  ")
+    ))
 }
 
 /// Builds `libc`'s steps test of the tree at `tree` as shipped, with its

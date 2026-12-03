@@ -1044,6 +1044,35 @@ fn check(args: &[String]) -> Result<(), String> {
             .alone()
             .run(steps_cargo(&[&steps[..], &timed].concat())),
     );
+    if cfg!(target_os = "linux") {
+        // Every bounded row the head lists has its step-ir floor lines,
+        // by key, no callgrind: the steps test `steps-build` built lists
+        // its rows (milliseconds), and step-ir checks the file. A row
+        // without them fails the release gate's step-ir ("a new count").
+        let list = root.join("target/check/steps-rows.txt");
+        let mut listing = steps_cargo(
+            &[
+                &steps[..],
+                &[
+                    "--",
+                    "--exact",
+                    "step_instructions",
+                    "--ignored",
+                    "--nocapture",
+                ],
+            ]
+            .concat(),
+        );
+        listing
+            .env("MM_STEP_LIST", &list)
+            .env_remove("MM_STEP_ROWS");
+        stages.push(
+            Stage::new("step-ir-rows")
+                .after(&["steps-build"])
+                .run(listing)
+                .run(task(&["step-ir", "--rows", &list.to_string_lossy()])),
+        );
+    }
     if release_gate && cfg!(target_os = "linux") {
         // The timed oracle on musl too, whose `memcpy`, `memcmp` and
         // `memmove` are slow where glibc's are not (README "Platforms"):
@@ -1123,7 +1152,9 @@ fn check(args: &[String]) -> Result<(), String> {
             kept.retain(|name| *name != "durability-cross");
         }
         kept.retain(|name| match *name {
-            "native-ir" | "wasm-ir" | "musl" | "codemode" => cfg!(target_os = "linux"),
+            "native-ir" | "wasm-ir" | "musl" | "codemode" | "step-ir-rows" => {
+                cfg!(target_os = "linux")
+            }
             "glibc-loader" => glibc_host,
             _ => true,
         });
@@ -1214,6 +1245,17 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
     (
         &["xtask/src/wasm_ir.rs", "xtask/ir-floors/wasm-ir.txt"],
         &["wasm-ir"],
+    ),
+    // The step-ir rows and their floor lines: every bounded row needs a
+    // line under its key on each libc, which only the release gate's
+    // step-ir judged (`step-ir-rows`, no callgrind).
+    (
+        &[
+            "crates/micro-monty/tests/steps.rs",
+            "crates/micro-monty/tests/steps_mimalloc.rs",
+            "xtask/ir-floors/step-ir.txt",
+        ],
+        &["steps-build", "step-ir-rows"],
     ),
     (&["xtask/glibc_loader.py"], &["glibc-loader"]),
     (&["xtask/src/overflow.rs"], &["overflow-wasip1"]),
