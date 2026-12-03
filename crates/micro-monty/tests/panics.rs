@@ -48,6 +48,10 @@ fn assert_poisoned(engine: &Engine, session: &mut Session) {
             .expect("typed error")
     ));
     assert_eq!(session.snapshot(), Err(SnapshotError::Poisoned));
+    assert_eq!(
+        SessionTemplate::capture(engine, session).err(),
+        Some(SnapshotError::Poisoned)
+    );
     let mut fresh = Session::new(engine).expect("session");
     let template = SessionTemplate::capture(engine, &mut fresh).expect("captures");
     assert_eq!(session.reset_to(&template), Err(SnapshotError::Poisoned));
@@ -135,4 +139,46 @@ fn a_panic_in_compile_or_restore_is_a_typed_error() {
     );
     std::panic::set_hook(quiet);
     assert_healthy(&engine);
+}
+
+/// A reset that fails leaves the session as it was: a panic while a
+/// definition is given again to the new session poisons only that one,
+/// and the session keeps its stopped cell, globals, host definitions and
+/// function ids, resumes, and resets after.
+#[test]
+fn a_failed_reset_leaves_the_session_as_it_was() {
+    let engine = engine();
+    let quiet = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut session = Session::new(&engine).expect("session");
+    for m in [
+        HostModule::untyped("", &["f"]),
+        HostModule::untyped("m", &["g", "h"]),
+    ] {
+        session.define(&m).expect("defines");
+    }
+    let code = engine
+        .compile("x = 41\ny = f(1)\nx + y", "t.py")
+        .expect("compiles");
+    assert!(matches!(session.start(&code), Progress::HostCall { .. }));
+    let ids = |s: &Session| ["f", "m.g", "m.h"].map(|n| s.host_function_id(n)).to_vec();
+    let before = ids(&session);
+    test_hooks::panic_next("define");
+    let error = session.reset().expect_err("the definition panicked");
+    std::panic::set_hook(quiet);
+    assert_eq!(error.type_name, "SystemError");
+    assert!(!session.is_poisoned());
+    assert_eq!(session.phase(), micro_monty::Phase::HostCall);
+    assert_eq!(ids(&session), before);
+    match session.resume(Resume::Value(HostValue::Int(1))) {
+        Ok(Progress::Complete(Some(c))) => assert_eq!(c.repr, "42"),
+        other => panic!("{other:?}"),
+    }
+    session.reset().expect("resets");
+    assert_eq!(ids(&session), before);
+    let code = engine.compile("import m\nx", "t.py").expect("compiles");
+    match session.start(&code) {
+        Progress::Error(e) => assert_eq!(e.type_name, "NameError"),
+        other => panic!("{other:?}"),
+    }
 }

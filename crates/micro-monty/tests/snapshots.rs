@@ -3694,14 +3694,37 @@ fn a_reset_and_the_setup_are_a_new_session_and_the_setup() {
 /// its hints) or makes it again (a module defined twice, a hint set after
 /// a definition, `setup_done`, `__name__` set, a compile, and two modules,
 /// the second adding host call names, which a reset must not count
-/// before it defines them).
+/// before it defines them: an untyped and a typed function and a class's
+/// method, which a definition gives ids in another order than it lists
+/// them).
 #[test]
 fn a_reset_before_any_cell_and_the_setup_are_a_new_session_and_the_setup() {
     let engine =
         Engine::new(EngineConfig::default().with_limits(Limits::new().with_memory(3 << 20)));
     let mut tools = HostModule::untyped("", &["tool", "a"]);
     tools.constants = vec![("CONF".to_owned(), HostValue::List(vec![HostValue::Int(1)]))];
-    let other = HostModule::untyped("m", &["tool", "b"]);
+    let typed = micro_monty::HostSignature {
+        name: "t".to_owned(),
+        params: vec![micro_monty::HostParam {
+            name: "a".to_owned(),
+            annotation: "int".to_owned(),
+            ..micro_monty::HostParam::default()
+        }],
+        ..micro_monty::HostSignature::default()
+    };
+    let other = HostModule {
+        classes: vec![HostClass {
+            name: "C".to_owned(),
+            fields: vec![("x".to_owned(), String::new())],
+            methods: vec![micro_monty::HostSignature {
+                name: "f".to_owned(),
+                ..typed.clone()
+            }],
+            doc: String::new(),
+        }],
+        functions: [HostModule::untyped("m", &["tool"]).functions, vec![typed]].concat(),
+        ..HostModule::untyped("m", &[])
+    };
     let out = Arc::new(Mutex::new(String::new()));
     // A new session with `modules` defined.
     let session = |modules: &[&HostModule]| {

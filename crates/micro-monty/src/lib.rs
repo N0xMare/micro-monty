@@ -878,10 +878,16 @@ impl SessionTemplate {
             return Err(SnapshotError::Busy);
         }
         // After `setup_done` the heap is collected already: once is enough.
-        if !session.vm.heap.idle() {
-            session.vm.collect_now();
-            session.vm.heap.finish_sweep();
-        }
+        // Guarded, as every engine step of a session is: a poisoned
+        // session is not collected.
+        session
+            .guarded(|s| {
+                if !s.vm.heap.idle() {
+                    s.vm.collect_now();
+                    s.vm.heap.finish_sweep();
+                }
+            })
+            .map_err(|_| SnapshotError::Poisoned)?;
         Ok(SessionTemplate {
             engine: engine.clone(),
             image: session.snapshot()?,
@@ -1117,8 +1123,8 @@ pub mod test_hooks {
     }
 
     /// Makes the next facade operation `op` on this thread (`start`,
-    /// `resume`, `snapshot`, `restore`, `compile`, `reset`, `cancel`) panic
-    /// inside the engine part of its work, once.
+    /// `resume`, `snapshot`, `restore`, `compile`, `define`, `reset`,
+    /// `cancel`) panic inside the engine part of its work, once.
     pub fn panic_next(op: &'static str) {
         ARMED.set(Some(op));
     }
@@ -2562,46 +2568,54 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// A `MemoryError` if a host definition does not fit a new session;
-    /// the session is reset all the same, without the definitions from
-    /// that one on.
+    /// A `MemoryError` if a host definition does not fit a new session,
+    /// or a `SystemError` for an engine panic in the new session. The
+    /// session is then unchanged: its stopped cell, globals, host
+    /// definitions and function ids stay as they were.
     pub fn reset(&mut self) -> Result<(), PyException> {
         if self.since != Since::More && self.poisoned.is_none() {
             return Ok(());
         }
         let defined = self.host_modules_defined();
         // The host function ids the definitions give again, in order.
-        let ids: Vec<String> = defined.iter().flat_map(host_defs::call_names).collect();
+        let mut ids = Vec::new();
+        for m in &defined {
+            host_defs::id_order(m, &mut ids);
+        }
         self.guarded(|s| {
-            s.drop_stop();
-            // The engine's flags move over with the host side (`Vm::adopt`).
+            // The engine's flags move over with the host side (`Vm::prepare_reset`).
             let engine = Engine {
                 config: EngineConfig::new().with_limits(s.limits()),
                 modules: s.modules.clone(),
                 host_code_in_snapshots: false,
             };
+            // Everything that can fail runs on the new session; the swap
+            // comes after it.
             let mut new = Session::new_with(&engine, SessionSettings::default())?;
-            if new.vm.replace_for_reset(&mut s.vm, &ids).is_err() {
+            if new.vm.prepare_reset(&s.vm, &ids).is_err() {
                 return Err(new.exception());
             }
+            let mark = new.vm.counters();
+            for module in &defined {
+                new.define(module).map_err(|e| match e {
+                    DefineError::Raised(e) => e,
+                    DefineError::Invalid(m) | DefineError::Poisoned(m) => PyException {
+                        type_name: "SystemError".to_owned(),
+                        traceback: format!("SystemError: {m}\n"),
+                        message: m,
+                        truncated: false,
+                    },
+                    DefineError::Busy => memory_error(),
+                })?;
+            }
+            s.drop_stop();
+            new.vm.finish_reset(&mut s.vm);
             s.vm = new.vm;
-            s.reset_mark = s.vm.counters();
+            s.reset_mark = mark;
             test_hooks::point("reset");
             Ok(())
         })
         .unwrap_or_else(Err)?;
-        for module in &defined {
-            self.define(module).map_err(|e| match e {
-                DefineError::Raised(e) => e,
-                DefineError::Invalid(m) | DefineError::Poisoned(m) => PyException {
-                    type_name: "SystemError".to_owned(),
-                    traceback: format!("SystemError: {m}\n"),
-                    message: m,
-                    truncated: false,
-                },
-                DefineError::Busy => memory_error(),
-            })?;
-        }
         self.since = Since::Defines;
         Ok(())
     }

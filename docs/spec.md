@@ -2937,7 +2937,11 @@ classes and typed functions to a copy of the prelude's `_host_defs`
 without the module's old entries, and makes its builtins, before it
 changes anything a cell reads, and puts the old table back on an error.
 Only what nothing reads stays (ids given to new call names, interned
-names).
+names). `reset` gives the definitions to the new session before it takes
+the old one's place (`Vm::prepare_reset`, `Vm::finish_reset`), in the id
+order a define follows (a module's methods, its typed functions, its
+untyped ones), so a reset that fails leaves the session as it was and one
+that succeeds gives every id as a new session with the definitions does.
 
 **Definition code is the host's, not a cell's.** The Python generated for a
 module's typed functions, classes and exceptions runs between cells

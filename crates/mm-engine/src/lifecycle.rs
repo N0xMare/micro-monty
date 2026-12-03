@@ -38,7 +38,7 @@ impl CodeObj {
 /// regular checks fall (`Vm::reset_ticks`). A session that restarts from
 /// a state captured elsewhere ([`Vm::adopt`]) continues the call ids and
 /// task numbers, not the capture's; a reset's new VM keeps its own phase,
-/// a new session's ([`Vm::replace_for_reset`]).
+/// a new session's ([`Vm::prepare_reset`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     calls: u64,
@@ -78,23 +78,26 @@ impl Vm {
         }
     }
 
-    /// A new session's VM takes the place of `old` as its reset
-    /// ([`Vm::adopt`]): the host side and settings move over, and the call
-    /// ids, task numbers and the count of outside reads
-    /// ([`Vm::outside_reads`]) continue, and the local time zone stays;
-    /// the safepoint phase and the collector's counts stay a new
-    /// session's. The host function ids stay: when `redefined`, the ids
-    /// the host's definitions give again in their order, are `old`'s, the
-    /// definitions make them as in a new session; else (a definition
-    /// dropped or replaced a function) `old`'s are kept with their table's
-    /// capacity, so no id changes.
+    /// A new session's VM gets ready to take the place of `old` as its
+    /// reset, before the host's definitions are given to it again: the
+    /// host side's settings are copied over (as [`Vm::adopt`] copies
+    /// them), and the call ids, task numbers and the count of outside
+    /// reads ([`Vm::outside_reads`]) continue; the safepoint phase and the
+    /// collector's counts stay a new session's. The host function ids
+    /// stay: when `redefined`, the ids the host's definitions give again
+    /// in their order, are `old`'s, the definitions make them as in a new
+    /// session; else (a definition dropped or replaced a function) `old`'s
+    /// are copied first, so no id changes. [`Vm::finish_reset`] then moves
+    /// the rest. `old` is not changed, so a reset that fails here or in a
+    /// definition leaves it as it was.
     ///
     /// # Errors
     ///
-    /// The errors of [`Vm::adopt`]; `old` is untouched then.
-    pub fn replace_for_reset(
+    /// A `MemoryError` if `old`'s host call names or a hint override do not
+    /// fit.
+    pub fn prepare_reset(
         &mut self,
-        old: &mut Vm,
+        old: &Vm,
         redefined: &[alloc::string::String],
     ) -> Result<(), Raised> {
         let counters = Counters {
@@ -104,22 +107,20 @@ impl Vm {
         };
         // Counted before the definitions that make them, they moved the
         // reclamation count (`code_kept`) from a new session's.
-        let ids = if old.host_ids == redefined {
-            core::mem::take(&mut old.host_ids)
-        } else {
+        if old.host_ids != redefined {
             self.host_ids = copy_vec(&old.host_ids);
             self.reserve_code(0)?;
-            alloc::vec::Vec::new()
-        };
-        self.outside_reads = old.outside_reads;
-        if let Err(e) = self.adopt(old, counters) {
-            if !ids.is_empty() {
-                old.host_ids = ids;
-            }
-            return Err(e);
         }
+        self.outside_reads = old.outside_reads;
+        self.adopt_settings(old, counters)
+    }
+
+    /// Ends a reset [`Vm::prepare_reset`] began, once the definitions are
+    /// given: the host side's handles move over from `old` (as
+    /// [`Vm::adopt`] moves them) and the local time zone stays.
+    pub fn finish_reset(&mut self, old: &mut Vm) {
+        self.take_host_side(old);
         self.local_zone = old.local_zone.take();
-        Ok(())
     }
 
     /// This VM, read from an image, takes the place of `old` between
@@ -146,6 +147,16 @@ impl Vm {
             self.host_ids.clone_from(&old.host_ids);
             self.reserve_code(0)?;
         }
+        self.adopt_settings(old, counters)?;
+        self.take_host_side(old);
+        Ok(())
+    }
+
+    /// What [`Vm::adopt`] copies from `old`: hint overrides (the step
+    /// that can fail, first), `counters`, the recursion ceiling, the fuel
+    /// state, GC modes, the deadline, the park flag and settings.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn adopt_settings(&mut self, old: &Vm, counters: Counters) -> Result<(), Raised> {
         for group in crate::HintGroup::ALL {
             let text = old.hint_override(group);
             if text != self.hint_override(group) {
@@ -179,18 +190,22 @@ impl Vm {
         self.tick_spare = 0;
         self.sp_phase = counters.phase;
         self.reset_ticks();
-        self.output = old.output.take();
-        self.clock = old.clock.take();
         self.deadline = old.deadline;
-        self.wall_clock = old.wall_clock.take();
-        self.entropy = old.entropy.take();
-        self.zone_source = old.zone_source.take();
         self.park = Arc::clone(&old.park);
-        self.module_cache = old.module_cache.take();
         self.host_code_in_snapshots = old.host_code_in_snapshots;
         self.known_modules = old.known_modules;
         self.host_args = old.host_args;
         Ok(())
+    }
+
+    /// What [`Vm::adopt`] moves from `old`: the host's handles.
+    fn take_host_side(&mut self, old: &mut Vm) {
+        self.output = old.output.take();
+        self.clock = old.clock.take();
+        self.wall_clock = old.wall_clock.take();
+        self.entropy = old.entropy.take();
+        self.zone_source = old.zone_source.take();
+        self.module_cache = old.module_cache.take();
     }
 
     /// Whether a session in `old`'s place may take this image's state

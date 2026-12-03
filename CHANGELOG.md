@@ -16,6 +16,9 @@ hashes are pre-release history, kept in the private archive
   part way leaves the module, its classes, the builtins and an imported
   copy as they were. A typed function's default can be an instance of a
   class of its own module.
+- A `Session::reset` that fails leaves the session as it was, its stopped
+  cell and host function ids included, and a reset gives a module's ids in
+  the order a define does, so its image is a new session's.
 - Shipped Linux binaries pack relative relocations (RELR); GNU/Linux now
   requires glibc 2.36 or newer, and the musl build remains static.
 - `Session::snapshot` leaves its source unchanged, even during a collection.

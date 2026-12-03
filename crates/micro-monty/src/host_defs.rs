@@ -653,6 +653,28 @@ pub(crate) fn call_names(module: &HostModule) -> Vec<String> {
         .collect()
 }
 
+/// Appends the host call names of `module`'s functions and methods in
+/// the order [`Session::define`] gives new ones ids: the methods, then the
+/// typed functions, then the untyped ones. Plain loops, out of line: as an
+/// iterator chain, or inlined into `Session::reset`, the guests grew about
+/// 2 KB [M].
+#[inline(never)]
+pub(crate) fn id_order(module: &HostModule, out: &mut Vec<String>) {
+    let name = module.name.as_str();
+    for c in &module.classes {
+        for m in &c.methods {
+            out.push(key(name, &format!("{}.{}", c.name, m.name)));
+        }
+    }
+    for untyped in [false, true] {
+        for f in &module.functions {
+            if f.is_untyped() == untyped {
+                out.push(key(name, &f.name));
+            }
+        }
+    }
+}
+
 /// `module.attr`, or `attr` for the builtins module.
 fn key(module: &str, attr: &str) -> String {
     if module.is_empty() {
@@ -763,6 +785,7 @@ impl Session {
         let first = self.since != Since::More && !self.vm.host_module_defined(name);
         self.since = Since::More;
         self.guarded(|s| {
+            crate::test_hooks::point("define");
             let vm = &mut s.vm;
             let defined = vm
                 .define_host_module(mm_engine::HostDefinition {

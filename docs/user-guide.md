@@ -131,7 +131,10 @@ entropy, so the driving loop above is the whole integration.
   the old session's memory back whole. A reset of a session that has run
   no cell since it was made or last reset returns at once when the session
   is already what it would make (each module defined once, after the hint
-  overrides). `set_module_dunders` sets `__name__` and
+  overrides). A reset that fails (a definition that does not fit the new
+  session) leaves the session as it was, a stopped cell included: the new
+  session gets the definitions before it takes the old one's place.
+  `set_module_dunders` sets `__name__` and
   `__file__` (a new session runs as `__main__`).
 - **Errors.** `CompileError` (a `SyntaxError`, including "micro-monty does not
   support X", or a `RecursionError` for nesting too deep) carries the line,
