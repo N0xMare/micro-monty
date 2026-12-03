@@ -781,11 +781,14 @@ messages; copy wording where behaviour matches.
     CPython's `%.200R` of its first 800 bytes, its quote chosen from the
     whole text; a failing `float()` or `complex()` past 64 KB raises in
     `_num_error`. The `math` folds (`fsum`, `prod`, `sumprod`, `dist`,
-    `hypot`) go a slice per step (`op::MATH_FOLD`). Under the object cap
-    two stay one step: `float.fromhex` reads a word at a time (38 ms at
-    64 MiB [M]) and `int.to_bytes` fills its result in the arena (34 ms at
-    64 MiB [M]). A big int's power-of-two digits (`bin`, `oct`, `hex`,
-    `format` and f-strings with `b o x X`, `_` groups, sign, prefix and
+    `hypot`) go a slice per step (`op::MATH_FOLD`); a long `bytes` repeat
+    that `prod` or `sumprod` makes is finished in the fold's step, so the
+    next operation sees it, not the `_steps` sentinel (21–33 ms at 60 MB
+    [M]). Under the object cap two more stay one step:
+    `float.fromhex` reads a word at a time (38 ms at 64 MiB [M]) and
+    `int.to_bytes` fills its result in the arena (34 ms at 64 MiB [M]).
+    A big int's power-of-two digits (`bin`, `oct`, `hex`, `format` and
+    f-strings with `b o x X`, `_` groups, sign, prefix and
     padding; `%x %X %o` past a million digits through `_percent`'s
     `format`) are written from the end of their str's block 2M digits a
     step (1.5–2.2 ms a step at the int cap [M]). A number padded to a width

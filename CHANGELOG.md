@@ -102,6 +102,10 @@ hashes are pre-release history, kept in the private archive
   addition of two such ints does (8), charging no fuel: a `min` or `max`
   step of 2^17 65-bit ints spread over 3M took 37–52 ms, shuffled 56–69
   ms, and now 6–11 ms [M].
+- `math.sumprod` whose product is a long `bytes` repeat finishes the
+  repeat before adding it, as `math.prod` does: it added the native-step
+  sentinel instead, so `math.sumprod([b'a'], [10_000_000])` raised a
+  `TypeError` naming `object`, and now CPython's, naming `bytes`.
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates

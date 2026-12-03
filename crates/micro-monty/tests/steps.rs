@@ -3605,6 +3605,15 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "m = max(xs)",
         1,
     ),
+    // `math.sumprod`'s product a 60 MB `bytes` repeat, finished in the
+    // fold's step before its addition raises (it added the `_steps`
+    // sentinel): 21 to 33 ms [M].
+    (
+        Row::Bounded,
+        "import math\nxs = [b'a']",
+        "try:\n    math.sumprod(xs, [60_000_000])\nexcept TypeError:\n    pass",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has

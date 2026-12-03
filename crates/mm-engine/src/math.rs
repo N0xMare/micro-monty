@@ -1349,7 +1349,11 @@ impl Vm {
             }
         }
         let Some((x, y)) = pair else { return Ok(()) };
+        // A `bytes` repeat hands the rest of its copy to `_steps`
+        // (`UNDEFINED`): finished here, as `math.prod`'s product, so the
+        // addition's `TypeError` names `bytes`, not the sentinel.
         let term = self.binop(BinOp::Mul, x, y, false)?;
+        let term = self.steps_done(term)?;
         vals[2] = self.binop(BinOp::Add, vals[2], term, false)?;
         Ok(())
     }

@@ -504,10 +504,23 @@ impl Vm {
     /// `_steps` gave it (`UNDEFINED` with that request), for a caller that
     /// needs the value itself (`math.prod` of a `bytes` repeat): the
     /// remaining steps run here, in one long step.
+    #[allow(
+        clippy::inline_always,
+        reason = "the size-optimized fold calls it otherwise, for math.prod and sumprod: 17 Ir an item of math.prod, 3 of math.fsum [M]"
+    )]
+    #[inline(always)]
     pub(crate) fn steps_done(&mut self, v: Value) -> Result<Value, Raised> {
         if v != Value::UNDEFINED {
             return Ok(v);
         }
+        self.steps_finish()
+    }
+
+    /// The rest of [`Vm::steps_done`] for `UNDEFINED`: out of line, as only
+    /// a chunked native's hand-off reaches it.
+    #[cold]
+    fn steps_finish(&mut self) -> Result<Value, Raised> {
+        let v = Value::UNDEFINED;
         let steps = self.prelude_fn("_steps")?;
         let state = match &self.request {
             Some(crate::vm::Request::Call { func, args, .. }) if *func == steps => {
