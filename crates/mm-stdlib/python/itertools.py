@@ -54,11 +54,14 @@ def _parse(name, args, kwargs, params, required):
         elif i < required:
             raise TypeError(f"{name}() missing required argument '{params[i]}' (pos {i + 1})")
     for k in kwargs:
-        if k not in params:
+        if k not in params or params.index(k) < len(args):
+            # Given by name and position (the earliest parameter) before
+            # unknown (the first in call order).
+            for i in range(len(args)):
+                if params[i] in kwargs:
+                    raise TypeError(f"argument for {name}() given by name ('{params[i]}') and "
+                                    f"position ({i + 1})")
             raise TypeError(f"{name}() got an unexpected keyword argument '{k}'")
-        i = params.index(k)
-        if i < len(args):
-            raise TypeError(f"argument for {name}() given by name ('{k}') and position ({i + 1})")
     return values
 
 

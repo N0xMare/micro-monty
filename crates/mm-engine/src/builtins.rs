@@ -2833,17 +2833,15 @@ impl Vm {
         let recv = u32::from(n.owner.is_some());
         let total = u32::from(n.max) + u32::try_from(n.kwonly().len()).unwrap_or(0) - recv;
         if n.max != VAR && !n.kwonly().contains("**") && npos + nkw > total + recv {
-            let q = if recv == 1 {
-                String::from(n.name())
-            } else {
-                qualname(n)
-            };
-            let msg = format!(
-                // "keyword" when no positional was passed.
-                "{q}() takes at most {total} {}argument{} ({} given)",
-                if npos == recv { "keyword " } else { "" },
-                if total == 1 { "" } else { "s" },
-                npos + nkw - recv
+            let q = method_name(n);
+            // "keyword" when no positional was passed.
+            let kind = if npos == recv { "keyword " } else { "" };
+            let msg = takes_msg(
+                &q,
+                "at most",
+                total as usize,
+                kind,
+                (npos + nkw - recv) as usize,
             );
             return Err(self.err(T::TypeError, &msg));
         }
@@ -2881,20 +2879,7 @@ impl Vm {
             if let Some(i) = n.params().iter().position(|p| !p.is_empty() && p == key) {
                 let i = u32::try_from(i).unwrap_or(0);
                 if i < npos {
-                    // The clinic names a method bare and counts after
-                    // its receiver.
-                    let q = if recv == 1 {
-                        String::from(n.name())
-                    } else {
-                        qualname(n)
-                    };
-                    return Err(self.err(
-                        T::TypeError,
-                        &format!(
-                            "argument for {q}() given by name ('{key}') and position ({})",
-                            i + 1 - recv
-                        ),
-                    ));
+                    return Err(self.rejected_keyword(n, npos, npos_out, top, &names[k..]));
                 }
                 self.stack[(top + i) as usize] = val;
                 npos_out = npos_out.max(i + 1);
@@ -2910,25 +2895,7 @@ impl Vm {
                 };
                 self.dict_set(d, *name, val)?;
             } else {
-                let q = qualname(n);
-                // CPython's argument-clinic builtins say "unexpected"; the
-                // few still parsed by `PyArg_ParseTupleAndKeywords` do not.
-                let msg = if q == "dir" {
-                    // Its one keyword is the compiler's hidden `<scope>`.
-                    String::from("dir() takes no keyword arguments")
-                } else {
-                    // `sorted` reports through the `list.sort` it calls;
-                    // the clinic names methods bare.
-                    let q = if n.name() == "sorted" {
-                        "sort"
-                    } else if n.owner.is_some() {
-                        n.name()
-                    } else {
-                        q.as_str()
-                    };
-                    format!("{q}() got an unexpected keyword argument '{key}'")
-                };
-                return Err(self.err(T::TypeError, &msg));
+                return Err(self.rejected_keyword(n, npos, npos_out, top, &names[k..]));
             }
         }
         if let Some(d) = extra
@@ -2936,20 +2903,7 @@ impl Vm {
         {
             self.stack[(top + max_pos + u32::try_from(j).unwrap_or(0)) as usize] = d;
         }
-        // Positional parameters given by keyword must be contiguous.
-        for i in 0..npos_out {
-            if self.stack[(top + i) as usize] == Value::UNDEFINED && i < u32::from(n.min) {
-                let q = clinic_name(n);
-                let pname = n.params().get(i as usize).unwrap_or("");
-                // A class method's position does not count its class.
-                let pos = clinic_pos(i - u32::from(is_classmethod(n)));
-                return Err(self.err(
-                    T::TypeError,
-                    &format!("{q}() missing required argument '{pname}'{pos}"),
-                ));
-            }
-        }
-        self.check_arity(n, npos_out.max(u32::from(n.min).min(npos_out)))?;
+        self.check_bound(n, top, npos_out)?;
         let args = CallArgs {
             base: top,
             n: npos_out,
@@ -2972,6 +2926,105 @@ impl Vm {
             return Err(Raised);
         }
         r
+    }
+
+    /// Positional parameters given by keyword must be contiguous, and the
+    /// `npos_out` bound at `top` must fit `n`'s arity.
+    #[allow(
+        clippy::inline_always,
+        reason = "inline in `call_native` as before; its cold caller must not make it a call there"
+    )]
+    #[inline(always)]
+    fn check_bound(&mut self, n: &Native, top: u32, npos_out: u32) -> Result<(), Raised> {
+        for i in 0..npos_out {
+            if self.stack[(top + i) as usize] == Value::UNDEFINED && i < u32::from(n.min) {
+                return Err(self.missing_arg(n, i));
+            }
+        }
+        self.check_arity(n, npos_out.max(u32::from(n.min).min(npos_out)))
+    }
+
+    /// The error for a call to `n` whose keyword `rest[0]` the clinic
+    /// rejects (a parameter also given by position, or an unknown name),
+    /// with `npos_out` positions bound at `top` before it. It is reported
+    /// after every missing argument and the positional count, as
+    /// `_PyArg_UnpackKeywords` does, so the keywords after it still bind
+    /// their positions here; asyncio's functions are `def`s in CPython,
+    /// which report it first.
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn rejected_keyword(
+        &mut self,
+        n: &Native,
+        npos: u32,
+        mut npos_out: u32,
+        top: u32,
+        rest: &[Value],
+    ) -> Raised {
+        let param = |vm: &Vm, k: Value| {
+            let key = vm.str_ref(k);
+            n.params().iter().position(|p| !p.is_empty() && p == key)
+        };
+        if n.module() != Some("asyncio") {
+            for &k in rest {
+                if let Some(i) = param(self, k).and_then(|i| u32::try_from(i).ok())
+                    && i >= npos
+                {
+                    // Only whether a slot is bound is read now.
+                    self.stack[(top + i) as usize] = Value::NONE;
+                    npos_out = npos_out.max(i + 1);
+                }
+            }
+            if let Err(e) = self.check_bound(n, top, npos_out) {
+                return e;
+            }
+        }
+        // `sorted` reports through the `list.sort` it calls.
+        let q = if n.name() == "sorted" {
+            String::from("sort")
+        } else {
+            method_name(n)
+        };
+        // The earliest parameter given by position too, else the first
+        // keyword no parameter takes.
+        let mut given = usize::MAX;
+        let mut unknown = None;
+        for &k in rest {
+            match param(self, k) {
+                Some(i) if i < npos as usize => given = given.min(i),
+                None if !n.kwonly().contains(self.str_ref(k)) => {
+                    unknown = unknown.or(Some(k));
+                }
+                _ => {}
+            }
+        }
+        let msg = if given != usize::MAX {
+            let recv = usize::from(n.owner.is_some());
+            conflict_msg(&q, n.params().get(given).unwrap_or(""), given + 1 - recv)
+        } else if q == "dir" {
+            // Its one keyword is the compiler's hidden `<scope>`; CPython
+            // parses it with `PyArg_ParseTupleAndKeywords`, which does not
+            // say "unexpected".
+            String::from("dir() takes no keyword arguments")
+        } else {
+            let key = unknown.map_or("", |k| self.str_ref(k));
+            // The clinic gives builtins no suggestion.
+            crate::interp::unexpected_keyword(&q, &[], key)
+        };
+        self.err(T::TypeError, &msg)
+    }
+
+    /// The clinic's error for `n`'s required parameter `i`, not given.
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn missing_arg(&mut self, n: &Native, i: u32) -> Raised {
+        let pname = n.params().get(i as usize).unwrap_or("");
+        // A class method's position does not count its class.
+        let pos = i + 1 - u32::from(is_classmethod(n));
+        let msg = missing_msg(&clinic_name(n), pname, pos as usize);
+        self.err(T::TypeError, &msg)
     }
 
     /// `enumerate_vectorcall` validates shapes, not individual named slots.
@@ -3210,23 +3263,14 @@ impl Vm {
         {
             // A clinic method taking keywords, short of its positional-only
             // parameters (`str.replace`).
-            let s = if min == 1 { "" } else { "s" };
             let least = if min < max { "at least" } else { "exactly" };
-            format!(
-                "{}() takes {least} {min} positional argument{s} ({got} given)",
-                n.name()
-            )
+            takes_msg(n.name(), least, min as usize, "positional ", got as usize)
         } else if got < min && !named.is_empty() {
-            let pos = clinic_pos(got);
-            format!(
-                "{}() missing required argument '{named}'{pos}",
-                clinic_name(n)
-            )
+            missing_msg(&clinic_name(n), named, got as usize + 1)
         } else if min == max && !method && n.module().is_some() && !n.kwonly().is_empty() {
             // Clinic functions with positional-only and keyword-only
             // parameters count the positional ones.
-            let s = if min == 1 { "" } else { "s" };
-            format!("{q}() takes exactly {min} positional argument{s} ({got} given)")
+            takes_msg(&q, "exactly", min as usize, "positional ", got as usize)
         } else if min == 1 && max == 1 && !matches!(n.name(), "sorted" | "reversed") {
             // METH_O functions of modules are named with their module.
             match (n.owner, n.module()) {
@@ -3243,16 +3287,12 @@ impl Vm {
         } else if method && got > max && n.params().iter().any(|p| !p.is_empty()) {
             // A clinic method taking keywords; with keyword-only ones too,
             // it counts the positional ones.
-            let s = if max == 1 { "" } else { "s" };
             let what = if n.kwonly().is_empty() {
                 ""
             } else {
                 "positional "
             };
-            format!(
-                "{}() takes at most {max} {what}argument{s} ({got} given)",
-                n.name()
-            )
+            takes_msg(n.name(), "at most", max as usize, what, got as usize)
         } else {
             let s = |k: u32| if k == 1 { "" } else { "s" };
             // A builtin type's `__init__` names the type, as CPython's.
@@ -3271,7 +3311,8 @@ impl Vm {
                 n.name(),
                 "complex" | "bytes" | "pow" | "round" | "sum" | "__import__"
             ) {
-                format!("{}() takes at most {max} arguments ({got} given)", n.name())
+                // Each takes two or more.
+                takes_msg(n.name(), "at most", max as usize, "", got as usize)
             } else {
                 format!(
                     "{name} expected at most {max} argument{}, got {got}",
@@ -3316,18 +3357,43 @@ fn to_module_twin(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
     Err(vm.need_py())
 }
 
-/// The argument clinic's " (pos N)" after a missing argument `i` (0-based,
-/// after any receiver) of a builtin taking keywords.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn clinic_pos(i: u32) -> String {
-    format!(" (pos {})", i + 1)
-}
-
 /// The name a missing-argument message gives: class methods, which the
 /// clinic names bare, as `from_bytes()`, others by [`qualname`].
 #[cfg_attr(mm_shipped, optimize(size))]
 fn clinic_name(n: &Native) -> String {
     if is_classmethod(n) {
+        n.name().into()
+    } else {
+        qualname(n)
+    }
+}
+
+/// A C parser's count error: "`q`() takes `how` `n` `kind`argument(s)
+/// (`given` given)".
+#[cold]
+#[cfg_attr(mm_shipped, optimize(size))]
+pub(crate) fn takes_msg(q: &str, how: &str, n: usize, kind: &str, given: usize) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{q}() takes {how} {n} {kind}argument{s} ({given} given)")
+}
+
+/// A C parser's error for required parameter `p`, position `pos`, not given.
+#[cold]
+#[cfg_attr(mm_shipped, optimize(size))]
+pub(crate) fn missing_msg(q: &str, p: &str, pos: usize) -> String {
+    format!("{q}() missing required argument '{p}' (pos {pos})")
+}
+
+/// A C parser's error for parameter `p`, position `pos`, given by name too.
+#[cold]
+#[cfg_attr(mm_shipped, optimize(size))]
+pub(crate) fn conflict_msg(q: &str, p: &str, pos: usize) -> String {
+    format!("argument for {q}() given by name ('{p}') and position ({pos})")
+}
+
+/// The name the clinic gives `n` in its messages: a method's bare.
+fn method_name(n: &Native) -> String {
+    if n.owner.is_some() {
         n.name().into()
     } else {
         qualname(n)

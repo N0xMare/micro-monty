@@ -15,8 +15,10 @@ from _mm import dt_iso as _dt_iso, dt_ord as _dt_ord, dt_ymd as _dt_ymd
 _MISSING = object()
 
 
-def _clinic(fname, args, kwargs, names, maxpos, minpos):
-    # Argument Clinic's `_PyArg_UnpackKeywords`, with its messages.
+def _clinic(fname, args, kwargs, names, maxpos, minpos, conv=None):
+    # Argument Clinic's `_PyArg_UnpackKeywords`, with its messages. With
+    # `conv`, `PyArg_ParseTupleAndKeywords` with a name: the same order and
+    # messages, but each argument converts as it binds (`_convert`).
     nargs = len(args)
     nkw = len(kwargs)
     maxargs = len(names)
@@ -24,6 +26,7 @@ def _clinic(fname, args, kwargs, names, maxpos, minpos):
         raise TypeError(f"{fname}() takes at most {maxargs} {'keyword ' if nargs == 0 else ''}"
                         f"argument{'' if maxargs == 1 else 's'} ({nargs + nkw} given)")
     if nargs > maxpos:
+        _convert(args, conv, maxpos)
         raise TypeError(f"{fname}() takes {'at most' if minpos < maxpos else 'exactly'} {maxpos} "
                         f"positional argument{'' if maxpos == 1 else 's'} ({nargs} given)")
     out = list(args) + [_MISSING] * (maxargs - nargs)
@@ -36,8 +39,10 @@ def _clinic(fname, args, kwargs, names, maxpos, minpos):
         elif i >= minpos:
             break
         if out[i] is _MISSING and i < minpos:
+            _convert(out, conv, i)
             raise TypeError(f"{fname}() missing required argument '{names[i]}' (pos {i + 1})")
     if left:
+        _convert(out, conv, maxargs)
         for i in range(nargs):
             if names[i] in kwargs:
                 raise TypeError(f"argument for {fname}() given by name ('{names[i]}') and "
@@ -56,13 +61,16 @@ def _str_arg(fname, pos, v):
 
 
 def _getargs(args, kwargs, names, maxpos, minreq):
-    # PyArg_ParseTupleAndKeywords for a format without a function name.
+    # PyArg_ParseTupleAndKeywords for a format without a function name: the
+    # date, time and datetime constructors', whose parameters are all "i"
+    # but tzinfo ("O"), converting as it binds (`_convert`, given the names).
     nargs = len(args)
     n = len(names)
     if nargs + len(kwargs) > n:
         raise TypeError(f"function takes at most {n} {'keyword ' if nargs == 0 else ''}"
                         f"argument{'' if n == 1 else 's'} ({nargs + len(kwargs)} given)")
     if nargs > maxpos:
+        _convert(args, names, maxpos)
         raise TypeError(f"function takes {'at most' if minreq < maxpos else 'exactly'} {maxpos} "
                         f"positional argument{'' if maxpos == 1 else 's'} ({nargs} given)")
     out = list(args) + [_MISSING] * (n - nargs)
@@ -70,16 +78,41 @@ def _getargs(args, kwargs, names, maxpos, minreq):
         if names[i] in kwargs:
             out[i] = kwargs[names[i]]
         elif i < minreq:
+            _convert(out, names, i)
             raise TypeError(f"function missing required argument '{names[i]}' (pos {i + 1})")
     for k in kwargs:
-        if k in names:
-            i = names.index(k)
-            if i < nargs:
-                raise TypeError(f"argument for function given by name ('{k}') and position "
-                                f"({i + 1})")
-        else:
+        if k not in names or names.index(k) < nargs:
+            # Every keyword left over: given by name and position (the
+            # earliest parameter) before unknown (the first in call order).
+            _convert(out, names, n)
+            for i in range(nargs):
+                if names[i] in kwargs:
+                    raise TypeError(f"argument for function given by name ('{names[i]}') and "
+                                    f"position ({i + 1})")
             raise TypeError(f"this function got an unexpected keyword argument '{k}'")
     return out
+
+
+def _convert(vals, conv, upto):
+    # `vgetargskeywords` converts each argument as it binds it, so an error
+    # binding a later one (missing, given twice, unknown) comes after the
+    # conversion errors of the ones before. Called on those errors only:
+    # `conv` has each parameter's converter (None for "O"), which the caller
+    # applies again, in the same order, when the binding succeeds; or, from
+    # `_getargs`, the parameter names, each one "i" but tzinfo.
+    if conv is not None:
+        for i in range(upto):
+            c = conv[i]
+            if c.__class__ is str:
+                c = None if c == 'tzinfo' else _cint
+            if c is not None and vals[i] is not _MISSING:
+                c(vals[i])
+
+
+def _type_arg(fname, pos, v, what):
+    # An "O!" (or "C") converter's error.
+    return TypeError(f"{fname}() argument {pos} must be {what}, not "
+                     f"{'None' if v is None else type(v).__name__}")
 
 
 def _cint(x):
@@ -92,6 +125,35 @@ def _cint(x):
     if x < -0x80000000:
         raise OverflowError('signed integer is less than minimum')
     return x
+
+
+def _combine_date(v):
+    if not isinstance(v, _date_class):
+        raise _type_arg('combine', 1, v, 'datetime.date')
+
+
+def _combine_time(v):
+    if not isinstance(v, _time_class):
+        raise _type_arg('combine', 2, v, 'datetime.time')
+
+
+def _tz_offset(v):
+    if not isinstance(v, timedelta):
+        raise _type_arg('timezone', 1, v, 'datetime.timedelta')
+
+
+def _iso_sep(v):
+    if not isinstance(v, str):
+        raise _type_arg('isoformat', 1, v, 'a unicode character')
+    if len(v) != 1:
+        raise TypeError('isoformat() argument 1 must be a unicode character, not a string of '
+                        f'length {len(v)}')
+
+
+# Those of combine ("O!O!|O"), timezone ("O!|U") and datetime.isoformat ("|Cs").
+_COMBINE_CONV = (_combine_date, _combine_time, None)
+_TIMEZONE_CONV = (_tz_offset, lambda v: _str_arg('timezone', 2, v))
+_ISOFORMAT_CONV = (_iso_sep, lambda v: _str_arg('isoformat', 2, v))
 
 
 def _noargs(name, args, kwargs):
@@ -2024,13 +2086,12 @@ class datetime(date):
 
     @classmethod
     def combine(cls, *args, **kwargs):
-        date, time, tzinfo = _clinic('combine', args, kwargs, ('date', 'time', 'tzinfo'), 3, 2)
+        date, time, tzinfo = _clinic('combine', args, kwargs, ('date', 'time', 'tzinfo'), 3, 2,
+                                     _COMBINE_CONV)
         if not isinstance(date, _date_class):
-            raise TypeError("combine() argument 1 must be datetime.date, not "
-                            f"{type(date).__name__}")
+            _combine_date(date)
         if not isinstance(time, _time_class):
-            raise TypeError("combine() argument 2 must be datetime.time, not "
-                            f"{type(time).__name__}")
+            _combine_time(time)
         if tzinfo is _MISSING:
             tzinfo = time.tzinfo
         return cls(date.year, date.month, date.day,
@@ -2228,13 +2289,12 @@ class datetime(date):
                 f"{self._hour:02d}:{self._minute:02d}:{self._second:02d} {self._year:04d}")
 
     def isoformat(self, *args, **kwargs):
-        sep, timespec = _clinic('isoformat', args, kwargs, ('sep', 'timespec'), 2, 0)
+        sep, timespec = _clinic('isoformat', args, kwargs, ('sep', 'timespec'), 2, 0,
+                                _ISOFORMAT_CONV)
         if sep is _MISSING:
             sep = 'T'
         elif not isinstance(sep, str) or len(sep) != 1:
-            got = ('None' if sep is None else type(sep).__name__ if not isinstance(sep, str)
-                   else f'a string of length {len(sep)}')
-            raise TypeError(f'isoformat() argument 1 must be a unicode character, not {got}')
+            _iso_sep(sep)
         timespec = 'auto' if timespec is _MISSING else _str_arg('isoformat', 2, timespec)
         """Return the time formatted according to ISO.
 
@@ -2488,10 +2548,9 @@ class timezone(tzinfo):
     # Sentinel value to disallow None
     _Omitted = object()
     def __new__(cls, *args, **kwargs):
-        offset, name = _clinic('timezone', args, kwargs, ('offset', 'name'), 2, 1)
+        offset, name = _clinic('timezone', args, kwargs, ('offset', 'name'), 2, 1, _TIMEZONE_CONV)
         if not isinstance(offset, timedelta):
-            raise TypeError("timezone() argument 1 must be datetime.timedelta, not "
-                            f"{'None' if offset is None else type(offset).__name__}")
+            _tz_offset(offset)
         if name is _MISSING:
             if not offset:
                 return cls.utc

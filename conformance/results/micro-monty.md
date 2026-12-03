@@ -28,7 +28,7 @@ The first thing that stops each case: a feature `mm` reports it does not support
 
 | Case | Tag | Status | Cause | Reason |
 |---|---|---|---|---|
-| `args__macro_errors.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError: c-convert-vs-conflict: function missing required argument 'month' (pos 2) |
+| `args__macro_errors.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
 | `bytes__percent_format.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
 | `collections__deque.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError: a NaN element makes the ordering false |
 | `collections__namedtuple.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError: a NaN element leaves the pair unordered |

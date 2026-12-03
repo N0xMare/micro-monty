@@ -1520,11 +1520,18 @@ def _sub_args(name, args, kwargs):
         raise TypeError(f"{name}() takes at most 3 arguments ({given} given)")
     vals = list(args)
     for k in kwargs:
-        if k not in names:
+        if k not in names or names.index(k) < len(args):
+            # The clinic reports a missing argument, then one given by name
+            # and position (the earliest), then the first unknown name.
+            for i in range(len(args), 2):
+                if names[i] not in kwargs:
+                    raise TypeError(f"{name}() missing required argument {names[i]!r} "
+                                    f"(pos {i + 1})")
+            for i in range(len(args)):
+                if names[i] in kwargs:
+                    raise TypeError(f"argument for {name}() given by name ({names[i]!r}) and "
+                                    f"position ({i + 1})")
             raise TypeError(f"{name}() got an unexpected keyword argument {k!r}")
-        i = names.index(k)
-        if i < len(args):
-            raise TypeError(f"argument for {name}() given by name ({k!r}) and position ({i + 1})")
     while len(vals) < 3:
         k = names[len(vals)]
         if k in kwargs:

@@ -6218,18 +6218,24 @@ def _c_args(args, kw, names, required, missing=None):
     does, with its messages."""
     n = len(args) + len(kw)
     if n > len(names):
-        raise TypeError('function takes at most %d argument%s (%d given)'
-                        % (len(names), '' if len(names) == 1 else 's', n))
+        raise TypeError('function takes at most %d %sargument%s (%d given)'
+                        % (len(names), '' if args else 'keyword ',
+                           '' if len(names) == 1 else 's', n))
     vals = list(args) + [_NOARG] * (len(names) - len(args))
+    # A parameter given by name and position is reported after a missing one.
+    given = None
     for i, name in enumerate(names):
         if name in kw:
-            if i < len(args):
-                raise TypeError("argument for function given by name ('%s') "
-                                "and position (%d)" % (name, i + 1))
-            vals[i] = kw[name]
+            if i >= len(args):
+                vals[i] = kw[name]
+            elif given is None:
+                given = i
         elif i < required and vals[i] is _NOARG:
             raise TypeError("function missing required argument '%s' (pos %d)"
                             % (name, i + 1))
+    if given is not None:
+        raise TypeError("argument for function given by name ('%s') "
+                        "and position (%d)" % (names[given], given + 1))
     for k in kw:
         if k not in names:
             raise TypeError("this function got an unexpected keyword argument '%s'" % k)

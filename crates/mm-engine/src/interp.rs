@@ -2791,13 +2791,7 @@ impl Vm {
                             return Err(e);
                         }
                         let cands: Vec<&str> = names.iter().map(String::as_str).collect();
-                        let mut msg =
-                            format!("{name}() got an unexpected keyword argument '{key}'");
-                        if let Some(s) = crate::exc::suggest(&cands, &key) {
-                            msg.push_str(". Did you mean '");
-                            msg.push_str(s);
-                            msg.push_str("'?");
-                        }
+                        let msg = unexpected_keyword(name, &cands, &key);
                         return Err(self.err(T::TypeError, &msg));
                     }
                 }
@@ -5839,4 +5833,17 @@ impl Vm {
 
 fn callee_bound(vm: &Vm, callee: Value) -> Option<u32> {
     vm.vslot(callee, 1).as_native()
+}
+
+/// "`name`() got an unexpected keyword argument `key`", with CPython's
+/// suggestion among the parameter names `cands`.
+#[cold]
+pub(crate) fn unexpected_keyword(name: &str, cands: &[&str], key: &str) -> String {
+    let mut msg = format!("{name}() got an unexpected keyword argument '{key}'");
+    if let Some(s) = crate::exc::suggest(cands, key) {
+        msg.push_str(". Did you mean '");
+        msg.push_str(s);
+        msg.push_str("'?");
+    }
+    msg
 }
