@@ -2399,12 +2399,13 @@ def _max(a, key, default):
 # pack: sorting and iterator-producing builtins
 
 
-def _sort(xs, key, reverse):
+def _sort(xs, key, rev):
+    # `rev` is `reverse`'s truth, which CPython takes before any key call.
     if key is _MISSING or key is None:
         keys = list(xs)
     else:
         keys = [key(x) for x in xs]
-    return _sort_keys(xs, keys, reverse is not _MISSING and reverse)
+    return _sort_keys(xs, keys, rev)
 
 
 def _sort_keys(xs, keys, rev):
@@ -2469,18 +2470,19 @@ def _sort_rest(xs, keys, rev, st):
 
 
 def _sorted(a, key, reverse):
-    return _sort(_list(a), key, reverse)
+    return _sort(_list(a), key, reverse is not _MISSING and not not reverse)
 
 
 def _list_sort(a, key, reverse):
     # CPython detaches the items while it sorts: callbacks see an empty
     # list, and a mutation is an error once the sorted items are back.
+    rev = reverse is not _MISSING and not not reverse
     l = a[0]
     items = _list_replace(l, None)
     if items is None:
         return
     try:
-        items = _sort(items, key, reverse)
+        items = _sort(items, key, rev)
     finally:
         modified = _list_replace(l, items)
     if modified:
@@ -2548,7 +2550,9 @@ def _zip_gen(iters, strict, name='zip'):
 
 
 def _zip(a, strict):
-    return _zip_gen([iter(x) for x in a], strict is not _MISSING and strict)
+    # CPython takes `strict`'s truth once, before reading the arguments.
+    strict = strict is not _MISSING and not not strict
+    return _zip_gen([iter(x) for x in a], strict)
 
 
 def _map_gen(f, iters):
@@ -2593,12 +2597,11 @@ def _map_strict(f, iters):
 
 
 def map(*args, strict=False):
+    # CPython takes `strict`'s truth first, before its other checks.
+    gen = _map_strict if strict else _map_gen
     if len(args) < 2:
         raise TypeError('map() must have at least two arguments.')
-    iters = [iter(i) for i in args[1:]]
-    if strict:
-        return _map_strict(args[0], iters)
-    return _map_gen(args[0], iters)
+    return gen(args[0], [iter(i) for i in args[1:]])
 
 
 def _filter_gen(f, it):

@@ -5596,11 +5596,22 @@ fn merge_sort(
     }
 }
 
+/// The truth of keyword flag `v` (`reverse`, `strict`), false when it is
+/// not given. One whose truth needs Python code (a user `__bool__` or
+/// `__len__`) hands the call to the prelude, which takes it first, as
+/// CPython's argument parser does.
+#[cfg_attr(mm_shipped, optimize(size))]
+fn flag_arg(vm: &mut Vm, v: Value) -> Result<bool, Raised> {
+    if v == Value::UNDEFINED {
+        return Ok(false);
+    }
+    vm.truthy_fast(v).ok_or_else(|| vm.need_py())
+}
+
 #[cfg_attr(mm_shipped, optimize(size))]
 fn bi_sorted(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let key = vm.kwarg(&a, 0);
-    let reverse = vm.kwarg(&a, 1);
-    let reverse = reverse != Value::UNDEFINED && vm.truthy(reverse);
+    let reverse = flag_arg(vm, vm.kwarg(&a, 1))?;
     let key = if key == Value::UNDEFINED {
         Value::NONE
     } else {
@@ -8966,8 +8977,7 @@ fn bi_enumerate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 #[cfg_attr(mm_shipped, optimize(size))]
 fn bi_zip(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let strict = vm.kwarg(&a, 0);
-    if strict != Value::UNDEFINED && vm.truthy(strict) {
+    if flag_arg(vm, vm.kwarg(&a, 0))? {
         return Err(vm.need_py());
     }
     let mut iters = Vec::with_capacity(a.n as usize);
@@ -9215,8 +9225,7 @@ fn range_search(vm: &mut Vm, r: Value, x: Value, kind: i64) -> Result<Value, Rai
 fn list_sort(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let l = vm.check_self(&a, T::list, "sort")?;
     let key = vm.kwarg(&a, 0);
-    let rev = vm.kwarg(&a, 1);
-    let rev = rev != Value::UNDEFINED && vm.truthy(rev);
+    let rev = flag_arg(vm, vm.kwarg(&a, 1))?;
     if key != Value::UNDEFINED && key != Value::NONE || sort_is_long(vm.list_len(l)) {
         // CPython detaches the items while it sorts: key calls (and, past
         // a park, anything) see `[]`. The buffer moves, not the items.
