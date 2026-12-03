@@ -527,8 +527,8 @@ messages; copy wording where behaviour matches.
   json, re), so a long native call still reaches the deadline check. Int
   `*`, `**`, `/`, `//` and `%`, and the big-int builtins a `CALL` runs
   directly (`pow`, `divmod`, `math.factorial`/`perm`/`comb`/`isqrt`/
-  `gcd`/`lcm`, `sorted` and `list.sort` of a list or tuple;
-  `Vm::native_short`), estimate their charge first; one of at least 2^16
+  `gcd`/`lcm`, `sorted` and `list.sort` of a list or tuple, and the
+  `fromisoformat` parse of a long string; `Vm::native_short`), estimate their charge first; one of at least 2^16
   units that the fuel left cannot pay parks with the instruction not
   started (`Vm::fuel_short`, `Session::fuel_wanted`), and the next
   `resume` runs it (only after such a park: after any other, the next one
@@ -791,6 +791,9 @@ messages; copy wording where behaviour matches.
     A codec name of 64 KiB or more is normalized by the prelude
     (`_codec_long`) a char per safepoint, then passed on as a short name
     that normalizes alike; shorter ones natively, 1.8 ms at most [M].
+    `fromisoformat` finds a time's zone and the end of its fraction a word
+    at a time, a long fraction once (21–25 ms at 60 MB [M]), and
+    `unicodedata.lookup` refuses a name past 256 bytes before copying it.
     A big int's power-of-two digits (`bin`, `oct`, `hex`, `format` and
     f-strings with `b o x X`, `_` groups, sign, prefix and
     padding; `%x %X %o` past a million digits through `_percent`'s
@@ -3231,7 +3234,7 @@ One limit per resource the engine can exhaust:
 | Wall time | deadline | the host's clock (`set_deadline`, or `set_deadline_with` and the host's own `now()`) read at each safepoint check (§8.6); one-shot, parks (`Parked{Deadline}`) | host-set (none by default) |
 | Python stack | frame depth | `RecursionError` | 1000 |
 | Rust stack | native nesting depth | parser and compiler depth-counted (`MAX_NESTING`); run-time nesting on arena stacks (§5) | 256 KiB host thread to run, about 650 KiB to compile [M] |
-| CPU in one native call | int ↔ str digits; fuel charged by natives | CPython's 4300-digit limit; proportional fuel; an operation estimated at 65,536 units or more parks before starting when the fuel left cannot pay (`Session::fuel_wanted`): the int operators `*`, `**`, `/`, `//`, `%` and, called straight from Python code, `pow`, `divmod`, each big-int addition or product of `sum` and `math.prod` of a list or tuple, `math.factorial`/`perm`/`comb`/`isqrt`/`gcd`/`lcm`, `sorted` and `list.sort`; other long natives run in steps of at most 2^17 units (§5) | 4300 |
+| CPU in one native call | int ↔ str digits; fuel charged by natives | CPython's 4300-digit limit; proportional fuel; an operation estimated at 65,536 units or more parks before starting when the fuel left cannot pay (`Session::fuel_wanted`): the int operators `*`, `**`, `/`, `//`, `%` and, called straight from Python code, `pow`, `divmod`, each big-int addition or product of `sum` and `math.prod` of a list or tuple, `math.factorial`/`perm`/`comb`/`isqrt`/`gcd`/`lcm`, `sorted`, `list.sort` and the `fromisoformat` parse of a long string; other long natives run in steps of at most 2^17 units (§5) | 4300 |
 | Int size and superlinear int work | bits; estimated native time | an int past 2^26 bits (`intops::MAX_BITS`; linear operations on it take at most about 21 ms [M]) and a superlinear operation (`*`, `//`, `%`, `divmod`, `**`, `pow(a, e, m)`, `str()` and `int()` with the digit limit off, `math.factorial`/`comb`/`perm`/`isqrt`/`gcd`/`lcm`, `round(x, -k)`) whose time, estimated from its algorithm (Karatsuba's products, the squarings of `**`), is past 45 ms (`intops::WORK_MAX`) raise `MemoryError` before starting (the latter with "integer operation too large"), so no such step runs past 50 ms. Reducing an int at the cap by a modulus of up to 128 bits (`%`, `//`, `divmod`, `pow(a, e, m)`'s base, `math.gcd`) takes short division and is not refused [M]. CPython computes these: `3 ** (2 ** 22)` in 0.61 s, `math.factorial(50_000)` | 2^26 bits; 45 ms |
 | Output | byte cap | host callback | host-set |
 | Completion text | `repr`/`str` of a cell's result | cut by the facade (`Session::set_text_limit`, `set_text_cut`) | 1 MiB, or the memory limit if less |

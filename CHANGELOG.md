@@ -114,6 +114,11 @@ hashes are pre-release history, kept in the private archive
 - `struct.calcsize` and the arity query of a format longer than a step's
   work scan it a window a step: a 60 MB format was one 356–371 ms step,
   now 2.3 ms at most [M].
+- `datetime.fromisoformat` reads a long fraction once, a word at a time,
+  and `unicodedata.lookup` checks a name's length before copying it: 60 MB
+  inputs were one 67–87 ms and 41–43 ms step, now 21–25 ms and 14 µs [M].
+  Under a fuel limit a long `fromisoformat` parks before it starts when the
+  fuel left cannot pay its charge, as `sorted` does.
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates

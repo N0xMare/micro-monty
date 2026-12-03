@@ -3631,6 +3631,14 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "n = struct.calcsize(f)",
         1,
     ),
+    // `fromisoformat` with a 60 MB fraction: 67 to 87 ms in one step,
+    // read twice a byte at a time [M].
+    (
+        Row::Bounded,
+        "import datetime\ns = '2020-01-01T00:00:00.' + '1' * 60_000_000",
+        "d = datetime.datetime.fromisoformat(s)",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has
@@ -4303,6 +4311,13 @@ const OPT_IN: &[(Row, &str, &str)] = &[
         Row::Bounded,
         "import unicodedata\ns = 'x' + '\\u0301' * 1_000_000",
         "try:\n    unicodedata.normalize('NFC', s)\nexcept MemoryError:\n    pass",
+    ),
+    // A 60 MB name copied before its length check: 41 to 43 ms [M].
+    #[cfg(feature = "mod-unicodedata")]
+    (
+        Row::Bounded,
+        "import unicodedata\nn = 'A' * 60_000_000",
+        "try:\n    c = unicodedata.lookup(n)\nexcept KeyError:\n    pass",
     ),
     // One small statement every two bytes, the worst shape found [M].
     #[cfg(feature = "mod-ast")]

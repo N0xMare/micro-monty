@@ -546,6 +546,20 @@ pub(crate) fn name(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn lookup(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
+    // Checked before the copy, on a length the copy's is at least: a 60 MB
+    // name was copied first, one 41 to 43 ms step and a buffer outside the
+    // memory limit [M].
+    let raw = if Vm::is_str(v) {
+        vm.str_bytes(v).len()
+    } else if Vm::is_bytes(v) {
+        vm.bytes_data(v).len()
+    } else {
+        0
+    };
+    if raw > 256 {
+        let k = vm.new_str("name too long")?;
+        return Err(vm.err_value(T::KeyError, k));
+    }
     let text: String = if Vm::is_str(v) {
         vm.str_ref(v).into()
     } else if Vm::is_bytes(v) {

@@ -500,7 +500,8 @@ impl Vm {
     /// park before it starts, as [`Vm::fuel_short`] for an operator: the
     /// big-int builtins whose one native step can take seconds (`pow`,
     /// `divmod`, `math.factorial`, `comb`, `perm`, `isqrt`, `gcd`, `lcm`),
-    /// `sorted`/`list.sort` of a long list or tuple, and each costly
+    /// `sorted`/`list.sort` of a long list or tuple, the `fromisoformat`
+    /// parse of a long string (`_mm.dt_iso`), and each costly
     /// big-int addition or product of `sum` and `math.prod` at the `_more`
     /// call of the step it starts ([`Vm::costly`]).
     #[cold]
@@ -608,6 +609,10 @@ impl Vm {
                     cost(bits)
                 }
             }
+            // `dt_iso`'s charge, a unit per 8 bytes of the string, for
+            // `fromisoformat` of a long one.
+            #[cfg(feature = "datetime")]
+            (Some("_mm"), "dt_iso") if Vm::is_str(x) => 1 + self.str_ref(x).len() as u64 / 8,
             (None, "sorted" | "sort")
                 if (n.name() == "sorted" || n.owner == Some(T::list))
                     && (x.is_obj_kind(ty::LIST as u8) || x.is_obj_kind(ty::TUPLE as u8)) =>

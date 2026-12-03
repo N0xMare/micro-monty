@@ -149,10 +149,61 @@ fn parse_isoformat_date(b: &[u8], len: usize) -> Option<(i64, i64, i64)> {
     Some((year, month, parse_digits(b, &mut p, 2)?))
 }
 
+/// The first byte of `b` that `marks` marks, a word at a time: `marks`
+/// sets the high bit of a word's marked bytes, exactly for the lowest. A
+/// fraction's zone and digit-tail scans went a byte at a time, which the
+/// steps' build (`z`) does not vectorize: one 80 to 87 ms step for 60 MB
+/// of digits [M].
+#[allow(
+    clippy::inline_always,
+    reason = "inlined, `marks` is the loop's whole work; the size-optimized parsers call it otherwise"
+)]
+#[inline(always)]
+fn first_marked(b: &[u8], marks: fn(u64) -> u64) -> Option<usize> {
+    let (words, rest) = b.as_chunks::<8>();
+    for (k, w) in words.iter().enumerate() {
+        let t = marks(u64::from_le_bytes(*w));
+        if t != 0 {
+            return Some(8 * k + (t.trailing_zeros() / 8) as usize);
+        }
+    }
+    let k = rest.iter().position(|&c| marks(u64::from(c)) & 0x80 != 0)?;
+    Some(8 * words.len() + k)
+}
+
+const ONES: u64 = 0x0101_0101_0101_0101;
+const HIGH: u64 = ONES * 0x80;
+
+/// A zone's `Z`, `+` or `-`: each a zero byte of `x` xor it, whose lowest
+/// sets its high bit exactly (as [`crate::strmeth::find_byte`]).
+#[allow(clippy::inline_always, reason = "`first_marked`'s loop")]
+#[inline(always)]
+fn zones(x: u64) -> u64 {
+    let zero = |y: u64| y.wrapping_sub(ONES) & !y;
+    (zero(x ^ (ONES * 0x5A)) | zero(x ^ (ONES * 0x2B)) | zero(x ^ (ONES * 0x2D))) & HIGH
+}
+
+/// A byte other than an ASCII digit: Bit Twiddling Hacks' `hasbetween`
+/// over `0x30..=0x39` on the low seven bits, which carries nothing from
+/// one byte to the next, so the mark is exact per byte.
+#[allow(clippy::inline_always, reason = "`first_marked`'s loop")]
+#[inline(always)]
+fn nondigits(x: u64) -> u64 {
+    let low = x & (ONES * 0x7F);
+    let digits = (ONES * (128 + 0x39)).wrapping_sub(low) & (low + ONES * (128 - 0x30)) & !x;
+    !digits & HIGH
+}
+
 /// `parse_hh_mm_ss_ff` from `p` to `end`: `Err` for its negative codes,
-/// else whether something other than the end follows, and the fields.
+/// else whether something other than the end follows, the fields, and
+/// where the fraction's digits end when it read one.
 #[cfg_attr(mm_shipped, optimize(size))]
-fn parse_hh_mm_ss_ff(b: &[u8], mut p: usize, end: usize) -> Result<(bool, [i64; 4]), ()> {
+#[allow(clippy::type_complexity, reason = "the parser's three results")]
+fn parse_hh_mm_ss_ff(
+    b: &[u8],
+    mut p: usize,
+    end: usize,
+) -> Result<(bool, [i64; 4], Option<usize>), ()> {
     let mut v = [0; 4];
     let mut sep = true;
     for i in 0..3 {
@@ -168,7 +219,7 @@ fn parse_hh_mm_ss_ff(b: &[u8], mut p: usize, end: usize) -> Result<(bool, [i64; 
             }
             break;
         } else if p >= end {
-            return Ok((c != 0, v));
+            return Ok((c != 0, v, None));
         } else if sep && c == b':' {
             if i == 2 {
                 return Err(());
@@ -185,10 +236,10 @@ fn parse_hh_mm_ss_ff(b: &[u8], mut p: usize, end: usize) -> Result<(bool, [i64; 
         us *= 10;
     }
     v[3] = us;
-    while at(b, p).is_ascii_digit() {
-        p += 1;
-    }
-    Ok((at(b, p) != 0, v))
+    p += b
+        .get(p..)
+        .map_or(0, |s| first_marked(s, nondigits).unwrap_or(s.len()));
+    Ok((at(b, p) != 0, v, Some(p)))
 }
 
 /// `parse_isoformat_time` on `b[start..]`: the fields and the UTC offset
@@ -196,24 +247,28 @@ fn parse_hh_mm_ss_ff(b: &[u8], mut p: usize, end: usize) -> Result<(bool, [i64; 
 #[cfg_attr(mm_shipped, optimize(size))]
 fn parse_isoformat_time(b: &[u8], start: usize) -> Option<([i64; 4], Option<i64>)> {
     let end = b.len();
-    let mut tz = start;
-    loop {
-        if matches!(at(b, tz), b'Z' | b'+' | b'-') {
-            break;
-        }
-        tz += 1;
-        if tz >= end {
-            break;
-        }
-    }
-    let (more, v) = parse_hh_mm_ss_ff(b, start, tz).ok()?;
+    // The zone's sign or `Z`, else `end` (`start + 1` past it). The fields
+    // and the fraction's first six digits end within 15 bytes of `start`:
+    // a zone there bounds them, one past there reads as none would. So the
+    // search past there goes on where the fraction's digits end, which are
+    // no zone's, and a long fraction is read once.
+    let (near, none) = (end.min(start + 16), end.max(start + 1));
+    let zone = |from: usize, to: usize| {
+        let k = first_marked(b.get(from..to)?, zones)?;
+        Some(from + k)
+    };
+    let close = zone(start, near);
+    let (more, v, run) = parse_hh_mm_ss_ff(b, start, close.unwrap_or(none)).ok()?;
+    let tz = close
+        .or_else(|| zone(run.map_or(near, |q| q.max(near)), end))
+        .unwrap_or(none);
     if tz == end {
         return (!more).then_some((v, None));
     }
     if at(b, tz) == b'Z' {
         return (at(b, tz + 1) == 0).then_some((v, Some(0)));
     }
-    let (more, o) = parse_hh_mm_ss_ff(b, tz + 1, end).ok()?;
+    let (more, o, _) = parse_hh_mm_ss_ff(b, tz + 1, end).ok()?;
     let off = (o[0] * 3600 + o[1] * 60 + o[2]) * 1_000_000 + o[3];
     (!more).then_some((v, Some(if at(b, tz) == b'-' { -off } else { off })))
 }
