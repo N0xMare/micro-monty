@@ -532,7 +532,10 @@ fn a_refused_live_table_runs_as_in_a_shipped_build() {
     };
     let outcome = |vm: &mut Vm, exit: Exit| {
         assert_eq!(exit, Exit::Error);
-        (vm.fuel_account(), vm.render_exception(vm.exception()))
+        (
+            vm.fuel_account(),
+            vm.render_exception(vm.exception(), false),
+        )
     };
     let (mut vm, entry) = start(FUEL);
     let exit = vm.run(entry);

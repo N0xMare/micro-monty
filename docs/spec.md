@@ -3383,7 +3383,14 @@ borrows (§5).
   borrows child slots with a fixed 65-entry cursor stack; if its identity
   table cannot be admitted, it releases its storage and selects Python
   rendering, which can park or raise `MemoryError`. Exception arguments that
-  are exceptions hand `str` to the prelude; others are read in place.
+  are exceptions hand `str` to the prelude; others are read in place. An
+  uncaught exception's host report reads its notes, hint and traceback
+  frames in place and stops copying them at the report's cap, however
+  often a note repeats; a head-and-tail report walks a quarter of the cap
+  and ends by half of it with its last `ExcType: message` line
+  (docs/user-guide.md, "The error report"). A "Did you mean" hint counts its candidate names
+  in place (instance, class and module namespaces, globals, builtins) and
+  keeps at most 750 references to them, never copies.
 - **Formatting.** After parsing a builtin format spec, width × UTF-8 fill
   size must fit the budget before type-specific rendering (so an oversized
   width can raise `MemoryError` before a type error); user `__format__`

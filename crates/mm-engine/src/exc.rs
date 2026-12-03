@@ -2,7 +2,7 @@
 //! mean" hints, and CPython 3.14's traceback text with `~~^~~` carets.
 
 use crate::hints::HintGroup;
-use crate::scratch::{NativeIds, NativeText};
+use crate::scratch::{NativeIds, NativeText, report_len};
 use crate::text::char_len;
 use crate::types::{T, ty};
 use crate::vm::{Raised, Vm, exc_slot};
@@ -1049,9 +1049,8 @@ impl Vm {
             Some(PENDING_NAME) => {
                 // The suggestion needs the raising frame; the stdlib note
                 // does not.
-                let name = String::from(self.str_ref(name));
                 let frame = (with_tb && data != Value::NONE).then_some((data, locals));
-                self.name_hint_text(&name, frame)
+                self.name_hint_text(name, frame)
             }
             Some(PENDING_ATTR) if data.is_obj_kind(ty::MODULE as u8) => {
                 self.module_attr_hint_text(data, name)
@@ -1088,38 +1087,39 @@ impl Vm {
         self.set_hint_pending(kind, name, m, Value::NONE, note);
     }
 
-    /// [`suggest`], charged one fuel unit per candidate.
-    pub(crate) fn suggest_charged<'a>(
-        &mut self,
-        cands: &[&'a str],
-        wrong: &str,
-    ) -> Option<&'a str> {
-        self.burn(cands.len() as u64);
-        suggest(cands, wrong)
-    }
-
-    /// The names among `names` a "Did you mean" for `wrong` considers
-    /// (underscored ones only for an underscored `wrong`), or `None` past
-    /// `MAX_CANDIDATES`, counted before any is copied. Charges fuel by
-    /// count. Runs only when a pending hint is rendered.
+    /// The str names among `names` and the keys of `dicts` that a "Did you
+    /// mean" considers (underscored ones only for an underscored name,
+    /// `under`), or `None` past `MAX_CANDIDATES`. Counted in place before
+    /// any is kept, so at most `MAX_CANDIDATES` references are; charges fuel
+    /// by count. Runs only when a pending hint is rendered.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn hint_names(&mut self, names: &[Value], wrong: &str) -> Option<Vec<String>> {
-        self.burn(names.len() as u64 / 8);
-        let keep = |n: &str| wrong.starts_with('_') || !n.starts_with('_');
-        let n = names
-            .iter()
-            .filter(|&&n| Vm::is_str(n) && keep(self.str_ref(n)))
-            .count();
-        if n > MAX_CANDIDATES {
-            return None;
+    pub(crate) fn hint_names(
+        &mut self,
+        names: &[Value],
+        dicts: &[Value],
+        under: bool,
+    ) -> Option<Vec<Value>> {
+        let mut out = Vec::new();
+        let (mut total, mut kept) = (0u64, 0usize);
+        let mut take = |n: Value| {
+            total += 1;
+            if Vm::is_str(n) && (under || !self.str_ref(n).starts_with('_')) {
+                kept += 1;
+                if kept <= MAX_CANDIDATES {
+                    out.push(n);
+                }
+            }
+        };
+        for &n in names {
+            take(n);
         }
-        Some(
-            names
-                .iter()
-                .filter(|&&n| Vm::is_str(n) && keep(self.str_ref(n)))
-                .map(|&n| String::from(self.str_ref(n)))
-                .collect(),
-        )
+        for &d in dicts {
+            for k in self.dict_keys_in_place(d) {
+                take(k);
+            }
+        }
+        self.burn(total / 8);
+        (kept <= MAX_CANDIDATES).then_some(out)
     }
 
     /// Records the "Did you mean" hint of an `AttributeError` on `obj.name`
@@ -1129,9 +1129,10 @@ impl Vm {
         self.set_hint_pending(PENDING_ATTR, name, obj, Value::NONE, Value::NONE);
     }
 
+    /// An `AttributeError`'s suggestion; each candidate costs a fuel unit.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn attr_hint_text(&mut self, obj: Value, name: Value) -> Option<String> {
-        let wrong = String::from(self.str_ref(name));
+        let under = self.str_ref(name).starts_with('_');
         // User instances and classes: `dir()` is the instance's attributes
         // and the namespaces along the MRO.
         let class = if Vm::is_class(obj) {
@@ -1139,40 +1140,44 @@ impl Vm {
         } else {
             self.user_class(obj)
         };
-        if let Some(c) = class {
-            let mut names: Vec<Value> = if Vm::is_class(obj) {
-                Vec::new()
-            } else {
-                self.inst_attr_names(obj)
-            };
-            let mut builtin = Vec::new();
-            for k in self.mro_of(c) {
-                if Vm::is_class(k) {
-                    let d = self.vslot(k, crate::class::cls::DICT);
-                    names.extend(self.dict_items_vec(d).into_iter().map(|(n, _)| n));
-                } else if let Some(t) = self.type_of_typeobj(k) {
-                    builtin.extend(crate::builtins::method_names(t));
-                }
-            }
-            let owned = self.hint_names(&names, &wrong)?;
-            // `dir(obj)`, sorted (the first of equally near names wins).
-            let mut cands: Vec<&str> = owned.iter().map(String::as_str).collect();
-            cands.extend(builtin);
+        let Some(c) = class else {
+            let owner = self.method_owner(obj);
+            let mut cands: Vec<&str> = crate::builtins::method_names(owner);
             crate::ops::heap_sort_by(&mut cands, |a, b| a < b);
             cands.dedup();
-            return self
-                .suggest_charged(&cands, &wrong)
-                .map(|s| format!(". Did you mean: '{s}'?"));
+            if !under {
+                cands.retain(|c| !c.starts_with('_'));
+            }
+            let hint =
+                suggest(&cands, self.str_ref(name)).map(|s| format!(". Did you mean: '{s}'?"));
+            self.burn(cands.len() as u64);
+            return hint;
+        };
+        let (names, dict) = if Vm::is_class(obj) {
+            (Vec::new(), Value::NONE)
+        } else {
+            self.inst_attr_names(obj)
+        };
+        let mut dicts = vec![dict];
+        let mut builtin = Vec::new();
+        for k in self.mro_of(c) {
+            if Vm::is_class(k) {
+                dicts.push(self.vslot(k, crate::class::cls::DICT));
+            } else if let Some(t) = self.type_of_typeobj(k) {
+                builtin.extend(crate::builtins::method_names(t));
+            }
         }
-        let owner = self.method_owner(obj);
-        let mut cands: Vec<&str> = crate::builtins::method_names(owner);
+        let kept = self.hint_names(&names, &dicts, under)?;
+        // `dir(obj)`, sorted (the first of equally near names wins); the
+        // names are read in place.
+        let mut cands: Vec<&str> = kept.iter().map(|&n| self.str_ref(n)).collect();
+        cands.extend(builtin);
         crate::ops::heap_sort_by(&mut cands, |a, b| a < b);
         cands.dedup();
-        if !wrong.starts_with('_') {
-            cands.retain(|c| !c.starts_with('_'));
-        }
-        self.suggest_charged(&cands, &wrong)
-            .map(|s| format!(". Did you mean: '{s}'?"))
+        let hint = suggest(&cands, self.str_ref(name)).map(|s| format!(". Did you mean: '{s}'?"));
+        let n = cands.len() as u64;
+        self.burn(n);
+        hint
     }
 
     /// Records the hint of a `NameError` for `name` (pending until
@@ -1209,45 +1214,67 @@ impl Vm {
     /// one the sandbox leaves out (docs/user-guide.md, "Did you forget to
     /// import").
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn name_hint_text(&mut self, name: &str, frame: Option<(Value, Value)>) -> Option<String> {
+    fn name_hint_text(&mut self, name: Value, frame: Option<(Value, Value)>) -> Option<String> {
         let mut hint = String::new();
         let mut s = None;
         if let Some((globals, locals)) = frame {
             if Vm::is_str(locals) && self.str_ref(locals) == SELF_HAS_NAME {
-                let _ = write!(hint, ". Did you mean: 'self.{name}'?");
+                let _ = write!(hint, ". Did you mean: 'self.{}'?", self.str_ref(name));
                 s = Some(());
             } else {
-                let mut owned: Vec<String> = if Vm::is_str(locals) {
-                    self.str_ref(locals).split('\n').map(String::from).collect()
-                } else {
-                    Vec::new()
-                };
-                for (k, _) in self.dict_items_vec(globals) {
-                    owned.push(self.str_ref(k).to_string());
-                }
-                for (k, _) in self.dict_items_vec(self.builtins) {
-                    owned.push(self.str_ref(k).to_string());
-                }
-                for n in crate::prelude::AS_BUILTINS {
-                    if !owned.iter().any(|o| o == n) {
-                        owned.push(n.to_string());
+                // The frame's names, then the globals' and the builtins'
+                // keys, read in place (copied, a module's names could be as
+                // large as the memory limit allows), at most
+                // `MAX_CANDIDATES` kept: [`suggest`] considers no more.
+                // The prelude's builtins a name or key already gives are
+                // marked on that pass, so each key is read once: scanning
+                // the keys again for each of them cost a name hint 283K
+                // instructions, a short replayed session 13% [M].
+                fn add<'a>(cands: &mut Vec<&'a str>, n: &mut usize, has: &mut u32, c: &'a str) {
+                    *n += 1;
+                    if *n <= MAX_CANDIDATES {
+                        cands.push(c);
+                    }
+                    if let Some(i) = crate::prelude::AS_BUILTINS.iter().position(|&e| e == c) {
+                        *has |= 1 << i;
                     }
                 }
-                let cands: Vec<&str> = owned
-                    .iter()
-                    .map(String::as_str)
-                    .chain(["False", "None", "True"])
-                    .collect();
-                if let Some(c) = self.suggest_charged(&cands, name) {
+                let (mut cands, mut n, mut has) = (Vec::new(), 0, 0u32);
+                if Vm::is_str(locals) {
+                    for l in self.str_ref(locals).split('\n') {
+                        add(&mut cands, &mut n, &mut has, l);
+                    }
+                }
+                for d in [globals, self.builtins] {
+                    for k in self.dict_keys_in_place(d) {
+                        add(&mut cands, &mut n, &mut has, self.str_ref(k));
+                    }
+                }
+                for (i, e) in crate::prelude::AS_BUILTINS.into_iter().enumerate() {
+                    if has & (1 << i) == 0 {
+                        add(&mut cands, &mut n, &mut 0, e);
+                    }
+                }
+                for e in ["False", "None", "True"] {
+                    add(&mut cands, &mut n, &mut 0, e);
+                }
+                let c = if n <= MAX_CANDIDATES {
+                    suggest(&cands, self.str_ref(name))
+                } else {
+                    None
+                };
+                if let Some(c) = c {
                     let _ = write!(hint, ". Did you mean: '{c}'?");
                     s = Some(());
                 }
+                self.burn(n as u64);
             }
         }
         // CPython hints any of `sys.stdlib_module_names`. Here only a module
         // `import` finds in this build is named, so the hint never leads to
         // a failing import; a module the sandbox leaves out gets the
         // sentence its import would add, and any other name nothing.
+        let name = self.str_ref(name);
         let importable =
             crate::BUNDLED.contains(&name) || self.stdlib.iter().any(|m| m.name == name);
         if importable {
@@ -1256,15 +1283,15 @@ impl Vm {
             } else {
                 let _ = write!(hint, ". Did you forget to import '{name}'?");
             }
-        } else if let Some(g) = [
+        } else if let Some((g, m)) = [
             HintGroup::Network,
             HintGroup::Processes,
             HintGroup::Filesystem,
         ]
         .into_iter()
-        .find(|g| g.modules().contains(&name))
+        .find_map(|g| g.modules().iter().find(|&&m| m == name).map(|&m| (g, m)))
         {
-            let text = self.hint_text(g, name);
+            let text = self.hint_text(g, m);
             if !text.is_empty() {
                 let _ = write!(hint, "{} {text}", if s.is_some() { "" } else { "." });
             }
@@ -1290,9 +1317,16 @@ impl Vm {
         (name, msg)
     }
 
+    /// The report's last lines for `exc`, and whether its hint or notes
+    /// were cut: they take at most about `room` bytes, so in a host report
+    /// they stop where the host stops reading.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn final_line(&mut self, exc: Value) -> String {
+    fn final_line(&mut self, exc: Value, room: usize) -> (String, bool) {
         let with_tb = !self.tb_entries(exc).is_empty();
+        let mut cut = false;
+        // The message renders no further than the line's room either.
+        let cap = self.report_cap;
+        self.report_cap = cap.min(room);
         let mut line = if self.exc_type(exc).is_subclass(T::SyntaxError) {
             let c = self.vslot(exc, exc_slot::TYPE);
             let t = self.class_report_name(c);
@@ -1306,27 +1340,42 @@ impl Vm {
                 format!("{t}: {msg}")
             };
             if Vm::is_str(hint) {
-                line.push_str(self.str_ref(hint));
+                let h = self.str_ref(hint);
+                let n = report_len(room, line.len(), h);
+                cut = n < h.len();
+                line.push_str(&h[..n]);
             } else if self.forgot_await(exc) {
                 line.push_str(crate::hints::AWAIT_HINT);
             }
             line
         };
+        self.report_cap = cap;
         line.push('\n');
         // `add_note`'s notes, one line each (CPython's
-        // `format_exception_only`).
+        // `format_exception_only`), read in place: a list can hold one
+        // long note many times.
         if let Some(k) = self.find_interned("__notes__")
             && let Some(notes) = self.inst_get(exc, k)
-            && let Some(notes) = self.seq_items(notes)
         {
-            for n in notes.into_iter().filter(|&n| Vm::is_str(n)) {
+            'notes: for &w in self.seq_words(notes) {
+                let n = Value::from_bits(w).unwrap_or(Value::UNDEFINED);
+                if !Vm::is_str(n) {
+                    continue;
+                }
                 for l in self.str_ref(n).split('\n') {
-                    line.push_str(l);
+                    let k = report_len(room, line.len(), l);
+                    if line.len() > room || k < l.len() {
+                        cut = true;
+                    }
+                    if line.len() > room {
+                        break 'notes;
+                    }
+                    line.push_str(&l[..k]);
                     line.push('\n');
                 }
             }
         }
-        line
+        (line, cut)
     }
 
     /// A `SyntaxError`'s last lines as CPython's traceback prints them
@@ -1367,7 +1416,7 @@ impl Vm {
             let rtext = body.chars().count();
             let lstart = rtext - ltext.chars().count();
             // In a host report, only what the host sees is copied.
-            let room = crate::scratch::report_len(self, out.len(), ltext);
+            let room = report_len(self.report_cap, out.len(), ltext);
             cut = room < ltext.len();
             let ltext = &ltext[..room];
             if offset == Value::NONE {
@@ -1582,11 +1631,21 @@ impl Vm {
     /// The full CPython 3.14 report of an uncaught exception, chained
     /// causes and contexts included, exception groups drawn as
     /// `TracebackException.format` draws them.
+    ///
+    /// In a host report ([`Vm::begin_report`]) with `keep_end`, for a host
+    /// that keeps both ends of a long report, the frames, notes and chained
+    /// exceptions stop at a quarter of the cap, `... [more omitted]` marks
+    /// where, and the text ends by half the cap with the last exception's
+    /// `ExcType: message` line, its hint and notes. An end that does not
+    /// fit either ends in ` ... [more omitted]`. Without `keep_end` the
+    /// text stops at the cap.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub fn render_exception(&mut self, exc: Value) -> String {
+    pub fn render_exception(&mut self, exc: Value, keep_end: bool) -> String {
         let mut out = String::new();
         let mut need_close = false;
-        self.render_into(exc, 0, &mut need_close, &mut out);
+        self.render_into(exc, 0, &mut need_close, &mut out, keep_end);
+        // Text cut in the last exception is a stop as well.
+        self.report_stop(out.len(), false);
         out
     }
 
@@ -1601,13 +1660,26 @@ impl Vm {
 
     /// `exc`'s chain at exception-group depth `depth`. The recursion into
     /// sub-exceptions stops at CPython's `max_group_depth` (10), so it is
-    /// bounded.
+    /// bounded. `keep_end`: as [`Vm::render_exception`].
+    #[allow(clippy::too_many_lines, reason = "one walk of the chain")]
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn render_into(&mut self, exc: Value, depth: usize, need_close: &mut bool, out: &mut String) {
+    fn render_into(
+        &mut self,
+        exc: Value,
+        depth: usize,
+        need_close: &mut bool,
+        out: &mut String,
+        keep_end: bool,
+    ) {
         const MAX_WIDTH: usize = 15;
         const MAX_DEPTH: usize = 10;
-        let emit = |out: &mut String, text: &str, d: usize, margin: char| {
+        // In a host report, text stops at `limit`, margins included; says
+        // whether any was left out.
+        let emit = |out: &mut String, text: &str, d: usize, margin: char, limit: usize| {
             for line in text.split_inclusive('\n') {
+                if out.len() > limit {
+                    return true;
+                }
                 for _ in 0..2 * d {
                     out.push(' ');
                 }
@@ -1615,9 +1687,20 @@ impl Vm {
                     out.push(margin);
                     out.push(' ');
                 }
-                out.push_str(line);
+                let n = report_len(limit, out.len(), line);
+                out.push_str(&line[..n]);
+                if n < line.len() {
+                    return true;
+                }
             }
+            false
         };
+        let cap = self.report_cap;
+        // A head-and-tail report walks a quarter of the cap and ends by
+        // half of it: the text stays well within the cap, which the
+        // message of each line may take while it renders.
+        let end = keep_end && depth == 0;
+        let walk = if keep_end { cap / 4 } else { cap };
         let mut chain: Vec<(Option<&str>, Value)> = Vec::new();
         let mut seen = NativeIds::default();
         let mut e = exc;
@@ -1651,81 +1734,107 @@ impl Vm {
             e = next;
         }
         for i in (0..chain.len()).rev() {
-            // A report stops at its cap or, past 64 exceptions, at the
+            let (m, ex) = chain[i];
+            let last = end && i == 0;
+            // The report stops at the walk or, past 64 exceptions, at the
             // deadline: shared groups can draw 15^10 of them.
             self.report_steps = self.report_steps.saturating_add(1);
-            if self.report_stop(out.len(), self.report_steps > 64) {
-                return;
+            if out.len() > walk || self.report_stop(0, self.report_steps > 64) {
+                self.report_cut = true;
             }
-            let (m, ex) = chain[i];
-            if let Some(m) = m {
-                emit(out, m, depth, '|');
-            }
-            let Some(items) = self.group_items(ex) else {
-                let tb = self.format_tb(ex);
-                emit(out, &tb, depth, '|');
-                let last = self.final_line(ex);
-                emit(out, &last, depth, '|');
-                continue;
-            };
-            if depth > MAX_DEPTH {
-                emit(out, "... (max_group_depth is 10)\n", depth, '|');
-                continue;
-            }
-            let top = depth == 0;
-            let d = if top { 1 } else { depth };
-            let tb = self.format_tb(ex);
-            if let Some(rest) = tb.strip_prefix("Traceback (most recent call last):\n") {
-                emit(
-                    out,
-                    "Exception Group Traceback (most recent call last):\n",
-                    d,
-                    if top { '+' } else { '|' },
-                );
-                emit(out, rest, d, '|');
-            }
-            let last = self.final_line(ex);
-            emit(out, &last, d, '|');
-            // The first `MAX_WIDTH` are shown: read without a copy of the
-            // rest.
-            let len = self.tuple_len(items);
-            let n = len.min(MAX_WIDTH + 1);
-            *need_close = false;
-            for j in 0..n {
-                let sub = self.vslot(items, j as u32);
-                let last_exc = j + 1 == n;
-                if last_exc {
-                    *need_close = true;
+            if !self.report_cut {
+                if let Some(m) = m {
+                    self.report_cut |= emit(out, m, depth, '|', walk);
                 }
-                for _ in 0..2 * d {
-                    out.push(' ');
-                }
-                out.push_str(if j == 0 { "+-" } else { "  " });
-                if j >= MAX_WIDTH {
-                    out.push_str("+---------------- ... ----------------\n");
-                    let more = len - MAX_WIDTH;
-                    let text = format!(
-                        "and {more} more exception{}\n",
-                        if more > 1 { "s" } else { "" }
-                    );
-                    emit(out, &text, d + 1, '|');
-                } else {
-                    let _ = writeln!(out, "+---------------- {} ----------------", j + 1);
-                    self.render_into(sub, d + 1, need_close, out);
-                }
-                if last_exc && *need_close {
-                    for _ in 0..2 * (d + 1) {
-                        out.push(' ');
+                if let Some(items) = self.group_items(ex) {
+                    if depth > MAX_DEPTH {
+                        emit(out, "... (max_group_depth is 10)\n", depth, '|', walk);
+                        continue;
                     }
-                    out.push_str("+------------------------------------\n");
+                    let top = depth == 0;
+                    let d = if top { 1 } else { depth };
+                    let tb = self.format_tb(ex, walk.saturating_sub(out.len()));
+                    if let Some(rest) = tb.strip_prefix("Traceback (most recent call last):\n") {
+                        emit(
+                            out,
+                            "Exception Group Traceback (most recent call last):\n",
+                            d,
+                            if top { '+' } else { '|' },
+                            walk,
+                        );
+                        self.report_cut |= emit(out, rest, d, '|', walk);
+                    }
+                    let (last, cut) = self.final_line(ex, walk.saturating_sub(out.len()));
+                    self.report_cut |= emit(out, &last, d, '|', walk) || cut;
+                    // The first `MAX_WIDTH` are shown: read without a copy of the
+                    // rest.
+                    let len = self.tuple_len(items);
+                    let n = len.min(MAX_WIDTH + 1);
                     *need_close = false;
+                    for j in 0..n {
+                        let sub = self.vslot(items, j as u32);
+                        let last_exc = j + 1 == n;
+                        if last_exc {
+                            *need_close = true;
+                        }
+                        for _ in 0..2 * d {
+                            out.push(' ');
+                        }
+                        out.push_str(if j == 0 { "+-" } else { "  " });
+                        if j >= MAX_WIDTH {
+                            out.push_str("+---------------- ... ----------------\n");
+                            let more = len - MAX_WIDTH;
+                            let text = format!(
+                                "and {more} more exception{}\n",
+                                if more > 1 { "s" } else { "" }
+                            );
+                            emit(out, &text, d + 1, '|', walk);
+                        } else {
+                            let _ = writeln!(out, "+---------------- {} ----------------", j + 1);
+                            self.render_into(sub, d + 1, need_close, out, keep_end);
+                        }
+                        if last_exc && *need_close {
+                            for _ in 0..2 * (d + 1) {
+                                out.push(' ');
+                            }
+                            out.push_str("+------------------------------------\n");
+                            *need_close = false;
+                        }
+                    }
+                    continue;
+                }
+                let tb = self.format_tb(ex, walk.saturating_sub(out.len()));
+                self.report_cut |= emit(out, &tb, depth, '|', walk);
+            }
+            if self.report_cut {
+                if !end {
+                    return;
+                }
+                if !last {
+                    continue;
+                }
+                // Stopped before the last exception's line: the end is
+                // that line, past the marker.
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str("... [more omitted]\n");
+            }
+            let limit = if last { cap / 2 } else { walk };
+            let (line, cut) = self.final_line(ex, limit.saturating_sub(out.len()));
+            if emit(out, &line, depth, '|', limit) || cut {
+                self.report_cut = true;
+                if last {
+                    out.push_str(" ... [more omitted]");
                 }
             }
         }
     }
 
+    /// `exc`'s traceback: in a host report, frames stop past `room` bytes
+    /// (each can show a source line), and the report is cut.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn format_tb(&mut self, exc: Value) -> String {
+    fn format_tb(&mut self, exc: Value, room: usize) -> String {
         let mut entries = self.tb_entries(exc);
         if entries.is_empty() {
             return String::new();
@@ -1736,6 +1845,10 @@ impl Vm {
         let mut count = 0usize;
         let mut lines = LineCache::new();
         for (ci, pc) in entries {
+            if out.len() > room {
+                self.report_cut = true;
+                return out;
+            }
             let (file, line, name) = self.frame_key(ci, pc);
             let key = (
                 self.codes.get(ci as usize).map_or(0, |c| c.source),
@@ -1984,7 +2097,7 @@ mod tests {
         let exit = vm.run(entry);
         assert!(matches!(exit, Exit::Error), "{src}: {exit:?}");
         let exc = vm.exception();
-        let text = vm.render_exception(exc);
+        let text = vm.render_exception(exc, false);
         String::from(text.lines().last().unwrap_or_default())
     }
 

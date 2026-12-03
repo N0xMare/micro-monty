@@ -398,16 +398,19 @@ impl Vm {
     /// nearest name, else asyncio's sentence for `asyncio`.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn module_attr_hint_text(&mut self, m: Value, name: Value) -> Option<String> {
-        let wrong = String::from(self.str_ref(name));
+        let under = self.str_ref(name).starts_with('_');
         let d = self.vslot(m, crate::modules::module_slot::DICT);
-        let keys: Vec<Value> = self.dict_items_vec(d).into_iter().map(|(k, _)| k).collect();
-        let owned = self.hint_names(&keys, &wrong).unwrap_or_default();
+        let kept = self.hint_names(&[], &[d], under).unwrap_or_default();
         // CPython suggests from `dir(module)`, sorted: the first of equally
-        // near names wins.
-        let mut cands: Vec<&str> = owned.iter().map(String::as_str).collect();
+        // near names wins. Each candidate costs a fuel unit.
+        let mut cands: Vec<&str> = kept.iter().map(|&n| self.str_ref(n)).collect();
         crate::ops::heap_sort_by(&mut cands, |a, b| a < b);
-        if let Some(s) = self.suggest_charged(&cands, &wrong) {
-            return Some(alloc::format!(". Did you mean: '{s}'?"));
+        let hint = crate::exc::suggest(&cands, self.str_ref(name))
+            .map(|s| alloc::format!(". Did you mean: '{s}'?"));
+        let n = cands.len() as u64;
+        self.burn(n);
+        if hint.is_some() {
+            return hint;
         }
         if self.module_name(m) == "asyncio" {
             let text = self.hint_text(HintGroup::Asyncio, "asyncio");

@@ -1696,23 +1696,21 @@ impl Vm {
         Ok(self.dict_del(d, name)?.is_some())
     }
 
-    /// The names of an instance's attributes, for hints.
-    pub(crate) fn inst_attr_names(&self, o: Value) -> Vec<Value> {
+    /// Where an instance's attribute names are, for hints: its shape's
+    /// names (at most 32), or the dict whose keys they are (`None`).
+    pub(crate) fn inst_attr_names(&self, o: Value) -> (Vec<Value>, Value) {
         if o.is_obj_kind(ty::EXC as u8) {
-            let d = self.vslot(o, exc_slot::DICT);
-            return self.dict_items_vec(d).into_iter().map(|(k, _)| k).collect();
+            return (Vec::new(), self.vslot(o, exc_slot::DICT));
         }
         let sh = self.vslot(o, inst::SHAPE);
         match sh.as_int() {
-            Some(s) => self
-                .shapes
-                .get(usize::try_from(s).unwrap_or(usize::MAX))
-                .map_or_default(|x| x.names.clone()),
-            None => self
-                .dict_items_vec(sh)
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect(),
+            Some(s) => (
+                self.shapes
+                    .get(usize::try_from(s).unwrap_or(usize::MAX))
+                    .map_or_default(|x| x.names.clone()),
+                Value::NONE,
+            ),
+            None => (Vec::new(), sh),
         }
     }
 

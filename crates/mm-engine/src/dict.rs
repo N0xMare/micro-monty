@@ -750,6 +750,24 @@ impl Vm {
         items
     }
 
+    /// Live keys in order, read in place (nothing copied, so a dict as
+    /// large as the memory limit allows costs no buffer).
+    pub(crate) fn dict_keys_in_place(&self, d: Value) -> impl Iterator<Item = Value> + '_ {
+        let words = self
+            .dict_items_buf(d)
+            .and_then(|(e, n)| {
+                let w = self.heap.slot_words(e).ok()?;
+                Some(w.get(..n as usize).unwrap_or(w))
+            })
+            .unwrap_or(&[]);
+        words
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[k, _]| Value::from_bits(*k).unwrap_or(Value::UNDEFINED))
+            .filter(|&k| k != Value::UNDEFINED)
+    }
+
     /// Live `(key, value)` pairs in order.
     pub(crate) fn dict_items_vec(&self, d: Value) -> Vec<(Value, Value)> {
         let Some(dv) = d.as_obj().and_then(|r| self.dv(r)) else {

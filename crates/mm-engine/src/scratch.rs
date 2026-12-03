@@ -229,7 +229,7 @@ impl NativeText {
     }
 
     pub(crate) fn push(&mut self, vm: &mut Vm, s: &str) -> Result<(), Raised> {
-        let n = report_len(vm, self.text.len(), s);
+        let n = report_len(vm.report_cap, self.text.len(), s);
         if n < s.len() {
             vm.report_cut = true;
         }
@@ -240,7 +240,7 @@ impl NativeText {
 
     pub(crate) fn push_value(&mut self, vm: &mut Vm, v: Value) -> Result<(), Raised> {
         // Size raw storage first so growing does not validate all of UTF-8 twice.
-        let n = report_len(vm, self.text.len(), vm.str_ref(v));
+        let n = report_len(vm.report_cap, self.text.len(), vm.str_ref(v));
         if n < vm.str_bytes(v).len() {
             vm.report_cut = true;
         }
@@ -251,15 +251,15 @@ impl NativeText {
 }
 
 /// How many bytes of `s` a text of `len` bytes takes: all of them, except
-/// while a host report renders ([`Vm::begin_report`]), where the text stops
-/// one byte past the report's cap, and the caller marks the report cut. An
-/// uncaught exception's message or `SyntaxError` text is then copied only
-/// as far as the host sees it, not whole.
-pub(crate) fn report_len(vm: &Vm, len: usize, s: &str) -> usize {
-    if vm.report_cap == usize::MAX {
+/// while a host report renders ([`Vm::begin_report`]) with cap `cap`, where
+/// the text stops one byte past it, and the caller marks the report cut.
+/// An uncaught exception's message, notes, traceback or `SyntaxError` text
+/// is then copied only as far as the host sees it, not whole.
+pub(crate) fn report_len(cap: usize, len: usize, s: &str) -> usize {
+    if cap == usize::MAX {
         return s.len();
     }
-    let mut n = vm.report_cap.saturating_sub(len).saturating_add(1);
+    let mut n = cap.saturating_sub(len).saturating_add(1);
     if n >= s.len() {
         return s.len();
     }

@@ -46,7 +46,7 @@ fn peak_growth(src: &str) -> (usize, String) {
 
 /// Each with the multiple of the limit it reached before at 64 MiB [M];
 /// at this limit each grew the peak RSS by 2.6 to 330 times the limit.
-const CASES: [&str; 6] = [
+const CASES: [&str; 8] = [
     // 91x: a join of one long str subclass item repeated.
     "class S(str): pass\nx = ('x' * (M // 16)).join([S('a')] * 100)",
     // 79x: every match copied all group registers natively.
@@ -58,6 +58,11 @@ const CASES: [&str; 6] = [
     "x = ('a\\n' * (M // 6)).splitlines()",
     // 3.6x: binary digits are 8 times the int.
     "x = bin(1 << (M * 2))",
+    // 2.56x (counted): the uncaught exception's report held its notes
+    // whole, past the text limit.
+    "e = ValueError()\ne.__notes__ = ['n' * (M // 16)] * 16\nraise e",
+    // 3.15x (counted): an attribute hint copied each class's name.
+    "n = 'x' * (M // 64)\nC = object\nfor _ in range(200):\n    C = type('C', (C,), {n: 0})\ntry:\n    C().y\nexcept AttributeError as e:\n    import traceback\n    t = traceback.format_exception(e)",
 ];
 
 /// Set in the child process that runs one case.

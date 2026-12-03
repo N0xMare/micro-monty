@@ -2932,10 +2932,13 @@ impl Session {
         let (type_name, message) = self.vm.exception_parts(exc);
         let message_stopped = self.vm.end_report();
         self.vm.begin_report(walk.min(whole));
-        let traceback = self.vm.render_exception(exc);
+        // Under `HeadTail` the traceback keeps its end, the `ExcType:
+        // message` line, when rendering stops in its middle.
+        let keep_end = self.text_cut == TextCut::HeadTail;
+        let traceback = self.vm.render_exception(exc, keep_end);
         let traceback_stopped = self.vm.end_report();
-        let (message, message_cut) = self.cut_report(message, message_stopped);
-        let (traceback, traceback_cut) = self.cut_report(traceback, traceback_stopped);
+        let (message, message_cut) = self.cut_report(message, message_stopped, false);
+        let (traceback, traceback_cut) = self.cut_report(traceback, traceback_stopped, keep_end);
         Progress::Error(PyException {
             type_name,
             message,
@@ -2946,14 +2949,16 @@ impl Session {
 
     /// Report text cut to the text limit: its beginning, or with
     /// [`TextCut::HeadTail`] both ends (or, when rendering `stopped`, its
-    /// beginning and ` ... [more omitted]`).
-    fn cut_report(&self, text: String, stopped: bool) -> (String, bool) {
+    /// beginning and ` ... [more omitted]`, or both ends around
+    /// ` ... [more omitted] ... ` for a text that kept its `end`).
+    fn cut_report(&self, text: String, stopped: bool, end: bool) -> (String, bool) {
         let max = self.text_limit;
         if text.len() <= max {
             return (text, false);
         }
         let cut = match self.text_cut {
             TextCut::Head => render::floor(&text, max).to_owned(),
+            TextCut::HeadTail if stopped && end => render::head_more_tail(&text, max),
             TextCut::HeadTail if stopped => render::head_more(&text, max),
             TextCut::HeadTail => render::cut_head_tail(&text, max).0,
         };

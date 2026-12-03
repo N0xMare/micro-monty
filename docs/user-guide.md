@@ -848,7 +848,11 @@ Its contract:
    (`Session::set_text_limit`) bounds the whole report and sets
    `truncated`. `TextCut::Head` keeps the beginning, so a cut report loses
    its `ExcType: message` line; `TextCut::HeadTail` keeps the beginning and
-   the end, which is that line unless notes follow it.
+   the end, which is that line unless notes follow it. Rendering stops
+   past eight times the text limit (at least 1 MiB): under `HeadTail`,
+   frames, notes and chained exceptions stop at a quarter of that, the
+   text says `... [more omitted]` there, and the report still ends with
+   the last `ExcType: message` line and its notes.
 5. Named by the embedder: frames show the file name each cell was compiled
    with (`File "<cell 3>", line 2`), also for a function defined in an
    earlier cell.

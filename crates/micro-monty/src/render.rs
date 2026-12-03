@@ -39,6 +39,21 @@ pub fn head_tail(text: &str, max_bytes: u64) -> (String, bool) {
 
 /// [`head_tail`] with the limit in this platform's `usize`.
 pub(crate) fn cut_head_tail(text: &str, max_bytes: usize) -> (String, bool) {
+    cut_both(text, max_bytes, marker)
+}
+
+/// `text`, a rendering that stopped in its middle but kept its end, cut
+/// to at most `max_bytes` bytes keeping both ends around
+/// ` ... [more omitted] ... ` (how much is unknown).
+pub(crate) fn head_more_tail(text: &str, max_bytes: usize) -> String {
+    cut_both(text, max_bytes, |_| {
+        String::from(" ... [more omitted] ... ")
+    })
+    .0
+}
+
+/// [`cut_head_tail`] with `marker` for the omitted byte count.
+fn cut_both(text: &str, max_bytes: usize, marker: fn(usize) -> String) -> (String, bool) {
     if text.len() <= max_bytes {
         return (text.to_owned(), false);
     }

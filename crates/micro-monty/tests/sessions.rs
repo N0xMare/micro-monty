@@ -3347,6 +3347,75 @@ fn the_report_is_bounded_by_the_text_limit() {
     assert!(long_line.traceback.ends_with(" ... [more omitted]"));
 }
 
+/// Under `HeadTail` a report whose frames or notes pass the rendering walk
+/// (eight times the text limit, at least 1 MiB) still ends with its last
+/// `ExcType: message` line, after the chained lines that fit, and marks
+/// what it left out; `Head` keeps the beginning only (docs/user-guide.md,
+/// "The error report").
+#[test]
+fn a_head_tail_report_past_its_walk_keeps_its_last_line() {
+    // Two functions in turn, so no frames collapse, each frame showing a
+    // 4 KB line: about 2 MB of frames.
+    let long = "x".repeat(4000);
+    let deep = format!(
+        "def a(n):\n    return b(n + 1) + len('{long}')\n\
+         def b(n):\n    if n > 500:\n        raise ValueError('the end')\n    \
+         return a(n + 1) + len('{long}')\n"
+    );
+    let chained = "\
+try:
+    a(0)
+except ValueError as e:
+    e.add_note('first note')
+    raise KeyError('outer') from e
+";
+    let noted = "\
+try:
+    e = ValueError('inner')
+    e.add_note('n' * (1 << 21))
+    raise e
+except ValueError as e:
+    raise KeyError('outer') from e
+";
+    let mut c = Cells::new();
+    c.session.set_text_limit(4096);
+    c.session.set_text_cut(TextCut::HeadTail);
+    for (src, tail) in [
+        (
+            format!("{deep}a(0)\n"),
+            String::from("\nValueError: the end\n"),
+        ),
+        (
+            format!("{deep}{chained}"),
+            String::from("\n... [more omitted]\nKeyError: 'outer'\n"),
+        ),
+        (
+            noted.to_owned(),
+            String::from("\n... [more omitted]\nKeyError: 'outer'\n"),
+        ),
+    ] {
+        let e = c.failure("cell.py", &src);
+        assert!(e.truncated && e.traceback.len() <= 4096, "{}", e.traceback);
+        assert!(
+            e.traceback
+                .starts_with("Traceback (most recent call last):\n  File \"cell.py\", line "),
+            "{}",
+            e.traceback
+        );
+        assert!(
+            e.traceback.contains(" ... [more omitted] ... "),
+            "{}",
+            e.traceback
+        );
+        assert!(e.traceback.ends_with(&tail), "{}", e.traceback);
+    }
+    // The beginning only: the last line is not reached.
+    c.session.set_text_cut(TextCut::Head);
+    let e = c.failure("cell.py", &format!("{deep}a(0)\n"));
+    assert!(e.truncated && e.traceback.len() == 4096);
+    assert!(!e.traceback.contains("ValueError"));
+}
+
 /// A setup that defines `n` functions the session keeps, each a code
 /// object of a few hundred bytes: 64 of them are past the 16 KiB of new
 /// code after which a cell's start reclaims.
