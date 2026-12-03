@@ -986,6 +986,60 @@ fn a_park_request_pending_during_a_snapshot_does_not_trap() {
     );
 }
 
+/// Only `start` and `resume` run a cell, so only they can park. A park
+/// request pending during any other call waits for the next of those, as
+/// during a snapshot: a definition (whose generated code the guest runs), a
+/// reset (which runs it again), `setup_done`'s collection, a template, the
+/// getters and `cancel`. The ticker spins and there is no grace, so each of
+/// them that counted the request trapped at its first epoch check. The
+/// request stays for the next `start`, which counts it: the cell parks for
+/// it, or, with no grace, the instance traps first.
+#[test]
+fn a_park_request_pending_outside_start_and_resume_does_not_trap() {
+    let config = RuntimeConfig {
+        epoch_tick: std::time::Duration::ZERO,
+        park_grace: std::time::Duration::ZERO,
+        park_grace_per_mib: std::time::Duration::ZERO,
+        ..RuntimeConfig::default()
+    };
+    let rt = Runtime::new(&guest(), config).expect("guest");
+    let mut s = rt
+        .session(&SessionOptions::new().with_limits(LIMITS))
+        .expect("session");
+    let fill = "big = [[i, str(i)] for i in range(20_000)]";
+    assert!(matches!(s.start(fill, "<f>"), Ok(Progress::Complete(_))));
+    let saved = SessionTemplate::capture(&mut s).expect("captures");
+    s.park_handle().request();
+    s.reset_to(&saved).expect("resets to the template");
+    s.define(&module()).expect("defines");
+    s.setup_done().expect("setup done");
+    s.reset().expect("resets");
+    s.setup_done().expect("setup done again");
+    drop(SessionTemplate::capture(&mut s).expect("captures again"));
+    s.snapshot(None).expect("snapshot");
+    assert_eq!(s.cancel(), Ok(false));
+    assert_eq!(s.phase(), Ok(Phase::Idle));
+    assert_eq!(s.pending(), Ok(None));
+    assert_eq!(s.fuel_wanted(), Ok(0));
+    s.set_fuel(Some(1_000)).expect("fuel");
+    s.call_log().expect("call log");
+    s.environment().expect("environment");
+    assert!(s.stubs().expect("stubs").iter().any(|(m, _)| m == "tools"));
+    let modules = s.host_modules().expect("host modules");
+    assert!(modules.iter().any(|m| m.name == "tools"));
+    assert!(!s.is_dead());
+    let p = s.start("for i in range(10_000): pass", "<l>");
+    assert!(
+        matches!(
+            p,
+            Ok(Progress::Parked {
+                reason: ParkReason::Requested
+            }) | Err(Error::Trap(_))
+        ),
+        "{p:?}"
+    );
+}
+
 /// The precompiled cache is keyed on the module's content, not its mtime: a
 /// guest replaced by different bytes with an older mtime (`cp -p`) is
 /// compiled anew instead of loading the stale native code.

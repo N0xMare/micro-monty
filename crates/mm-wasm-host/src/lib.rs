@@ -16,12 +16,14 @@
 //! counts as one tick however long, while an import called in a loop
 //! counts a tick at every call that crosses one, or a
 //! call outran [`RuntimeConfig::call_budget`] (off by default, an opt-in
-//! backstop), it interrupts the instance, which traps. A snapshot cannot
-//! park (it writes the whole image in one call, at about 1 ms per MiB
-//! [E], past the grace for an image of a few hundred MiB), so a
-//! request pending during [`Session::snapshot`] waits for the next call
-//! instead; only `call_budget` bounds a snapshot. A restore runs before the
-//! session's [`ParkHandle`] exists.
+//! backstop), it interrupts the instance, which traps. Only
+//! [`Session::start`] and [`Session::resume`] run a cell, so only their
+//! calls can park. A request pending during any other call waits for the
+//! next of those instead, whatever that call does: a snapshot, which
+//! writes the whole image in one call (about 1 ms per MiB [E], past the
+//! grace for an image of a few hundred MiB), a definition, a reset, or
+//! [`Session::setup_done`]'s collection; only `call_budget` bounds them.
+//! A restore runs before the session's [`ParkHandle`] exists.
 //!
 //! A host that bounds CPU runs cells in fuel slices: on
 //! `Parked { reason: Fuel }` it checks [`Session::fuel_wanted`] before
@@ -154,8 +156,9 @@ pub struct RuntimeConfig {
     /// interrupted (trap), plus [`RuntimeConfig::park_grace_per_mib`] for
     /// each MiB of the session's `Limits::memory`: this much wall time
     /// since the request, and as many epoch ticks the guest ran through
-    /// (see [`RuntimeConfig::epoch_tick`]). Default 100 ms. Not
-    /// applied during [`Session::snapshot`], which cannot park.
+    /// (see [`RuntimeConfig::epoch_tick`]). Default 100 ms. Applied
+    /// only during [`Session::start`] and [`Session::resume`], the calls
+    /// that can park.
     pub park_grace: Duration,
     /// Grace added per MiB of the session's memory limit, because a
     /// garbage collection cannot park and its pause grows with the live
@@ -330,8 +333,10 @@ pub struct Ctx {
     /// The current export call's start and its count of ticks toward a
     /// requested park's grace.
     clock: ParkClock,
-    /// False during a call that cannot park (a snapshot) and the read of
-    /// its result: a park request does not interrupt them.
+    /// True only during the export call of a `start` or `resume`, the
+    /// calls that can park: a park request pending during any other call
+    /// (and the input and output transfers around those two) does not
+    /// interrupt it.
     parkable: bool,
     rng: (RandomState, u64),
     /// The bundle guest's custom sections, served to
@@ -868,7 +873,7 @@ impl Runtime {
                 .build(),
             active: HostState::new(self.config.grace(memory)),
             clock: ParkClock::default(),
-            parkable: true,
+            parkable: false,
             rng: (RandomState::new(), 0),
             bundle: Arc::clone(bundle),
         };
@@ -1072,14 +1077,18 @@ impl Instance {
             .map_err(abi)
     }
 
-    /// Runs `f`, a call that cannot park and the read of its result, with
-    /// a pending park request not counted (`Ctx::parkable`). The read is
-    /// an export call of its own: the ticker can move the epoch between the
-    /// two, and the read's first epoch check would count the request.
-    fn unparkable<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
-        self.store.data_mut().parkable = false;
-        let result = f(self);
+    /// Calls `export`, a `start` or `resume` of session `id`, with a
+    /// pending park request counted toward its grace (`Ctx::parkable`):
+    /// the cell it runs parks at its next park check. No other call can
+    /// park, so none counts a request.
+    fn parkable(
+        &mut self,
+        export: impl Fn(&Funcs) -> &TypedFunc<u32, u32>,
+        id: u32,
+    ) -> Result<u32, Error> {
         self.store.data_mut().parkable = true;
+        let result = self.call(|s| export(&s.f).call(&mut s.store, id));
+        self.store.data_mut().parkable = false;
         result
     }
 
@@ -1213,10 +1222,8 @@ impl SessionTemplate {
     /// Captures the session's state between cells (otherwise `SnapshotError::Busy`).
     pub fn capture(session: &mut Session) -> Result<Self, Error> {
         let id = session.with(|inst, sid| {
-            inst.unparkable(|inst| {
-                let id = inst.call(|s| s.f.template_capture.call(&mut s.store, sid))?;
-                inst.created(id, true)
-            })
+            let id = inst.call(|s| s.f.template_capture.call(&mut s.store, sid))?;
+            inst.created(id, true)
         })?;
         Ok(Self {
             id,
@@ -1322,7 +1329,7 @@ impl Session {
             put_str(&mut input, filename);
             put_str(&mut input, source);
             inst.write(&input)?;
-            let code = inst.call(|s| s.f.start.call(&mut s.store, id))?;
+            let code = inst.parkable(|f| &f.start, id)?;
             inst.progress(code)
         })
     }
@@ -1333,7 +1340,7 @@ impl Session {
             let mut input = Vec::new();
             put_resume(&mut input, resume);
             inst.write(&input)?;
-            let code = inst.call(|s| s.f.resume.call(&mut s.store, id))?;
+            let code = inst.parkable(|f| &f.resume, id)?;
             inst.progress(code)
         })
     }
@@ -1366,12 +1373,10 @@ impl Session {
             return Err(Error::Snapshot(SnapshotError::Mismatch));
         }
         self.with(|inst, id| {
-            inst.unparkable(|inst| {
-                match inst.call(|s| s.f.reset_to.call(&mut s.store, (id, template.id)))? {
-                    status::OK => Ok(()),
-                    code => Err(inst.failure(code)),
-                }
-            })
+            match inst.call(|s| s.f.reset_to.call(&mut s.store, (id, template.id)))? {
+                status::OK => Ok(()),
+                code => Err(inst.failure(code)),
+            }
         })
     }
 
@@ -1405,13 +1410,12 @@ impl Session {
     pub fn snapshot(&mut self, max_bytes: Option<u64>) -> Result<Vec<u8>, Error> {
         self.with(|inst, sid| {
             let (id, max) = (sid, max_bytes.unwrap_or(u64::MAX));
-            // A snapshot cannot park: a request waits for the next call.
-            inst.unparkable(|inst| {
-                match inst.call(|s| s.f.snapshot.call(&mut s.store, (id, max)))? {
-                    status::OK => inst.read(),
-                    code => Err(inst.failure(code)),
-                }
-            })
+            // A snapshot cannot park: a request waits for the next call
+            // that can (`Instance::parkable`).
+            match inst.call(|s| s.f.snapshot.call(&mut s.store, (id, max)))? {
+                status::OK => inst.read(),
+                code => Err(inst.failure(code)),
+            }
         })
     }
 
