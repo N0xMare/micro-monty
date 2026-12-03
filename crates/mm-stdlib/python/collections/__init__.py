@@ -258,10 +258,15 @@ class deque:
             maxlen = _ssize(maxlen)
             if maxlen < 0:
                 raise ValueError('maxlen must be non-negative')
+        if '_state' not in self.__dict__:
+            self._state = 0
+        elif len(self._items) > self._head:
+            # Called again, CPython clears a deque that has items, a
+            # mutation its live iterators see.
+            self._state += 1
         self._items = []
         self._head = 0
         self._maxlen = maxlen
-        self._state = 0
         if iterable is not _MISSING:
             self.extend(iterable)
 
