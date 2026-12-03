@@ -37,9 +37,9 @@
 //! program, so inserting a row renames none. Each bounded row is judged
 //! against its floor (`xtask/ir-floors/step-ir.txt`, [`crate::floors`]): a
 //! rise past [`LIMITS`] fails unless a `Step-IR-Accepted:`
-//! line ([`crate::accept`]) covers it, which raises the floor. A count
-//! repeats within a few instructions on one binary, so floors move only
-//! past [`band`]. Open rows are not counted.
+//! line ([`crate::accept`]) covers it, which raises the floor. Floors move
+//! only past [`band`], which covers how far one binary's count moves between
+//! reads. Open rows are not counted.
 //!
 //! No base is built: the floors are the base's file, the lowest each count
 //! has been, so the head against its floor is at least as strict as the
@@ -114,11 +114,19 @@ struct Row {
     shown: String,
 }
 
-/// A count's band ([`floors::Rules::band`]): one binary repeats a count
-/// within 2 instructions [M], from the allocator's state, so a floor moves
-/// only past 0.001% of it.
-fn band(_: &str, f: u64) -> u64 {
-    f / 100_000
+/// A count's band ([`floors::Rules::band`]): one glibc or musl binary
+/// repeats a count within 2 instructions [M], so its floor moves only past
+/// 0.001% of it. mimalloc's randomized mapping hint moves a count by up to
+/// 392 instructions between reads [M], and a floor written as the lowest of
+/// several reads is judged on one, so a mimalloc floor also moves only past
+/// 500 instructions.
+fn band(name: &str, f: u64) -> u64 {
+    let exact = f / 100_000;
+    if name.starts_with("mimalloc/") {
+        exact.max(500)
+    } else {
+        exact
+    }
 }
 
 /// The environment every run on `libc` gets. mimalloc purges freed memory
