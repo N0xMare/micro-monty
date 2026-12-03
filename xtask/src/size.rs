@@ -593,7 +593,7 @@ pub(crate) fn size_head(tree: &Path) -> Result<PathBuf, String> {
 }
 
 /// The paths a shipped build reads; under `crates/`, all but `tests/`.
-const INPUTS: [&str; 5] = [
+pub(crate) const INPUTS: [&str; 5] = [
     "crates",
     "Cargo.toml",
     "Cargo.lock",

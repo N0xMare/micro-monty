@@ -1100,11 +1100,25 @@ impl FuelGate<'_> {
         );
         let header = format!("# {FUEL_RECIPE}; oracle {oracle}");
         let cache = self.root.join("target/durability/fuel");
+        // The head's counts are cached under its committed inputs only when
+        // they are the counts of those inputs: no uncommitted change, no
+        // untracked file a build reads (`mm-stdlib` compiles every module
+        // in its directory), and the tree's own `mm`, not `$MM`'s.
         let clean = git(
             self.root,
-            &["status", "--porcelain", "--untracked-files=no"],
+            &[
+                &["status", "--porcelain", "--untracked-files=normal", "--"][..],
+                &crate::size::INPUTS,
+            ]
+            .concat(),
         )?
-        .is_empty();
+        .is_empty()
+            && git(
+                self.root,
+                &["status", "--porcelain", "--untracked-files=no"],
+            )?
+            .is_empty()
+            && std::env::var_os("MM").is_none_or(|v| v.is_empty());
         if clean {
             let file = cache.join(format!("{}.tsv", crate::size::inputs(self.root, "HEAD")?));
             let counts: BTreeMap<String, u64> = head
