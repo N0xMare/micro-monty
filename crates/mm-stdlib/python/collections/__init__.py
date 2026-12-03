@@ -486,15 +486,21 @@ class deque:
         return _deque_iter(self, self._state)
 
     def __reversed__(self):
-        state = self._state
-        i = len(self) - 1
-        while True:
-            if self._state != state:
-                raise RuntimeError('deque mutated during iteration')
-            if i < 0 or i >= len(self._items) - self._head:
-                return
-            yield self._items[self._head + i]
-            i -= 1
+        # CPython's reverse iterator takes the mutation state and counts
+        # down the items the deque had when it was made: once they are out
+        # it ends whatever the deque does, and its mutation error ends it
+        # for good. (Re-running `__init__` restarts the state count, hence
+        # the length test.)
+        def gen(d, state, i):
+            while i >= 0:
+                if d._state != state:
+                    raise RuntimeError('deque mutated during iteration')
+                if i >= len(d._items) - d._head:
+                    return
+                yield d._items[d._head + i]
+                i -= 1
+
+        return gen(self, self._state, len(self) - 1)
 
     def __contains__(self, x):
         state = self._state
