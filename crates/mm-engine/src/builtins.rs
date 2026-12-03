@@ -4754,20 +4754,23 @@ fn bi_sum(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     } else {
         start
     };
-    if Vm::is_str(acc) {
-        return Err(vm.err(
-            T::TypeError,
-            "sum() can't sum strings [use ''.join(seq) instead]",
-        ));
-    }
-    if Vm::is_bytes(acc) {
-        return Err(vm.err(
-            T::TypeError,
-            "sum() can't sum bytes [use b''.join(seq) instead]",
-        ));
-    }
     let src = vm.arg_o(&a, 0);
     let itv = vm.get_iter(src)?;
+    // Then CPython refuses these starts and their subclasses' instances,
+    // whatever the items, none included.
+    let b = vm.unbx(acc);
+    let refused = if Vm::is_str(b) {
+        "sum() can't sum strings [use ''.join(seq) instead]"
+    } else if Vm::is_bytes(b) {
+        "sum() can't sum bytes [use b''.join(seq) instead]"
+    } else if Vm::is_bytearray(b) {
+        "sum() can't sum bytearray [use b''.join(seq) instead]"
+    } else {
+        ""
+    };
+    if !refused.is_empty() {
+        return Err(vm.err(T::TypeError, refused));
+    }
     if Vm::is_bytearray(src)
         && let (Some(start), Some(iter)) = (acc.as_int(), itv.as_obj())
     {

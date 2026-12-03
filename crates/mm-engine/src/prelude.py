@@ -2202,7 +2202,12 @@ def _bytes_join(a):
 
 
 def _sum(a):
-    return _sum_rest(a[1] if len(a) > 1 else 0, _MISSING, iter(a[0]), 0, 0.0)
+    it = iter(a[0])
+    if len(a) > 1:
+        # The native's refusal of a str, bytes or bytearray start, after
+        # `iter` as CPython's.
+        return _sum_rest(sum((), a[1]), _MISSING, it, 0, 0.0)
+    return _sum_rest(0, _MISSING, it, 0, 0.0)
 
 
 def _any(a):
