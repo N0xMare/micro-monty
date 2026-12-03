@@ -43,7 +43,8 @@ pub enum ParamKind {
 /// do not break your code.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HostParam {
-    /// The name: an ASCII identifier not starting with `_host`.
+    /// The name: an ASCII identifier, not a Python keyword, not starting
+    /// with `_host`.
     pub name: String,
     /// A type annotation as Python text (`str`, `int | None`,
     /// `list[str]`, a host class name), or empty for `Any`. It is checked
@@ -224,7 +225,9 @@ fn too_deep(v: &HostValue) -> bool {
     false
 }
 
-/// Rejects names that would not be safe to place in generated Python.
+/// Rejects names that would not be safe to place in generated Python,
+/// and Python's keywords, which no attribute or parameter can be named:
+/// `m.for` and `def f(import)` do not compile.
 fn check_ident(what: &str, name: &str) -> Result<(), DefineError> {
     let mut chars = name.chars();
     let ok = chars
@@ -232,14 +235,38 @@ fn check_ident(what: &str, name: &str) -> Result<(), DefineError> {
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !name.starts_with("_host");
-    if ok {
-        Ok(())
-    } else {
-        Err(value_error(&format!(
+    if !ok {
+        return Err(value_error(&format!(
             "invalid {what} name {}",
             debug_quoted(name)
-        )))
+        )));
     }
+    if KEYWORDS.contains(&name) {
+        return Err(value_error(&format!(
+            "invalid {what} name {}: a Python keyword",
+            debug_quoted(name)
+        )));
+    }
+    Ok(())
+}
+
+/// The first of `names` that an earlier one equals, through an index of
+/// those seen (no quadratic scan for a large module).
+fn first_repeat<'a>(names: &[&'a str]) -> Option<&'a str> {
+    let mut seen = mm_core::name_index(names.len());
+    for (i, n) in names.iter().enumerate() {
+        let slot = mm_core::name_slot(&seen, n, &|j| names.get(j as usize).copied());
+        if seen[slot] != u32::MAX {
+            return Some(n);
+        }
+        seen[slot] = u32::try_from(i).unwrap_or(u32::MAX);
+    }
+    None
+}
+
+/// The error for `name`, defined twice.
+fn twice(name: &str) -> DefineError {
+    value_error(&format!("{} is defined twice", debug_quoted(name)))
 }
 
 fn value_error(message: &str) -> DefineError {
@@ -316,14 +343,6 @@ impl Callable<'_> {
         let mut seen_kwonly = false;
         for p in &self.sig.params {
             check_ident("parameter", &p.name)?;
-            // No Python function could have it: `def f(import)` does not
-            // compile.
-            if KEYWORDS.contains(&p.name.as_str()) {
-                return Err(value_error(&format!(
-                    "invalid parameter name {}: a Python keyword",
-                    debug_quoted(&p.name)
-                )));
-            }
             if self.receiver == Some(p.name.as_str()) {
                 return Err(value_error(&format!(
                     "parameter {} is the receiver",
@@ -353,6 +372,15 @@ impl Callable<'_> {
                 }
             }
         }
+        // CPython's `SyntaxError` for `def f(a, a)`.
+        let names: Vec<&str> = self.sig.params.iter().map(|p| p.name.as_str()).collect();
+        if let Some(n) = first_repeat(&names) {
+            return Err(value_error(&format!(
+                "{}: duplicate argument {} in function definition",
+                self.shown,
+                debug_quoted(n)
+            )));
+        }
         Ok(())
     }
 
@@ -364,12 +392,19 @@ impl Callable<'_> {
         method_of: Option<String>,
         class: &dyn Fn(&str) -> Option<String>,
     ) -> HostBinding {
+        // A method's receiver is an instance of its class, also when the
+        // method is called on the class (`Point.norm(p)`).
         let receiver = self.receiver.map(|r| HostBindParam {
             name: r.to_owned(),
             keyword_only: false,
             default: None,
-            annotation: String::new(),
-            checks: Vec::new(),
+            // `shown` is `Class.method`.
+            annotation: self
+                .shown
+                .get(..self.shown.len() - self.sig.name.len() - 1)
+                .unwrap_or_default()
+                .to_owned(),
+            checks: method_of.iter().cloned().map(HostCheck::Class).collect(),
         });
         let params = receiver
             .into_iter()
@@ -732,7 +767,10 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`DefineError::Invalid`] for an invalid, repeated or reserved name,
+    /// [`DefineError::Invalid`] for an invalid, repeated or reserved name
+    /// (a Python keyword, a parameter, method or field named twice, or a
+    /// name another host module also names: a submodule beside a parent's
+    /// attribute of its name, a module beside a dotted builtin under it),
     /// an invalid parameter list or a value nested more than 1000
     /// containers deep; [`DefineError::Busy`] while a cell is stopped;
     /// [`DefineError::Raised`] with a `MemoryError` if the definition does
@@ -742,7 +780,8 @@ impl Session {
         if !self.stop.is_empty() {
             return Err(DefineError::Busy);
         }
-        check_names(module)?;
+        let names = check_names(module)?;
+        self.check_owner(module, &names)?;
         let Generated {
             src,
             typed,
@@ -767,13 +806,7 @@ impl Session {
             )?)
         };
         let spec = spec.into_inner().unwrap_or_else(|| encode_module(module));
-        let attrs: Vec<&str> = module
-            .functions
-            .iter()
-            .map(|f| f.name.as_str())
-            .chain(module.classes.iter().map(|c| c.name.as_str()))
-            .chain(module.exceptions.iter().map(|e| e.name.as_str()))
-            .collect();
+        let attrs = &names[..names.len() - module.constants.len()];
         let constants: Vec<(&str, HostValue)> = module
             .constants
             .iter()
@@ -790,7 +823,7 @@ impl Session {
             let defined = vm
                 .define_host_module(mm_engine::HostDefinition {
                     name,
-                    attrs: &attrs,
+                    attrs,
                     constants: &constants,
                     spec,
                     program: program.as_ref(),
@@ -811,6 +844,46 @@ impl Session {
             defined.map_err(|_: mm_engine::Raised| DefineError::Raised(s.exception()))
         })
         .unwrap_or_else(|e| Err(DefineError::Poisoned(e.message)))
+    }
+
+    /// Refuses `module` when it and another host module would name the
+    /// same thing: an attribute and a submodule of that name (the
+    /// submodule hides it, and a method `m.C.f` has the call name of
+    /// submodule `m.C`'s `f`), or a dotted builtin `m.f` and a function
+    /// of module `m` (one call name). Each host call name then has one
+    /// owner.
+    fn check_owner(&self, module: &HostModule, own: &[&str]) -> Result<(), DefineError> {
+        // The attribute of `parent` that submodule `child` is, if it is one.
+        fn attr_of<'a>(child: &'a str, parent: &str) -> Option<&'a str> {
+            let rest = child.strip_prefix(parent)?.strip_prefix('.')?;
+            (!parent.is_empty() && !rest.contains('.')).then_some(rest)
+        }
+        let name = module.name.as_str();
+        // A dotted builtin under module `m`.
+        let under = |f: &str, m: &str| {
+            !m.is_empty() && f.strip_prefix(m).is_some_and(|r| r.starts_with('.'))
+        };
+        for (other, mut attrs) in self.vm.host_module_attrs() {
+            let clash = if other == name {
+                false
+            } else if let Some(a) = attr_of(other, name) {
+                own.contains(&a)
+            } else if let Some(a) = attr_of(name, other) {
+                attrs.any(|o| o == a)
+            } else if other.is_empty() {
+                attrs.any(|f| under(f, name))
+            } else {
+                name.is_empty() && own.iter().any(|f| under(f, other))
+            };
+            if clash {
+                return Err(value_error(&format!(
+                    "host module {} and host module {} name the same attribute or call",
+                    debug_quoted(name),
+                    debug_quoted(other)
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The classes of the other host modules, as `_host_defs` keys them:
@@ -926,8 +999,10 @@ fn write_exceptions(
     }
 }
 
-/// Rejects invalid or repeated names in `module` before anything runs.
-fn check_names(module: &HostModule) -> Result<(), DefineError> {
+/// Rejects invalid or repeated names in `module` before anything runs;
+/// else returns its attribute names: functions, classes, exceptions, then
+/// constants.
+fn check_names(module: &HostModule) -> Result<Vec<&str>, DefineError> {
     let name = module.name.as_str();
     if !name.is_empty() {
         for part in name.split('.') {
@@ -995,25 +1070,21 @@ fn check_names(module: &HostModule) -> Result<(), DefineError> {
         .copied()
         .chain(module.constants.iter().map(|(k, _)| k.as_str()))
         .collect();
-    // The first name an earlier one equals, through an index of those seen.
-    let mut seen = mm_core::name_index(names.len());
-    for (i, n) in names.iter().enumerate() {
-        let slot = mm_core::name_slot(&seen, n, &|j| names.get(j as usize).copied());
-        if seen[slot] != u32::MAX {
-            return Err(value_error(&format!(
-                "{} is defined twice",
-                debug_quoted(n)
-            )));
-        }
-        seen[slot] = u32::try_from(i).unwrap_or(u32::MAX);
+    if let Some(n) = first_repeat(&names) {
+        return Err(twice(n));
     }
     for c in &module.classes {
         check_ident("class", &c.name)?;
+        let fields: Vec<&str> = c.fields.iter().map(|(f, _)| f.as_str()).collect();
+        let methods: Vec<&str> = c.methods.iter().map(|m| m.name.as_str()).collect();
+        if let Some(n) = first_repeat(&fields).or_else(|| first_repeat(&methods)) {
+            return Err(twice(&format!("{}.{n}", c.name)));
+        }
     }
     for e in &module.exceptions {
         check_ident("exception", &e.name)?;
     }
-    Ok(())
+    Ok(names)
 }
 
 /// The program [`Session::define`] runs and what it binds.

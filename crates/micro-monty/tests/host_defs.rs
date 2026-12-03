@@ -1307,3 +1307,168 @@ fn a_default_can_be_an_instance_of_a_class_of_the_same_module() {
     }));
     check(&mut r);
 }
+
+/// A host method's receiver is an instance of its class: bound, called on
+/// the class with one, or of a subclass, the call reaches the host;
+/// anything else raises `TypeError` before it.
+#[test]
+fn a_host_method_checks_its_receiver() {
+    let engine = Engine::new(EngineConfig::default());
+    let out = Arc::new(Mutex::new(String::new()));
+    let mut s = session(&engine, &out);
+    let mut other = point_class();
+    other.name = "Other".to_owned();
+    s.define(&module("m", vec![], vec![point_class(), other]))
+        .expect("defined");
+    let cell = "\
+import m
+P = m.Point
+class Q(P):
+    pass
+print(P(1, 2).norm(), P.norm(P(3, 4), 2), Q(5, 6).norm())
+for r in ['s', 5, (1, 2), m.Other(1, 2)]:
+    try:
+        P.norm(r)
+    except TypeError as e:
+        print(e)
+";
+    let (text, calls, end) = shown(&engine, &mut s, &out, cell);
+    assert_eq!(end, "ok None");
+    assert_eq!(
+        text,
+        "\
+7 7 7
+Point.norm() argument 'self' must be Point, not str
+Point.norm() argument 'self' must be Point, not int
+Point.norm() argument 'self' must be Point, not tuple
+Point.norm() argument 'self' must be Point, not Other
+"
+    );
+    let receivers: Vec<_> = calls
+        .iter()
+        .map(|(name, args, _)| (name.as_str(), args[0].clone(), args[1].clone()))
+        .collect();
+    let p = |x, y| HostValue::Object {
+        class: "m.Point".to_owned(),
+        fields: vec![
+            ("x".to_owned(), HostValue::Int(x)),
+            ("y".to_owned(), HostValue::Int(y)),
+        ],
+    };
+    assert_eq!(
+        receivers,
+        [
+            ("m.Point.norm", p(1, 2), HostValue::Int(1)),
+            ("m.Point.norm", p(3, 4), HostValue::Int(2)),
+            ("m.Point.norm", p(5, 6), HostValue::Int(1)),
+        ]
+    );
+}
+
+/// A definition no call could reach as written is refused, nothing
+/// defined: a parameter, method or field named twice, a Python keyword
+/// as a name, and two modules that name one thing (a class's method and
+/// a submodule's function have one call name, as do a dotted builtin and
+/// a module's function). Names that only look alike define: the same
+/// function name in two modules, a method named like a function, a
+/// submodule beside unrelated attributes, soft keywords, and a module
+/// defined again.
+#[test]
+fn definitions_that_no_call_could_reach_are_refused() {
+    let engine = Engine::new(EngineConfig::default());
+    let out = Arc::new(Mutex::new(String::new()));
+    let mut s = session(&engine, &out);
+    let any = HostSignature::any;
+    let twice_param = HostSignature {
+        params: vec![
+            param("a", "", None, ParamKind::PositionalOrKeyword),
+            param("a", "", None, ParamKind::KeywordOnly),
+        ],
+        ..read_sig("f")
+    };
+    let mut twice_method = point_class();
+    twice_method.methods.push(HostSignature {
+        name: "norm".to_owned(),
+        ..HostSignature::default()
+    });
+    let mut twice_field = point_class();
+    twice_field.fields.push(("x".to_owned(), String::new()));
+    let mut keyword_method = point_class();
+    keyword_method.methods[0].name = "class".to_owned();
+    let mut b = point_class();
+    b.name = "B".to_owned();
+    s.define(&module("a", vec![], vec![b])).expect("defined");
+    s.define(&module("", vec![any("Path.exists")], vec![]))
+        .expect("defined");
+    for (m, msg) in [
+        (
+            module("d", vec![twice_param], vec![]),
+            "f: duplicate argument \"a\" in function definition",
+        ),
+        (
+            module("d", vec![], vec![twice_method]),
+            "\"Point.norm\" is defined twice",
+        ),
+        (
+            module("d", vec![], vec![twice_field]),
+            "\"Point.x\" is defined twice",
+        ),
+        (
+            module("d", vec![any("for")], vec![]),
+            "invalid function name \"for\": a Python keyword",
+        ),
+        (
+            module("d", vec![], vec![keyword_method]),
+            "invalid method name \"class\": a Python keyword",
+        ),
+        (
+            HostModule {
+                constants: vec![("None".to_owned(), HostValue::Int(1))],
+                ..module("d", vec![], vec![])
+            },
+            "invalid constant name \"None\": a Python keyword",
+        ),
+        (
+            module("d.import", vec![], vec![]),
+            "invalid module name \"import\": a Python keyword",
+        ),
+        (
+            module("a.B", vec![any("f")], vec![]),
+            "host module \"a.B\" and host module \"a\" name the same attribute or call",
+        ),
+        (
+            module("Path", vec![any("exists")], vec![]),
+            "host module \"Path\" and host module \"\" name the same attribute or call",
+        ),
+    ] {
+        assert_eq!(s.define(&m), Err(DefineError::Invalid(msg.to_owned())));
+    }
+    let names: Vec<String> = s.host_modules().into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["", "a"]);
+    // Alike, not the same.
+    let mut f_method = point_class();
+    f_method.methods[0].name = "f".to_owned();
+    s.define(&module("m", vec![any("f"), any("match")], vec![f_method]))
+        .expect("defined");
+    s.define(&module("n", vec![any("f"), any("type")], vec![]))
+        .expect("defined");
+    s.define(&module("m.sub", vec![any("f")], vec![]))
+        .expect("defined");
+    let ids = s.define(&module("m", vec![any("f"), any("match")], vec![]));
+    assert_eq!(
+        ids.expect("defined again"),
+        [
+            HostFunctionRef::new("m.f", s.host_function_id("m.f").expect("id")),
+            HostFunctionRef::new("m.match", s.host_function_id("m.match").expect("id")),
+        ]
+    );
+    let (_, calls, end) = shown(
+        &engine,
+        &mut s,
+        &out,
+        "import m, n, m.sub\nm.f(); n.f(); m.sub.f(); m.match(); n.type()",
+    );
+    assert_eq!(end, "ok Some(\"7\")");
+    let names: Vec<&str> = calls.iter().map(|c| c.0.as_str()).collect();
+    assert_eq!(names, ["m.f", "n.f", "m.sub.f", "m.match", "n.type"]);
+}

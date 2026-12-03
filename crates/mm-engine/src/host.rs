@@ -2015,6 +2015,16 @@ impl Vm {
             .eq(other.host_modules.iter().map(key))
     }
 
+    /// Every host module's name and attribute names (functions, classes,
+    /// exception classes, constants).
+    #[cfg_attr(mm_shipped, optimize(size))]
+    pub fn host_module_attrs(&self) -> impl Iterator<Item = (&str, impl Iterator<Item = &str>)> {
+        self.host_modules.iter().map(|m| {
+            let attrs = m.functions.iter().chain(m.constants.iter().map(|(k, _)| k));
+            (m.name.as_str(), attrs.map(String::as_str))
+        })
+    }
+
     /// Whether host module `name` is defined.
     #[must_use]
     pub fn host_module_defined(&self, name: &str) -> bool {

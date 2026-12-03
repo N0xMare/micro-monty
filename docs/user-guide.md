@@ -279,8 +279,13 @@ session.define(&HostModule::untyped("fs.meta", &["stat"]))?;      // also the at
   (`DefineError::Invalid` with the reason), so a refused definition changes
   nothing; `DefineError::Raised` carries a `MemoryError` when it does not
   fit the memory limit, and the earlier definition then stays whole too
-  (its functions, classes, builtins and imported copy). A module named
-  like a bundled module (`json`,
+  (its functions, classes, builtins and imported copy). Names are
+  identifiers that are not Python keywords; a parameter, method or field
+  named twice is refused, and so are two modules that would name one
+  thing: a submodule `fs.Entry` beside a class, function or constant
+  `Entry` of `fs` (a method `fs.Entry.read` and the submodule's `read`
+  would share a call name), or a module `Path` beside the dotted builtin
+  `Path.exists`. A module named like a bundled module (`json`,
   `json.decoder`, `builtins`, enabled in this build or not) is refused;
   names under a bundled package that are not its modules (`json.tools`)
   are the host's.
@@ -470,8 +475,10 @@ class: "files.Entry", fields: [("path", ..), ("size", ..)] }`, with fields
 in the class's order. `class` is the module-qualified name, or the bare name
 for a class of the builtins module. Methods are typed host functions:
 `e.read()` reports `HostCall { name: "files.Entry.read", args: [Object {..},
-...], .. }`. A function's default can be an instance of a class of its
-own module. An `Object` of an undefined class, or with other fields, raises
+...], .. }`. The receiver is checked as a parameter annotated with the
+class: `files.Entry.read('a')` raises `TypeError: Entry.read() argument
+'self' must be Entry, not str`, and an instance of a subclass passes. A
+function's default can be an instance of a class of its own module. An `Object` of an undefined class, or with other fields, raises
 `TypeError` where the host answer arrives. An annotation naming a class
 of another module that a later `define` removed matches no value, so the
 call raises the usual `TypeError`: `use() argument 'e' must be

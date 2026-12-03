@@ -15,7 +15,11 @@ hashes are pre-release history, kept in the private archive
 - `Session::define` is all or nothing: a redefinition refused for memory
   part way leaves the module, its classes, the builtins and an imported
   copy as they were. A typed function's default can be an instance of a
-  class of its own module.
+  class of its own module. Definitions refuse what no call could reach: a
+  Python keyword as a name, a parameter, method or field named twice, and
+  two modules that name one thing (a submodule beside a class of its
+  name, a module beside a dotted builtin under it). A host method checks
+  its receiver.
 - A `Session::reset` that fails leaves the session as it was, its stopped
   cell and host function ids included, and a reset gives a module's ids in
   the order a define does, so its image is a new session's.
