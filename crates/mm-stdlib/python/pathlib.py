@@ -270,17 +270,26 @@ class PurePath(os.PathLike):
         return re.fullmatch(''.join(pieces), path, flags) is not None
 
     def match(self, path_pattern, *, case_sensitive=None):
-        from fnmatch import fnmatchcase
-        pat = self.with_segments(path_pattern)
-        if pat._root:
-            if pat._root != self._root or len(pat._tail) != len(self._tail):
-                return False
-        elif len(pat._tail) > len(self._tail):
-            return False
-        if not pat._tail:
+        # CPython's: part by part from the right, the anchor one of them,
+        # each part a pattern of its own in which `*` matches no `/`.
+        from fnmatch import _translate
+        import re
+        if not hasattr(path_pattern, 'with_segments'):
+            path_pattern = self.with_segments(path_pattern)
+        path_parts = self.parts[::-1]
+        pattern_parts = path_pattern.parts[::-1]
+        if not pattern_parts:
             raise ValueError('empty pattern')
-        for part, pp in zip(reversed(self._tail), reversed(pat._tail)):
-            if not fnmatchcase(part, pp):
+        if len(path_parts) < len(pattern_parts):
+            return False
+        if len(path_parts) > len(pattern_parts) and path_pattern.anchor:
+            return False
+        flags = re.DOTALL
+        if case_sensitive is not None and not case_sensitive:
+            flags |= re.IGNORECASE
+        for part, pp in zip(path_parts, pattern_parts):
+            pp = '[^/]+' if pp == '*' else ''.join(_translate(pp, '[^/]*', '[^/]')[0])
+            if re.fullmatch(pp, part, flags) is None:
                 return False
         return True
 
