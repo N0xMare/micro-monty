@@ -48,6 +48,10 @@ const again = rt.restore(image); // later, in any isolate with the same build lo
 Do not call guest operations on that session until the run settles; `requestPark()`
 is safe. Use the low-level `pending()`/`resume()` API to continue a stopped run
 or a restored cell. The driver accepts only own callable tool entries.
+A tool's own failure (a sync tool that throws, an async one that rejects)
+reaches the cell as a Python exception (`hostError`); an answer that does
+not encode or a resume the guest refuses rejects `run`, with the stopped
+cell cancelled.
 
 `fuelSlice` must be a positive safe integer; `fuelBudget` must be nonnegative
 and safe. The smaller of the cell budget and the session's remaining fuel total

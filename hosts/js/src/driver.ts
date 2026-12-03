@@ -9,6 +9,9 @@
  *   batch; if none has settled, the driver awaits the first.
  * - A tool listed in `sync` is answered with its value directly (`tool(...)`
  *   without `await` in the cell); it must not return a promise.
+ * - A tool's own failure (a sync tool that throws, an async one that rejects)
+ *   reaches the cell as an exception ({@link hostError}). An answer that does not
+ *   encode, or a resume the guest refuses, rejects `run` and cancels the cell.
  * - With `fuelSlice`, the cell runs in slices of that much fuel and the driver
  *   yields to the event loop between slices (`yieldEvery`), so one busy cell does
  *   not starve other requests of the isolate. Before each new slice it reads

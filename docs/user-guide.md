@@ -1562,6 +1562,10 @@ before the next park check counts a tick at every call that crosses one,
 so a sink slower than about 2.3 ms a call can still trap a cell that
 prints in a loop (64 MiB limit, 65 `print` calls to the next park check
 \[M\]).
+Only `start` and `resume` run a cell, so only they count a pending park
+request toward the grace. Every other call cannot park, `define`, `reset`,
+`setup_done` and `snapshot` included: a request waits for the next
+`start` or `resume`, and only `call_budget` bounds those calls.
 After `Error::Trap`, restore the last image into a new session.
 `set_deadline(None)` clears a deadline; a zero delay requests an immediate
 one, and a delay past the host clock's range clamps to its last finite tick.
@@ -1595,7 +1599,10 @@ const again = rt.restore(image); // later, in any isolate with the same build lo
 
 The driver starts only on an idle session and owns it until the run settles,
 including while it awaits tools or yields. Only own callable tool entries
-are used. `fuelBudget` applies with or without slicing, and never supersedes
+are used. A tool's own failure (a sync tool that throws, an async one that
+rejects) reaches the cell as a Python exception; an answer that does not
+encode or a resume the guest refuses rejects `run`, with the stopped cell
+cancelled. `fuelBudget` applies with or without slicing, and never supersedes
 a smaller remaining session total. Exhaustion ends a stopped cell but does
 not replace a completed result. In unsliced mode the guest chooses the
 per-cell grant and its saturating total may hide an overdraft at exhaustion;
