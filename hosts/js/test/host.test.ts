@@ -430,6 +430,14 @@ test("fuel total, phase, typed define, resume and snapshot errors, truncation", 
 			(e: unknown) => e instanceof MmError && e.kind === "define" && (e.detail as { kind: string }).kind === "invalid",
 		);
 	}
+	// A constant given twice is refused, as `Session::define` refuses it, not kept
+	// once with its last value; the module is not defined.
+	assert.throws(
+		() => s.define({ name: "consts", functions: [], constants: [["X", 1], ["X", 2]] }),
+		{ kind: "define", message: 'invalid: "X" is defined twice' },
+	);
+	const missing = s.start("import consts", "c.py");
+	assert.ok(missing.kind === "error" && missing.error.typeName === "ModuleNotFoundError", JSON.stringify(missing));
 
 	const image = s.snapshot();
 	image.set([3, 0], 8);

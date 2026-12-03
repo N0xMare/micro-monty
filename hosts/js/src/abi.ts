@@ -843,7 +843,14 @@ export function putModule(w: Writer, m: HostModule): void {
 		for (const f of c.methods) putSignature(w, f);
 		w.str(c.doc ?? "");
 	}
-	putFields(w, new Map(m.constants ?? []), 0);
+	// Every pair, as given: the guest refuses a name defined twice, as
+	// `Session::define` does.
+	const constants = m.constants ?? [];
+	w.u32(constants.length);
+	for (const [k, v] of constants) {
+		w.str(k);
+		putValue(w, v);
+	}
 	const exceptions = m.exceptions ?? [];
 	w.u32(exceptions.length);
 	for (const e of exceptions) {
