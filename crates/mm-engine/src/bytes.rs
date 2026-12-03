@@ -171,6 +171,13 @@ fn name_escape(ch: char) -> String {
         .map_or_else(|| escaped_char(ch), |n| format!("\\N{{{n}}}"))
 }
 
+/// The shortest codec name the prelude normalizes (`_codec_long`), a char
+/// per safepoint: [`codec`] visits every char, a non-ASCII one after the
+/// first written byte through `is_alphanumeric`, so 60 MB of name was one
+/// step of 0.28 to 2.3 s [M]. Under 64 KiB its worst, `€`s, takes 1.4 to
+/// 1.8 ms [M].
+const LONG_NAME: usize = 1 << 16;
+
 /// The codec `name` names, after CPython's normalization (lower case, runs
 /// of punctuation other than `.` as one `_`, `encodings.aliases`).
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -696,6 +703,9 @@ impl Vm {
         ba: bool,
     ) -> Result<Value, Raised> {
         let res = if ba { R_BYTEARRAY } else { R_BYTES };
+        if Self::is_str(enc) && self.str_bytes(enc).len() >= LONG_NAME {
+            return self.codec_long(enc, source, errors, Value::from_bool(ba));
+        }
         let Some(c) = codec(if Self::is_str(enc) {
             self.str_ref(enc)
         } else {
@@ -753,6 +763,9 @@ impl Vm {
         enc: Value,
         errors: Value,
     ) -> Result<Value, Raised> {
+        if Self::is_str(enc) && self.str_bytes(enc).len() >= LONG_NAME {
+            return self.codec_long(enc, source, errors, Value::NONE);
+        }
         let Some(c) = codec(if Self::is_str(enc) {
             self.str_ref(enc)
         } else {
@@ -771,6 +784,25 @@ impl Vm {
         j.w[W_A + 2] = if sig { skip as u64 } else { 0 };
         j.v[3] = errors;
         self.job_run(j)
+    }
+
+    /// `source` encoded (`ba`: `None` to decode it) with the codec name
+    /// `name` of [`LONG_NAME`] bytes or more, by the prelude, which
+    /// normalizes it a char per safepoint (`_codec_long`).
+    fn codec_long(
+        &mut self,
+        name: Value,
+        source: Value,
+        errors: Value,
+        ba: Value,
+    ) -> Result<Value, Raised> {
+        let errors = if errors == Value::UNDEFINED {
+            Value::NONE
+        } else {
+            errors
+        };
+        let args = alloc::vec![name, source, errors, ba];
+        self.prelude_request("_codec_long", args, crate::cont::Cont::None)
     }
 
     /// Build a possibly large name-bearing error through the admitted string buffer.

@@ -2824,6 +2824,46 @@ def _float(a):
     raise TypeError(f'{type(x).__name__}.__float__ returned non-float (type {type(r).__name__})')
 
 
+# pack: long codec names
+
+
+def _codec_long(name, src, errors, ba):
+    # `src` encoded (a bytearray when `ba`; decoded when `ba` is None) with
+    # a codec name of 64 KiB or more, normalized as
+    # `encodings.normalize_encoding` a char per safepoint. Past 24 chars it
+    # names no codec; a shorter one goes on as a short name normalizing
+    # alike, each `_` as `-\xe9`, the probe (`codecs.lookup`'s) telling an
+    # unknown one. The message is joined a step at a time (`BUILD_STRING`).
+    chars = []
+    punct = False
+    for c in name:
+        if c.isalnum() or c == '.':
+            if punct and chars:
+                chars.append('_')
+            if c.isascii():
+                chars.append(c)
+            punct = False
+            if len(chars) > 24:
+                break
+        else:
+            punct = True
+    else:
+        short = ''.join(chars).replace('_', '-\xe9')
+        try:
+            '\xe9'.encode(short, 'replace')
+        except LookupError:
+            pass
+        else:
+            if errors is None:
+                errors = 'strict'
+            if ba is None:
+                return src.decode(short, errors)
+            if ba:
+                return bytearray(src, short, errors)
+            return src.encode(short, errors)
+    raise LookupError(f'unknown encoding: {name}')
+
+
 # pack: string format parser
 
 

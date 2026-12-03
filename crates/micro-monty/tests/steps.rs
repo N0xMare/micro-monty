@@ -3614,6 +3614,16 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "try:\n    math.sumprod(xs, [60_000_000])\nexcept TypeError:\n    pass",
         1,
     ),
+    // A codec name of 64 KiB or more, normalized by the prelude a char per
+    // safepoint: walked natively, 60 MB of punctuation was one 278 to 310
+    // ms step, of `é`s after a letter 0.57 s and of `€`s 2.3 s [M]; these
+    // 3 MB would be one step of about 116 ms [E].
+    (
+        Row::Bounded,
+        "n = 'a' + '\\u20ac' * 1_000_000",
+        "try:\n    b = 'a'.encode(n)\nexcept LookupError:\n    pass",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has

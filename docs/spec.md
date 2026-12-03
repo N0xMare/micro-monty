@@ -787,6 +787,9 @@ messages; copy wording where behaviour matches.
     [M]). Under the object cap two more stay one step:
     `float.fromhex` reads a word at a time (38 ms at 64 MiB [M]) and
     `int.to_bytes` fills its result in the arena (34 ms at 64 MiB [M]).
+    A codec name of 64 KiB or more is normalized by the prelude
+    (`_codec_long`) a char per safepoint, then passed on as a short name
+    that normalizes alike; shorter ones natively, 1.8 ms at most [M].
     A big int's power-of-two digits (`bin`, `oct`, `hex`, `format` and
     f-strings with `b o x X`, `_` groups, sign, prefix and
     padding; `%x %X %o` past a million digits through `_percent`'s

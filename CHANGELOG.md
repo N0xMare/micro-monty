@@ -106,6 +106,11 @@ hashes are pre-release history, kept in the private archive
   repeat before adding it, as `math.prod` does: it added the native-step
   sentinel instead, so `math.sumprod([b'a'], [10_000_000])` raised a
   `TypeError` naming `object`, and now CPython's, naming `bytes`.
+- A codec name of 64 KiB or more is normalized by the prelude, a char per
+  safepoint, and passed on as a short name that normalizes alike; shorter
+  ones stay native. Walked natively, 60 MB of punctuation was one 278–310
+  ms step, of `é`s after a letter 0.57 s and of `€`s 2.3 s; now each step
+  takes at most 3.5 ms [M].
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates
