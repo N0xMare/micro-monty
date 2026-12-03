@@ -105,6 +105,7 @@ AGENTS.md has each gate's limits and the accept-line rule. The details of each c
 
 - `just seed-floors` runs each gate with `--base <tag> --write-floors` and writes every floor at the tag's count and build, or the head's where it is lower or an accepted rise, whatever the file held, stale keys included. `--programs` cannot seed.
 - `just pretag` runs each gate against the previous tag and fails a floor whose build is not on the tag's first-parent line up to HEAD, a floor on the tag's or the head's build that does not hold its count, and an accepted rise not raised, each naming `just seed-floors`.
+- `just pretag-one` is the same checklist in one release gate run with `--ir-base <tag>`, which reaches every Ir stage: each stage's comparison with the tag and its pre-tag floor checks run inside it, where `just pretag` runs the release gate against origin/main and then each Ir gate again against the tag. It drops only the Ir gates' comparison with origin/main, which the per-push release gate already made. At the next tag both run once and are compared; `just pretag` then becomes `pretag-one`.
 
 ## Size
 

@@ -25,6 +25,7 @@ just wasm                the facade on both wasm targets, round trip under wasmt
 just size                the shipped builds against the base, the release and its budget
 just bench [args]        bench checksums on CPython and mm (`--reps N` for timings)
 just pretag [base]       the pre-tag checklist against the previous `v*` tag
+just pretag-one [base]   the same checklist in one release gate run (`--ir-base`): compared once with pretag at the next tag, then it replaces it
 just seed-floors [tag]   the Ir floors seeded from the tag's counts: the first commit after a tag
 just release-dry-run     release.yml dispatched on GitHub, no release (after pretag; it runs on GitHub, so only with the owner's go)
 ```
@@ -39,7 +40,7 @@ just release-dry-run     release.yml dispatched on GitHub, no release (after pre
 - Gate a stack whose parent is not on main yet with `--base <parent>`, and push it once the parent is main.
 - A facade API or snapshot format change also needs `cargo xtask wasm-host`.
 - **Release gate**: `cargo xtask check --release-gate`, every stage. It runs on main's tip after each push, in the background (on Linux split across two orbs, docs/gates.md), and before every tag. Main may be pushed on the dev tier; a release-gate failure on main is fixed or reverted in the next push, before anything else lands.
-- **Before a tag**: `just pretag` and the long runs (`gc-stress`, `difffuzz`, the fuzz targets, the correctness sweeps). The first commit after a tag is `just seed-floors`.
+- **Before a tag**: `just pretag` (at the next tag, also `just pretag-one` once, to compare before it replaces `pretag`) and the long runs (`gc-stress`, `difffuzz`, the fuzz targets, the correctness sweeps). The first commit after a tag is `just seed-floors`.
 
 ## Ir gates
 

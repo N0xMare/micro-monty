@@ -69,6 +69,20 @@ pretag base=prev_tag:
     cargo xtask native-ir --plain
     {{ if base == "none" { "true" } else { "cargo xtask v8-ir --base " + base } }}
 
+# The pre-tag checklist in one release gate: every Ir stage measures from the
+# tag (`--ir-base`), so each gate's comparison with the tag and its pre-tag
+# floor checks run once instead of in a second, separate run. It drops only
+# the Ir gates' comparison with origin/main, which the per-push release gate
+# already made. Run it beside `just pretag` once at the next tag and compare;
+# `pretag` becomes this recipe after that comparison (owner, 2026-12-03).
+pretag-one base=prev_tag:
+    cargo xtask check --release-gate --timed-steps {{ if base == "none" { "" } else { "--ir-base " + base } }}
+    cargo check --manifest-path fuzz/Cargo.toml --features memory-probes --bins
+    cargo deny --all-features check
+    cargo deny --all-features --manifest-path fuzz/Cargo.toml check
+    cargo deny --all-features --manifest-path crates/mm-wasm-host/Cargo.toml check
+    cargo xtask native-ir --plain
+
 # Each Ir gate's floors at the tag's counts (the head's where lower), whatever
 # the files held: the first commit after a tag seeds the Ir floors from it.
 seed-floors tag=prev_tag:
