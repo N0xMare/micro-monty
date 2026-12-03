@@ -711,13 +711,44 @@ fn images_then_count(
     }
     ran_alone(&stdout)?;
     // libtest runs the test in a child: its dump is the largest.
-    fs::read_dir(&dumps)
+    let dump = fs::read_dir(&dumps)
         .map_err(|e| format!("{}: {e}", dumps.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .max_by_key(|p| fs::metadata(p).map_or(0, |m| m.len()))
         .and_then(|p| fs::read_to_string(p).ok())
-        .map(|dump| inclusive(&dump).into_values().max().unwrap_or(0))
-        .ok_or_else(|| "no callgrind dump".to_owned())
+        .ok_or("no callgrind dump")?;
+    largest(&dump, spec)
+}
+
+/// The largest target step's count in `dump`, of the row `spec`
+/// (`index:step,step`) names. `count_from_images` runs the first target in
+/// `counted_first`, the last in `counted_last` and one between in
+/// `counted_most`: each must have counted instructions, and no other, or
+/// the dump did not measure the planned steps (a renamed or merged symbol,
+/// a toggle that never fired) and the row would read as a drop to zero.
+fn largest(dump: &str, spec: &str) -> Result<u64, String> {
+    let n = spec
+        .split_once(':')
+        .map_or(0, |(_, t)| t.split(',').filter(|t| !t.is_empty()).count());
+    let want: &[&str] = match n {
+        1 => &TARGETS[..1],
+        2 => &[TARGETS[0], TARGETS[2]],
+        3 => &TARGETS,
+        _ => return Err(format!("`{spec}` names {n} target steps, not 1 to 3")),
+    };
+    let counts = inclusive(dump);
+    let measured = want.iter().all(|t| counts.get(t).is_some_and(|&c| c > 0))
+        && counts.keys().all(|t| want.contains(t));
+    if !measured {
+        return Err(format!(
+            "the callgrind dump of `{spec}` counted {counts:?}; it must count {want:?} and \
+             nothing else"
+        ));
+    }
+    counts
+        .into_values()
+        .max()
+        .ok_or_else(|| format!("the callgrind dump of `{spec}` counted nothing"))
 }
 
 /// A new directory `/tmp/mm-step-ir-XXXXXXXX/NNNNN`, as long for every
@@ -805,5 +836,11 @@ mod tests {
         assert_eq!(got.get("counted_first"), Some(&100));
         assert_eq!(got.get("counted_last"), Some(&41));
         assert_eq!(got.get("counted_most"), None);
+        assert_eq!(largest(dump, "7:0,9"), Ok(100));
+        // A target the plan named but the dump never counted, or one it
+        // did not name, is no measurement; neither is an empty dump.
+        assert!(largest(dump, "7:0,4,9").is_err());
+        assert!(largest(dump, "7:0").is_err());
+        assert!(largest("", "7:0").is_err());
     }
 }
