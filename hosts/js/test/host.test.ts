@@ -704,6 +704,38 @@ print(a, xs, now())
 	assert.deepEqual(order, [0, 5, 4, 3, 2, 1], "the fan-out ran concurrently");
 });
 
+test("the driver: a sync tool's own error is the cell's; an answer that does not encode ends the run", async () => {
+	const s = rt.session();
+	s.define(untypedModule("", ["tool"]));
+	let out = "";
+	s.setOutput((_, t) => {
+		out += t;
+	});
+	const sync = new Set(["tool"]);
+	const catching = (call: string) => `try:\n    ${call}\nexcept Exception as e:\n    print('caught', type(e).__name__, e)\n`;
+	try {
+		const thrown = await run(s, catching("tool()"), {
+			tools: { tool: () => { throw { kind: "ValueError", message: "nope" }; } },
+			sync,
+		});
+		assert.equal(thrown.kind, "complete");
+		assert.equal(out, "caught ValueError nope\n");
+		// A function has no host form: the answer fails to encode, which is the
+		// host's error, not the tool's. The run rejects for a sync tool as it does
+		// for an async one, the cell sees no exception, and it is cancelled.
+		out = "";
+		const unencodable = () => () => 1;
+		await assert.rejects(run(s, catching("tool()"), { tools: { tool: unencodable }, sync }), /not a host value: function/);
+		assert.equal(s.phase(), "idle");
+		await assert.rejects(run(s, catching("await tool()"), { tools: { tool: async () => unencodable() } }), /not a host value: function/);
+		assert.equal(s.phase(), "idle");
+		assert.equal(out, "");
+		assert.equal((await run(s, "1 + 1", { tools: {} })).kind, "complete");
+	} finally {
+		s.dispose();
+	}
+});
+
 test("the driver: fuel slices yield, and a budget stops a big operation before it starts", async () => {
 	const s = rt.session();
 	let yields = 0;

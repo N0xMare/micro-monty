@@ -153,12 +153,16 @@ async function drive(
 					if (typeof tool !== "function") {
 						p = resume({ kind: "error", error: { kind: "NameError", message: `no tool ${p.name}` } });
 					} else if (o.sync?.has(p.name)) {
+						// Only the tool's own failure is the cell's; a value that does not
+						// encode or a refused resume ends the run, as for an async tool.
+						let answer: Resume;
 						try {
-							p = resume({ kind: "value", value: (tool(args) ?? null) as HostValue });
+							answer = { kind: "value", value: (tool(args) ?? null) as HostValue };
 						} catch (e) {
 							if (session.isDead) throw e;
-							p = resume({ kind: "error", error: hostError(e) });
+							answer = { kind: "error", error: hostError(e) };
 						}
+						p = resume(answer);
 					} else {
 						const entry: Open = { done: undefined, promise: Promise.resolve() };
 						entry.promise = (async () => {
