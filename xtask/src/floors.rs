@@ -511,11 +511,16 @@ pub(crate) fn judge(
             // it at or below the head's count, never above it by more than
             // the band; `--write-floors` writes any line above the read at
             // the read, so the band is a margin for the next read.
+            // Its line names the head's build, as `--write-floors` writes
+            // it, so the line is a read of the build it judges (GT-13).
             None => {
                 let seed = have
                     .get(name)
                     .filter(|f| {
-                        !rules.lowers(name, h, f.count) && f.key == *key && !(write && f.count > h)
+                        !rules.lowers(name, h, f.count)
+                            && f.key == *key
+                            && f.build == sides.head_build
+                            && !(write && f.count > h)
                     })
                     .cloned();
                 let line = seed.unwrap_or(at_head);
@@ -827,14 +832,22 @@ mod tests {
         assert_eq!(wrong.len(), 2, "{errors:?}");
         assert!(wrong.iter().any(|e| e.contains("dict\t2012\tb-2")));
         assert!(wrong.iter().any(|e| e.contains("aio\t500\tb-2")));
-        // A new count may be seeded below the head, never above it.
+        // A new count may be seeded below the head, never above it, and
+        // only on the head's build (a line of another is no read of it).
         let mut seeded = base.clone();
         seeded.insert("aio".to_owned(), floor(480, "b-0"));
+        write(&dir, "native-ir", &seeded).unwrap();
+        let (_, errors) = judge(&dir, "native-ir", &sides, &rules, false).unwrap();
+        assert!(
+            errors.iter().any(|e| e.contains("aio\t500\tb-2")),
+            "{errors:?}"
+        );
+        seeded.insert("aio".to_owned(), floor(480, "b-2"));
         write(&dir, "native-ir", &seeded).unwrap();
         let (against, errors) = judge(&dir, "native-ir", &sides, &rules, false).unwrap();
         assert!(!errors.iter().any(|e| e.contains("aio")), "{errors:?}");
         assert_eq!(against["aio"], 480, "the head is measured against the seed");
-        seeded.insert("aio".to_owned(), floor(520, "b-0"));
+        seeded.insert("aio".to_owned(), floor(520, "b-2"));
         write(&dir, "native-ir", &seeded).unwrap();
         let (_, errors) = judge(&dir, "native-ir", &sides, &rules, false).unwrap();
         assert!(
@@ -1036,7 +1049,8 @@ mod tests {
         // The same where the base has no floors (a gate's first landing):
         // the seed the head's file holds stands within the band.
         let (dir, sha) = repo("band-new", &Floors::new());
-        write(&dir, "native-ir", &base).unwrap();
+        let seed = Floors::from([("s".to_owned(), floor(10_000, "b-2"))]);
+        write(&dir, "native-ir", &seed).unwrap();
         for (h, moves) in [(9_990, false), (9_989, true)] {
             let head = counts(&[("s", h)]);
             let sides = Sides {
@@ -1116,7 +1130,7 @@ mod tests {
         write(
             &dir,
             "native-ir",
-            &Floors::from([("s".to_owned(), floor(10_005, "b-0"))]),
+            &Floors::from([("s".to_owned(), floor(10_005, "b-2"))]),
         )
         .unwrap();
         let errors = judged(&dir, &sha, 10_000, false);

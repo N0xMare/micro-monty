@@ -477,24 +477,37 @@ fn rows_have_floors(root: &Path, method: &str, host: &str, listing: &Path) -> Re
         ));
     }
     let floors = floors::here(root, "step-ir")?;
-    let mut missing = Vec::new();
+    // A key's method part, without the host after its last `-` ([`key`]).
+    let method_of = |k: &str| k.rsplit_once('-').map_or(k, |(m, _)| m).to_owned();
+    let (mut missing, mut hosts) = (Vec::new(), 0);
     for libc in ["glibc", "musl", "mimalloc"] {
         for &(index, hash) in &bounded {
             if libc == "mimalloc" && open_on_mimalloc.contains(hash) {
                 continue;
             }
             let name = format!("{libc}/{hash}");
+            let want = key(method, host, libc, hash);
             match floors.get(&name) {
-                Some(f) if f.key == key(method, host, libc, hash) => {}
+                Some(f) if f.key == want => {}
+                // Another host's line: the release gate recounts it there
+                // (a stale floor), so it is no missing line (GT-17).
+                Some(f) if method_of(&f.key) == method_of(&want) => hosts += 1,
                 Some(_) => missing.push(format!(
                     "#{index} {name}: its line has another key (another counting \
-                     method, valgrind or host)"
+                     method, harness or valgrind)"
                 )),
                 None => missing.push(format!("#{index} {name}: no line")),
             }
         }
     }
     let rows = bounded.len();
+    if hosts > 0 {
+        println!(
+            "step-ir: note: {hosts} lines were written on another host (glibc or CPU \
+             class); they pass if that is the release gate's step-ir host, where floors \
+             are written"
+        );
+    }
     if missing.is_empty() {
         println!("step-ir: every bounded row ({rows}) has a floor line on each libc");
         return Ok(());
