@@ -3792,25 +3792,26 @@ fn no_slice_charges_more_than_one_step_past_its_fuel() {
 #[test]
 #[ignore = "cargo xtask step-ir runs it"]
 fn step_instructions() {
-    #[cfg_attr(
-        not(any(feature = "mod-unicodedata", feature = "mod-ast")),
-        allow(unused_mut, reason = "the opt-in rows are added with their modules")
-    )]
-    let mut rows: Vec<(String, Row, &str, String, String)> = SITES
-        .iter()
-        .enumerate()
-        .map(|(i, &(row, setup, op, times))| {
-            let src = format!("{op}\n").repeat(times);
-            (i.to_string(), row.timed(), setup, src, shown(op, times))
-        })
-        .collect();
-    #[cfg(any(feature = "mod-unicodedata", feature = "mod-ast"))]
-    rows.extend(
-        OPT_IN.iter().enumerate().map(|(i, &(row, setup, op))| {
-            (format!("o{i}"), row, setup, op.to_owned(), shown(op, 1))
-        }),
-    );
+    // The table is built for the listing only: a count's process holds
+    // its own row alone, so the heap a counted step starts from does not
+    // depend on the other rows ([`row_source`]).
     let Ok(wanted) = std::env::var("MM_STEP_ROWS") else {
+        #[cfg_attr(
+            not(any(feature = "mod-unicodedata", feature = "mod-ast")),
+            allow(unused_mut, reason = "the opt-in rows are added with their modules")
+        )]
+        let mut rows: Vec<(String, Row, &str, String, String)> = SITES
+            .iter()
+            .enumerate()
+            .map(|(i, &(row, setup, op, times))| {
+                let src = format!("{op}\n").repeat(times);
+                (i.to_string(), row.timed(), setup, src, shown(op, times))
+            })
+            .collect();
+        #[cfg(any(feature = "mod-unicodedata", feature = "mod-ast"))]
+        rows.extend(OPT_IN.iter().enumerate().map(|(i, &(row, setup, op))| {
+            (format!("o{i}"), row, setup, op.to_owned(), shown(op, 1))
+        }));
         for (index, row, setup, src, shown) in &rows {
             // FNV-1a over the setup, a NUL and the program.
             let mut h = 0xcbf2_9ce4_8422_2325_u64;
@@ -3833,10 +3834,8 @@ fn step_instructions() {
             .filter(|t| !t.is_empty())
             .map(|t| t.parse().expect("a step index"))
             .collect();
-        let (_, _, setup, src, _) = rows
-            .iter()
-            .find(|row| row.0 == index)
-            .unwrap_or_else(|| panic!("no row {index}"));
+        let (setup, src) = row_source(index);
+        let src = &src;
         let code = engine.compile(src, "step.py").expect("compiles");
         let mut s = Session::new(&engine).expect("session");
         let p = s.start(&engine.compile(setup, "setup.py").expect("setup compiles"));
@@ -3891,6 +3890,21 @@ fn step_instructions() {
             .join(",");
         println!("step-ir-plan\t{index}\t{}\t{picked}", seen.len());
     }
+}
+
+/// The setup and program of the row `index` names (`12` in [`SITES`], `o3`
+/// in the opt-in modules'), built alone. A count's process allocates them
+/// and nothing for the other rows: a glibc realloc in a counted step grew
+/// in place or moved and copied with the table's size, which moved
+/// unrelated rows' counts by half a million instructions [M].
+fn row_source(index: &str) -> (&'static str, String) {
+    #[cfg(any(feature = "mod-unicodedata", feature = "mod-ast"))]
+    if let Some(i) = index.strip_prefix('o') {
+        let (_, setup, op) = OPT_IN[i.parse::<usize>().expect("an opt-in row")];
+        return (setup, op.to_owned());
+    }
+    let (_, setup, op, times) = SITES[index.parse::<usize>().expect("a row")];
+    (setup, format!("{op}\n").repeat(times))
 }
 
 /// Restores each target step of a row from its image (`<prefix>-<step>.img`)
