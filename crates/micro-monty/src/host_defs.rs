@@ -9,7 +9,7 @@
 //! reports every parameter in order, all without running Python. Host
 //! classes and exception classes are Python the facade generates, one
 //! program per module, and the engine runs once, between cells, in the
-//! prelude's globals ([`mm_engine::Vm::run_host_defs`]): hidden from
+//! prelude's globals ([`mm_engine::Vm::define_host_module`]): hidden from
 //! tracebacks, kept across `reset`, saved in snapshots. A host class is a
 //! tuple subclass with named fields, which crosses the boundary as
 //! [`HostValue::Object`]. The engine keeps
@@ -764,16 +764,24 @@ impl Session {
         self.since = Since::More;
         self.guarded(|s| {
             let vm = &mut s.vm;
-            let defined = (|| {
-                vm.run_host_defs(name, program.as_ref(), &typed, &HostValue::List(data))?;
-                vm.define_host_module(name, &attrs, &constants, spec, program.as_ref())?;
-                let ids = vm.host_ids_of(&calls)?;
-                Ok(calls
-                    .into_iter()
-                    .zip(ids)
-                    .map(|(c, id)| HostFunctionRef::new(c, id))
-                    .collect())
-            })();
+            let defined = vm
+                .define_host_module(mm_engine::HostDefinition {
+                    name,
+                    attrs: &attrs,
+                    constants: &constants,
+                    spec,
+                    program: program.as_ref(),
+                    data: &HostValue::List(data),
+                    typed: &typed,
+                    calls: &calls,
+                })
+                .map(|ids| {
+                    calls
+                        .into_iter()
+                        .zip(ids)
+                        .map(|(c, id)| HostFunctionRef::new(c, id))
+                        .collect()
+                });
             if first && defined.is_ok() {
                 s.since = Since::Defines;
             }

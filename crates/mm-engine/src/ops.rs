@@ -3882,7 +3882,7 @@ impl Vm {
 
     /// Whether function `f`'s code is the prelude's: loaded from its
     /// source. Two kinds run in the prelude's globals and are not: a typed
-    /// host module's (`Vm::run_host_defs`) and what `_mm.signature` made
+    /// host module's (`Vm::define_host_module`) and what `_mm.signature` made
     /// (`Vm::add_code`: a typed host function, a dataclass's `__init__`,
     /// a namedtuple's `__new__`).
     pub(crate) fn is_prelude_fn(&self, f: Value) -> bool {

@@ -1120,3 +1120,190 @@ fn images_store_host_code_on_request_and_never_bind_to_other_code() {
         }
     }
 }
+
+/// `Point(x: int, y: int)` with `norm(self, k: int = 1)`.
+fn point_class() -> HostClass {
+    HostClass {
+        name: "Point".to_owned(),
+        fields: vec![
+            ("x".to_owned(), "int".to_owned()),
+            ("y".to_owned(), "int".to_owned()),
+        ],
+        methods: vec![HostSignature {
+            name: "norm".to_owned(),
+            params: vec![param(
+                "k",
+                "int",
+                Some(HostValue::Int(1)),
+                ParamKind::PositionalOrKeyword,
+            )],
+            ..HostSignature::default()
+        }],
+        doc: String::new(),
+    }
+}
+
+/// What a cell's run shows: its output, host calls and outcome.
+type Shown = (String, Vec<(String, Vec<HostValue>, usize)>, String);
+
+/// [`Shown`] by a run of `src`, every host call answered 7.
+fn shown(engine: &Engine, s: &mut Session, out: &Arc<Mutex<String>>, src: &str) -> Shown {
+    out.lock().expect("output lock").clear();
+    let (calls, p) = run(engine, s, src, &|_, _| HostValue::Int(7));
+    let end = match p {
+        Progress::Complete(c) => format!("ok {:?}", c.map(|c| c.repr)),
+        Progress::Error(e) => format!("{}: {}", e.type_name, e.message),
+        p => format!("{p:?}"),
+    };
+    (out.lock().expect("output lock").clone(), calls, end)
+}
+
+/// A redefinition refused for memory, at any point of its work, leaves the
+/// module as it was: its classes, typed and untyped functions, the
+/// builtins and an imported copy, as a session that never tried it has
+/// them. A redefinition that fits replaces it whole.
+#[test]
+fn a_redefinition_refused_for_memory_leaves_the_module_as_it_was() {
+    const LIMIT: usize = 4 << 20;
+    let engine = Engine::new(
+        EngineConfig::default().with_limits(micro_monty::Limits::new().with_memory(LIMIT as u64)),
+    );
+    let out = Arc::new(Mutex::new(String::new()));
+    let typed = |name: &str, annotation: &str| HostSignature {
+        name: name.to_owned(),
+        params: vec![param("a", annotation, None, ParamKind::PositionalOrKeyword)],
+        ..HostSignature::default()
+    };
+    for name in ["m", ""] {
+        let first = HostModule {
+            constants: vec![("K".to_owned(), HostValue::Int(1))],
+            ..module(
+                name,
+                vec![typed("f", "int"), HostSignature::any("u")],
+                vec![point_class()],
+            )
+        };
+        // Larger: more classes and functions after the same ones.
+        let mut larger = first.clone();
+        for i in 0..40 {
+            larger.classes.push(HostClass {
+                name: format!("C{i}"),
+                ..point_class()
+            });
+            larger.functions.push(typed(&format!("g{i}"), "str"));
+        }
+        let (prefix, import) = if name.is_empty() {
+            ("", "")
+        } else {
+            ("m.", "import m\n")
+        };
+        let check = format!(
+            "{import}print(type({prefix}Point).__name__, {prefix}K, {prefix}u(1))
+try:
+    {prefix}f('x')
+except TypeError as e:
+    print(e)
+print({prefix}Point(1, 2).norm())
+seen = []
+for n, get in (('C0', lambda: {prefix}C0), ('g0', lambda: {prefix}g0)):
+    try:
+        get()
+        seen.append(n)
+    except (NameError, AttributeError):
+        pass
+print(seen)
+"
+        );
+        let fresh = || {
+            let mut s = session(&engine, &out);
+            s.define(&first).expect("defined");
+            s
+        };
+        let want = shown(&engine, &mut fresh(), &out, &check);
+        assert!(want.2.starts_with("ok"), "{want:?}");
+        let mut refused = 0;
+        for kb in (0..1200).step_by(24) {
+            let mut s = fresh();
+            // Every other time imported first, so the refusal finds an
+            // imported copy.
+            if kb % 48 == 0 {
+                shown(&engine, &mut s, &out, &check);
+            }
+            let fill = format!("x = bytearray({})", LIMIT - 1_400_000 + kb * 1024);
+            if !shown(&engine, &mut s, &out, &fill).2.starts_with("ok") {
+                continue;
+            }
+            match s.define(&larger) {
+                Ok(_) => continue,
+                Err(DefineError::Raised(e)) => assert_eq!(e.type_name, "MemoryError"),
+                Err(e) => panic!("{e:?}"),
+            }
+            refused += 1;
+            shown(&engine, &mut s, &out, "del x\nimport gc\ngc.collect()");
+            assert_eq!(shown(&engine, &mut s, &out, &check), want, "{name:?} {kb}");
+            assert_eq!(s.host_modules(), std::slice::from_ref(&first));
+            // And the redefinition fits once there is room.
+            s.define(&larger).expect("defined");
+            let (text, _, end) = shown(&engine, &mut s, &out, &check);
+            assert!(
+                end.starts_with("ok") && text.ends_with("['C0', 'g0']\n"),
+                "{text}"
+            );
+        }
+        assert!(refused > 10, "{name:?}: {refused}");
+    }
+}
+
+/// A typed function's default can be an instance of a class of its own
+/// module, and its annotation checks it, across a reset and a restore.
+#[test]
+fn a_default_can_be_an_instance_of_a_class_of_the_same_module() {
+    let engine = Engine::new(EngineConfig::default());
+    let out = Arc::new(Mutex::new(String::new()));
+    let mut s = session(&engine, &out);
+    let origin = HostValue::Object {
+        class: "m.Point".to_owned(),
+        fields: vec![
+            ("x".to_owned(), HostValue::Int(0)),
+            ("y".to_owned(), HostValue::Int(0)),
+        ],
+    };
+    let at = HostSignature {
+        name: "at".to_owned(),
+        params: vec![param(
+            "p",
+            "Point",
+            Some(origin.clone()),
+            ParamKind::PositionalOrKeyword,
+        )],
+        ..HostSignature::default()
+    };
+    s.define(&module("m", vec![at], vec![point_class()]))
+        .expect("defined");
+    let cell = "import m\nm.at()\nm.at(m.Point(1, 2))\ntry:\n    m.at(3)\nexcept TypeError as e:\n    print(e)\n";
+    let check = |s: &mut Session| {
+        let (text, calls, end) = shown(&engine, s, &out, cell);
+        assert_eq!(end, "ok None");
+        assert_eq!(text, "at() argument 'p' must be Point, not int\n");
+        let args: Vec<_> = calls.into_iter().map(|c| c.1).collect();
+        let p12 = HostValue::Object {
+            class: "m.Point".to_owned(),
+            fields: vec![
+                ("x".to_owned(), HostValue::Int(1)),
+                ("y".to_owned(), HostValue::Int(2)),
+            ],
+        };
+        assert_eq!(args, [vec![origin.clone()], vec![p12]]);
+    };
+    check(&mut s);
+    s.reset().expect("resets");
+    check(&mut s);
+    let mut r = engine
+        .restore(&s.snapshot().expect("snapshot"))
+        .expect("restores");
+    let sink = Arc::clone(&out);
+    r.set_output(Box::new(move |t: &str| {
+        sink.lock().expect("output lock").push_str(t);
+    }));
+    check(&mut r);
+}

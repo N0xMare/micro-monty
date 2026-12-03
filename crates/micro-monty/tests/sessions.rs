@@ -1103,9 +1103,9 @@ fn reset_and_dunders_refused_at_an_idle_wall_rerun_after_collecting() {
     assert_eq!(out[8], "ok");
 }
 
-/// A typed redefinition collects at the wall, deletes its stale
-/// definitions without allocating and can be refused before the module is
-/// built: the next start collects what it deleted.
+/// A typed redefinition collects at the wall and can be refused there:
+/// the module stays as it was defined (a define is all or nothing), and
+/// the next start collects once what the refused one allocated.
 #[test]
 fn a_typed_redefinition_refused_at_the_wall_leaves_the_next_start_to_collect() {
     let engine = wall_engine(32);
@@ -1139,7 +1139,15 @@ fn a_typed_redefinition_refused_at_the_wall_leaves_the_next_start_to_collect() {
         wall_cell(&engine, &mut session, &format!("q{i} = 1"));
     }
     assert!(session.define(&typed).is_err());
-    assert_eq!(wall_cell(&engine, &mut session, "r0 = 1"), "ok");
+    let before = session.gc_collections();
+    assert_eq!(wall_cell(&engine, &mut session, "xs = None"), "ok");
+    assert_eq!(session.gc_collections() - before, 1);
+    let check = "import typed
+try:
+    typed.fn0(1)
+except TypeError as e:
+    assert str(e) == \"fn0() argument 'key' must be str, not int\", e";
+    assert_eq!(wall_cell(&engine, &mut session, check), "ok");
 }
 
 /// Each way between cells that allocates or releases leaves the heap

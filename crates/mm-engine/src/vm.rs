@@ -498,7 +498,7 @@ pub(crate) struct Source {
     pub name: String,
     pub text: String,
     /// The shared host-module code its codes were loaded from
-    /// ([`Vm::run_host_defs`]); snapshots refer to it by key.
+    /// ([`Vm::define_host_module`]); snapshots refer to it by key.
     pub host: Option<Arc<crate::HostProgram>>,
     /// The prelude unit its codes were built from: its chunk and record
     /// offset ([`Vm::prelude_unit`]); snapshots refer to the code by that.

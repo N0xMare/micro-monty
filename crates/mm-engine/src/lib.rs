@@ -120,8 +120,8 @@ pub use modules::{BUNDLED, is_bundled};
 
 pub use builtins::{Native, find_method, method_names, native};
 pub use host::{
-    CallStatus, HostArgs, HostBindParam, HostBinding, HostCall, HostCheck, HostError,
-    HostErrorKind, HostProgram, HostValue, MAX_HOST_DEPTH, Unconverted,
+    CallStatus, HostArgs, HostBindParam, HostBinding, HostCall, HostCheck, HostDefinition,
+    HostError, HostErrorKind, HostProgram, HostValue, MAX_HOST_DEPTH, Unconverted,
 };
 pub use prelude::{PRELUDE_CHUNKS, PRELUDE_UNITS, prelude_programs};
 pub use snapshot::{

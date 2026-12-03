@@ -376,7 +376,7 @@ pub struct HostCall {
 }
 
 /// Host-module code compiled once and shared by sessions: what
-/// [`Vm::run_host_defs`] runs, kept by the embedder's [`crate::ModuleCache`]
+/// [`Vm::define_host_module`] runs, kept by the embedder's [`crate::ModuleCache`]
 /// under `key`. A snapshot refers to the code of a module's current
 /// definition by `key` instead of storing it, and its restore asks the
 /// embedder for it again (with the module's spec and `recipe`).
@@ -466,7 +466,7 @@ pub struct HostBindParam {
     pub checks: Vec<HostCheck>,
 }
 
-/// A typed host function or method as [`Vm::run_host_defs`] makes it: a
+/// A typed host function or method as [`Vm::define_host_module`] makes it: a
 /// host function whose call binds its arguments as a Python function of
 /// `params` would (CPython's rules and messages), checks them, and reports
 /// every parameter positionally, in order.
@@ -485,6 +485,28 @@ pub struct HostBinding {
     pub params: Vec<HostBindParam>,
     /// One dict after the receiver binds as the keyword arguments.
     pub dict_as_kwargs: bool,
+}
+
+/// A host module as [`Vm::define_host_module`] defines it.
+pub struct HostDefinition<'a> {
+    /// `""` for the builtins, else the module's name (dotted for a
+    /// submodule).
+    pub name: &'a str,
+    /// Its attributes: host functions, or what `program` and `typed`
+    /// define under `name.attr`.
+    pub attrs: &'a [&'a str],
+    /// Its constants.
+    pub constants: &'a [(&'a str, HostValue)],
+    /// The embedder's definition, kept for it (the facade's stubs).
+    pub spec: HostValue,
+    /// The code that makes its classes and exception classes, if any.
+    pub program: Option<&'a Arc<HostProgram>>,
+    /// What `program` reads as `_host_data`.
+    pub data: &'a HostValue,
+    /// Its typed functions and methods, in the order their ids follow.
+    pub typed: &'a [HostBinding],
+    /// The call names whose ids the definition returns, in order.
+    pub calls: &'a [String],
 }
 
 /// [`HostProgram::definition_hash`] of a spec already encoded (`spec`, as
@@ -621,24 +643,132 @@ impl Vm {
         self.host_ids.get(id as usize).map(String::as_str)
     }
 
-    /// Registers host module `name` (dotted names are submodules, reachable
-    /// as attributes of their parent; `""` is the builtins) with these
-    /// attributes (host functions, or what [`Vm::run_host_defs`] defined
-    /// under `name.attr`) and constants, replacing any earlier definition
-    /// whole. `spec` is kept for the embedder. Survives `reset`; an
-    /// imported copy is rebuilt.
+    /// Defines host module `d.name` (dotted names are submodules, reachable
+    /// as attributes of their parent; `""` is the builtins), replacing any
+    /// earlier definition whole, and returns the ids of `d.calls`. Run it
+    /// between cells. `d.program`, if any, runs first (`Vm::run_host_program`);
+    /// its classes and exception classes, then the typed functions
+    /// `d.typed` describes (`Vm::typed_hostfn`, in order, so their ids
+    /// follow it; a method goes on its class), replace what the module
+    /// defined in the prelude's `_host_defs`, which the module's attributes
+    /// are then looked up in. The entries live in the heap, so they ride in
+    /// snapshots; `reset` gives the definition again.
+    ///
+    /// All or nothing: on an error the earlier definition, its `_host_defs`
+    /// entries, the builtins and imported copies stay as they were. Only
+    /// what nothing reads stays: ids given to new call names (stable per
+    /// name), interned names and the program's code.
+    ///
+    /// # Errors
+    ///
+    /// A pending exception: the program's, a `MemoryError` or a
+    /// `RecursionError` for a constant nested too deep.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "taken whole and read in place: consumed (spec moved, not cloned) the guests grew 487 B [M]"
+    )]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub fn define_host_module(
+    pub fn define_host_module(&mut self, d: HostDefinition<'_>) -> Result<Vec<u32>, Raised> {
+        // First, so a heap the last cell left at its wall is collected
+        // before anything here allocates. What the definition then
+        // releases (stale definitions, the module's imported copy) is left
+        // to the next start: the bindings below allocate (`Heap::idle`).
+        self.prepare_cell();
+        self.heap.idle_collected = false;
+        let made = match d.program {
+            Some(prog) => self.run_host_program(prog, d.data)?,
+            None => Vec::new(),
+        };
+        let pg = self.prelude_globals;
+        let dk = self.intern("_host_defs")?;
+        let live = if let Some(defs) = self.dict_get_str(pg, dk) {
+            defs
+        } else {
+            let defs = self.new_dict()?;
+            self.dict_set(pg, dk, defs)?;
+            defs
+        };
+        let module = d.name;
+        let stale = |vm: &Vm, k: Value| {
+            Vm::is_str(k) && vm.str_ref(k).rsplit_once('.').map_or("", |(m, _)| m) == module
+        };
+        let items = self.dict_items_vec(live);
+        // A copy without the module's entries is staged, so a failure puts
+        // the live table back whole (for a first definition too: one path).
+        // Nothing collects before the next run, so the table not installed
+        // stays intact meanwhile.
+        let defs = self.new_dict()?;
+        for (k, v) in items {
+            if !stale(self, k) {
+                self.dict_set(defs, k, v)?;
+            }
+        }
+        self.dict_set(pg, dk, defs)?;
+        let done = self.define_staged(&d, defs, &made);
+        if done.is_err() {
+            let _ = self.dict_set(pg, dk, live);
+        }
+        done
+    }
+
+    /// [`Vm::define_host_module`] once `_host_defs` is staged as `defs`:
+    /// adds the module's classes (`made`) and typed functions to it, gives
+    /// `d.calls` their ids, then registers the module.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn define_staged(
+        &mut self,
+        d: &HostDefinition<'_>,
+        defs: Value,
+        made: &[(Value, Value)],
+    ) -> Result<Vec<u32>, Raised> {
+        // The classes first: a typed function's default may be an instance
+        // of one (`Vm::host_class` finds it here).
+        for &(k, v) in made {
+            // Interned: a typed function's check finds a class by its key.
+            let k = self.intern_value(k)?;
+            self.dict_set(defs, k, v)?;
+        }
+        let mut index = self.host_id_index(d.typed.len());
+        for b in d.typed {
+            let id = self.indexed_host_id(&mut index, &b.call)?;
+            let f = self.typed_hostfn(b, id)?;
+            let Some(class) = &b.method_of else {
+                let k = self.intern(&b.call)?;
+                self.dict_set(defs, k, f)?;
+                continue;
+            };
+            let c = made
+                .iter()
+                .find(|(k, _)| Vm::is_str(*k) && self.str_ref(*k) == class.as_str())
+                .map(|&(_, c)| c);
+            let Some(c) = c.filter(|&c| Vm::is_class(c)) else {
+                return Err(self.err(T::SystemError, "host method of no class"));
+            };
+            let k = self.intern(&b.name)?;
+            self.class_setattr(c, k, f)?;
+        }
+        for &(_, v) in made {
+            self.share_host_def(v);
+        }
+        let ids = self.host_ids_of(d.calls)?;
+        self.register_host_module(d.name, d.attrs, d.constants, &d.spec, d.program)?;
+        Ok(ids)
+    }
+
+    /// Registers host module `name` with these attributes (host functions,
+    /// or what `_host_defs` holds under `name.attr`) and constants,
+    /// replacing any earlier definition whole: every step that can fail
+    /// comes before the first change, and the builtins' new entries are
+    /// taken back if one does not fit. An imported copy is rebuilt.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn register_host_module(
         &mut self,
         name: &str,
         functions: &[&str],
         constants: &[(&str, HostValue)],
-        spec: HostValue,
+        spec: &HostValue,
         program: Option<&Arc<HostProgram>>,
     ) -> Result<(), Raised> {
-        // A redefinition releases the module's imported copy and its stale
-        // definitions, possibly without allocating (`Heap::idle`).
-        self.heap.idle_collected = false;
         let mut bytes = (size_of::<HostModule>()
             + 2 * size_of::<usize>()
             + name.len()
@@ -682,14 +812,12 @@ impl Vm {
                     0
                 },
         )?;
+        let mut prefixes: Vec<usize> = name.match_indices('.').map(|(i, _)| i).collect();
+        prefixes.push(name.len());
         let result = (|| {
             // Intern all prefixes before changing any imported module. Slices
             // avoid a second, growing copy of a dotted module name.
-            for end in name
-                .match_indices('.')
-                .map(|(i, _)| i)
-                .chain(core::iter::once(name.len()))
-            {
+            for &end in &prefixes {
                 self.intern(&name[..end])?;
             }
             if grow {
@@ -704,44 +832,62 @@ impl Vm {
                     .iter()
                     .map(|(k, v)| (String::from(*k), v.clone()))
                     .collect(),
-                spec,
+                spec: spec.clone(),
                 program: program.cloned(),
                 bytes,
                 scratch,
             });
-            for end in name
-                .match_indices('.')
-                .map(|(i, _)| i)
-                .chain(core::iter::once(name.len()))
-            {
-                let key = self.intern(&name[..end])?;
-                self.dict_del(self.modules, key)?;
-            }
-            let old = self.host_modules.iter().position(|m| m.name == name);
-            let old = old.map(|i| self.host_modules.remove(i));
-            self.host_modules.push(module);
+            // The builtins module: its attributes are builtins, made and
+            // set before anything else changes.
+            let b = self.builtins;
+            let mut set = Vec::new();
             if name.is_empty() {
-                // The builtins module: its attributes are builtins.
-                let b = self.builtins;
-                if let Some(old) = old {
-                    for k in old
-                        .functions
-                        .iter()
-                        .chain(old.constants.iter().map(|(k, _)| k))
-                    {
-                        let k = self.intern(k)?;
-                        self.dict_del(b, k)?;
-                    }
-                }
                 for f in functions {
                     let v = self.new_hostfn(f, f)?;
-                    let k = self.intern(f)?;
-                    self.dict_set(b, k, v)?;
+                    set.push((self.intern(f)?, v));
                 }
                 for (k, h) in constants {
                     let v = self.py_value(h)?;
-                    let k = self.intern(k)?;
-                    self.dict_set(b, k, v)?;
+                    set.push((self.intern(k)?, v));
+                }
+                self.dict_set_all(b, &set)?;
+            }
+            // Nothing below fails.
+            let old = self.host_modules.iter().position(|m| m.name == name);
+            let old = old.map(|i| self.host_modules.remove(i));
+            self.host_modules.push(module);
+            if let Some(old) = old
+                && name.is_empty()
+            {
+                // The old names the new definition does not set, through an
+                // index of the new ones (no scan per name: a large builtins
+                // module redefined would be quadratic).
+                let new: Vec<&str> = functions
+                    .iter()
+                    .copied()
+                    .chain(constants.iter().map(|&(k, _)| k))
+                    .collect();
+                let at = |j: u32| new.get(j as usize).copied();
+                let mut index = mm_core::name_index(new.len());
+                for (i, n) in new.iter().enumerate() {
+                    let slot = mm_core::name_slot(&index, n, &at);
+                    index[slot] = u32::try_from(i).unwrap_or(u32::MAX);
+                }
+                for k in old
+                    .functions
+                    .iter()
+                    .chain(old.constants.iter().map(|(k, _)| k))
+                {
+                    if index[mm_core::name_slot(&index, k, &at)] == u32::MAX
+                        && let Some(k) = self.find_interned(k)
+                    {
+                        let _ = self.dict_del(b, k);
+                    }
+                }
+            }
+            for &end in &prefixes {
+                if let Some(key) = self.find_interned(&name[..end]) {
+                    let _ = self.dict_del(self.modules, key);
                 }
             }
             self.ics.fill(crate::vm::Ic::Empty);
@@ -752,9 +898,31 @@ impl Vm {
         result
     }
 
+    /// Sets `d[k] = v` for every pair of `set`, or for none: a store that
+    /// does not fit takes back the ones before it (an existing key gets
+    /// its value back in place; nothing grows).
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn dict_set_all(&mut self, d: Value, set: &[(Value, Value)]) -> Result<(), Raised> {
+        let mut before = Vec::with_capacity(set.len());
+        for &(k, v) in set {
+            let was = self.dict_lookup_str(d, k);
+            if let Err(e) = self.dict_set(d, k, v) {
+                for (&(k, _), was) in set.iter().zip(before).rev() {
+                    let _ = match was {
+                        Some(w) => self.dict_set(d, k, w),
+                        None => self.dict_del(d, k).map(drop),
+                    };
+                }
+                return Err(e);
+            }
+            before.push(was);
+        }
+        Ok(())
+    }
+
     /// The host function `call_name` reports, as `name`: what the embedder
     /// defined under `call_name` with a signature or as a class
-    /// ([`Vm::run_host_defs`]), else a plain host function.
+    /// ([`Vm::define_host_module`]), else a plain host function.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn new_hostfn(&mut self, name: &str, call_name: &str) -> Result<Value, Raised> {
         match self.host_def(call_name) {
@@ -1727,123 +1895,66 @@ impl Vm {
         Ok(c)
     }
 
-    /// Replaces what host module `module` (`""` for the builtins) defines
-    /// in `_host_defs`: drops the entries under it, then, with `prog`
-    /// (ending in an expression that evaluates to a dict of `key: value`:
-    /// its classes and exception classes), loads its shared code and runs
-    /// it in the prelude's globals, hidden from tracebacks, with
-    /// `_host_data` bound, and adds the typed functions and methods
-    /// `typed` describes (`Vm::typed_hostfn`, in order, so their ids
-    /// follow it). Then [`Vm::define_host_module`] builds the module from
-    /// them. Run it between cells; the entries live in the heap, so they
-    /// survive `reset` and snapshots.
+    /// Runs host-module code `prog` (ending in an expression that evaluates
+    /// to a dict of `key: value`: its classes and exception classes) in
+    /// the prelude's globals, hidden from tracebacks, with `_host_data`
+    /// bound to `data`, and returns its items. It changes nothing else a
+    /// cell or the session reads: [`Vm::define_host_module`] publishes them.
     ///
     /// # Errors
     ///
     /// A pending exception: the code's or a `MemoryError`.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub fn run_host_defs(
+    fn run_host_program(
         &mut self,
-        module: &str,
-        prog: Option<&Arc<HostProgram>>,
-        typed: &[HostBinding],
+        prog: &Arc<HostProgram>,
         data: &HostValue,
-    ) -> Result<(), Raised> {
-        // First, so a heap the last cell left at its wall is collected
-        // before anything here allocates. What the definition then
-        // releases (stale definitions, the module's imported copy in
-        // `Vm::define_host_module`, which the facade runs next) is left to
-        // the next start: the bindings below allocate (`Heap::idle`).
-        self.prepare_cell();
-        // The stale definitions deleted below are released without
-        // allocating, and a refusal after them returns before
-        // `Vm::define_host_module` (`Heap::idle`).
-        self.heap.idle_collected = false;
+    ) -> Result<Vec<(Value, Value)>, Raised> {
         let pg = self.prelude_globals;
-        let dk = self.intern("_host_defs")?;
-        let defs = if let Some(d) = self.dict_get_str(pg, dk) {
-            d
-        } else {
-            let d = self.new_dict()?;
-            self.dict_set(pg, dk, d)?;
-            d
-        };
-        for (k, _) in self.dict_items_vec(defs) {
-            let stale =
-                Vm::is_str(k) && self.str_ref(k).rsplit_once('.').map_or("", |(m, _)| m) == module;
-            if stale {
-                self.dict_del(defs, k)?;
-            }
+        let dk = self.intern("_host_data")?;
+        let v = self.py_value(data)?;
+        self.dict_set(pg, dk, v)?;
+        let ran = self.run_host_entry(prog);
+        let _ = self.dict_del(pg, dk);
+        match ran? {
+            Exit::Complete(v) if v.is_obj_kind(ty::DICT as u8) => Ok(self.dict_items_vec(v)),
+            Exit::Error => Err(Raised),
+            _ => Err(self.err(T::SystemError, "host definition code did not complete")),
         }
-        let mut made = Vec::new();
-        if let Some(prog) = prog {
-            let dk = self.intern("_host_data")?;
-            let v = self.py_value(data)?;
-            self.dict_set(pg, dk, v)?;
-            self.set_want_completion_text(false);
-            // Shared code: its frames are hidden, so the session keeps no text.
-            let entry = self.load_in(&prog.program, "<host>", "", crate::vm::GSLOT_PRELUDE)?;
-            if let Some(s) = self
-                .codes
-                .get(entry as usize)
-                .and_then(|c| self.sources.get_mut(c.source as usize))
-            {
-                s.host = Some(Arc::clone(prog));
-            }
-            // The definition is the host's, not a cell's: it runs to its end
-            // off the session's fuel, deadline, clock and park flag, which come
-            // back as they were, so no park is due in it and a request made
-            // meanwhile (the flag is shared with other threads) lands on the
-            // session's flag, for the next cell. Its length is the
-            // definition's (no loop; a few calls per class, exception and
-            // field, into the prelude's globals and natives only: no cell can
-            // rebind what it names), so nothing a cell did makes it long.
-            let (fuel, overdraft) = (self.fuel, self.fuel_overdraft);
-            let (deadline, clock) = (self.deadline.take(), self.clock.take());
-            let park = core::mem::replace(&mut self.park, Arc::new(AtomicBool::new(false)));
-            self.set_fuel(None);
-            let exit = self.run(entry);
-            self.set_fuel(fuel);
-            self.fuel_overdraft = overdraft;
-            self.deadline = deadline;
-            self.clock = clock;
-            self.park = park;
-            let made_dict = match exit {
-                Exit::Complete(v) if v.is_obj_kind(ty::DICT as u8) => v,
-                Exit::Error => return Err(Raised),
-                _ => return Err(self.err(T::SystemError, "host definition code did not complete")),
-            };
-            self.dict_del(pg, dk)?;
-            made = self.dict_items_vec(made_dict);
+    }
+
+    /// Loads `prog`'s shared code and runs it to its end.
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn run_host_entry(&mut self, prog: &Arc<HostProgram>) -> Result<Exit, Raised> {
+        self.set_want_completion_text(false);
+        // Shared code: its frames are hidden, so the session keeps no text.
+        let entry = self.load_in(&prog.program, "<host>", "", crate::vm::GSLOT_PRELUDE)?;
+        if let Some(s) = self
+            .codes
+            .get(entry as usize)
+            .and_then(|c| self.sources.get_mut(c.source as usize))
+        {
+            s.host = Some(Arc::clone(prog));
         }
-        // Typed functions and methods: host functions with a binding,
-        // made in `typed`'s order (the ids follow it).
-        let mut index = self.host_id_index(typed.len());
-        for b in typed {
-            let id = self.indexed_host_id(&mut index, &b.call)?;
-            let f = self.typed_hostfn(b, id)?;
-            let Some(class) = &b.method_of else {
-                let k = self.intern(&b.call)?;
-                self.dict_set(defs, k, f)?;
-                continue;
-            };
-            let c = made
-                .iter()
-                .find(|(k, _)| Vm::is_str(*k) && self.str_ref(*k) == class.as_str())
-                .map(|&(_, c)| c);
-            let Some(c) = c.filter(|&c| Vm::is_class(c)) else {
-                return Err(self.err(T::SystemError, "host method of no class"));
-            };
-            let k = self.intern(&b.name)?;
-            self.class_setattr(c, k, f)?;
-        }
-        for (k, v) in made {
-            // Interned: a typed function's check finds a class by its key.
-            let k = self.intern_value(k)?;
-            self.dict_set(defs, k, v)?;
-            self.share_host_def(v);
-        }
-        Ok(())
+        // The definition is the host's, not a cell's: it runs to its end
+        // off the session's fuel, deadline, clock and park flag, which come
+        // back as they were, so no park is due in it and a request made
+        // meanwhile (the flag is shared with other threads) lands on the
+        // session's flag, for the next cell. Its length is the
+        // definition's (no loop; a few calls per class, exception and
+        // field, into the prelude's globals and natives only: no cell can
+        // rebind what it names), so nothing a cell did makes it long.
+        let (fuel, overdraft) = (self.fuel, self.fuel_overdraft);
+        let (deadline, clock) = (self.deadline.take(), self.clock.take());
+        let park = core::mem::replace(&mut self.park, Arc::new(AtomicBool::new(false)));
+        self.set_fuel(None);
+        let exit = self.run(entry);
+        self.set_fuel(fuel);
+        self.fuel_overdraft = overdraft;
+        self.deadline = deadline;
+        self.clock = clock;
+        self.park = park;
+        Ok(exit)
     }
 
     /// Marks host definition `v` (a typed host function, a host class or a

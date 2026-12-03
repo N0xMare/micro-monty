@@ -275,7 +275,9 @@ session.define(&HostModule::untyped("fs.meta", &["stat"]))?;      // also the at
   (`DefineError::Busy`). It validates the whole module first
   (`DefineError::Invalid` with the reason), so a refused definition changes
   nothing; `DefineError::Raised` carries a `MemoryError` when it does not
-  fit the memory limit. A module named like a bundled module (`json`,
+  fit the memory limit, and the earlier definition then stays whole too
+  (its functions, classes, builtins and imported copy). A module named
+  like a bundled module (`json`,
   `json.decoder`, `builtins`, enabled in this build or not) is refused;
   names under a bundled package that are not its modules (`json.tools`)
   are the host's.
@@ -465,7 +467,8 @@ class: "files.Entry", fields: [("path", ..), ("size", ..)] }`, with fields
 in the class's order. `class` is the module-qualified name, or the bare name
 for a class of the builtins module. Methods are typed host functions:
 `e.read()` reports `HostCall { name: "files.Entry.read", args: [Object {..},
-...], .. }`. An `Object` of an undefined class, or with other fields, raises
+...], .. }`. A function's default can be an instance of a class of its
+own module. An `Object` of an undefined class, or with other fields, raises
 `TypeError` where the host answer arrives. An annotation naming a class
 of another module that a later `define` removed matches no value, so the
 call raises the usual `TypeError`: `use() argument 'e' must be

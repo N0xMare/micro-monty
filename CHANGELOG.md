@@ -12,6 +12,10 @@ hashes are pre-release history, kept in the private archive
 
 ## Unreleased
 
+- `Session::define` is all or nothing: a redefinition refused for memory
+  part way leaves the module, its classes, the builtins and an imported
+  copy as they were. A typed function's default can be an instance of a
+  class of its own module.
 - Shipped Linux binaries pack relative relocations (RELR); GNU/Linux now
   requires glibc 2.36 or newer, and the musl build remains static.
 - `Session::snapshot` leaves its source unchanged, even during a collection.

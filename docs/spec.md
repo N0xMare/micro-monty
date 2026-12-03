@@ -2932,10 +2932,16 @@ and the engine keeps the definition as a `HostValue` for `host_modules()` and
 `stubs()`. Each host function has a `u32` id, stable per call name for the
 session's lifetime (`Vm::host_id`, a table in the snapshot); `HOSTFN` objects
 carry it in a raw slot, so `HostCall` reports it without a lookup.
+A define is all or nothing: `Vm::define_host_module` adds the module's
+classes and typed functions to a copy of the prelude's `_host_defs`
+without the module's old entries, and makes its builtins, before it
+changes anything a cell reads, and puts the old table back on an error.
+Only what nothing reads stays (ids given to new call names, interned
+names).
 
 **Definition code is the host's, not a cell's.** The Python generated for a
 module's typed functions, classes and exceptions runs between cells
-(`Vm::run_host_defs`) on the one dispatch loop, to its end: without the
+(`Vm::define_host_module`) on the one dispatch loop, to its end: without the
 session's fuel, deadline, clock and park flag, which come back as they were
 (fuel, overdraft and the fuel total unchanged), so no park is due in it and a
 park request, pending or made meanwhile, stays for the next cell. A park there would leave a half-made module
@@ -2961,7 +2967,7 @@ messages), checks them, and reports every parameter in order, in the
 `CALL` that made it: no Python runs and no fuel is charged beyond an
 untyped call's. For host classes and exception classes the facade
 generates one program per module and the engine runs it once, between
-cells, in the prelude's globals (`Vm::run_host_defs`). The program is
+cells, in the prelude's globals (`Vm::define_host_module`). The program is
 compiled once per Engine and shared (`HostProgram`, kept by the Engine's
 cache under a 128-bit hash of its source); snapshots refer to it by that
 key and carry the module's definition, from which a restoring Engine
