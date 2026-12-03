@@ -3029,14 +3029,12 @@ impl Vm {
         // The debt was counted in the writer's sizes; where this target's
         // charge is smaller, all of it is debt.
         vm.code_kept = vm.code_charge.saturating_sub(code_debt);
-        // A checked image's charge is at least the code and execution state
-        // this restore rebuilt and charged, so an understated one cannot
-        // lift the guest's memory cap. A trusted image's is the writer's.
-        let external = if check {
-            external.max(vm.code_charge.saturating_add(vm.execution_bytes()))
-        } else {
-            external
-        };
+        // The charge is at least the code and execution state this restore
+        // rebuilt and charged, so an understated one cannot lift the
+        // guest's memory cap. A trusted read takes it the same way, so a
+        // template made from such bytes (`SessionTemplate::from_image`)
+        // instantiates the session the checked read made.
+        let external = external.max(vm.code_charge.saturating_add(vm.execution_bytes()));
         vm.heap
             .set_external_bytes(external)
             .map_err(|_| SnapError::TooLarge)?;

@@ -551,11 +551,12 @@ fn reset_keeps_the_images_scheduler_phase() {
     }
 }
 
-/// A checked restore charges at least the code and execution state it
-/// rebuilt, whatever lower charge the image states; a trusted restore
-/// installs the image's.
+/// A restore charges at least the code and execution state it rebuilt,
+/// whatever lower charge the image states, and a trusted read charges what
+/// the checked read does: a template checks its bytes once and then reads
+/// them trusted for each instance.
 #[test]
-fn a_checked_restore_charges_at_least_what_it_rebuilt() {
+fn a_restore_charges_at_least_what_it_rebuilt() {
     let mut vm = session("x = [1, 2, 3]\n", |_| false);
     let floor = vm.code_charge + vm.execution_bytes();
     let stated = vm.heap.external_bytes();
@@ -569,7 +570,8 @@ fn a_checked_restore_charges_at_least_what_it_rebuilt() {
     for (image, check, charged) in [
         (&image, true, stated),
         (&forged, true, floor),
-        (&forged, false, 0),
+        (&image, false, stated),
+        (&forged, false, floor),
     ] {
         let restored = Vm::read_snapshot_as(
             &mut Reader::new(image),
