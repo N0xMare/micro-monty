@@ -1010,8 +1010,9 @@ pub struct Vm {
     pub(crate) text_over: core::cell::Cell<u64>,
     /// Every fuel unit `burn` has charged, fuel limit or not, and the limbs
     /// each heap-int operation reads, which take time but no fuel
-    /// (`Vm::binop_in`), wrapping: a chunked native's step stops after
-    /// [`crate::nstep::STEP_WORK`] of it.
+    /// (`Vm::binop_in`, and a comparison's in `Vm::start_ord`, which a
+    /// comparison walk runs with `&self`, hence the cell), wrapping: a
+    /// chunked native's step stops after [`crate::nstep::STEP_WORK`] of it.
     pub(crate) work: core::cell::Cell<u64>,
     /// Set by the dispatch loop's `CALL` just before it calls a builtin,
     /// taken by [`Vm::call_native`]: only such a call may park before it

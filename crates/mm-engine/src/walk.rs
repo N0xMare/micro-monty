@@ -745,6 +745,12 @@ impl Vm {
             && let Some((o, n)) = self.num_cmp(a, b)
         {
             self.spend_text(left, n);
+            // Its loads take longer than its fuel says, as a heap-int
+            // addition's: counted as one of 128-bit ints is (8,
+            // `Vm::binop_in`), charging no fuel. A `min` or `max` fold of
+            // 2^17 65-bit ints spread over 3M was one 37 to 52 ms step,
+            // shuffled 56 to 69 ms [M].
+            self.work.set(self.work.get().wrapping_add(8));
             return ord(o);
         }
         if let (Some(x), Some(y)) = (self.num_f64(a), self.num_f64(b)) {

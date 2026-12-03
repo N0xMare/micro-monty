@@ -3595,6 +3595,16 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "s = '{}'.format(*xs)",
         1,
     ),
+    // `max` over 3M heap ints placed apart from their neighbours: each
+    // compare loads an int and its digits from far away, 37 to 52 ms a
+    // step of 2^17 items [M]; a heap-int compare now counts as work as a
+    // heap-int addition does (`Vm::start_ord`).
+    (
+        Row::Bounded,
+        "xs = [0] * 3_000_000\nfor i in range(3_000_000):\n    xs[(i * 7919) % 3_000_000] = (1 << 64) + i",
+        "m = max(xs)",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has

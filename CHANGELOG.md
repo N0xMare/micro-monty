@@ -80,6 +80,10 @@ hashes are pre-release history, kept in the private archive
   without keywords, fold the sequence a step at a time instead of laying it out: `max(*xs)`
   over 4M ints was one 73–107 ms step and takes at most 6 ms a step, a
   4M-argument layout 31–39 ms and now 14–22 ms [M].
+- A comparison with a heap int counts toward a chunked native's step as an
+  addition of two such ints does (8), charging no fuel: a `min` or `max`
+  step of 2^17 65-bit ints spread over 3M took 37–52 ms, shuffled 56–69
+  ms, and now 6–11 ms [M].
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates

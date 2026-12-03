@@ -696,7 +696,10 @@ messages; copy wording where behaviour matches.
   heap-int operation reads, 4 for a 128-bit operand: its loads and new
   result take longer than its fuel says, so a `sum`, `math.prod` or
   `math.sumprod` over heap ints ends its steps sooner; 2^17 additions of
-  65-bit ints were one 44 ms step [M]). It then keeps its progress in an
+  65-bit ints were one 44 ms step [M]; a comparison with a heap int
+  counts 8, as an addition of 128-bit ints, so a `min` or `max` over them
+  does too: 2^17 compares of 65-bit ints spread over 3M were one 37 to
+  52 ms step, shuffled 56 to 69 [M]). It then keeps its progress in an
   `NSTATE` object, raw word 0 naming the operation (`nstep::op`,
   `nstep::STEPS`, part of the build id), and requests `_steps(state)`,
   which calls `_more(state)` until it gives something other than `state`
