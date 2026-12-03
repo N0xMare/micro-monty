@@ -171,6 +171,56 @@ fn a_kill_ends_a_computing_cell_and_its_worker() {
     );
 }
 
+/// A bootstrap long enough to reach park checks, defining `BOOT` at its end.
+fn long_bootstrap() -> MontyBootstrap {
+    MontyBootstrap {
+        source: "for _ in range(100_000):\n    pass\nBOOT = 1\n".to_owned(),
+        bindings: Vec::new(),
+    }
+}
+
+/// A cell that completes on its own unless it is stopped.
+const COUNT: &str = "n = 0\nfor i in range(300_000):\n    n += 1\nn";
+
+/// A `Cancel` or a kill that lands while the cell's bootstrap runs is the
+/// cell's: the bootstrap parks for it and finishes, and the cell stops at
+/// its first park check instead of running to its end.
+#[test]
+fn a_cancel_or_kill_during_the_bootstrap_stops_its_cell() {
+    let mut worker = Thread::start(Options::default());
+    worker.start_cell(0, COUNT, Some(long_bootstrap()));
+    worker.send(&HostFrame::Cancel { cell: 0 });
+    assert_eq!(failure(worker.finish(0, 0).1), "cell cancelled by the host");
+    // The bootstrap ran to its end and stays installed.
+    worker.start_cell(1, "BOOT + 1", None);
+    match worker.finish(1, 0).1 {
+        CellOutcome::Completed { value, .. } => assert_eq!(value.as_deref(), Some("2")),
+        other => panic!("expected a value, got {other:?}"),
+    }
+    worker.send(&HostFrame::Shutdown);
+    assert!(matches!(worker.recv(), WorkerFrame::ResourceReport { .. }));
+    assert_eq!(worker.worker.join().expect("join"), Ok(()));
+
+    let kill = Kill::default();
+    let mut worker = Thread::start(Options {
+        kill: kill.clone(),
+        ..Options::default()
+    });
+    worker.start_cell(0, COUNT, Some(long_bootstrap()));
+    kill.kill();
+    match worker.recv() {
+        WorkerFrame::HostLost {
+            class: LossClass::EngineFailure,
+            message,
+        } => assert_eq!(message, "cell worker killed"),
+        other => panic!("expected a loss, got {other:?}"),
+    }
+    assert_eq!(
+        worker.worker.join().expect("join"),
+        Err(ServeError::Lost("cell worker killed".to_owned()))
+    );
+}
+
 #[test]
 fn a_cut_exception_report_fails_its_cell_within_the_result_cap() {
     // The engine stops rendering an uncaught exception at the session's

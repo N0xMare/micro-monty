@@ -697,25 +697,34 @@ impl Worker {
             .start(&bootstrap.source, &self.config.script_name)
             .map_err(|error| format!("{FAILED}{error}"))?
             .map_err(|error| format!("{FAILED}{}", error.trim_end()))?;
-        loop {
+        // A park request (a `Cancel` of this cell, a kill) is for the cell:
+        // the bootstrap finishes, and the request is made again for the
+        // cell, which parks at its first safepoint. The park took the one
+        // request, and neither a `Cancel` nor a kill requests another.
+        let mut took_request = false;
+        let result = loop {
             match progress {
-                Progress::Complete(_) => return Ok(()),
+                Progress::Complete(_) => break Ok(()),
                 Progress::Error(error) => {
-                    return Err(format!("{FAILED}{}", error.traceback.trim_end()));
+                    break Err(format!("{FAILED}{}", error.traceback.trim_end()));
                 }
-                // A park request is for the cell; the bootstrap finishes.
-                Progress::Parked { .. } => {
-                    progress = self
-                        .session
-                        .resume(Resume::Continue)
-                        .map_err(|error| format!("{FAILED}{error}"))?;
+                Progress::Parked { reason } => {
+                    took_request |= reason == ParkReason::Requested;
+                    match self.session.resume(Resume::Continue) {
+                        Ok(next) => progress = next,
+                        Err(error) => break Err(format!("{FAILED}{error}")),
+                    }
                 }
                 _ => {
                     self.session.cancel();
-                    return Err("Python tool bootstrap unexpectedly suspended".into());
+                    break Err("Python tool bootstrap unexpectedly suspended".into());
                 }
             }
+        };
+        if took_request {
+            (self.control.park)();
         }
+        result
     }
 
     /// Arms the yield deadline `window` milliseconds from now (none if that
