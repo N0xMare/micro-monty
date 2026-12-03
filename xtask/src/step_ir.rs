@@ -17,16 +17,17 @@
 //!   unstripped, and lists its rows (`step_instructions`);
 //! - the plan runs every row natively with a fuel total set, parking at
 //!   every safepoint that checks the deadline, and picks its targets: its
-//!   first step, the first that charged the most fuel, and its last (fuel
-//!   is deterministic);
+//!   first step, the first that charged the most fuel, its last, and the
+//!   collector's first full mark slice and last mark step, the step that ends its last
+//!   collection and its first and last sweep steps, which charge no fuel
+//!   (fuel and the collector's state are deterministic for a build);
 //! - a native run of each bounded row snapshots the session before each
 //!   target step;
 //! - the count runs each row under callgrind: the row's setup warms the
 //!   engine, then each target step runs once, restored from its image,
-//!   with collection on only in that step (`counted_first`,
-//!   `counted_most`, `counted_last`). The row's count is its largest
-//!   target's. Counting from images keeps callgrind off the steps before
-//!   a target (in process, 19 rows took 355 s on 8 CPUs, where 482 took
+//!   with collection on only in that step (the n-th target in
+//!   `counted_n`, [`TARGETS`]). The row's count is its largest target's.
+//!   Counting from images keeps callgrind off the steps before a target (in process, 19 rows took 355 s on 8 CPUs, where 482 took
 //!   628 s from images [M]); warmed, a restored step counts as the live
 //!   one does, within 2.3% [M] (a cold engine decodes the bundled code the
 //!   setup used again). Every libc's rows share one pool, the slowest
@@ -96,9 +97,10 @@ const ACCEPTED: &str = "Step-IR-Accepted:";
 /// land high on such a count about 0.04% of the time [E].
 const READS: usize = 8;
 /// What a count is, in each floor's key: change it when that changes.
-const COUNTING: &str = "largest target step's callgrind Ir, restored from its image on a \
-                        warmed engine, fuel total set, fixed scratch path, empty environment, \
-                        steps test as shipped, 1";
+const COUNTING: &str = "largest target step's callgrind Ir (first, most fuel, last, collector's \
+                        first full mark slice, last mark, last collection's end, first and last sweep), \
+                        restored from its image on a warmed engine, fuel total set, fixed \
+                        scratch path, empty environment, steps test as shipped, 2";
 /// The libtest arguments that run `step_instructions` alone: by substring,
 /// as `steps_mimalloc` holds it as `rows::step_instructions`. Each run is
 /// checked with [`ran_alone`].
@@ -116,8 +118,18 @@ const HARNESS: [&str; 2] = [
     "crates/micro-monty/tests/steps.rs",
     "crates/micro-monty/tests/steps_mimalloc.rs",
 ];
-/// The functions a target step runs in (`tests/steps.rs`).
-const TARGETS: [&str; 3] = ["counted_first", "counted_most", "counted_last"];
+/// The functions a row's target steps run in, the n-th in the n-th
+/// (`COUNTED` in `tests/steps.rs`).
+const TARGETS: [&str; 8] = [
+    "counted_0",
+    "counted_1",
+    "counted_2",
+    "counted_3",
+    "counted_4",
+    "counted_5",
+    "counted_6",
+    "counted_7",
+];
 
 /// A row as the test lists it.
 #[derive(Clone)]
@@ -752,21 +764,22 @@ fn images_then_count(
 }
 
 /// The largest target step's count in `dump`, of the row `spec`
-/// (`index:step,step`) names. `count_from_images` runs the first target in
-/// `counted_first`, the last in `counted_last` and one between in
-/// `counted_most`: each must have counted instructions, and no other, or
-/// the dump did not measure the planned steps (a renamed or merged symbol,
-/// a toggle that never fired) and the row would read as a drop to zero.
+/// (`index:step,step`) names. `count_from_images` runs the n-th target in
+/// [`TARGETS`]' n-th function: each of the first n must have counted
+/// instructions, and no other, or the dump did not measure the planned
+/// steps (a renamed or merged symbol, a toggle that never fired) and the
+/// row would read as a drop to zero.
 fn largest(dump: &str, spec: &str) -> Result<u64, String> {
     let n = spec
         .split_once(':')
         .map_or(0, |(_, t)| t.split(',').filter(|t| !t.is_empty()).count());
-    let want: &[&str] = match n {
-        1 => &TARGETS[..1],
-        2 => &[TARGETS[0], TARGETS[2]],
-        3 => &TARGETS,
-        _ => return Err(format!("`{spec}` names {n} target steps, not 1 to 3")),
-    };
+    if !(1..=TARGETS.len()).contains(&n) {
+        return Err(format!(
+            "`{spec}` names {n} target steps, not 1 to {}",
+            TARGETS.len()
+        ));
+    }
+    let want = &TARGETS[..n];
     let counts = inclusive(dump);
     let measured = want.iter().all(|t| counts.get(t).is_some_and(|&c| c > 0))
         && counts.keys().all(|t| want.contains(t));
@@ -860,18 +873,21 @@ mod tests {
 
     #[test]
     fn a_target_s_count_is_its_own_lines_and_its_calls() {
-        let dump = "fn=(1) steps::step_instructions\n0 5\ncfn=(2) steps::counted_first\ncalls=1 0\n0 100\n\
+        let dump = "fn=(1) steps::step_instructions\n0 5\ncfn=(2) steps::counted_0\ncalls=1 0\n0 100\n\
                     fn=(2)\n0 3\ncfn=(3) steps::plain_step\ncalls=1 0\n+2 97\n\
-                    fn=(4) steps::counted_last\n0 1\ncfn=(3)\ncalls=1 0\n0 40\nfn=(3)\n0 137\n";
+                    fn=(4) steps::counted_1\n0 1\ncfn=(3)\ncalls=1 0\n0 40\nfn=(3)\n0 137\n\
+                    fn=(5) steps::counted_2\n0 7\n";
         let got = inclusive(dump);
-        assert_eq!(got.get("counted_first"), Some(&100));
-        assert_eq!(got.get("counted_last"), Some(&41));
-        assert_eq!(got.get("counted_most"), None);
-        assert_eq!(largest(dump, "7:0,9"), Ok(100));
+        assert_eq!(got.get("counted_0"), Some(&100));
+        assert_eq!(got.get("counted_1"), Some(&41));
+        assert_eq!(got.get("counted_2"), Some(&7));
+        assert_eq!(got.get("counted_3"), None);
+        assert_eq!(largest(dump, "7:0,4,9"), Ok(100));
         // A target the plan named but the dump never counted, or one it
         // did not name, is no measurement; neither is an empty dump.
-        assert!(largest(dump, "7:0,4,9").is_err());
-        assert!(largest(dump, "7:0").is_err());
+        assert!(largest(dump, "7:0,4,9,12").is_err());
+        assert!(largest(dump, "7:0,9").is_err());
         assert!(largest("", "7:0").is_err());
+        assert!(largest(dump, "7:1,2,3,4,5,6,7,8,9").is_err());
     }
 }

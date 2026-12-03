@@ -3990,7 +3990,11 @@ opens a draft release.
   push the release gate judges the steps by instructions (`step-ir`): for
   glibc, musl's `malloc` and mimalloc, a native pass with a fuel total set
   picks each bounded row's first step, the first that charged the most
-  fuel and its last, and snapshots the session before each; callgrind
+  fuel, its last, and the collector's first full mark slice and last
+  mark step, the
+  step that ends the row's last collection and its first and last sweep
+  steps (the collector charges no fuel), and snapshots the session
+  before each; callgrind
   then counts each of those steps alone, restored from its image on an
   engine the row's setup warmed. A row's largest is judged against its
   floor (`xtask/ir-floors/step-ir.txt`): past +1% and +10,000

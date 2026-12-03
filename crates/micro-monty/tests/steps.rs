@@ -3817,15 +3817,16 @@ fn no_slice_charges_more_than_one_step_past_its_fuel() {
 /// it on this allocator. Else it runs the rows `MM_STEP_ROWS` names,
 /// `;`-separated (`12` in the main table, `o3` among the opt-in modules'):
 ///
-/// - the plan: each row's targets, its first step, the first that charged
-///   the most fuel, and its last, each as `step:fuel`;
+/// - the plan: each row's targets in order, each as `step:fuel`: its first
+///   step, the first that charged the most fuel, and its last, and the
+///   collector's steps [`collector_steps`] picks, which charge no fuel;
 /// - with `MM_STEP_IMAGES` set to a directory, rows as `index:step,step`:
 ///   a snapshot before each target step, `<index>-<step>.img`;
 /// - with `MM_STEP_COUNT` set to that directory, the same rows, under
-///   callgrind with collection on only in [`counted_first`],
-///   [`counted_most`] and [`counted_last`]: each target step runs once,
-///   restored from its image on an engine the row's setup warmed, so the
-///   bundled code it decoded is in the engine's cache as in a live run.
+///   callgrind with collection on only in [`COUNTED`]'s functions, the
+///   n-th target in the n-th: each target step runs once, restored from
+///   its image on an engine the row's setup warmed, so the bundled code it
+///   decoded is in the engine's cache as in a live run.
 #[test]
 #[ignore = "cargo xtask step-ir runs it"]
 fn step_instructions() {
@@ -3877,8 +3878,9 @@ fn step_instructions() {
             continue;
         }
         s.set_fuel_total(Some(u64::MAX / 2));
-        // The fuel of each step.
+        // The fuel of each step, and the collector's state at its edges.
         let mut seen: Vec<u64> = Vec::new();
+        let mut collector: Vec<[Collector; 2]> = Vec::new();
         let mut first = Some(&code);
         let p = loop {
             if let Some(dir) = &images
@@ -3892,8 +3894,10 @@ fn step_instructions() {
                 }
             }
             let fuel = s.fuel_total().unwrap_or(0);
+            let before = Collector::of(&s);
             let p = plain_step(&mut s, first);
             seen.push(fuel - s.fuel_total().unwrap_or(0));
+            collector.push([before, Collector::of(&s)]);
             first = None;
             if p != (Progress::Parked {
                 reason: ParkReason::Deadline,
@@ -3911,6 +3915,8 @@ fn step_instructions() {
             .max_by_key(|&i| (seen[i], std::cmp::Reverse(i)))
             .unwrap_or(0);
         let mut picked = vec![0, most, seen.len() - 1];
+        picked.extend(collector_steps(&collector));
+        picked.sort_unstable();
         picked.dedup();
         let picked = picked
             .iter()
@@ -3919,6 +3925,52 @@ fn step_instructions() {
             .join(",");
         println!("step-ir-plan\t{index}\t{}\t{picked}", seen.len());
     }
+}
+
+/// The collector's state at a step's edge, for [`collector_steps`].
+#[derive(Clone, Copy)]
+struct Collector {
+    marking: bool,
+    sweeping: bool,
+    collections: u64,
+}
+
+impl Collector {
+    fn of(s: &Session) -> Self {
+        Self {
+            marking: s.gc_marking(),
+            sweeping: s.gc_sweeping(),
+            collections: s.gc_collections(),
+        }
+    }
+}
+
+/// The collector's steps a row's plan counts, from each step's state at
+/// its edges: the first full mark slice (marking at both edges), the last
+/// step that marks, the step that ends the row's last collection, and the
+/// first and last that sweep. The collector charges no fuel, so fuel alone
+/// picks none of them, and in 166 of 234 rows that run it on glibc none
+/// was a target; one such step counted 876 times its row's floor [M]. A
+/// mark's first step only marks the roots (16,579 Ir in `gc.collect()`
+/// over 4M lists, whose full slices count 12.9M to 13.6M [M]), so the
+/// first full slice stands for the mark; a held mark's slices all get the
+/// same budget. They are deterministic for a build, as fuel is, and at
+/// most five, so a row runs at most eight targets.
+fn collector_steps(edges: &[[Collector; 2]]) -> Vec<usize> {
+    let marks = |e: &[Collector; 2]| e[0].marking || e[1].marking;
+    let slice = |e: &[Collector; 2]| e[0].marking && e[1].marking;
+    let sweeps = |e: &[Collector; 2]| e[0].sweeping || e[1].sweeping;
+    let ends = |e: &[Collector; 2]| e[1].collections > e[0].collections;
+    [
+        edges.iter().position(slice),
+        edges.iter().rposition(marks),
+        edges.iter().rposition(ends),
+        edges.iter().position(sweeps),
+        edges.iter().rposition(sweeps),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// [`step_instructions`]' listing of `rows`.
@@ -3967,18 +4019,13 @@ fn row_source(index: &str) -> (&'static str, String) {
 }
 
 /// Restores each target step of a row from its image (`<prefix>-<step>.img`)
-/// on `engine` and runs it in the function callgrind counts it in.
+/// on `engine` and runs the n-th in [`COUNTED`]'s n-th function, so
+/// callgrind counts each target alone.
 fn count_from_images(engine: &Engine, prefix: &str, targets: &[usize], code: &micro_monty::Code) {
-    for &t in targets {
+    assert!(targets.len() <= COUNTED.len(), "at most eight targets");
+    for (&t, counted) in targets.iter().zip(COUNTED) {
         let image = std::fs::read(format!("{prefix}-{t}.img")).expect("an image");
         let mut s = engine.restore(&image).expect("restores");
-        let counted = if Some(&t) == targets.first() {
-            counted_first
-        } else if Some(&t) == targets.last() {
-            counted_last
-        } else {
-            counted_most
-        };
         counted(&mut s, (t == 0).then_some(code));
     }
 }
@@ -3993,27 +4040,34 @@ fn plain_step(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
     }
 }
 
-/// [`plain_step`] for a row's first target step, the one callgrind counts.
-#[inline(never)]
-fn counted_first(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
-    // Its own body, so no pass merges the three into one symbol.
-    std::hint::black_box(1_u8);
-    plain_step(s, code)
+/// [`plain_step`] in a function of its own for each of a row's targets, in
+/// order, which callgrind counts (`counted_0` to `counted_7`).
+type Counted = fn(&mut Session, Option<&micro_monty::Code>) -> Progress;
+
+macro_rules! counted {
+    ($($name:ident $n:literal),*) => {
+        $(
+            #[inline(never)]
+            fn $name(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
+                // Its own body, so no pass merges them into one symbol.
+                std::hint::black_box($n);
+                plain_step(s, code)
+            }
+        )*
+        const COUNTED: [Counted; 8] = [$($name),*];
+    };
 }
 
-/// [`plain_step`] for a row's target step between its first and its last.
-#[inline(never)]
-fn counted_most(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
-    std::hint::black_box(2_u8);
-    plain_step(s, code)
-}
-
-/// [`plain_step`] for a row's last target step.
-#[inline(never)]
-fn counted_last(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
-    std::hint::black_box(3_u8);
-    plain_step(s, code)
-}
+counted!(
+    counted_0 0_u8,
+    counted_1 1_u8,
+    counted_2 2_u8,
+    counted_3 3_u8,
+    counted_4 4_u8,
+    counted_5 5_u8,
+    counted_6 6_u8,
+    counted_7 7_u8
+);
 
 /// A row's operation as its report shows it: its first line, and how many
 /// times it repeats.
