@@ -150,7 +150,24 @@ impl Pilot<'_> {
 
 fn require_build(plan: &Value, build: &Value) -> Result<(), String> {
     if plan["build"] != *build {
-        return Err("check: effective Cargo/rustc toolchain or build configuration differs from the pilot plan".into());
+        let differs: Vec<String> = ["cargo", "rustc", "config_hash"]
+            .iter()
+            .filter(|k| plan["build"][**k] != build[**k])
+            .map(|k| (*k).to_owned())
+            .chain(
+                build["tools"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, v)| plan["build"]["tools"][k.as_str()] != **v)
+                    .map(|(k, _)| k.clone()),
+            )
+            .collect();
+        return Err(format!(
+            "check: the effective toolchain, build configuration or tools differ from the \
+             pilot plan's: {}",
+            differs.join(", ")
+        ));
     }
     Ok(())
 }
@@ -236,9 +253,40 @@ fn build_identity(root: &Path) -> Result<Value, String> {
         })
         .collect();
     let inputs = json!({"config": config, "overrides": overrides});
-    Ok(
-        json!({"cargo": cargo.trim(), "rustc": rustc.trim(), "config_hash": source_hash(inputs.to_string().as_bytes())}),
-    )
+    Ok(json!({
+        "cargo": cargo.trim(),
+        "rustc": rustc.trim(),
+        "config_hash": source_hash(inputs.to_string().as_bytes()),
+        "tools": tools(),
+    }))
+}
+
+/// The tools the stages judge with (GT-06): a lane on another CPython
+/// patch release, wasmtime, node, wasm-opt, valgrind or glibc refuses to
+/// run rather than judge with it. A tool this machine lacks is bound as
+/// absent; a stage that needs it fails on its own.
+fn tools() -> Value {
+    let version = |program: Option<std::path::PathBuf>, args: &[&str]| -> String {
+        program
+            .and_then(|p| Command::new(p).args(args).output().ok())
+            .filter(|o| o.status.success())
+            .map_or_else(
+                || "absent".to_owned(),
+                |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+            )
+    };
+    let tool = crate::wasm::tool;
+    json!({
+        "cpython": version(
+            Some(crate::python()),
+            &["-c", "import platform; print(platform.python_implementation(), platform.python_version())"],
+        ),
+        "wasmtime": version(tool("WASMTIME", "wasmtime"), &["--version"]),
+        "node": version(tool("NODE", "node"), &["--version"]),
+        "wasm-opt": version(tool("WASM_OPT", "wasm-opt"), &["--version"]),
+        "valgrind": version(tool("VALGRIND", "valgrind"), &["--version"]),
+        "glibc": version(Some("getconf".into()), &["GNU_LIBC_VERSION"]),
+    })
 }
 
 fn require_checkout(root: &Path, head: &str) -> Result<(), String> {
@@ -338,6 +386,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_lane_with_another_tool_refuses_the_plan() {
+        let build = |node: &str| {
+            json!({"cargo": "c", "rustc": "r", "config_hash": "h",
+                   "tools": {"node": node, "cpython": "CPython 3.14.7"}})
+        };
+        let plan = json!({ "build": build("v24.1.0") });
+        assert!(require_build(&plan, &build("v24.1.0")).is_ok());
+        assert!(matches!(require_build(&plan, &build("v24.2.0")), Err(e) if e.ends_with(": node")));
+    }
+
+    #[test]
     fn join_requires_exactly_one_passing_result_per_planned_lane() {
         let lanes = [vec!["build", "steps-fuel"], vec!["steps"]];
         let plan = json!({"id": "trial-a", "lanes": lanes, "build": {"config_hash": "abc"}});
@@ -374,7 +433,7 @@ mod tests {
         let mut overridden = timed.clone();
         overridden["build"]["config_hash"] = json!("different");
         assert!(
-            matches!(trial(&[untimed.clone(), overridden]), Err(e) if e.contains("configuration differs"))
+            matches!(trial(&[untimed.clone(), overridden]), Err(e) if e.contains("differ from the pilot plan's: config_hash"))
         );
         let mut dirty = timed.clone();
         dirty["error"] = json!("the pilot requires an unchanged, clean checkout");
