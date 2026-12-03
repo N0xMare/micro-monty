@@ -1000,7 +1000,7 @@ impl Vm {
         let mut units = 0;
         // The budget is fuel units of work since the walk began: visits,
         // and each big int's decimal conversion by its size.
-        let begun = self.work;
+        let begun = self.work.get();
         while let Some(w) = first.take().or_else(|| work.pop()) {
             // Shared containers can expand exponentially. Charge traversal,
             // not distinct heap objects, and poll at the next safepoint.
@@ -1012,7 +1012,7 @@ impl Vm {
                 if self.report_stop(0, true) {
                     return Ok(Some(false));
                 }
-                if budget.is_some_and(|b| self.work.wrapping_sub(begun) > b) {
+                if budget.is_some_and(|b| self.work.get().wrapping_sub(begun) > b) {
                     self.burn((out.len().saturating_sub(start) / 64) as u64);
                     return Ok(None);
                 }
@@ -1093,7 +1093,7 @@ impl Vm {
             // in a call of its own.
             if budget.is_some_and(|b| {
                 crate::strmeth::big_repr(self, v)
-                    || self.work.wrapping_sub(begun) + self.decimal_units(v) > b
+                    || self.work.get().wrapping_sub(begun) + self.decimal_units(v) > b
             }) {
                 self.burn((out.len().saturating_sub(start) / 64) as u64);
                 return Ok(None);

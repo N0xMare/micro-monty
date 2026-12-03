@@ -446,7 +446,7 @@ impl Vm {
             // chunked native runs it in (`sum`, `math.prod`), charging no
             // fuel: 131,072 additions of 65-bit ints were one 44 ms step [M].
             if let (Some(x), Some(y)) = (self.int128_of(a), self.int128_of(b)) {
-                self.work = self.work.wrapping_add(8);
+                self.work.set(self.work.get().wrapping_add(8));
                 if op == BinOp::Pow {
                     if let Some(r) = self.int128_pow(x, y) {
                         return r;
@@ -460,7 +460,7 @@ impl Vm {
                 self.big_of(b).unwrap_or_default(),
             );
             let limbs = x.mag.len() + y.mag.len();
-            self.work = self.work.wrapping_add(limbs as u64);
+            self.work.set(self.work.get().wrapping_add(limbs as u64));
             return self.big_binop(op, &x, &y);
         }
         if (Vm::is_heap_int(a) && b.is_float()) || (a.is_float() && Vm::is_heap_int(b)) {
@@ -719,9 +719,9 @@ impl Vm {
             // with equal hashes are charged by the slots they pass: past a
             // step's work the twin goes on, a safepoint per item.
             if self.type_of(probe) == T::dict_items {
-                let start = self.work;
+                let start = self.work.get();
                 for &x in &self.collect(src)? {
-                    if self.work.wrapping_sub(start) >= crate::nstep::STEP_WORK {
+                    if self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                         return Err(self.need_py());
                     }
                     if self.contains(probe, x)? {
@@ -1465,7 +1465,7 @@ impl Vm {
         i: &mut usize,
         neg: bool,
     ) -> Result<Option<Value>, Raised> {
-        let start = self.work;
+        let start = self.work.get();
         let mut n = 0u64;
         let out = loop {
             let Some(&y) = self.seq_words(s).get(*i) else {
@@ -1490,7 +1490,7 @@ impl Vm {
                 }
             }
             *i += 1;
-            if n + self.work.wrapping_sub(start) >= crate::nstep::STEP_WORK {
+            if n + self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                 break None;
             }
         };
@@ -1544,7 +1544,7 @@ impl Vm {
         neg: bool,
     ) -> Result<Option<Value>, Raised> {
         let d = self.vslot(v, 0);
-        let start = self.work;
+        let start = self.work.get();
         let mut n = 0u64;
         let out = loop {
             let e = u32::try_from(*i).unwrap_or(u32::MAX);
@@ -1575,7 +1575,7 @@ impl Vm {
                     }
                 }
             }
-            if n + self.work.wrapping_sub(start) >= crate::nstep::STEP_WORK {
+            if n + self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                 break None;
             }
         };
@@ -1656,7 +1656,7 @@ impl Vm {
     /// step's work is spent (`None`, `w` updated).
     #[cfg_attr(mm_shipped, optimize(size))]
     fn seq_build_run(&mut self, r: &[Value; 6], w: &mut Build) -> Result<Option<Value>, Raised> {
-        let start = self.work;
+        let start = self.work.get();
         let mut units = 0u64;
         let (total, dstep) = (w[0], w[5].cast_signed());
         let [mut seg, mut pos, mut rep, mut at] = [w[1], w[2], w[3], w[4]];
@@ -1668,7 +1668,7 @@ impl Vm {
         // most `STEP_WORK` of them (about a millisecond).
         let mut moved = 0u64;
         loop {
-            let spent = units + self.work.wrapping_sub(start);
+            let spent = units + self.work.get().wrapping_sub(start);
             if spent >= crate::nstep::STEP_WORK || moved >= crate::nstep::STEP_WORK {
                 self.burn(units);
                 w[1..5].copy_from_slice(&[seg, pos, rep, at]);
@@ -2023,7 +2023,7 @@ impl Vm {
         x: Value,
         raw: &mut [u64; 5],
     ) -> Result<Option<Value>, Raised> {
-        let start = self.work;
+        let start = self.work.get();
         let [kind, i, stop, c, _] = *raw;
         let (mut i, mut c, mut n) = (usize::try_from(i).unwrap_or(usize::MAX), c, 0u64);
         let stop = usize::try_from(stop).unwrap_or(usize::MAX);
@@ -2053,7 +2053,7 @@ impl Vm {
                 }
             }
             i += 1;
-            if n + self.work.wrapping_sub(start) >= crate::nstep::STEP_WORK {
+            if n + self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                 self.burn(n);
                 (raw[1], raw[3]) = (i as u64, c);
                 return Ok(None);

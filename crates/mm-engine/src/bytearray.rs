@@ -471,7 +471,7 @@ impl Vm {
             if i >= end {
                 break;
             }
-            let left = crate::nstep::STEP_WORK.saturating_sub(self.work.wrapping_sub(start));
+            let left = crate::nstep::STEP_WORK.saturating_sub(self.work.get().wrapping_sub(start));
             let k = (end - i)
                 .min(1024)
                 .min(usize::try_from(left * 64).unwrap_or(usize::MAX));

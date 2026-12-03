@@ -1101,9 +1101,9 @@ impl Vm {
         n: &mut u64,
         priced: bool,
     ) -> Result<Option<Value>, Raised> {
-        let start = self.work;
+        let start = self.work.get();
         let r = loop {
-            if *n + self.work.wrapping_sub(start) >= crate::nstep::STEP_WORK {
+            if *n + self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                 return Ok(None);
             }
             let item = |vm: &Vm, s: Value, i: usize| {

@@ -444,7 +444,7 @@ impl Vm {
     /// exhausted budget parks at the next safepoint.
     #[inline(never)]
     pub(crate) fn burn(&mut self, units: u64) {
-        self.work = self.work.wrapping_add(units);
+        self.work.set(self.work.get().wrapping_add(units));
         if let Some(f) = self.fuel {
             self.fuel = Some(f.saturating_sub(units));
             self.fuel_overdraft = self.fuel_overdraft.saturating_add(units.saturating_sub(f));

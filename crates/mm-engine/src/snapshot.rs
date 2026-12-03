@@ -2631,7 +2631,7 @@ impl Vm {
             check_before: false,
             long_build: false,
             text_over: core::cell::Cell::new(0),
-            work: 0,
+            work: core::cell::Cell::new(0),
             direct_call: false,
             tasks,
             task_hint: 0,

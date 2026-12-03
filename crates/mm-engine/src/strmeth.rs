@@ -2217,7 +2217,7 @@ pub(crate) fn format(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     }
     let s = this(vm, &a, "format")?;
     let kw = vm.kwarg(&a, 0);
-    let begun = vm.work;
+    let begun = vm.work.get();
     let mut out = NativeText::default();
     let mut auto = 0u32;
     // 1: automatic numbering, 2: manual.
@@ -2298,7 +2298,7 @@ pub(crate) fn format(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             // builds each piece and joins them a step at a time
             // (docs/spec.md §5). The work here stays under about a step.
             if out.len() as u64 >= BIG
-                || vm.work.wrapping_sub(begun) + vm.decimal_units(v) > STEP_WORK
+                || vm.work.get().wrapping_sub(begun) + vm.decimal_units(v) > STEP_WORK
                 || long_piece(vm, v, spec)
             {
                 return Err(vm.need_py());
@@ -2503,14 +2503,16 @@ struct Walk {
 impl Walk {
     /// Whether the step has done its work.
     fn spent(&self, vm: &Vm) -> bool {
-        vm.work.wrapping_sub(self.start) + self.owed >= STEP_WORK
+        vm.work.get().wrapping_sub(self.start) + self.owed >= STEP_WORK
     }
 
     /// The fuel units left in the step (at least one).
     fn left(&self, vm: &Vm) -> usize {
-        usize::try_from(STEP_WORK.saturating_sub(vm.work.wrapping_sub(self.start) + self.owed))
-            .unwrap_or(1)
-            .max(1)
+        usize::try_from(
+            STEP_WORK.saturating_sub(vm.work.get().wrapping_sub(self.start) + self.owed),
+        )
+        .unwrap_or(1)
+        .max(1)
     }
 
     /// Raw word `i` as an index.
@@ -2545,7 +2547,7 @@ fn walk(vm: &mut Vm, op: u8, v: [Value; 4], w: [u64; 7]) -> Result<Value, Raised
         op,
         v,
         w,
-        start: vm.work,
+        start: vm.work.get(),
         owed: 0,
     };
     match k.run(vm)? {
@@ -2575,7 +2577,7 @@ impl Vm {
             op,
             v,
             w: raw,
-            start: self.work,
+            start: self.work.get(),
             owed: 0,
         };
         match k.run(self) {

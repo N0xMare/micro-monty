@@ -3371,7 +3371,7 @@ fn bi_print(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return Err(vm.need_py());
     };
     let mut s = NativeText::default();
-    let begun = vm.work;
+    let begun = vm.work.get();
     for i in 0..a.n {
         if i > 0 {
             if Vm::is_str(sep) {
@@ -3391,7 +3391,7 @@ fn bi_print(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         } else {
             // Past a step's work (big ints' conversions): the twin, which
             // converts each argument in a call of its own.
-            if i > 0 && vm.work.wrapping_sub(begun) + vm.decimal_units(v) > nstep::STEP_WORK {
+            if i > 0 && vm.work.get().wrapping_sub(begun) + vm.decimal_units(v) > nstep::STEP_WORK {
                 return Err(vm.need_py());
             }
             // CPython has written the earlier arguments when `str()` raises
@@ -4505,11 +4505,11 @@ fn fold_run(
     raw: &mut [u64; 6],
     priced: bool,
 ) -> Result<Option<Value>, Raised> {
-    let start = vm.work;
+    let start = vm.work.get();
     let kind = raw[0];
     let mut n = 0u64;
     loop {
-        if n + vm.work.wrapping_sub(start) >= nstep::STEP_WORK {
+        if n + vm.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
             vm.burn(n);
             return Ok(None);
         }
@@ -8262,10 +8262,10 @@ fn pl_hash_tuple(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         i += 1;
     }
     let n = vm.tuple_len(t);
-    let start = vm.work;
+    let start = vm.work.get();
     let mut k = 0u64;
     while i < n {
-        if k + vm.work.wrapping_sub(start) >= nstep::STEP_WORK {
+        if k + vm.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
             break;
         }
         let x = vm.vslot(t, u32::try_from(i).unwrap_or(0));
@@ -9663,9 +9663,9 @@ fn view_isdisjoint(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     }
     // Lookups of keys with equal hashes are charged by the slots they
     // pass: past a step's work the twin goes on, a safepoint per item.
-    let start = vm.work;
+    let start = vm.work.get();
     for &x in &vm.collect(o)? {
-        if vm.work.wrapping_sub(start) >= nstep::STEP_WORK {
+        if vm.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
             return Err(vm.need_py());
         }
         if vm.contains(v, x)? {

@@ -430,7 +430,7 @@ fn dump_start(
         &mut stack,
         &mut active,
         &mut out,
-        vm.work,
+        vm.work.get(),
     )?;
     // Even a container with one large leaf must bring forward control polling.
     vm.burn(out.len() as u64 / 64);
@@ -638,7 +638,7 @@ impl Vm {
             return Ok(S::More);
         }
         let enc = Enc::read(self, indent, ks, is, raw[dw::FLAGS]);
-        let w0 = self.work;
+        let w0 = self.work.get();
         let mut stack = load_levels(self, levels)?;
         let mut active = NativeIds::default();
         if enc.has(CIRCULAR) {
@@ -862,7 +862,7 @@ fn encode(
         () => {
             vm.burn(work - paid + (out.len() - charged) as u64 / 64);
             (paid, charged) = (work, out.len());
-            if vm.work.wrapping_sub(w0) >= STEP_WORK && !stack.is_empty() {
+            if vm.work.get().wrapping_sub(w0) >= STEP_WORK && !stack.is_empty() {
                 end!(Ended::More);
             }
         };
@@ -1860,10 +1860,10 @@ fn scan_go(
     wd: &mut [u64; w::N],
     aux: &mut Value,
 ) -> Result<Option<Value>, Raised> {
-    let w0 = vm.work;
+    let w0 = vm.work.get();
     let idx = wd[w::FLAGS] & IDX != 0;
     loop {
-        let spent = vm.work.wrapping_sub(w0);
+        let spent = vm.work.get().wrapping_sub(w0);
         if spent >= STEP_WORK {
             return Ok(None);
         }
@@ -2041,7 +2041,7 @@ fn run(
                     count += 1;
                     if count.is_multiple_of(1024) {
                         vm.burn(1024);
-                        if vm.work.wrapping_sub(w0) >= STEP_WORK || count > room {
+                        if vm.work.get().wrapping_sub(w0) >= STEP_WORK || count > room {
                             stop!(Ran::More, j);
                         }
                     }

@@ -1012,7 +1012,7 @@ pub struct Vm {
     /// each heap-int operation reads, which take time but no fuel
     /// (`Vm::binop_in`), wrapping: a chunked native's step stops after
     /// [`crate::nstep::STEP_WORK`] of it.
-    pub(crate) work: u64,
+    pub(crate) work: core::cell::Cell<u64>,
     /// Set by the dispatch loop's `CALL` just before it calls a builtin,
     /// taken by [`Vm::call_native`]: only such a call may park before it
     /// starts (re-running the instruction), not a builtin a native calls.
@@ -1441,7 +1441,7 @@ impl Vm {
             check_before: false,
             long_build: false,
             text_over: core::cell::Cell::new(0),
-            work: 0,
+            work: core::cell::Cell::new(0),
             direct_call: false,
             tasks: Vec::new(),
             task_hint: 0,
@@ -1748,7 +1748,7 @@ impl Vm {
             check_before: *check_before,
             long_build: *long_build,
             text_over: core::cell::Cell::new(text_over.get()),
-            work: *work,
+            work: core::cell::Cell::new(work.get()),
             direct_call: *direct_call,
             tasks: {
                 debug_assert!(tasks.is_empty());

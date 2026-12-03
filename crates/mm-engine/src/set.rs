@@ -1562,7 +1562,7 @@ impl Vm {
     /// work is spent.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn bulk_run(&mut self, b: &mut Bulk, limit: bool) -> Result<Flow, Raised> {
-        let start = self.work;
+        let start = self.work.get();
         let mut units = 0u64;
         let r = self.bulk_phases(b, limit, start, &mut units);
         self.burn(units);
@@ -1588,7 +1588,7 @@ impl Vm {
         // free runs ([`ITEM_WALK`]).
         let mut free = 0u64;
         loop {
-            let spent = *units + free + self.work.wrapping_sub(start);
+            let spent = *units + free + self.work.get().wrapping_sub(start);
             if limit && spent >= crate::nstep::STEP_WORK {
                 return Ok(Flow::More);
             }
@@ -1689,7 +1689,7 @@ impl Vm {
                 let unit = self.bulk_unit(out, other);
                 for &x in &buf[..n] {
                     b.room = !limit
-                        || *units + free + self.work.wrapping_sub(start)
+                        || *units + free + self.work.get().wrapping_sub(start)
                             < crate::nstep::STEP_WORK / 4;
                     *units += unit;
                     free += ITEM_WALK;
@@ -1717,7 +1717,7 @@ impl Vm {
                     // stops.
                     if b.nk != Value::UNDEFINED
                         || limit
-                            && *units + free + self.work.wrapping_sub(start)
+                            && *units + free + self.work.get().wrapping_sub(start)
                                 >= crate::nstep::STEP_WORK
                     {
                         break;

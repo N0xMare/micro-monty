@@ -2586,7 +2586,7 @@ impl Vm {
     /// on in `_steps` (nothing allocated for a job done in one step).
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn job_run(&mut self, mut j: Job) -> Result<Value, Raised> {
-        let start = self.work;
+        let start = self.work.get();
         if let Some(v) = self.job_go(&mut j, start)? {
             return Ok(v);
         }
@@ -2612,7 +2612,7 @@ impl Vm {
             return Err(self.bad_step());
         };
         let mut j = Job { kind, v, w };
-        let start = self.work;
+        let start = self.work.get();
         if let Some(x) = self.job_go(&mut j, start)? {
             return Ok(Step::Done(x));
         }
@@ -2643,7 +2643,7 @@ impl Vm {
     /// Fuel units left in the step that started at `start`.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn job_left(&self, start: u64) -> u64 {
-        crate::nstep::STEP_WORK.saturating_sub(self.work.wrapping_sub(start))
+        crate::nstep::STEP_WORK.saturating_sub(self.work.get().wrapping_sub(start))
     }
 
     /// Runs `j` until it is done (its value) or has done a step's work
