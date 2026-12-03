@@ -71,11 +71,17 @@ enum Fmt {
 /// Python's `repr(float)`.
 #[must_use]
 pub fn float_repr(f: f64) -> String {
+    float_repr_exact(f).0
+}
+
+/// [`float_repr`], and whether it measured exact distances to pick the
+/// nearest digits ([`nearest_shortest`]), which takes about as long again.
+fn float_repr_exact(f: f64) -> (String, bool) {
     if f.is_nan() {
-        return "nan".into();
+        return ("nan".into(), false);
     }
     if f.is_infinite() {
-        return if f > 0.0 { "inf".into() } else { "-inf".into() };
+        return (if f > 0.0 { "inf".into() } else { "-inf".into() }, false);
     }
     let s = format!("{f:e}");
     let (neg, s) = match s.strip_prefix('-') {
@@ -85,7 +91,7 @@ pub fn float_repr(f: f64) -> String {
     let (mant, exp) = s.split_once('e').unwrap_or((s, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
     let mut digits: String = mant.chars().filter(char::is_ascii_digit).collect();
-    nearest_shortest(f.abs(), &mut digits, exp);
+    let exact = nearest_shortest(f.abs(), &mut digits, exp);
     let mut out = String::new();
     if neg {
         out.push('-');
@@ -120,17 +126,18 @@ pub fn float_repr(f: f64) -> String {
         let e = decpt - 1;
         let _ = write!(out, "e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs());
     }
-    out
+    (out, exact)
 }
 
 /// `core` prints a shortest round-tripping digit string, but when two
 /// strings of that length round-trip it may not pick the one nearest `f`
-/// (CPython does, ties to even). Checks the neighbours of the last digit.
-fn nearest_shortest(f: f64, digits: &mut String, exp: i32) {
+/// (CPython does, ties to even). Checks the neighbours of the last digit;
+/// whether one round-trips, so exact distances were measured.
+fn nearest_shortest(f: f64, digits: &mut String, exp: i32) -> bool {
     use crate::bigint::Big;
     let n = digits.len();
     if n < 2 {
-        return;
+        return false;
     }
     let q = exp - (i32::try_from(n).unwrap_or(0) - 1);
     let last = digits.as_bytes()[n - 1];
@@ -151,7 +158,7 @@ fn nearest_shortest(f: f64, digits: &mut String, exp: i32) {
         .filter(|&d| parses(d))
         .collect();
     if alts.is_empty() {
-        return;
+        return false;
     }
     // Exact distances: scale D * 10^q and m * 2^e to integers.
     let bits = f.to_bits();
@@ -191,6 +198,7 @@ fn nearest_shortest(f: f64, digits: &mut String, exp: i32) {
         digits.pop();
         digits.push(char::from(best));
     }
+    true
 }
 
 /// Python's `repr(str)`.
@@ -571,7 +579,11 @@ impl Vm {
 
     /// Whether the prelude's `_repr_of` renders `v` as the native walk does:
     /// the builtin containers it walks level by level.
+    /// A subclass of one without its own `__repr__` shows its value (a set
+    /// subclass inside its class name), which the twin renders too: walked
+    /// whole, a 4M-item list subclass was one 235 to 291 ms step [M].
     fn repr_twin_handles(&self, v: Value) -> bool {
+        let v = self.backing(v).unwrap_or(v);
         !v.is_obj_kind(ty::INST as u8)
             && matches!(
                 self.type_of(v),
@@ -1085,7 +1097,14 @@ impl Vm {
                 continue;
             }
             if let Some(f) = v.as_float() {
-                writer!().push_str(&float_repr(f));
+                let (text, exact) = float_repr_exact(f);
+                writer!().push_str(&text);
+                // A float's repr counts as two visits toward the budget,
+                // and ten when it measured exact distances, charging no
+                // fuel: at one visit a slice of 2^17 was one step of 18 to
+                // 26 ms (whole floats), 33 to 40 ms (random()) and 49 to
+                // 86 ms (subnormals) [M].
+                self.work.set(self.work.get() + 1 + 8 * u64::from(exact));
                 continue;
             }
             // A long text, or a big int once the budget is spent, is left

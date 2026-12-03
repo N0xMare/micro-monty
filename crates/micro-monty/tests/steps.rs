@@ -3639,6 +3639,28 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "d = datetime.datetime.fromisoformat(s)",
         1,
     ),
+    // `repr` of a list subclass, at the top and nested: walked whole, 235
+    // to 291 ms in one step [M].
+    (
+        Row::Bounded,
+        "class L(list):\n    pass\nx = L(range(4_000_000))",
+        "s = repr(x)",
+        1,
+    ),
+    (
+        Row::Bounded,
+        "class L(list):\n    pass\nx = [L(range(4_000_000))]",
+        "s = repr(x)",
+        1,
+    ),
+    // Floats whose nearest digits need exact distances: 2^17 of them in a
+    // slice were one 49 to 86 ms step [M].
+    (
+        Row::Bounded,
+        "xs = [i * 5e-324 for i in range(1, 800_000, 2)]",
+        "s = repr(xs)",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has

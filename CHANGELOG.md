@@ -119,6 +119,10 @@ hashes are pre-release history, kept in the private archive
   inputs were one 67–87 ms and 41–43 ms step, now 21–25 ms and 14 µs [M].
   Under a fuel limit a long `fromisoformat` parks before it starts when the
   fuel left cannot pay its charge, as `sorted` does.
+- `repr` of a container subclass without its own `__repr__` walks a slice
+  a step as its base does (4M items: one 235–291 ms step, now 5–9 ms), and
+  a float counts toward the slice by its digit work (2^17 subnormals: one
+  49–86 ms step, now 15–22 ms) [M].
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates

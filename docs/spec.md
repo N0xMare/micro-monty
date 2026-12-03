@@ -943,7 +943,10 @@ messages; copy wording where behaviour matches.
   per 16 words, clearing the group registers a step per 16, a shape's
   transitions a unit per 8. A container
   `repr` walks at most `REPR_SLICE` (2^17) visits natively, with or
-  without a fuel limit, before the twin goes on.
+  without a fuel limit, before the twin goes on; so does one of a
+  subclass without its own `__repr__`. A float counts two visits, ten when
+  its shortest digits need exact distances (a slice of 2^17 subnormals at
+  one visit was one 49–86 ms step [M]).
 - **Allocations outside the arena are bounded too.** The compiler's AST and
   bytecode buffers count against the source limits; natives build results in the
   arena, not in unbounded Rust `Vec`s (§11).
