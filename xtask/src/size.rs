@@ -21,10 +21,11 @@
 //! - Any growth past the base, one byte or more, needs a git trailer
 //!   `Size: <artifact> <±bytes> <why>` naming the artifact in a commit
 //!   since the base: it says why, and the measured net change is what is
-//!   judged, so the trailers' bytes need not add up to it. A commit that a
-//!   later one reverts counts for nothing. Growth in a tree with
-//!   uncommitted changes, untracked build inputs included, always fails:
-//!   no commit message can explain it.
+//!   judged, so the trailers' bytes need not add up to it. A trailer whose
+//!   bytes are not a rise (`-100`, `+0`) explains a shrink and covers no
+//!   growth. A commit that a later one reverts counts for nothing.
+//!   Growth in a tree with uncommitted changes, untracked build inputs
+//!   included, always fails: no commit message can explain it.
 //! - Growth past the release needs a budget: the last line
 //!   `<tag> <artifact> <±bytes> <why>` for that release and artifact in
 //!   [`BUDGET`] as the base holds it, 0 without one. The owner raises it by
@@ -400,7 +401,9 @@ fn judge(
     }
     // A rise needs a reason, not arithmetic: the net change is measured
     // here, and each trailer's bytes are its own commit's, on its own base.
-    let named = |artifact: &str| trailers.iter().any(|(a, _)| a == artifact);
+    // The reason is a rise's: a trailer for a shrink (`-bytes`) says why
+    // the artifact got smaller, not why it grew.
+    let named = |artifact: &str| trailers.iter().any(|(a, b)| a == artifact && *b > 0);
     for (artifact, &bytes) in head {
         let mut line = format!("size: {artifact} {bytes} bytes");
         let old = base.get(artifact).copied();
@@ -752,6 +755,16 @@ mod tests {
         for bytes in ["+600", "+1024", "+999999"] {
             let named = t(&record("a", "A", &[&format!("hello.wasm {bytes} a table")]));
             assert_eq!(judge(&head, &base, None, &none, &named), ok, "{bytes}");
+        }
+        // A shrink's trailer is no reason for a rise: A shrinks with
+        // `-100`, B rises past it without a trailer: fails.
+        for bytes in ["-100", "+0", "-0"] {
+            let shrink = t(&record("a", "A", &[&format!("hello.wasm {bytes} smaller")]));
+            assert_eq!(
+                judge(&head, &base, None, &none, &shrink).len(),
+                1,
+                "{bytes}"
+            );
         }
         // A reverted commit's trailer covers nothing: A +1,024 with its
         // trailer, B reverts A, C rises +1,024 without one: fails. A revert

@@ -104,7 +104,7 @@ AGENTS.md has each gate's limits and the accept-line rule. The details of each c
 
 ## Size
 
-`cargo xtask size` (`xtask/src/size.rs`) builds each shipped artifact for the head, the base and the last `v*` tag, the references in worktrees outside the checkout, each with its own recipe where its xtask has `size --head`. Budgets in `xtask/size-budget.txt` are read from the base. A reverted commit's `Size:` trailer counts for nothing, and growth in a tree with uncommitted changes always fails. The `Size-Marks:` check names the trailer it wants when it fails.
+`cargo xtask size` (`xtask/src/size.rs`) builds each shipped artifact for the head, the base and the last `v*` tag, the references in worktrees outside the checkout, each with its own recipe where its xtask has `size --head`. Budgets in `xtask/size-budget.txt` are read from the base. A reverted commit's `Size:` trailer counts for nothing, a trailer whose bytes are not a rise (`-100`, `+0`) covers no growth, and growth in a tree with uncommitted changes always fails. The `Size-Marks:` check names the trailer it wants when it fails.
 
 ## Durability
 
