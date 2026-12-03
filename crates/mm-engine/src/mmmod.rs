@@ -331,8 +331,13 @@ pub(crate) fn mm_caller(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `_mm.locals()`: the guest scope behind the prelude's `_locals` frame.
+/// `_mm.locals(True)`: the locals of the function a class statement runs
+/// in, past the bodies of the classes it is nested in, or `None` at module
+/// level (class-syntax `TypedDict` reads its annotations' names there, as
+/// CPython's `__annotate__` reads the names it closes over).
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn mm_locals(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
+pub(crate) fn mm_locals(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    let function = a.n > 0;
     let mut base = vm.frame_base;
     let mut sp = vm.specials.len();
     for _ in 0..vm.depth {
@@ -351,6 +356,12 @@ pub(crate) fn mm_locals(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
         let comp = code.reg_names.iter().any(in_comp);
         let class = code.varnames.first().is_some_and(|n| &**n == ".ns");
         vm.burn(code.reg_names.len() as u64);
+        if function && class {
+            continue;
+        }
+        if function && code.is_module {
+            return Ok(Value::NONE);
+        }
         if !comp && (code.is_module || class) {
             let ns = if class {
                 vm.stack[base]

@@ -922,9 +922,13 @@ impl<'s, 'a> Parser<'s, 'a> {
             {
                 // `__annotations__['x'] = 'int'`, stringized as under
                 // `from __future__ import annotations`.
-                let text = crate::unparse::annotation(&ann, self.src);
+                let (text, names) = crate::unparse::annotation(&ann, self.src);
                 self.pending = Some(annotation_store(n, text, pos));
                 self.annotations += 1;
+                return Ok(Stmt {
+                    kind: StmtKind::AnnAssign(first, value, names),
+                    pos,
+                });
             }
             let ann = self.tree.then(|| Box::new(ann));
             return Ok(Stmt {

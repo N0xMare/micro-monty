@@ -465,8 +465,10 @@ pub enum StmtKind {
     Assign(Vec<Expr>, Expr),
     /// `target op= value`.
     AugAssign(Expr, BinOp, Expr),
-    /// `target: annotation [= value]` (the annotation is never evaluated,
-    /// and kept only by `mm_parse::parse_tree`, for `ast`).
+    /// `target: annotation [= value]`. The annotation is never evaluated:
+    /// `mm_parse::parse_tree` keeps it, for `ast`; otherwise a class-body
+    /// annotation of a name keeps only the names it reads, as a `Tuple` of
+    /// `Name`s, which the symbol table captures from enclosing functions.
     AnnAssign(Expr, Option<Expr>, Option<Box<Expr>>),
     /// `if test: body else: orelse`.
     If(Expr, Vec<Stmt>, Vec<Stmt>),

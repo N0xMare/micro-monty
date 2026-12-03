@@ -273,10 +273,20 @@ impl Lower<'_> {
                 let lowered = self.expr(&a.annotation);
                 self.depth = depth;
                 let src = core::str::from_utf8(self.src).unwrap_or_default();
-                let text = match lowered {
+                let (text, names) = match lowered {
                     Ok(e) => crate::unparse::annotation(&e, src),
-                    Err(_) => crate::unparse::slice(src, self.pos(&*a.annotation)).to_string(),
+                    Err(_) => (
+                        crate::unparse::slice(src, self.pos(&*a.annotation)).to_string(),
+                        None,
+                    ),
                 };
+                if let Some(Stmt {
+                    kind: StmtKind::AnnAssign(_, _, slot),
+                    ..
+                }) = out.last_mut()
+                {
+                    *slot = names;
+                }
                 out.push(crate::parser::annotation_store(
                     n.id.as_str(),
                     text,

@@ -10,7 +10,7 @@
 //! past `MAX_DEPTH` levels of both the annotation is copied from the source
 //! too.
 
-use alloc::string::String;
+use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt::Write as _;
 use mm_compile::ast::{BinOp, BoolOp, CmpOp, Const, Expr, ExprKind, FPart, Pos, UnaryOp};
 
@@ -42,19 +42,28 @@ const MAX_DEPTH: u32 = 400;
 /// position and `src` the module source. An annotation holding a construct
 /// micro-monty rejects (a parser marker) is copied from the source whole,
 /// as the `ruff-oracle` lowering does when lowering it fails.
-pub(crate) fn annotation(e: &Expr, src: &str) -> String {
+///
+/// With it, the names the annotation reads, as a tuple of `Name`s, or
+/// `None` when it reads none or is copied from the source: what an
+/// annotation in a class body captures from enclosing functions, as
+/// CPython 3.14's `__annotate__` closes over them (the symbol table reads
+/// the tuple from the `AnnAssign`; the compiler never evaluates it).
+pub(crate) fn annotation(e: &Expr, src: &str) -> (String, Option<Box<Expr>>) {
     let mut out = String::new();
+    let mut names = Vec::new();
     let mut u = Unparser {
         src,
         out: &mut out,
+        names: &mut names,
         bad: false,
         depth: 0,
     };
     u.expr(e, PR_TEST);
     if u.bad {
-        return String::from(slice(src, e.pos));
+        return (String::from(slice(src, e.pos)), None);
     }
-    out
+    let names = (!names.is_empty()).then(|| Box::new(Expr::new(ExprKind::Tuple(names), e.pos)));
+    (out, names)
 }
 
 /// The source text at `pos` (lines from 1, character columns).
@@ -82,6 +91,8 @@ fn offset(src: &str, line: u32, col: u32) -> usize {
 struct Unparser<'a> {
     src: &'a str,
     out: &'a mut String,
+    /// The `Name`s written so far.
+    names: &'a mut Vec<Expr>,
     /// A parser marker was reached, or `MAX_DEPTH`.
     bad: bool,
     depth: u32,
@@ -129,7 +140,10 @@ impl Unparser<'_> {
     #[allow(clippy::too_many_lines, reason = "one arm per expression kind")]
     fn node(&mut self, e: &Expr, level: u8) {
         match &e.kind {
-            ExprKind::Name(n) => self.out.push_str(n),
+            ExprKind::Name(n) => {
+                self.out.push_str(n);
+                self.names.push(Expr::new(ExprKind::Name(n.clone()), e.pos));
+            }
             ExprKind::Attribute(v, attr) => {
                 self.expr(v, PR_ATOM);
                 self.out.push('.');
@@ -355,6 +369,7 @@ impl Unparser<'_> {
                     let mut u = Unparser {
                         src: self.src,
                         out: &mut inner,
+                        names: &mut *self.names,
                         bad: false,
                         depth: self.depth,
                     };

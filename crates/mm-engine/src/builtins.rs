@@ -1859,7 +1859,7 @@ const DEFS: &[Def] = &[
     p!("_class_slot", 3, 3, pl_class_slot),
     p!("_index_callable", 1, 1, pl_index_callable),
     n!("locals", None, 0, 0, NO, NO, bi_locals),
-    m!("_mm", "locals", 0, 0, NO, NO, crate::mmmod::mm_locals),
+    m!("_mm", "locals", 0, 1, NO, NO, crate::mmmod::mm_locals),
 ];
 
 // ------------------------------------------------------- packed table

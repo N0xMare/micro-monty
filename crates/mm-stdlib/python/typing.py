@@ -753,6 +753,11 @@ class TypedDict(dict):
             namespace = caller(1, None)
             if namespace is None:
                 namespace = {}
+            if '<locals>' in cls.__qualname__:
+                # Defined in a function: the names its annotations read
+                # from there, as CPython's __annotate__ closes over them.
+                from _mm import locals
+                namespace = {**namespace, **(locals(True) or {})}
         for name, field in own.items():
             if not _functional and type(field) is str:
                 # Annotations are source text. Only inspect the leading

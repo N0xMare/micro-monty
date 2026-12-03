@@ -177,8 +177,10 @@ annotations for simple names are stored as source strings in
 without `__annotations__` and leaves those class annotation strings as-is.
 
 On class-syntax `TypedDict` fields, `Required`, `NotRequired` and `ReadOnly`
-recognized from the class or module namespace raise `TypeError`; use the
-functional form instead. The check does not consult function-local bindings.
+recognized from the class, an enclosing function or the module namespace
+raise `TypeError`; use the functional form instead. A class-body annotation
+captures the names it reads from enclosing functions, as CPython's
+`__annotate__` closes over them, without evaluating them.
 
 - Literals: `int` (arbitrary precision), `float`, `complex`, `str`, `bytes`,
   `bytearray` (§7.4), f-strings, `list`, `tuple`, `dict`, `set`, `None`,

@@ -370,7 +370,11 @@ impl Builder {
                 self.target(t)?;
                 self.expr(v)?;
             }
-            StmtKind::AnnAssign(t, v, _) => {
+            StmtKind::AnnAssign(t, v, ann) => {
+                // A class-body annotation's names (see `StmtKind::AnnAssign`).
+                if let Some(ann) = ann {
+                    self.expr(ann)?;
+                }
                 if let Some(v) = v {
                     self.expr(v)?;
                     self.target(t)?;

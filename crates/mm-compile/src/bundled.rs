@@ -34,6 +34,7 @@ const CORE: &[&str] = &[
     "host_help",
     "os_function",
     "rec_new",
+    "locals",
 ];
 const DATETIME: &[&str] = &["dt_iso", "dt_ord", "dt_ymd", "dt_strptime"];
 const ASYNCIO: &[&str] = &[
@@ -85,14 +86,10 @@ impl Natives {
             }
             n -= DATETIME.len();
         }
-        if self.asyncio {
-            if n < ASYNCIO.len() {
-                return Some(ASYNCIO[n]);
-            }
-            n -= ASYNCIO.len();
+        if self.asyncio && n < ASYNCIO.len() {
+            return Some(ASYNCIO[n]);
         }
-        // Leave existing bundled imports at their packed indices.
-        if n == 0 { Some("locals") } else { None }
+        None
     }
 
     #[cfg(feature = "bundled")]

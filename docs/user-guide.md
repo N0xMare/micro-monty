@@ -1900,9 +1900,10 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
   do not supply evaluated annotations to `typing.get_type_hints`.
   For `Required`, `NotRequired`, or
   `ReadOnly` in a `TypedDict` field, use the functional form, such as
-  `TypedDict('Row', {'id': Required[int]})`. Class syntax rejects qualifiers
-  it recognizes by looking in the class and module namespaces; it does not
-  consult function-local bindings. `functools.singledispatch`'s `register`
+  `TypedDict('Row', {'id': Required[int]})`. Class syntax rejects the
+  qualifiers it recognizes by the names an annotation reads, looked up as
+  CPython would: in the class, the functions it is defined in, then the
+  module. `functools.singledispatch`'s `register`
   cannot take the type from an annotation (`@f.register` over
   `def _(x: int)` raises `TypeError`); name it: `@f.register(int)`.
 - **`bytearray`** works (constructors, item and slice assignment, the
