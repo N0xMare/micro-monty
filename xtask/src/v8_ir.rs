@@ -301,6 +301,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             accepted: &raised,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: floors::exact,
         },
         false,
@@ -326,6 +327,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         accepted: &raised,
         past: &past,
         swept: &|name| includes(&swept, name),
+        rekeys: false,
         band: floors::exact,
     };
     let (against, errors) = if tag && !write {

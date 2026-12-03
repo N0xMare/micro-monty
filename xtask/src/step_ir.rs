@@ -41,6 +41,12 @@
 //! only past [`band`], which covers how far one binary's count moves between
 //! reads. Open rows are not counted.
 //!
+//! A floor's key holds the harness's blob ids ([`HARNESS`]) beside the
+//! counting method, so a harness change makes every floor stale: its build
+//! (which excludes `tests/`) is recounted with the head's harness copied
+//! into its tree, and `--write-floors` writes that recount under the head's
+//! key ([`floors::Rules::rekeys`]), so the recount runs once.
+//!
 //! No base is built: the floors are the base's file, the lowest each count
 //! has been, so the head against its floor is at least as strict as the
 //! head against the base. Nor is a tag: at one (`just pretag`) the gate
@@ -101,6 +107,14 @@ const LIBTEST: [&str; 4] = [
     "--ignored",
     "--nocapture",
     "--test-threads=1",
+];
+/// The step harness. Its blob ids are in every count's key: one more row
+/// in `SITES` moved unrelated counts by half a million instructions [M],
+/// so a count of one harness is no floor for another. A stale floor's
+/// build is recounted with the head's harness in its tree.
+const HARNESS: [&str; 2] = [
+    "crates/micro-monty/tests/steps.rs",
+    "crates/micro-monty/tests/steps_mimalloc.rs",
 ];
 /// The functions a target step runs in (`tests/steps.rs`).
 const TARGETS: [&str; 3] = ["counted_first", "counted_most", "counted_last"];
@@ -208,13 +222,15 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if libcs.is_empty() {
         return Err("step-ir: --libc takes glibc, musl or mimalloc".to_owned());
     }
-    let method = format!(
-        "{COUNTING}; {}; {}",
-        version(&valgrind),
-        floors::host(&valgrind)
-    );
+    let harness = HARNESS
+        .iter()
+        .map(|f| git(&root, &["hash-object", "--", f]))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(" ");
+    let method = format!("{COUNTING}; harness {harness}; {}", version(&valgrind));
+    let host = floors::host(&valgrind);
     if let Some(listing) = listing {
-        return rows_have_floors(&root, &method, Path::new(&listing));
+        return rows_have_floors(&root, &method, &host, Path::new(&listing));
     }
     let base = git(&root, &["merge-base", &base_rev, "HEAD"])?;
     let tag = git(
@@ -242,7 +258,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         .iter()
         .map(|(name, row)| {
             let libc = name.split('/').next().unwrap_or_default();
-            (name.clone(), key(&method, libc, &row.hash))
+            (name.clone(), key(&method, &host, libc, &row.hash))
         })
         .collect();
     if write {
@@ -291,6 +307,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     for (sha, names) in &stale {
         let tree = crate::shipped::refs_dir("step-ir").join("floor-src");
         checkout(&root, &tree, sha)?;
+        for f in HARNESS {
+            fs::copy(root.join(f), tree.join(f))
+                .map_err(|e| format!("step-ir: the head's {f} into {}: {e}", tree.display()))?;
+        }
         let mut binaries = Vec::new();
         for libc in libcs
             .iter()
@@ -299,7 +319,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             let dir = crate::shipped::refs_dir("step-ir").join(format!("floor-{}", libc.target));
             binaries.push((libc.name, build(&tree, &dir, libc)?));
         }
-        let measured = measure(&valgrind, &binaries, &|_| true);
+        // Only the names the build's floors hold: a row added since may
+        // need what that build's engine does not have.
+        let measured = measure(&valgrind, &binaries, &|name| {
+            names.iter().any(|n| n == name)
+        });
         let _ = fs::remove_dir_all(scratch_root());
         recounts.push(measured?.0);
     }
@@ -327,6 +351,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             accepted: &accepted,
             past: &past,
             swept: &|_| false,
+            rekeys: true,
             band,
         },
         write,
@@ -377,14 +402,20 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     )
 }
 
-/// A count's floor key: the counting `method`, the libc with the
-/// environment [`pinned`] for it, and the row's hash.
-fn key(method: &str, libc: &str, hash: &str) -> String {
+/// A count's floor key: of the counting `method` (with the harness), the
+/// libc with the environment [`pinned`] for it and the row's hash; then,
+/// after a `-`, of the `host` ([`floors::host`]), so a line from another
+/// host is told from one of another method ([`rows_have_floors`]).
+fn key(method: &str, host: &str, libc: &str, hash: &str) -> String {
     let mut counting = format!("{method}; {libc}");
     for (k, v) in pinned(libc) {
         counting.extend([" ", k, "=", v]);
     }
-    floors::key(&counting, hash)
+    format!(
+        "{}-{}",
+        floors::key(&counting, hash),
+        &source_hash(host.as_bytes())[..8]
+    )
 }
 
 /// The dev tier's check (`step-ir-rows`, no callgrind): every bounded row
@@ -394,7 +425,7 @@ fn key(method: &str, libc: &str, hash: &str) -> String {
 /// so a lane that adds or edits a row writes its floors in the same
 /// change. The listing is read once and removed, so a run that did not
 /// write one fails here rather than passing on a stale file.
-fn rows_have_floors(root: &Path, method: &str, listing: &Path) -> Result<(), String> {
+fn rows_have_floors(root: &Path, method: &str, host: &str, listing: &Path) -> Result<(), String> {
     let text = fs::read_to_string(listing).map_err(|e| {
         format!(
             "step-ir: no row listing at {} ({e}): did `step_instructions` run?",
@@ -428,7 +459,7 @@ fn rows_have_floors(root: &Path, method: &str, listing: &Path) -> Result<(), Str
             }
             let name = format!("{libc}/{hash}");
             match floors.get(&name) {
-                Some(f) if f.key == key(method, libc, hash) => {}
+                Some(f) if f.key == key(method, host, libc, hash) => {}
                 Some(_) => missing.push(format!(
                     "#{index} {name}: its line has another key (another counting \
                      method, valgrind or host)"

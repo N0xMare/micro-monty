@@ -359,6 +359,11 @@ pub(crate) struct Rules<'a> {
     /// it and still be the same count: 0 for an exact count ([`exact`]);
     /// replay-ir's sessions race inside the worker.
     pub(crate) band: fn(&str, u64) -> u64,
+    /// Whether `--write-floors` moves a recounted stale floor that the head
+    /// does not move to this run's key, with its build and its recount, so
+    /// the next run need not recount it (step-ir, whose recount is a whole
+    /// count of another build). The file may then hold either line.
+    pub(crate) rekeys: bool,
 }
 
 /// The geomean of `head`'s ratios to `floors` over the names `of` takes
@@ -528,6 +533,16 @@ pub(crate) fn judge(
                     f.count
                 );
                 (held.unwrap_or(at_head), why)
+            }
+            Some(f)
+                if rules.rekeys
+                    && sides.recounted.contains_key(name)
+                    && (write || have.get(name) == Some(f)) =>
+            {
+                (
+                    f.clone(),
+                    "a stale floor's recount, under this run's key".to_owned(),
+                )
             }
             Some(_) => {
                 let why = if sides.recounted.contains_key(name) {
@@ -801,6 +816,7 @@ mod tests {
             accepted: &accepted,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: exact,
         };
         // The file as the base has it: the raise and the new count are
@@ -849,6 +865,7 @@ mod tests {
             accepted: &none_accepted,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: exact,
         };
         let (_, errors) = judge(&dir, "native-ir", &sides, &no_line, true).unwrap();
@@ -886,6 +903,7 @@ mod tests {
                 accepted,
                 past: &past,
                 swept: &|_| false,
+                rekeys: false,
                 band: exact,
             };
             judge(&dir, "native-ir", &sides, &rules, write).unwrap()
@@ -947,6 +965,7 @@ mod tests {
             accepted: &never,
             past: &past,
             swept: &program,
+            rekeys: false,
             band: exact,
         };
         let (_, errors) = judge(&dir, "native-ir", &sides, &swept, false).unwrap();
@@ -969,6 +988,7 @@ mod tests {
             accepted: &never,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: exact,
         };
         write(&dir, "native-ir", &base).unwrap();
@@ -990,6 +1010,7 @@ mod tests {
             accepted: &never,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: |_, f| f / 1_000,
         };
         for (h, moves) in [(9_990, false), (9_989, true)] {
@@ -1073,6 +1094,7 @@ mod tests {
             accepted: &line,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: |_, f| f / 1_000,
         };
         let judged = |dir: &Path, sha: &str, h: u64, write: bool| {
@@ -1140,6 +1162,7 @@ mod tests {
             accepted: &no_line,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: exact,
         };
         // Host b counts 4 more on fib than host a does, on every build.
@@ -1201,6 +1224,54 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A gate that rekeys (step-ir) writes an unmoved stale floor as its
+    /// recount under this run's key, on the floor's build, and passes the
+    /// file with either line.
+    #[test]
+    fn a_rekeying_gate_writes_a_recount_under_this_run_s_key() {
+        let base = Floors::from([("fib".to_owned(), keyed(1_000, "b-1", "k-a"))]);
+        let (dir, sha) = repo("rekeys", &base);
+        let none = Counts::new();
+        let no_line = |_: &str, _: f64| false;
+        let rules = Rules {
+            accepted: &no_line,
+            past: &past,
+            swept: &|_| false,
+            band: exact,
+            rekeys: true,
+        };
+        let keys_b = keys(&["fib"], "k-b");
+        let recount = counts(&[("fib", 1_100)]);
+        let side = |head| Sides {
+            base: &sha,
+            tag: false,
+            head,
+            base_counts: &none,
+            keys: &keys_b,
+            head_build: "b-2",
+            recounted: &recount,
+        };
+        let head = counts(&[("fib", 1_100)]);
+        let (against, errors) = judge(&dir, "native-ir", &side(&head), &rules, false).unwrap();
+        assert!(errors.is_empty(), "the base's line: {errors:?}");
+        assert_eq!(against["fib"], 1_100);
+        judge(&dir, "native-ir", &side(&head), &rules, true).unwrap();
+        assert_eq!(
+            here(&dir, "native-ir").unwrap()["fib"],
+            keyed(1_100, "b-1", "k-b")
+        );
+        let (_, errors) = judge(&dir, "native-ir", &side(&head), &rules, false).unwrap();
+        assert!(errors.is_empty(), "the rekeyed line: {errors:?}");
+        // A gate that does not rekey keeps the base's line.
+        let kept = Rules {
+            rekeys: false,
+            ..rules
+        };
+        let (_, errors) = judge(&dir, "native-ir", &side(&head), &kept, false).unwrap();
+        assert!(!errors.is_empty(), "the file must hold the base's line");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_recounted_floor_is_named_as_such() {
         // Two lines for one name would leave one unread.
@@ -1230,6 +1301,7 @@ mod tests {
             accepted: &line,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: exact,
         };
         let (_, errors) = judge(&dir, "native-ir", &sides, &rules, false).unwrap();
@@ -1271,6 +1343,7 @@ mod tests {
             accepted: &never,
             past: &past,
             swept: &|_| true,
+            rekeys: false,
             band: exact,
         };
         judge(&dir, "native-ir", &sides, &rules, true).unwrap();
@@ -1284,6 +1357,7 @@ mod tests {
             accepted: &never,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: exact,
         };
         let (_, errors) = judge(&dir, "native-ir", &sides, &not_swept, false).unwrap();
@@ -1348,6 +1422,7 @@ mod tests {
             accepted: &accepted,
             past: &past,
             swept: &|_| false,
+            rekeys: false,
             band: exact,
         };
         let good = Floors::from([
