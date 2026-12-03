@@ -409,6 +409,25 @@ fn check(args: &[String]) -> Result<(), String> {
     if dev_only && release_gate {
         return Err("check: --dev-only and --release-gate pick opposite tiers".into());
     }
+    // Every stage inherits this environment, so a variable that picks the
+    // binary, the cases or the policy a stage runs (`MM` another `mm`,
+    // `MM_CASE` a few own cases, `MM_GC_STRESS` a mode the durability
+    // gate does not judge fuel in, `MM_BLESS` golden images rewritten
+    // rather than checked) would change what the gate judges and still
+    // pass. Only the accept lines' variables, which stand for a commit's
+    // lines, and where reference builds go are taken.
+    let inherited: Vec<String> = env::vars_os()
+        .filter(|(_, v)| !v.is_empty())
+        .filter_map(|(k, _)| k.into_string().ok())
+        .filter(|k| (k == "MM" || k.starts_with("MM_")) && !CHECK_ENV.contains(&k.as_str()))
+        .collect();
+    if !inherited.is_empty() {
+        return Err(format!(
+            "check: {} set: it would change what the stages run; unset it (the gate takes only {})",
+            inherited.join(", "),
+            CHECK_ENV.join(", ")
+        ));
+    }
     if timed_steps && !release_gate {
         return Err("check: --timed-steps adds to the release gate; give --release-gate".into());
     }
@@ -1162,6 +1181,21 @@ fn check(args: &[String]) -> Result<(), String> {
     }
     check::run(stages, &root.join("target/check/logs"), serial, None)
 }
+
+/// The `MM_*` variables `check` runs with ([`check`] refuses the others):
+/// the accept lines' stand-ins for an uncommitted tree, and where the
+/// reference builds go or that the tag's retained counts are not used,
+/// which change no verdict.
+const CHECK_ENV: [&str; 8] = [
+    "MM_IR_ACCEPT",
+    "MM_WASM_IR_ACCEPT",
+    "MM_V8_IR_ACCEPT",
+    "MM_STEP_IR_ACCEPT",
+    "MM_DURABILITY_ACCEPT",
+    "MM_FUEL_ACCEPT",
+    "MM_REFS_DIR",
+    "MM_RECOUNT_TAG",
+];
 
 /// The dev tier's stages (`cargo xtask check` before a push): what failed
 /// lanes most and needs no machine to itself. The release gate, on main's

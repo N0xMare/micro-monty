@@ -272,7 +272,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         && !short_corpus
         && !record
         && !no_digest
-        && std::env::var_os("MM_GC_STRESS").is_none_or(|v| v.is_empty());
+        // Only the values `mm` stresses with: any other runs unstressed,
+        // and is judged as such.
+        && !matches!(std::env::var("MM_GC_STRESS").as_deref(), Ok("1" | "inc"));
     let unaccepted = if judge_change {
         entries_since(&root, &base, &recorded)?
     } else {
