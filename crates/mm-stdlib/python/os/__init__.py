@@ -375,6 +375,7 @@ def replace(*args, **kwargs):
     _fs('Path.rename', *_two_paths('replace', args, kwargs))
 
 
+@__mm_clinic__
 def scandir(path='.'):
     """Return an iterator of DirEntry objects for given path."""
     path = _path_arg('scandir', path, 'string, bytes, os.PathLike, integer or None')

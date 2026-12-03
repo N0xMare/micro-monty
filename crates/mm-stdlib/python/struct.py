@@ -98,6 +98,7 @@ def unpack(format, buffer, /):
     return _check(_unpack(_format(format), buffer, 0, True))
 
 
+@__mm_clinic__
 def unpack_from(format, /, buffer, offset=0):
     return _check(_unpack(_format(format), buffer, _index(offset), False))
 
@@ -156,12 +157,15 @@ class Struct:
     def pack_into(self, *args):
         return _pack_into(self._fmt, args)
 
+    @__mm_clinic__
     def unpack(self, buffer, /):
         return _check(_unpack(self._fmt, buffer, 0, True))
 
+    @__mm_clinic__
     def unpack_from(self, buffer, offset=0):
         return _check(_unpack(self._fmt, buffer, _index(offset), False))
 
+    @__mm_clinic__
     def iter_unpack(self, buffer, /):
         return iter_unpack(self._fmt, buffer)
 

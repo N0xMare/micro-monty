@@ -159,6 +159,7 @@ pub(crate) fn signature_code(names: &[String], argc: usize) -> Code {
             kwonly: u32::try_from(n - argc).unwrap_or(0),
             varargs: false,
             varkw: false,
+            clinic: false,
         },
         freevars: alloc::vec![reg(n)],
         freenames: alloc::vec![Arc::from("impl")],

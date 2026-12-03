@@ -1323,6 +1323,9 @@ impl<'a> Compiler<'a> {
                 let m = self.mark();
                 let mut decos = Vec::new();
                 for d in &f.decorators {
+                    if self.is_clinic_mark(d) {
+                        continue;
+                    }
                     self.expr(d)?;
                     let r = self.spill()?;
                     decos.push((r, d));
@@ -2389,6 +2392,23 @@ impl<'a> Compiler<'a> {
         self.spill()
     }
 
+    /// `@__mm_clinic__` in bundled source, which marks the function as a
+    /// stand-in for a C function ([`ParamSpec::clinic`]) instead of calling
+    /// a decorator. Elsewhere it is an ordinary name, so user code cannot
+    /// set the mark.
+    #[cfg_attr(
+        not(feature = "bundled"),
+        expect(clippy::unused_self, reason = "only bundled source carries the mark")
+    )]
+    fn is_clinic_mark(&self, d: &Expr) -> bool {
+        #[cfg(feature = "bundled")]
+        if self.natives.is_some() {
+            return matches!(&d.kind, ExprKind::Name(n) if n == "__mm_clinic__");
+        }
+        let _ = d;
+        false
+    }
+
     #[cfg_attr(mm_shipped, optimize(size))]
     fn function_body(&mut self, f: &'a FuncDef, scope: ScopeId, name: &str) -> R<usize> {
         let idx = self.codes.len();
@@ -2410,6 +2430,7 @@ impl<'a> Compiler<'a> {
             kwonly: u32::try_from(p.kwonly.len()).unwrap_or(0),
             varargs: p.vararg.is_some(),
             varkw: p.kwarg.is_some(),
+            clinic: f.decorators.iter().any(|d| self.is_clinic_mark(d)),
         };
         for s in &f.body {
             self.stmt(s)?;

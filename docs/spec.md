@@ -3555,8 +3555,18 @@ read-only view of the session's import registry. The prelude and bundled
 Python modules bind private engine functions with `from _mm import name`
 at build time. The encoded constant indexes the private native range; it
 needs no module, namespace or interned import name. `_mm` is not a module
-and user imports of it fail normally. `importlib.import_module` uses the
-same importer, with no path or loader hooks. Module features are part of
+and user imports of it fail normally. A bundled `def` that stands in for a
+CPython C function carries `@__mm_clinic__`, which the compiler drops from
+the decorators of bundled source only and records on the code as
+`ParamSpec::clinic` (the low bit of its encoded `posonly`); in user code it
+is an ordinary name. A call to it that fails to bind is reported as CPython's
+C parser would: `METH_NOARGS` or `METH_O` wording for a function of no
+parameter or one positional-only one, else `_PyArg_UnpackKeywords`'
+(missing, then given by name and position, then unknown, positions after the
+receiver). The mark is read only after binding has failed, so calls that
+bind cost the same. Only stand-ins whose signatures and C names match
+CPython's carry the mark (own case 1232 checks a sample of each family).
+`importlib.import_module` uses the same importer, with no path or loader hooks. Module features are part of
 the build id (§9.3). Native
 module namespaces are packed at build time in
 insertion order, with unique keys and a contiguous range for each module's

@@ -2621,7 +2621,7 @@ impl Vm {
         name: &str,
         posonly: &[String],
         kws: &[(Value, Value)],
-    ) -> Option<Raised> {
+    ) -> Option<String> {
         let mut list = String::new();
         for n in posonly {
             if kws.iter().any(|&(k, _)| self.str_ref(k) == n) {
@@ -2634,10 +2634,9 @@ impl Vm {
         if list.is_empty() {
             return None;
         }
-        let msg = format!(
+        Some(format!(
             "{name}() got some positional-only arguments passed as keyword arguments: '{list}'"
-        );
-        Some(self.err(T::TypeError, &msg))
+        ))
     }
 
     /// The general argument binder for Python functions: positional,
@@ -2703,150 +2702,300 @@ impl Vm {
         let vararg_slot = argc + nkwonly;
         let kwarg_slot = vararg_slot + usize::from(p.varargs);
         let mut overflow: Option<String> = None;
-        if p.varargs {
-            let extra = if pos.len() > argc {
-                &pos[argc..]
+        // A `TypeError`'s message breaks out; `?` returns a `MemoryError`.
+        let msg = 'fail: {
+            if p.varargs {
+                let extra = if pos.len() > argc {
+                    &pos[argc..]
+                } else {
+                    &[][..]
+                };
+                self.stack[base + vararg_slot] = match rest {
+                    Some(t) => t,
+                    None => self.alloc_tuple_hot(extra)?,
+                };
+            } else if pos.len() > argc {
+                let ndef = if defaults.is_obj_kind(ty::TUPLE as u8) {
+                    self.tuple_len(defaults)
+                } else {
+                    0
+                };
+                let kw_given = kws
+                    .iter()
+                    .filter(|(k, _)| {
+                        let k = self.str_ref_hot(*k);
+                        names[argc..].iter().any(|n| n == k)
+                    })
+                    .count();
+                let plural = |n: usize| if n == 1 { "" } else { "s" };
+                let takes = if ndef > 0 {
+                    format!(
+                        "from {} to {argc} positional arguments",
+                        argc as i64 - ndef as i64
+                    )
+                } else {
+                    format!("{argc} positional argument{}", plural(argc))
+                };
+                let given = if kw_given > 0 {
+                    format!(
+                        "{} positional argument{} (and {kw_given} keyword-only argument{}) were given",
+                        pos.len(),
+                        plural(pos.len()),
+                        plural(kw_given)
+                    )
+                } else {
+                    format!(
+                        "{} {} given",
+                        pos.len(),
+                        if pos.len() == 1 { "was" } else { "were" }
+                    )
+                };
+                // Reported after the keywords, as CPython does.
+                overflow = Some(format!("{name}() takes {takes} but {given}"));
+            }
+            let kwdict = if p.varkw {
+                let d = self.new_dict_hot()?;
+                self.stack[base + kwarg_slot] = d;
+                Some(d)
             } else {
-                &[][..]
+                None
             };
-            self.stack[base + vararg_slot] = match rest {
-                Some(t) => t,
-                None => self.alloc_tuple_hot(extra)?,
-            };
-        } else if pos.len() > argc {
-            let ndef = if defaults.is_obj_kind(ty::TUPLE as u8) {
+            // Keywords.
+            for &(k, v) in kws {
+                let key = String::from(self.str_ref_hot(k));
+                let found = names.iter().position(|n| *n == key);
+                match found {
+                    Some(i) if i >= p.posonly as usize => {
+                        if self.stack[base + i] != Value::UNDEFINED {
+                            break 'fail format!(
+                                "{name}() got multiple values for argument '{key}'"
+                            );
+                        }
+                        self.stack[base + i] = v;
+                    }
+                    _ => {
+                        if let Some(d) = kwdict {
+                            if self.dict_get(d, k)?.is_some() {
+                                break 'fail format!(
+                                    "{name}() got multiple values for keyword argument '{key}'"
+                                );
+                            }
+                            self.dict_set(d, k, v)?;
+                        } else {
+                            if let Some(m) =
+                                self.posonly_as_keyword(name, &names[..p.posonly as usize], kws)
+                            {
+                                break 'fail m;
+                            }
+                            let cands: Vec<&str> = names.iter().map(String::as_str).collect();
+                            break 'fail unexpected_keyword(name, &cands, &key);
+                        }
+                    }
+                }
+            }
+            if let Some(msg) = overflow {
+                break 'fail msg;
+            }
+            // Defaults for positional parameters.
+            let nd = if defaults.is_obj_kind(ty::TUPLE as u8) {
                 self.tuple_len(defaults)
             } else {
                 0
             };
-            let kw_given = kws
-                .iter()
-                .filter(|(k, _)| {
-                    let k = self.str_ref_hot(*k);
-                    names[argc..].iter().any(|n| n == k)
-                })
-                .count();
-            let plural = |n: usize| if n == 1 { "" } else { "s" };
-            let takes = if ndef > 0 {
-                format!(
-                    "from {} to {argc} positional arguments",
-                    argc as i64 - ndef as i64
-                )
-            } else {
-                format!("{argc} positional argument{}", plural(argc))
-            };
-            let given = if kw_given > 0 {
-                format!(
-                    "{} positional argument{} (and {kw_given} keyword-only argument{}) were given",
-                    pos.len(),
-                    plural(pos.len()),
-                    plural(kw_given)
-                )
-            } else {
-                format!(
-                    "{} {} given",
-                    pos.len(),
-                    if pos.len() == 1 { "was" } else { "were" }
-                )
-            };
-            // Reported after the keywords, as CPython does.
-            overflow = Some(format!("{name}() takes {takes} but {given}"));
-        }
-        let kwdict = if p.varkw {
-            let d = self.new_dict_hot()?;
-            self.stack[base + kwarg_slot] = d;
-            Some(d)
-        } else {
-            None
-        };
-        // Keywords.
-        for &(k, v) in kws {
-            let key = String::from(self.str_ref_hot(k));
-            let found = names.iter().position(|n| *n == key);
-            match found {
-                Some(i) if i >= p.posonly as usize => {
-                    if self.stack[base + i] != Value::UNDEFINED {
-                        return Err(self.err(
-                            T::TypeError,
-                            &format!("{name}() got multiple values for argument '{key}'"),
-                        ));
-                    }
-                    self.stack[base + i] = v;
-                }
-                _ => {
-                    if let Some(d) = kwdict {
-                        if self.dict_get(d, k)?.is_some() {
-                            return Err(self.err(
-                                T::TypeError,
-                                &format!(
-                                    "{name}() got multiple values for keyword argument '{key}'"
-                                ),
-                            ));
-                        }
-                        self.dict_set(d, k, v)?;
+            // __defaults__ may contain more entries than positional parameters:
+            // the last `argc` are read, without copying the rest.
+            let skip = nd.saturating_sub(argc);
+            let first_default = argc - (nd - skip);
+            let mut missing: Vec<String> = Vec::new();
+            for i in 0..argc {
+                if self.stack[base + i] == Value::UNDEFINED {
+                    if i >= first_default {
+                        let k = skip + i - first_default;
+                        self.stack[base + i] = self.vslot_hot(defaults, k as u32);
                     } else {
-                        if let Some(e) =
-                            self.posonly_as_keyword(name, &names[..p.posonly as usize], kws)
-                        {
-                            return Err(e);
-                        }
-                        let cands: Vec<&str> = names.iter().map(String::as_str).collect();
-                        let msg = unexpected_keyword(name, &cands, &key);
-                        return Err(self.err(T::TypeError, &msg));
+                        missing.push(names[i].clone());
                     }
                 }
             }
-        }
-        if let Some(msg) = overflow {
-            return Err(self.err(T::TypeError, &msg));
-        }
-        // Defaults for positional parameters.
-        let nd = if defaults.is_obj_kind(ty::TUPLE as u8) {
-            self.tuple_len(defaults)
+            if !missing.is_empty() {
+                break 'fail Self::missing(name, &missing, "positional");
+            }
+            // Keyword-only defaults.
+            for (i, pname) in names.iter().enumerate().take(argc + nkwonly).skip(argc) {
+                if self.stack[base + i] == Value::UNDEFINED {
+                    let mut filled = false;
+                    if kwdefaults.is_obj_kind(ty::DICT as u8) {
+                        let k = self.intern_hot(pname)?;
+                        if let Some(v) = self.dict_get(kwdefaults, k)? {
+                            self.stack[base + i] = v;
+                            filled = true;
+                        }
+                    }
+                    if !filled {
+                        missing.push(pname.clone());
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                break 'fail Self::missing(name, &missing, "keyword-only");
+            }
+            return Ok(());
+        };
+        // A stand-in for a C function reports what its C parser does.
+        let msg = if p.clinic {
+            self.clinic_msg(name, names, &p, defaults, kwdefaults, pos.len(), kws)
+                .unwrap_or(msg)
+        } else {
+            msg
+        };
+        Err(self.err(T::TypeError, &msg))
+    }
+
+    /// The `TypeError` message CPython's C parser for this signature gives a
+    /// call of `npos` positional arguments and keywords `kws` that a
+    /// stand-in for a C function (`name`, parameters `names` and `p`,
+    /// `defaults`, `kwdefaults`) failed to bind, in its order:
+    /// `METH_NOARGS`' or `METH_O`'s for the signatures Argument Clinic gives
+    /// those (no parameter, or one positional-only), else
+    /// `_PyArg_UnpackKeywords`': the total, the positional count, a missing
+    /// argument, the earliest parameter given by name and position, the
+    /// first unknown keyword. A function in a class takes its receiver
+    /// first, which positions do not count. Only the call's shape is read:
+    /// `None` when the C rules find nothing wrong.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the binder's own view of the call, passed as it has it"
+    )]
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "range loops over names, smaller code than the enumerate, take and skip chains"
+    )]
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn clinic_msg(
+        &self,
+        name: &str,
+        names: &[String],
+        p: &mm_compile::bytecode::ParamSpec,
+        defaults: Value,
+        kwdefaults: Value,
+        npos: usize,
+        kws: &[(Value, Value)],
+    ) -> Option<String> {
+        use crate::builtins::{conflict_msg, missing_msg, takes_msg};
+        let recv = usize::from(name.contains('.'));
+        let nargs = npos.checked_sub(recv)?;
+        let maxpos = (p.argcount as usize).saturating_sub(recv);
+        let posonly = (p.posonly as usize).saturating_sub(recv);
+        let names = names.get(recv..)?;
+        let ndef = if defaults.is_obj_kind(ty::TUPLE as u8) {
+            self.tuple_len(defaults).min(maxpos)
         } else {
             0
         };
-        // __defaults__ may contain more entries than positional parameters:
-        // the last `argc` are read, without copying the rest.
-        let skip = nd.saturating_sub(argc);
-        let first_default = argc - (nd - skip);
-        let mut missing: Vec<String> = Vec::new();
-        for i in 0..argc {
-            if self.stack[base + i] == Value::UNDEFINED {
-                if i >= first_default {
-                    let k = skip + i - first_default;
-                    self.stack[base + i] = self.vslot_hot(defaults, k as u32);
-                } else {
-                    missing.push(names[i].clone());
-                }
+        let minpos = maxpos - ndef;
+        let keys: Vec<&str> = kws.iter().map(|&(k, _)| self.str_ref(k)).collect();
+        if maxpos + p.kwonly as usize == 0 || (maxpos, posonly, p.kwonly, ndef) == (1, 1, 0, 0) {
+            // `_PyObject_FunctionStr`: a method by its qualified name, a
+            // module function after its module.
+            let mut full = String::from(name);
+            if recv == 0
+                && let Some(c) = self
+                    .codes
+                    .iter()
+                    .find(|c| c.code.params.clinic && *c.code.qualname == *name)
+                && let Some(m) = self
+                    .find_interned("__name__")
+                    .and_then(|k| self.dict_get_str(self.globals_of(c), k))
+                    .filter(|&m| Vm::is_str(m))
+            {
+                full = format!("{}.{name}", self.str_ref(m));
+            }
+            return if !keys.is_empty() {
+                Some(format!("{full}() takes no keyword arguments"))
+            } else if maxpos == 0 {
+                Some(format!("{full}() takes no arguments ({nargs} given)"))
+            } else if nargs == 1 {
+                None
+            } else {
+                Some(format!(
+                    "{full}() takes exactly one argument ({nargs} given)"
+                ))
+            };
+        }
+        let name = name.rsplit('.').next().unwrap_or(name);
+        // Bit `j`: keyword-only parameter `j` is required (the clinic's are
+        // far fewer than 64).
+        let maxargs = (maxpos + p.kwonly as usize).min(names.len());
+        let mut kwreq = 0u64;
+        for (j, n) in names[maxpos.min(maxargs)..maxargs].iter().enumerate() {
+            let has = kwdefaults.is_obj_kind(ty::DICT as u8)
+                && self
+                    .find_interned(n)
+                    .and_then(|k| self.dict_get_str(kwdefaults, k))
+                    .is_some();
+            kwreq |= u64::from(!has) << (j & 63);
+        }
+        let given = nargs + keys.len();
+        if given > maxargs {
+            // "keyword" when no positional was passed (bpo-31229).
+            let kind = if nargs == 0 { "keyword " } else { "" };
+            return Some(takes_msg(name, "at most", maxargs, kind, given));
+        }
+        if nargs > maxpos {
+            if maxpos == 0 {
+                return Some(format!("{name}() takes no positional arguments"));
+            }
+            let most = if minpos < maxpos {
+                "at most"
+            } else {
+                "exactly"
+            };
+            return Some(takes_msg(name, most, maxpos, "positional ", nargs));
+        }
+        let minposonly = posonly.min(minpos);
+        if nargs < minposonly {
+            let least = if minposonly < maxpos {
+                "at least"
+            } else {
+                "exactly"
+            };
+            return Some(takes_msg(name, least, minposonly, "positional ", nargs));
+        }
+        // Past the last required parameter only the keywords left are looked for.
+        let reqlimit = if kwreq == 0 {
+            minpos
+        } else {
+            maxpos + 64 - kwreq.leading_zeros() as usize
+        };
+        let mut left = keys.len();
+        for i in nargs.max(posonly)..maxargs {
+            let pname = &names[i];
+            if left > 0 && keys.contains(&pname.as_str()) {
+                left -= 1;
+            } else if left == 0 && i >= reqlimit {
+                break;
+            } else if i < minpos || (i >= maxpos && kwreq >> ((i - maxpos) & 63) & 1 != 0) {
+                return Some(missing_msg(name, pname, i + 1));
             }
         }
-        if !missing.is_empty() {
-            return Err(self.missing(name, &missing, "positional"));
+        if left == 0 {
+            return None;
         }
-        // Keyword-only defaults.
-        for (i, pname) in names.iter().enumerate().take(argc + nkwonly).skip(argc) {
-            if self.stack[base + i] == Value::UNDEFINED {
-                let mut filled = false;
-                if kwdefaults.is_obj_kind(ty::DICT as u8) {
-                    let k = self.intern_hot(pname)?;
-                    if let Some(v) = self.dict_get(kwdefaults, k)? {
-                        self.stack[base + i] = v;
-                        filled = true;
-                    }
-                }
-                if !filled {
-                    missing.push(pname.clone());
-                }
+        // A parameter given by name and position, the earliest; then the first
+        // keyword no parameter takes.
+        for i in posonly..nargs {
+            if keys.contains(&names[i].as_str()) {
+                return Some(conflict_msg(name, &names[i], i + 1));
             }
         }
-        if !missing.is_empty() {
-            return Err(self.missing(name, &missing, "keyword-only"));
-        }
-        Ok(())
+        let takes: Vec<&str> = names[posonly..maxargs].iter().map(String::as_str).collect();
+        let key = keys.iter().find(|k| !takes.contains(k))?;
+        Some(unexpected_keyword(name, &takes, key))
     }
 
-    fn missing(&mut self, name: &str, missing: &[String], kind: &str) -> Raised {
+    fn missing(name: &str, missing: &[String], kind: &str) -> String {
         let quoted: Vec<String> = missing.iter().map(|m| format!("'{m}'")).collect();
         let list = match quoted.len() {
             1 => quoted[0].clone(),
@@ -2854,12 +3003,9 @@ impl Vm {
             n => format!("{}, and {}", quoted[..n - 1].join(", "), quoted[n - 1]),
         };
         let n = missing.len();
-        self.err(
-            T::TypeError,
-            &format!(
-                "{name}() missing {n} required {kind} argument{}: {list}",
-                if n == 1 { "" } else { "s" }
-            ),
+        format!(
+            "{name}() missing {n} required {kind} argument{}: {list}",
+            if n == 1 { "" } else { "s" }
         )
     }
 

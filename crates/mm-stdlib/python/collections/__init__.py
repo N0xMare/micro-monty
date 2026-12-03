@@ -692,6 +692,7 @@ class defaultdict(dict):
             _repr_leave(self)
         return f'{type(self).__name__}({frepr}, {body})'
 
+    @__mm_clinic__
     def copy(self):
         return type(self)(self.default_factory, self)
 
@@ -780,6 +781,7 @@ class OrderedDict(dict):
             else:
                 dict.update(self, kwds)
 
+    @__mm_clinic__
     def setdefault(self, key, default=None):
         # CPython's `OrderedDict_setdefault_impl`, not dict's one lookup:
         # an exact OrderedDict looks the key up, then stores it with a
@@ -800,6 +802,7 @@ class OrderedDict(dict):
         self[key] = default
         return default
 
+    @__mm_clinic__
     def popitem(self, last=True):
         b = _backing(self)
         if not b:
@@ -809,6 +812,7 @@ class OrderedDict(dict):
         key = next(iter(b))
         return key, b.pop(key)
 
+    @__mm_clinic__
     def move_to_end(self, key, last=True):
         b = _backing(self)
         value = b.pop(key)
@@ -831,6 +835,7 @@ class OrderedDict(dict):
             _repr_leave(self)
         return f'{self.__class__.__name__}({body})'
 
+    @__mm_clinic__
     def copy(self):
         return self.__class__(self)
 
@@ -843,6 +848,7 @@ class OrderedDict(dict):
         return type(self), (), state, None, iter(self.items())
 
     @classmethod
+    @__mm_clinic__
     def fromkeys(cls, iterable, value=None):
         self = cls()
         for key in iterable:

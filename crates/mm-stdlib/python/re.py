@@ -1389,18 +1389,23 @@ class Pattern:
 
     # `_match` (mm-engine's re.rs) runs these natively, and continues in
     # `_match_py` when it cannot.
+    @__mm_clinic__
     def match(self, string, pos=0, endpos=_MAXSIZE):
         return _match(self._code, self, string, pos, endpos, 0)
 
+    @__mm_clinic__
     def search(self, string, pos=0, endpos=_MAXSIZE):
         return _match(self._code, self, string, pos, endpos, 1)
 
+    @__mm_clinic__
     def fullmatch(self, string, pos=0, endpos=_MAXSIZE):
         return _match(self._code, self, string, pos, endpos, 2)
 
+    @__mm_clinic__
     def findall(self, string, pos=0, endpos=_MAXSIZE):
         return self._run(string, pos, endpos, 5, 0)
 
+    @__mm_clinic__
     def finditer(self, string, pos=0, endpos=_MAXSIZE):
         self._check(string)
         return self._iter(string, _index(pos), _index(endpos))
@@ -1425,9 +1430,11 @@ class Pattern:
             if batch < 256:
                 batch *= 4
 
+    @__mm_clinic__
     def scanner(self, string, pos=0, endpos=_MAXSIZE):
         return _Scanner(self, string, pos, endpos)
 
+    @__mm_clinic__
     def split(self, string, maxsplit=0):
         maxsplit = _index(maxsplit)
         self._check(string)

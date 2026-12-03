@@ -972,6 +972,7 @@ class Decimal(object):
         ans = hash_ if self >= 0 else -hash_
         return -2 if ans == -1 else ans
 
+    @__mm_clinic__
     def as_tuple(self):
         """Represents the number as a triple tuple.
 
@@ -979,6 +980,7 @@ class Decimal(object):
         """
         return DecimalTuple(self._sign, tuple(map(int, self._int)), self._exp)
 
+    @__mm_clinic__
     def as_integer_ratio(self):
         """Express a finite Decimal instance in the form n / d.
 
@@ -1638,6 +1640,7 @@ class Decimal(object):
     def imag(self):
         return Decimal(0)
 
+    @__mm_clinic__
     def conjugate(self):
         return self
 
@@ -2931,6 +2934,7 @@ class Decimal(object):
             return True
         return self._int[-1+self._exp] in '02468'
 
+    @__mm_clinic__
     def adjusted(self):
         """Return the adjusted exponent of self"""
         try:
@@ -2939,6 +2943,7 @@ class Decimal(object):
         except TypeError:
             return 0
 
+    @__mm_clinic__
     def canonical(self):
         """Returns the same Decimal object.
 
@@ -3044,10 +3049,12 @@ class Decimal(object):
         o = other.copy_abs()
         return s.compare_total(o)
 
+    @__mm_clinic__
     def copy_abs(self):
         """Returns a copy with the sign set to 0. """
         return _dec_from_triple(0, self._int, self._exp, self._is_special)
 
+    @__mm_clinic__
     def copy_negate(self):
         """Returns a copy with the sign inverted."""
         if self._sign:
@@ -3135,6 +3142,7 @@ class Decimal(object):
 
         return ans
 
+    @__mm_clinic__
     def is_canonical(self):
         """Return True if self is canonical; otherwise return False.
 
@@ -3143,6 +3151,7 @@ class Decimal(object):
         """
         return True
 
+    @__mm_clinic__
     def is_finite(self):
         """Return True if self is finite; otherwise return False.
 
@@ -3151,6 +3160,7 @@ class Decimal(object):
         """
         return not self._is_special
 
+    @__mm_clinic__
     def is_infinite(self):
         """Return True if self is infinite; otherwise return False."""
         return self._exp == 'F'
@@ -3167,14 +3177,17 @@ class Decimal(object):
         context = _ctx_arg(context)
         return context.Emin <= self.adjusted()
 
+    @__mm_clinic__
     def is_qnan(self):
         """Return True if self is a quiet NaN; otherwise return False."""
         return self._exp == 'n'
 
+    @__mm_clinic__
     def is_signed(self):
         """Return True if self is negative; otherwise return False."""
         return self._sign == 1
 
+    @__mm_clinic__
     def is_snan(self):
         """Return True if self is a signaling NaN; otherwise return False."""
         return self._exp == 'N'
@@ -3186,6 +3199,7 @@ class Decimal(object):
         context = _ctx_arg(context)
         return self.adjusted() < context.Emin
 
+    @__mm_clinic__
     def is_zero(self):
         """Return True if self is a zero; otherwise return False."""
         return not self._is_special and self._int == '0'
@@ -3654,6 +3668,7 @@ class Decimal(object):
         else:
             return "+Normal"
 
+    @__mm_clinic__
     def radix(self):
         """Just returns 10, as this is Decimal, :)"""
         return Decimal(10)

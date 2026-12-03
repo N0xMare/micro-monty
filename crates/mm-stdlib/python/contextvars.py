@@ -32,6 +32,7 @@ class Context:
             _ctx_swap(old)
             self._entered = False
 
+    @__mm_clinic__
     def copy(self):
         return _context(dict(self._data))
 
@@ -59,12 +60,15 @@ class Context:
     def __iter__(self):
         return iter(list(self._data))
 
+    @__mm_clinic__
     def keys(self):
         return list(self._data)
 
+    @__mm_clinic__
     def values(self):
         return list(self._data.values())
 
+    @__mm_clinic__
     def items(self):
         return list(self._data.items())
 

@@ -17,6 +17,7 @@ DEBUG_SAVEALL = 32
 DEBUG_LEAK = 38
 
 
+@__mm_clinic__
 def collect(generation=2):
     if not isinstance(generation, int):
         raise TypeError(f"'{type(generation).__name__}' object cannot be interpreted as an integer")
@@ -30,6 +31,7 @@ def collect(generation=2):
     return 0
 
 
+@__mm_clinic__
 def enable():
     global _enabled
     _enabled = True
@@ -40,14 +42,17 @@ def disable():
     _enabled = False
 
 
+@__mm_clinic__
 def isenabled():
     return _enabled
 
 
+@__mm_clinic__
 def get_count():
     return (0, 0, 0)
 
 
+@__mm_clinic__
 def get_threshold():
     return (2000, 10, 0)
 
@@ -56,6 +61,7 @@ def set_threshold(threshold0, threshold1=None, threshold2=None, /):
     pass
 
 
+@__mm_clinic__
 def get_debug():
     return 0
 
@@ -64,10 +70,12 @@ def set_debug(flags, /):
     pass
 
 
+@__mm_clinic__
 def is_tracked(obj, /):
     return not isinstance(obj, (int, float, complex, str, bytes, bool, type(None)))
 
 
+@__mm_clinic__
 def is_finalized(obj, /):
     return False
 
@@ -76,9 +84,11 @@ def freeze():
     pass
 
 
+@__mm_clinic__
 def unfreeze():
     pass
 
 
+@__mm_clinic__
 def get_freeze_count():
     return 0

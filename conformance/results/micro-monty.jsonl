@@ -14,7 +14,7 @@
 {"file":"args__list_append_too_many.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"args__list_insert_too_few.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"args__list_insert_too_many.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"args__macro_errors.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
+{"file":"args__macro_errors.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"args__repr_no_args.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"arith__div_zero_float.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"arith__div_zero_int.py","tags":["cpython"],"status":"pass","reason":""}

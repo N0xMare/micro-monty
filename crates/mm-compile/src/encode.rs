@@ -315,7 +315,8 @@ impl<P: Strings> Out<'_, P> {
         self.u32(c.nregs);
         self.strs(&c.varnames);
         self.u32(p.argcount);
-        self.u32(p.posonly);
+        // The clinic mark in the low bit: a small count stays one byte.
+        self.u32(p.posonly << 1 | u32::from(p.clinic));
         self.u32(p.kwonly);
         if extras {
             self.extras(c, locations);
@@ -876,12 +877,15 @@ impl<'a> In<'a> {
         let nregs = self.u32()?;
         self.spare = varnames;
         let varnames = self.shareds()?;
+        let argcount = self.u32()?;
+        let posonly = self.u32()?;
         let params = ParamSpec {
-            argcount: self.u32()?,
-            posonly: self.u32()?,
+            argcount,
+            posonly: posonly >> 1,
             kwonly: self.u32()?,
             varargs: flag(4),
             varkw: flag(5),
+            clinic: posonly & 1 != 0,
         };
         let mut code = Code {
             name,

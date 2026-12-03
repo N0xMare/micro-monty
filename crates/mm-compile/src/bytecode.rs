@@ -420,6 +420,10 @@ pub struct ParamSpec {
     pub varargs: bool,
     /// Has `**kwargs`.
     pub varkw: bool,
+    /// Stands in for a CPython C function: a call that fails to bind is
+    /// reported with the C parsers' messages and order, not a `def`'s
+    /// (bundled code only, `@__mm_clinic__`). Read only once binding fails.
+    pub clinic: bool,
 }
 
 impl ParamSpec {

@@ -154,6 +154,7 @@ def lookup(encoding):
     return found
 
 
+@__mm_clinic__
 def encode(obj, encoding='utf-8', errors='strict'):
     """Encode obj using the codec registered for encoding."""
     result = lookup(encoding)[0](obj, errors)
@@ -162,6 +163,7 @@ def encode(obj, encoding='utf-8', errors='strict'):
     return result[0]
 
 
+@__mm_clinic__
 def decode(obj, encoding='utf-8', errors='strict'):
     """Decode obj using the codec registered for encoding."""
     result = lookup(encoding)[1](obj, errors)

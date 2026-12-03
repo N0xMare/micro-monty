@@ -930,6 +930,7 @@ class timedelta:
             s = s + f".{self._microseconds:06d}"
         return s
 
+    @__mm_clinic__
     def total_seconds(self):
         """Total seconds in the duration."""
         return ((self.days * 86400 + self.seconds) * 10**6 +
@@ -1175,6 +1176,7 @@ class date:
         return cls(y, m, d)
 
     @classmethod
+    @__mm_clinic__
     def today(cls):
         "Construct a date from time.time()."
         t = _time.time()
@@ -1234,6 +1236,7 @@ class date:
     # strftime("%c", ...) is locale specific.
 
 
+    @__mm_clinic__
     def ctime(self):
         "Return ctime() style string."
         weekday = self.toordinal() % 7 or 7
@@ -1251,6 +1254,7 @@ class date:
             return self.strftime(fmt)
         return str(self)
 
+    @__mm_clinic__
     def isoformat(self):
         """Return the date formatted according to ISO.
 
@@ -1283,11 +1287,13 @@ class date:
     # Standard conversions, __eq__, __le__, __lt__, __ge__, __gt__,
     # __hash__ (and helpers)
 
+    @__mm_clinic__
     def timetuple(self):
         "Return local time tuple compatible with time.localtime()."
         return _build_struct_time(self._year, self._month, self._day,
                                   0, 0, 0, -1)
 
+    @__mm_clinic__
     def toordinal(self):
         """Return proleptic Gregorian ordinal for the year, month and day.
 
@@ -1371,17 +1377,20 @@ class date:
             return timedelta(days1 - days2)
         return NotImplemented
 
+    @__mm_clinic__
     def weekday(self):
         "Return day of the week, where Monday == 0 ... Sunday == 6."
         return (self.toordinal() + 6) % 7
 
     # Day-of-the-week and week-of-the-year, according to ISO
 
+    @__mm_clinic__
     def isoweekday(self):
         "Return day of the week, where Monday == 1 ... Sunday == 7."
         # 1-Jan-0001 is a Monday
         return self.toordinal() % 7 or 7
 
+    @__mm_clinic__
     def isocalendar(self):
         """Return a named tuple containing ISO year, week number, and weekday.
 
@@ -2043,6 +2052,7 @@ class datetime(date):
         return result
 
     @classmethod
+    @__mm_clinic__
     def fromtimestamp(cls, timestamp, tz=None):
         """Construct a datetime from a POSIX timestamp (like time.time()).
 
@@ -2072,6 +2082,7 @@ class datetime(date):
         return cls.fromtimestamp(t, tz)
 
     @classmethod
+    @__mm_clinic__
     def utcnow(cls):
         "Construct a UTC datetime from time.time()."
         import warnings
@@ -2115,6 +2126,7 @@ class datetime(date):
             return _new_datetime(cls, y, mo, d, h, m, sec, us, tz)
         return cls(y, mo, d, h, m, sec, us, tz)
 
+    @__mm_clinic__
     def timetuple(self):
         "Return local time tuple compatible with time.localtime()."
         dst = self.dst()
@@ -2163,6 +2175,7 @@ class datetime(date):
         return (max, min)[self.fold](u1, u2)
 
 
+    @__mm_clinic__
     def timestamp(self):
         "Return POSIX timestamp as float"
         if self._tzinfo is None:
@@ -2171,6 +2184,7 @@ class datetime(date):
         else:
             return (self - _EPOCH).total_seconds()
 
+    @__mm_clinic__
     def utctimetuple(self):
         "Return UTC time tuple compatible with time.gmtime()."
         offset = self.utcoffset()
@@ -2282,6 +2296,7 @@ class datetime(date):
 
     # Ways to produce a string.
 
+    @__mm_clinic__
     def ctime(self):
         "Return ctime() style string."
         weekday = self.toordinal() % 7 or 7

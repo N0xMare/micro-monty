@@ -49,6 +49,7 @@ def _bounds(a, lo, hi):
     return lo, hi
 
 
+@__mm_clinic__
 def insort_right(a, x, lo=0, hi=None, *, key=None):
     """Insert item x in list a, and keep it sorted assuming a is sorted."""
     if key is None:
@@ -58,6 +59,7 @@ def insort_right(a, x, lo=0, hi=None, *, key=None):
     a.insert(lo, x)
 
 
+@__mm_clinic__
 def bisect_right(a, x, lo=0, hi=None, *, key=None):
     """Return the index where to insert item x in list a, assuming a is sorted."""
     lo, hi = _bounds(a, lo, hi)
@@ -78,6 +80,7 @@ def bisect_right(a, x, lo=0, hi=None, *, key=None):
     return lo
 
 
+@__mm_clinic__
 def insort_left(a, x, lo=0, hi=None, *, key=None):
     """Insert item x in list a, and keep it sorted assuming a is sorted."""
     if key is None:
@@ -87,6 +90,7 @@ def insort_left(a, x, lo=0, hi=None, *, key=None):
     a.insert(lo, x)
 
 
+@__mm_clinic__
 def bisect_left(a, x, lo=0, hi=None, *, key=None):
     """Return the index where to insert item x in list a, assuming a is sorted."""
     lo, hi = _bounds(a, lo, hi)

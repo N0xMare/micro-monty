@@ -189,6 +189,7 @@ def _named(f, name):
 ### cmp_to_key() function converter
 ################################################################################
 
+@__mm_clinic__
 def cmp_to_key(mycmp):
     """Convert a cmp= function into a key= function"""
     class K(object):

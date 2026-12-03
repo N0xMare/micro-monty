@@ -6,29 +6,28 @@ Tags are those of `summary.md`. `call-external` cases use mm's CLI fixture emula
 
 | Tag | Cases | Pass | Fail | Skip | Crash | Timeout | Error |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `cpython` | 568 | 549 | 19 | 0 | 0 | 0 | 0 |
+| `cpython` | 568 | 550 | 18 | 0 | 0 | 0 | 0 |
 | `host` | 81 | 66 | 3 | 12 | 0 | 0 | 0 |
 | `monty-specific` | 8 | 2 | 6 | 0 | 0 | 0 | 0 |
 | `excluded` | 69 | 0 | 0 | 69 | 0 | 0 | 0 |
-| total | 726 | 617 | 28 | 81 | 0 | 0 | 0 |
+| total | 726 | 618 | 27 | 81 | 0 | 0 | 0 |
 
-## Failures by first cause (28)
+## Failures by first cause (27)
 
 The first thing that stops each case: a feature `mm` reports it does not support, a 64-bit int limit (`bigint`), one int operation's work past about 50 ms (`int work cap`, docs/spec.md §11), a builtin it lacks, else how the result differs (`wrong output`, `wrong exception`, `wrong traceback`, `no exception raised`, `unexpected <Type>`), or `crash`/`timeout`. Largest first, to order the milestones.
 
 | Cause | Cases | Examples |
 |---|---:|---|
-| unexpected AssertionError | 17 | `args__macro_errors.py`, `bytes__percent_format.py`, `collections__deque.py` |
+| unexpected AssertionError | 16 | `bytes__percent_format.py`, `collections__deque.py`, `collections__namedtuple.py` |
 | missing builtin | 7 | `builtin__eval_exec.py`, `builtin__exec_import_traceback.py`, `builtin__exec_namespaces.py` |
 | wrong exception | 2 | `fstring__error_invalid_spec.py`, `fstring__error_invalid_spec_str.py` |
 | int work cap | 1 | `builtin__math_funcs.py` |
 | no exception raised | 1 | `import__star_error.py` |
 
-## Failing cases (28)
+## Failing cases (27)
 
 | Case | Tag | Status | Cause | Reason |
 |---|---|---|---|---|
-| `args__macro_errors.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
 | `bytes__percent_format.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
 | `collections__deque.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError: a NaN element makes the ordering false |
 | `collections__namedtuple.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError: a NaN element leaves the pair unordered |
