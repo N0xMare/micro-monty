@@ -111,6 +111,9 @@ hashes are pre-release history, kept in the private archive
   ones stay native. Walked natively, 60 MB of punctuation was one 278–310
   ms step, of `é`s after a letter 0.57 s and of `€`s 2.3 s; now each step
   takes at most 3.5 ms [M].
+- `struct.calcsize` and the arity query of a format longer than a step's
+  work scan it a window a step: a 60 MB format was one 356–371 ms step,
+  now 2.3 ms at most [M].
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates

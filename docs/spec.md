@@ -729,8 +729,9 @@ messages; copy wording where behaviour matches.
   before packing large sets, so repeated bytes do not serialize writes to
   the same bitset word. `struct.pack` and `unpack` of a format that is one
   `s` field of 1 MiB or more copy it through the strided byte job (stride
-  one, zero-padded past its source), a step's budget at a time. Public
-  `struct` size and arity queries still scan the format in one step. The
+  one, zero-padded past its source), a step's budget at a time.
+  `calcsize` and the arity query scan a format longer than a step's work
+  through the same job's scan, a window a step, and stop there. The
   chunked operations:
 
   - **`struct` mixed and scalar formats.** Pack and unpack preflight the

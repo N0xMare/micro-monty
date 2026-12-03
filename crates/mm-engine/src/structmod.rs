@@ -136,10 +136,16 @@ fn format_len(vm: &mut Vm, v: Value) -> Result<usize, Raised> {
     Ok(vm.job_data(v).len())
 }
 
-/// Public metadata calls still scan in one step.
+/// `calcsize` (`arity` false) or `calclen` of format `v`. A format past
+/// a step's scan goes to the struct job's scan, a window a step, as
+/// `pack`'s does: a 60 MB format was one 356 to 371 ms step [M].
 #[cfg_attr(mm_shipped, optimize(size))]
 fn format_of(vm: &mut Vm, v: Value, arity: bool) -> Result<Value, Raised> {
     let n = format_len(vm, v)?;
+    if n as u64 > STEP_WORK {
+        let mode = if arity { ARITY_OF } else { SIZE_OF };
+        return vm.struct_start(v, Value::NONE, mode, Value::NONE);
+    }
     vm.burn(n as u64 / 8);
     let fmt = vm.job_data(v);
     let (native, _, mut i) = layout(fmt);
@@ -387,6 +393,9 @@ pub(crate) const REPEAT: usize = W_A + 8;
 const PACK: u64 = 0;
 const WHOLE: u64 = 1;
 const FROM: u64 = 2;
+/// A long format's `calcsize` and `calclen`: the scan only.
+const SIZE_OF: u64 = 3;
+const ARITY_OF: u64 = 4;
 const SCAN: u64 = 0;
 const EMIT: u64 = 1;
 const CONVERT: u64 = 2;
@@ -475,6 +484,14 @@ impl Vm {
                     Ok(None) if end != j.at(W_END) => return Ok(None),
                     Ok(None) => break,
                 }
+            }
+            if j.w[MODE] >= SIZE_OF {
+                let n = if j.w[MODE] == ARITY_OF {
+                    j.w[LEN]
+                } else {
+                    j.w[AT]
+                };
+                return self.new_int(i64::try_from(n).unwrap_or(i64::MAX)).map(Some);
             }
             if let Some(v) = self.struct_begin(j)? {
                 return Ok(Some(v));
@@ -854,7 +871,8 @@ pub(crate) fn job_ok(vm: &Vm, v: &dyn Fn(usize) -> Value, w: &dyn Fn(usize) -> u
         || i > w(W_END)
         || w(W_CH) != 0
         || w(W_RES) != R_BYTES
-        || mode > FROM
+        || mode > ARITY_OF
+        || (mode >= SIZE_OF && (w(W_PASS) != SCAN || v(1) != Value::NONE))
         || (count == 0) != digit.is_none()
         || digit.is_some_and(|&d| (count - 1) % 10 != u64::from(d - b'0') || i == w(W_END))
         || (REPEAT + 1..JOB_WORDS).any(|k| w(k) != 0)

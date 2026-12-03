@@ -3624,6 +3624,13 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "try:\n    b = 'a'.encode(n)\nexcept LookupError:\n    pass",
         1,
     ),
+    // `struct.calcsize` of a 60 MB format: 356 to 371 ms in one step [M].
+    (
+        Row::Bounded,
+        "import struct\nf = 'x' * 60_000_000",
+        "n = struct.calcsize(f)",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has
