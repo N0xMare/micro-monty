@@ -420,19 +420,32 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             .collect(),
     );
     let swept = m > MEDIAN_LIMIT && accepted(NAME, m);
-    let (against, errors) = floors::judge(
-        &root,
-        GATE,
-        &floor_sides,
-        &floors::Rules {
-            accepted: &accepted,
-            past: &past,
-            swept: &|name| swept && name.starts_with(&prefix),
-            rekeys: false,
-            band,
-        },
-        write,
-    )?;
+    let rules = floors::Rules {
+        accepted: &accepted,
+        past: &past,
+        swept: &|name| swept && name.starts_with(&prefix),
+        rekeys: false,
+        band,
+    };
+    let (against, errors) = if tag && !write {
+        // The pre-tag check asks whether the stored floors' median over
+        // the tag's counts was accepted, as v8-ir does for its geomeans,
+        // not the head's: a later speedup must not make an accepted raise
+        // fail at the tag.
+        let stored = median(
+            at_floor
+                .iter()
+                .filter(|(name, _)| name.starts_with(&prefix))
+                .filter_map(|(name, &f)| Some(ratio(f, *sides[1].get(name)?)))
+                .collect(),
+        );
+        let stored = stored > MEDIAN_LIMIT && accepted(NAME, stored);
+        floors::pre_tag(&root, GATE, &floor_sides, &rules, &|name| {
+            stored && name.starts_with(&prefix)
+        })?
+    } else {
+        floors::judge(&root, GATE, &floor_sides, &rules, write)?
+    };
     let (mut failures, mut uncounted) =
         report(head, (&format!("base {}", short(&base)), base_counts), None);
     let (more, gone) = report(head, ("floor", &unnamed(&against)), Some(base_counts));

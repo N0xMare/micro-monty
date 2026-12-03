@@ -265,19 +265,25 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     )?;
     let geo = floors::geomean(&totals[0], &floor, &totals[1], &|name| name != "startup");
     let swept = geo > GEOMEAN_LIMIT && raised("geomean", geo);
-    let (against, errors) = floors::judge(
-        &root,
-        "wasm-ir",
-        &floor_sides,
-        &floors::Rules {
-            accepted: &raised,
-            past: &past,
-            swept: &|name| swept && name != "startup",
-            rekeys: false,
-            band: floors::exact,
-        },
-        write,
-    )?;
+    let rules = floors::Rules {
+        accepted: &raised,
+        past: &past,
+        swept: &|name| swept && name != "startup",
+        rekeys: false,
+        band: floors::exact,
+    };
+    let (against, errors) = if tag && !write {
+        // The pre-tag check asks whether the stored floors' geomean over
+        // the tag's counts was accepted, as v8-ir does, not the head's: a
+        // later speedup must not make an accepted raise fail at the tag.
+        let stored = floors::geomean(&floor, &totals[1], &totals[1], &|name| name != "startup");
+        let stored = stored > GEOMEAN_LIMIT && raised("geomean", stored);
+        floors::pre_tag(&root, "wasm-ir", &floor_sides, &rules, &|name| {
+            stored && name != "startup"
+        })?
+    } else {
+        floors::judge(&root, "wasm-ir", &floor_sides, &rules, write)?
+    };
     let floor: Counts = against
         .into_iter()
         .map(|(k, n)| (k, Count { guest: n, bulk: 0 }))
