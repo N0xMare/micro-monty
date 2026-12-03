@@ -10,11 +10,13 @@
 //!
 //! In the commits since the base a line passes the failures it covers and
 //! lets the floors of the counts it names rise to the head's counts, if
-//! the rise over the floor is within its ceiling; it moves no other.
-//! `MM_*_ACCEPT` with the same text stands for a line while the tree has
-//! uncommitted changes; in a clean tree only committed lines count.
+//! the rise over the floor is within its ceiling; it moves no other. A
+//! line in a commit that a later one reverts counts for nothing
+//! ([`reverted`], as `Size:` trailers). `MM_*_ACCEPT` with the same text
+//! stands for a line while the tree has uncommitted changes; in a clean
+//! tree only committed lines count.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use crate::wasm_wall::git;
 
@@ -111,13 +113,44 @@ fn parse(sha: &str, value: &str) -> Result<Accept, String> {
     })
 }
 
+/// The commits a later commit reverts (`This reverts commit <id>.`), of
+/// `log`'s (commit, message) pairs, newest first: their lines count for
+/// nothing, as the revert undid their change, so a line covers no other
+/// change in the same push. A reverted revert drops nothing: the commit
+/// it reverted counts again.
+pub(crate) fn reverted<'a>(log: impl IntoIterator<Item = (&'a str, &'a str)>) -> BTreeSet<String> {
+    let mut dropped = BTreeSet::new();
+    for (sha, body) in log {
+        if dropped.contains(sha) {
+            continue;
+        }
+        if let Some(rest) = body.split("This reverts commit ").nth(1) {
+            dropped.insert(rest.chars().take_while(char::is_ascii_hexdigit).collect());
+        }
+    }
+    dropped
+}
+
 /// The `prefix` lines in the commits of `range` (`A..B`), oldest first.
 /// A malformed line fails, naming its commit.
 pub(crate) fn committed(root: &Path, prefix: &str, range: &str) -> Result<Vec<Accept>, String> {
-    let log = git(root, &["log", "--reverse", "--format=%H%x1f%B%x1d", range])?;
+    from_log(
+        &git(root, &["log", "--reverse", "--format=%H%x1f%B%x1d", range])?,
+        prefix,
+    )
+}
+
+/// [`committed`] of a `git log --reverse --format=%H%x1f%B%x1d` log.
+fn from_log(log: &str, prefix: &str) -> Result<Vec<Accept>, String> {
+    let records: Vec<(&str, &str)> = log
+        .split('\x1d')
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|record| record.split_once('\x1f').unwrap_or((record, "")))
+        .collect();
+    let dropped = reverted(records.iter().rev().copied());
     let mut out = Vec::new();
-    for record in log.split('\x1d').map(str::trim).filter(|r| !r.is_empty()) {
-        let (sha, body) = record.split_once('\x1f').unwrap_or((record, ""));
+    for &(sha, body) in records.iter().filter(|(sha, _)| !dropped.contains(*sha)) {
         if let Some((_, _, line)) = LEGACY.iter().find(|(s, p, _)| *s == sha && *p == prefix) {
             out.push(parse(sha, line)?);
             continue;
@@ -238,5 +271,25 @@ mod tests {
         assert!(parse("abc", "dict 6% why").is_err());
         let error = verdict("g", "G:", "V", &[failure(None, "dict", 1.0051)], &[]).unwrap_err();
         assert!(error.contains("`G: dict 1.006 <reason>`"), "{error}");
+    }
+
+    #[test]
+    fn a_reverted_commit_s_line_accepts_nothing() {
+        // Oldest first: A accepts dict, B reverts A, C rises without a
+        // line: A's line no longer covers it. D reverts B: A counts again.
+        let a = "aaaa\x1fA\n\nG: dict 1.010 a table\x1d";
+        let b = "bbbb\x1fRevert \"A\"\n\nThis reverts commit aaaa.\x1d";
+        let c = "cccc\x1fC\x1d";
+        let d = "dddd\x1fReapply \"A\"\n\nThis reverts commit bbbb.\x1d";
+        let shas = |log: &str| -> Vec<String> {
+            from_log(log, "G:")
+                .unwrap()
+                .into_iter()
+                .map(|a| a.sha)
+                .collect()
+        };
+        assert_eq!(shas(&format!("{a}{c}")), ["aaaa"]);
+        assert_eq!(shas(&format!("{a}{b}{c}")), Vec::<String>::new());
+        assert_eq!(shas(&format!("{a}{b}{c}{d}")), ["aaaa"]);
     }
 }

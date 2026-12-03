@@ -331,22 +331,22 @@ const LOG_FORMAT: &str =
 /// A trailer that is not `<artifact> <±bytes> <why>` is reported as an
 /// artifact named after the whole line, which no artifact matches.
 fn trailers(log: &str) -> Vec<(String, i128)> {
-    let mut dropped = std::collections::BTreeSet::new();
+    let records: Vec<(&str, &str, &str)> = log
+        .split('\x1d')
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|record| {
+            let mut fields = record.split('\x1f');
+            (
+                fields.next().unwrap_or_default().trim(),
+                fields.next().unwrap_or_default(),
+                fields.next().unwrap_or_default(),
+            )
+        })
+        .collect();
+    let dropped = crate::accept::reverted(records.iter().map(|&(sha, body, _)| (sha, body)));
     let mut out = Vec::new();
-    for record in log.split('\x1d').map(str::trim).filter(|r| !r.is_empty()) {
-        let mut fields = record.split('\x1f');
-        let (sha, body, values) = (
-            fields.next().unwrap_or_default().trim(),
-            fields.next().unwrap_or_default(),
-            fields.next().unwrap_or_default(),
-        );
-        if dropped.contains(sha) {
-            continue;
-        }
-        if let Some(rest) = body.split("This reverts commit ").nth(1) {
-            let reverted: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
-            dropped.insert(reverted);
-        }
+    for &(_, _, values) in records.iter().filter(|(sha, ..)| !dropped.contains(*sha)) {
         for value in values
             .split('\x1e')
             .map(str::trim)

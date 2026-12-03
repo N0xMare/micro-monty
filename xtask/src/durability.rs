@@ -795,9 +795,16 @@ fn trailer_lines(
 ) -> Result<Vec<(String, String)>, String> {
     let range = format!("{base}..HEAD");
     let log = git(root, &["log", "--reverse", "--format=%H%x1f%B%x1d", &range])?;
+    let records: Vec<(&str, &str)> = log
+        .split('\x1d')
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|record| record.split_once('\x1f').unwrap_or((record, "")))
+        .collect();
+    // A reverted commit's lines name nothing ([`crate::accept::reverted`]).
+    let dropped = crate::accept::reverted(records.iter().rev().copied());
     let mut out = Vec::new();
-    for record in log.split('\x1d').map(str::trim).filter(|r| !r.is_empty()) {
-        let (sha, body) = record.split_once('\x1f').unwrap_or((record, ""));
+    for &(sha, body) in records.iter().filter(|(sha, _)| !dropped.contains(*sha)) {
         let short = &sha[..sha.len().min(10)];
         for line in body.lines() {
             if let Some(value) = line.strip_prefix(prefix) {
