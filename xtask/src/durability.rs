@@ -167,7 +167,7 @@ const FUEL: &str = "Fuel:";
 const FUEL_VAR: &str = "MM_FUEL_ACCEPT";
 /// What a cached fuel count means: change it when the way it is measured
 /// changes (the oracle's unparked run, which the key holds, aside).
-const FUEL_RECIPE: &str = "unparked fuel 1";
+const FUEL_RECIPE: &str = "unparked fuel and report 2";
 
 /// Recorded differences by case and mode.
 type Results = BTreeMap<(String, String), Recorded>;
@@ -201,8 +201,10 @@ struct Outcome {
     reason: String,
     /// Mode -> the columns in which it differed from the unparked run.
     diffs: BTreeMap<String, Vec<String>>,
-    /// The fuel the unparked run spent, when it ran.
+    /// The fuel the unparked run spent, when it ran, and a hash of its
+    /// report.
     unparked_fuel: Option<u64>,
+    unparked_report: Option<String>,
 }
 
 #[allow(
@@ -1076,10 +1078,14 @@ impl FuelGate<'_> {
             .collect();
         let mut failures = Vec::new();
         let mut head: BTreeMap<String, u64> = BTreeMap::new();
+        let mut reports: BTreeMap<String, String> = BTreeMap::new();
         for o in outcomes {
             let Some(fuel) = o.unparked_fuel else {
                 continue;
             };
+            if let Some(r) = &o.unparked_report {
+                reports.insert(o.file.clone(), r.clone());
+            }
             match head.insert(o.file.clone(), fuel) {
                 Some(other) if other != fuel => failures.push(format!(
                     "{}: the unparked run spent {other} fuel in one job and {fuel} in another",
@@ -1121,10 +1127,10 @@ impl FuelGate<'_> {
             && std::env::var_os("MM").is_none_or(|v| v.is_empty());
         if clean {
             let file = cache.join(format!("{}.tsv", crate::size::inputs(self.root, "HEAD")?));
-            let counts: BTreeMap<String, u64> = head
+            let counts: BTreeMap<String, Counted> = head
                 .iter()
                 .filter(|(c, _)| hashes.contains_key(c))
-                .map(|(c, &f)| (c.clone(), f))
+                .filter_map(|(c, &f)| Some((c.clone(), (f, reports.get(c)?.clone()))))
                 .collect();
             save_fuel(&file, &header, &counts, &hashes);
         }
@@ -1132,10 +1138,10 @@ impl FuelGate<'_> {
             "{}.tsv",
             crate::size::inputs(self.root, self.base)?
         ));
-        let mut base = load_fuel(&file, &header, &hashes);
+        let mut counted = load_fuel(&file, &header, &hashes);
         let missing: Vec<&PathBuf> = hashes
             .keys()
-            .filter(|c| !base.contains_key(c.as_str()))
+            .filter(|c| !counted.contains_key(c.as_str()))
             .filter_map(|c| cases.get(*c).copied())
             .collect();
         let mut uncounted = BTreeMap::new();
@@ -1150,15 +1156,16 @@ impl FuelGate<'_> {
             for (case, got) in self.count(&mm, &missing)? {
                 match got {
                     Ok(n) => {
-                        base.insert(case, n);
+                        counted.insert(case, n);
                     }
                     Err(why) => {
                         uncounted.insert(case, why);
                     }
                 }
             }
-            save_fuel(&file, &header, &base, &hashes);
+            save_fuel(&file, &header, &counted, &hashes);
         }
+        let base = against_head(counted, &reports, &mut uncounted);
         failures.extend(base_coverage(&base, &hashes, &uncounted));
         let moves = fuel_moves(&base, &head);
         let lines = trailer_lines(self.root, FUEL, self.base, FUEL_VAR)?;
@@ -1205,7 +1212,7 @@ impl FuelGate<'_> {
         &self,
         mm: &Path,
         cases: &[&PathBuf],
-    ) -> Result<BTreeMap<String, Result<u64, Uncounted>>, String> {
+    ) -> Result<BTreeMap<String, Result<Counted, Uncounted>>, String> {
         let chunk = cases.len().div_ceil(self.workers.max(1));
         let out = Mutex::new(BTreeMap::new());
         let error = Mutex::new(None);
@@ -1244,10 +1251,10 @@ impl FuelGate<'_> {
                                             Uncounted::Failed(format!("{status}: {r}"))
                                         }
                                     };
-                                    all.insert(
-                                        f.to_owned(),
-                                        v["unparked_fuel"].as_u64().ok_or_else(why),
-                                    );
+                                    let counted = v["unparked_fuel"]
+                                        .as_u64()
+                                        .zip(v["unparked_report"].as_str().map(str::to_owned));
+                                    all.insert(f.to_owned(), counted.ok_or_else(why));
                                 }
                             }
                         }
@@ -1273,13 +1280,42 @@ impl FuelGate<'_> {
     }
 }
 
+/// A case's unparked fuel on one side, and a hash of its report.
+type Counted = (u64, String);
+
+/// The base's fuel of each case whose report is the head's. A case the
+/// base ended another way (an exception the head fixed, an output the
+/// head changes) ran another program: its fuel is no count to move from,
+/// so it is uncounted on the base, as a case that failed there is, not a
+/// fuel move (GT-07).
+fn against_head(
+    counted: BTreeMap<String, Counted>,
+    reports: &BTreeMap<String, String>,
+    uncounted: &mut BTreeMap<String, Uncounted>,
+) -> BTreeMap<String, u64> {
+    let mut base = BTreeMap::new();
+    for (case, (fuel, report)) in counted {
+        if reports.get(&case).is_some_and(|r| *r != report) {
+            uncounted.insert(
+                case,
+                Uncounted::Failed(
+                    "it ended another way there (its report is not the head's)".to_owned(),
+                ),
+            );
+        } else {
+            base.insert(case, fuel);
+        }
+    }
+    base
+}
+
 /// The counts in a fuel cache file whose header is `header`, each for the
 /// case hash in `hashes`.
 fn load_fuel(
     path: &Path,
     header: &str,
     hashes: &BTreeMap<&String, String>,
-) -> BTreeMap<String, u64> {
+) -> BTreeMap<String, Counted> {
     let text = fs::read_to_string(path).unwrap_or_default();
     let mut lines = text.lines();
     if lines.next() != Some(header) {
@@ -1288,9 +1324,9 @@ fn load_fuel(
     lines
         .filter_map(|l| {
             let mut f = l.split('\t');
-            let (case, hash, fuel) = (f.next()?, f.next()?, f.next()?);
+            let (case, hash, fuel, report) = (f.next()?, f.next()?, f.next()?, f.next()?);
             (hashes.iter().find(|(c, _)| c.as_str() == case)?.1 == hash)
-                .then(|| Some((case.to_owned(), fuel.parse().ok()?)))?
+                .then(|| Some((case.to_owned(), (fuel.parse().ok()?, report.to_owned()))))?
         })
         .collect()
 }
@@ -1300,13 +1336,13 @@ fn load_fuel(
 fn save_fuel(
     path: &Path,
     header: &str,
-    counts: &BTreeMap<String, u64>,
+    counts: &BTreeMap<String, Counted>,
     hashes: &BTreeMap<&String, String>,
 ) {
     let mut text = format!("{header}\n");
-    for (case, fuel) in counts {
+    for (case, (fuel, report)) in counts {
         if let Some(hash) = hashes.get(case) {
-            let _ = writeln!(text, "{case}\t{hash}\t{fuel}");
+            let _ = writeln!(text, "{case}\t{hash}\t{fuel}\t{report}");
         }
     }
     if let Some(dir) = path.parent() {
@@ -1507,6 +1543,7 @@ fn run_job(
         reason,
         diffs: BTreeMap::new(),
         unparked_fuel: None,
+        unparked_report: None,
     };
     let mut command = Command::new(python);
     command
@@ -1563,6 +1600,7 @@ fn run_job(
         status: v["status"].as_str().unwrap_or("error").to_owned(),
         parks: v["parks"].as_u64().unwrap_or(0),
         unparked_fuel: v["unparked_fuel"].as_u64(),
+        unparked_report: v["unparked_report"].as_str().map(str::to_owned),
         reason: v["reason"].as_str().unwrap_or("").to_owned(),
         diffs: v["diffs"].as_object().map_or_else(BTreeMap::new, |d| {
             d.iter()
@@ -1744,6 +1782,30 @@ mod tests {
             "{failed:?}"
         );
         assert!(failed[0].contains("c.py (no report"), "{failed:?}");
+    }
+
+    #[test]
+    fn a_case_the_base_ended_another_way_is_no_fuel_move() {
+        let (a, b) = ("a.py".to_owned(), "b.py".to_owned());
+        // b.py raised on the base and passes on the head: another report.
+        let counted: BTreeMap<String, Counted> = [
+            (a.clone(), (100, "r1".to_owned())),
+            (b.clone(), (40, "raised".to_owned())),
+        ]
+        .into();
+        let reports = [(a.clone(), "r1".to_owned()), (b.clone(), "r2".to_owned())].into();
+        let mut why = BTreeMap::new();
+        let base = against_head(counted, &reports, &mut why);
+        assert_eq!(base, [(a.clone(), 100)].into());
+        assert!(matches!(why.get(&b), Some(Uncounted::Failed(_))));
+        let head = [(a.clone(), 101), (b.clone(), 90)].into();
+        assert_eq!(
+            fuel_moves(&base, &head).len(),
+            1,
+            "a.py moved; b.py is none"
+        );
+        let hashes: BTreeMap<&String, String> = [(&a, String::new()), (&b, String::new())].into();
+        assert_eq!(base_coverage(&base, &hashes, &why), Vec::<String>::new());
     }
 
     #[test]

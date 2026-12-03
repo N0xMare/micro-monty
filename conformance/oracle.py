@@ -53,10 +53,13 @@ modes also run on MODULE ("wasm", "wasm-parks", "wasm-snapshot"); the
 reference run stays native. It prints
   {"file", "status": "pass"|"differs"|"crash"|"timeout"|"skip", "parks", "every",
    "diffs": {MODE: ["report"|"fuel"|"digest"|"refused", ...]}, "fuel": {MODE: parked - unparked},
-   "unparked_fuel", "reason"}
+   "unparked_fuel", "unparked_report", "reason"}, "unparked_report" a hash of
+the unparked run's report (stdout, result, error, exit).
 The fourth form, `--fuel-only`, runs only the unparked run, as the third
-runs it, and prints {"file", "status", "unparked_fuel"} (the durability
-gate's fuel diff, `cargo xtask durability`, measures a base's mm with it);
+runs it, and prints {"file", "status", "unparked_fuel", "unparked_report"}
+(the durability gate's fuel diff, `cargo xtask durability`, measures a
+base's mm with it, and counts no fuel move where the base's report is not
+the head's);
 "status" is "unrun" where mm exited with its own status 2 (a command line
 it rejects, a case it cannot read), else as the third form's.
 
@@ -83,6 +86,7 @@ depth budget.
 import builtins
 import collections
 import itertools
+import hashlib
 import json
 import os
 import re
@@ -939,6 +943,12 @@ def report_of(doc):
     return {key: doc.get(key) for key in ('stdout', 'result', 'error', 'exit')}
 
 
+def report_key(doc):
+    """A short hash of an mm run's report, so the fuel diff can tell a base
+    that ended another way (an exception the head no longer raises)."""
+    return hashlib.sha256(json.dumps(report_of(doc), sort_keys=True).encode()).hexdigest()[:16]
+
+
 def first_difference(want, got):
     """A short description of where two reports differ."""
     for key in ('stdout', 'result', 'error', 'exit'):
@@ -1023,10 +1033,10 @@ def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, 
         plain = mm_json_line([mm, 'exec', '--json', '--report-fuel', '--digest', *flags, name], scratch, timeout, zone)
         fuel = plain.get('fuel', 0)
         if fuel_only:
-            return {'file': name, 'status': 'pass', 'unparked_fuel': fuel}
+            return {'file': name, 'status': 'pass', 'unparked_fuel': fuel, 'unparked_report': report_key(plain)}
         if max_fuel is not None and fuel > max_fuel:
             return {'file': name, 'status': 'skip', 'parks': 0, 'reason': f'{fuel} fuel exceeds {max_fuel}',
-                    'unparked_fuel': fuel}
+                    'unparked_fuel': fuel, 'unparked_report': report_key(plain)}
         if max_parks:
             every = max(every, -(-fuel // max_parks))
         # One process runs what the parked chain splits over up to about M
@@ -1115,7 +1125,8 @@ def run_durability_case(path, mm, every, max_parks, timeout, alternate=None, *, 
             detail += f': {first_difference(report_of(ref), report_of(run))}'
         reasons.append(f'{m}: {detail}')
     return {'file': name, 'status': 'differs' if diffs else 'pass', 'parks': len(parks), 'every': every,
-            'diffs': diffs, 'fuel': fuel, 'unparked_fuel': plain.get('fuel', 0), 'reason': '; '.join(reasons)}
+            'diffs': diffs, 'fuel': fuel, 'unparked_fuel': plain.get('fuel', 0),
+            'unparked_report': report_key(plain), 'reason': '; '.join(reasons)}
 
 
 def run_case(path, mm=None, timeout=MM_TIMEOUT):
