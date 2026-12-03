@@ -2110,7 +2110,7 @@ impl<'a> Compiler<'a> {
                 self.store_name(n)
             }
             ExprKind::Attribute(obj, attr) => {
-                let o = self.operand(obj, None)?;
+                let o = self.operand(obj, &[value])?;
                 let n = self.name(attr)?;
                 let ic = self.ic()?;
                 self.emit_r(op::LDAR, o);
@@ -2127,7 +2127,7 @@ impl<'a> Compiler<'a> {
                 Ok(())
             }
             ExprKind::Subscript(obj, idx) => {
-                let o = self.operand(obj, None)?;
+                let o = self.operand(obj, &[idx, value])?;
                 let i = self.slots(1)?;
                 self.subscript_index(idx)?;
                 self.emit_r(op::STAR, i);
@@ -2156,7 +2156,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Attribute(obj, attr) => {
                 let m = self.mark();
                 let v = self.spill()?;
-                let o = self.operand(obj, None)?;
+                let o = self.operand(obj, &[])?;
                 self.emit_r(op::LDAR, v);
                 let n = self.name(attr)?;
                 self.at(target);
@@ -2169,7 +2169,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Subscript(obj, idx) => {
                 let m = self.mark();
                 let v = self.spill()?;
-                let o = self.operand(obj, None)?;
+                let o = self.operand(obj, &[idx])?;
                 let i = self.slots(1)?;
                 self.subscript_index(idx)?;
                 self.emit_r(op::STAR, i);
@@ -2254,7 +2254,7 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Subscript(obj, idx) => {
                 let m = self.mark();
-                let o = self.operand(obj, None)?;
+                let o = self.operand(obj, &[idx])?;
                 self.subscript_index(idx)?;
                 self.at(target);
                 self.emit_r(op::DEL_ITEM, o);
@@ -2428,14 +2428,15 @@ impl<'a> Compiler<'a> {
     // --------------------------------------------------- expressions
 
     /// A register holding `e`: a bound local's own register, or a temp.
-    /// `clobber` is evaluated after the operand is read; if it could rebind
-    /// the local (a walrus), the local is copied first.
+    /// `later` is every expression evaluated while the register is still
+    /// to be read; if one could rebind the local (a walrus), the local is
+    /// copied first, so the register keeps the value `e` had.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn operand(&mut self, e: &'a Expr, clobber: Option<&Expr>) -> R<u8> {
+    fn operand(&mut self, e: &'a Expr, later: &[&Expr]) -> R<u8> {
         if let ExprKind::Name(n) = &e.kind
             && let Access::Local(r) = self.resolve(n)
             && self.is_bound(r)
-            && !clobber.is_some_and(has_walrus)
+            && !later.iter().copied().any(has_walrus)
         {
             return Ok(r);
         }
@@ -2548,7 +2549,7 @@ impl<'a> Compiler<'a> {
                 self.load_name(n)
             }
             ExprKind::BinOp(a, bop, b) => {
-                let ra = self.operand(a, Some(b))?;
+                let ra = self.operand(a, &[b])?;
                 self.expr(b)?;
                 self.at(e);
                 self.binop(*bop, ra);
@@ -2607,7 +2608,7 @@ impl<'a> Compiler<'a> {
                 Ok(())
             }
             ExprKind::Subscript(obj, idx) => {
-                let o = self.operand(obj, Some(idx))?;
+                let o = self.operand(obj, &[idx])?;
                 self.subscript_index(idx)?;
                 self.at(e);
                 self.emit_r(op::GET_ITEM, o);
@@ -2745,7 +2746,7 @@ impl<'a> Compiler<'a> {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn compare(&mut self, e: &'a Expr, first: &'a Expr, rest: &'a [(CmpOp, Expr)]) -> R<()> {
         let end = self.label();
-        let mut left = self.operand(first, rest.first().map(|(_, x)| x))?;
+        let mut left = self.operand(first, rest.first().map(|(_, x)| x).as_slice())?;
         for (i, (cop, right)) in rest.iter().enumerate() {
             self.expr(right)?;
             let last = i + 1 == rest.len();
@@ -3538,7 +3539,6 @@ fn cmp_opcode(c: CmpOp) -> u8 {
     }
 }
 
-/// Could evaluating `e` rebind a local (does it contain a walrus)?
 /// How many parts of an f-string are joined at once (`Compiler::fstring`).
 const FSTRING_GROUP: usize = 64;
 
@@ -3569,6 +3569,7 @@ fn chain_operand(e: &Expr) -> Option<&Expr> {
     }
 }
 
+/// Could evaluating `e` rebind a local (does it contain a walrus)?
 #[cfg_attr(mm_shipped, optimize(size))]
 fn has_walrus(e: &Expr) -> bool {
     let mut stack: Vec<&Expr> = vec![e];
@@ -3580,7 +3581,14 @@ fn has_walrus(e: &Expr) -> bool {
             | ExprKind::SetComp(..)
             | ExprKind::DictComp(..)
             | ExprKind::GenExp(..) => return true,
-            ExprKind::Const(_) | ExprKind::Name(_) | ExprKind::Lambda(_) => {}
+            ExprKind::Const(_) | ExprKind::Name(_) => {}
+            // Its defaults are evaluated here; its body only when called.
+            ExprKind::Lambda(f) => {
+                let p = &f.params;
+                for ps in [&p.posonly, &p.args, &p.kwonly] {
+                    stack.extend(ps.iter().filter_map(|p| p.default.as_ref()));
+                }
+            }
             ExprKind::BinOp(a, _, b) | ExprKind::Subscript(a, b) => {
                 stack.push(a);
                 stack.push(b);
