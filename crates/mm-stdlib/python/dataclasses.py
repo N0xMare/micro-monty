@@ -287,13 +287,27 @@ def _init_fn(cls, fields, std_fields, kw_only_fields, frozen, has_post_init,
     # What the body does per field, decided now: (name, is_initvar,
     # in_params, factory).
     plan = []
+    # The globals an InitVar that is no parameter is read from, else None
+    # (one closure cell: every eighth one costs each class a unit of fuel).
+    late = None
     for f in fields:
         factory = f.default_factory
         if factory is not MISSING:
             plan.append((f.name, f._field_type is _FIELD_INITVAR, f.init, factory))
         elif f.init:
             plan.append((f.name, f._field_type is _FIELD_INITVAR, True, None))
+        elif f._field_type is _FIELD_INITVAR and has_post_init:
+            late = True
     initvars = [f.name for f in fields if f._field_type is _FIELD_INITVAR]
+    if late:
+        # CPython's generated `__init__` passes an InitVar that is no
+        # parameter (`init=False`) to `__post_init__` by its name, a global
+        # of the module that defines the class: here that of the first
+        # frame outside this module. (Not a builtin: the engine has no
+        # `builtins` module to look one up in.)
+        from _mm import caller
+        late = caller(2, (caller(1, ())[0],))
+        late = late[2] if late else {}
     setter = object.__setattr__
 
     def __init__(self, *values):
@@ -313,6 +327,12 @@ def _init_fn(cls, fields, std_fields, kw_only_fields, frozen, has_post_init,
             else:
                 setattr(self, name, value)
         if has_post_init:
+            if late is not None:
+                for n in initvars:
+                    if n not in given:
+                        if n not in late:
+                            raise NameError(f'name {n!r} is not defined', name=n)
+                        given[n] = late[n]
             self.__post_init__(*[given[n] for n in initvars])
 
     return _signature('__init__', f'{cls.__qualname__}.__init__', params,
