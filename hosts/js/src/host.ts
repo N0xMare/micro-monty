@@ -956,25 +956,25 @@ export class Session {
 
 	/** `Session::call_log`. */
 	callLog(): HostCallRecord[] {
-		this.call(() => this.f.mm_call_log(this.sid as never));
+		this.checkStatus(this.call(() => this.f.mm_call_log(this.sid as never) as number));
 		return this.inst.decode(getCallLog);
 	}
 
 	/** `Session::environment`: this session's limits and fuel total. */
 	environment(): string {
-		this.call(() => this.f.mm_environment(this.sid as never));
+		this.checkStatus(this.call(() => this.f.mm_environment(this.sid as never) as number));
 		return this.inst.decode((r) => r.string());
 	}
 
 	/** `Session::stubs`: (module, stub text) pairs. */
 	stubs(): [string, string][] {
-		this.call(() => this.f.mm_stubs(this.sid as never));
+		this.checkStatus(this.call(() => this.f.mm_stubs(this.sid as never) as number));
 		return this.inst.decode(getStubs);
 	}
 
 	/** `Session::host_modules`. */
 	hostModules(): HostModule[] {
-		this.call(() => this.f.mm_host_modules(this.sid as never));
+		this.checkStatus(this.call(() => this.f.mm_host_modules(this.sid as never) as number));
 		return this.inst.decode(getModules);
 	}
 

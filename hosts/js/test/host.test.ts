@@ -1038,7 +1038,7 @@ test("guest records produce own data fields and tools must be own callables", as
 	}
 });
 
-test("existing cancel and setter failures are ABI errors, and oversized transfers never stage", () => {
+test("existing cancel, setter and getter failures are ABI errors, and oversized transfers never stage", () => {
 	const s = rt.session(options);
 	const id = s.sid;
 	try {
@@ -1052,6 +1052,8 @@ test("existing cancel and setter failures are ABI errors, and oversized transfer
 			() => s.cancel(), () => s.setupDone(), () => s.setFuel(10), () => s.setFuelTotal(null),
 			() => s.setDeadline(null), () => s.setTextCut("head"), () => s.setLocalTimezone(null),
 			() => s.setIntBitsText(false), () => s.setGcStress(false), () => s.setGcYield(true),
+			// The getters too: their status comes before the output is read as a result.
+			() => s.callLog(), () => s.environment(), () => s.stubs(), () => s.hostModules(),
 		]) assert.throws(call, { kind: "abi", message: "no such session" });
 		s.sid = id;
 		assert.equal(s.cancel(), false);

@@ -1523,7 +1523,8 @@ impl Session {
     /// `Session::call_log`.
     pub fn call_log(&mut self) -> Result<Vec<HostCallRecord>, Error> {
         self.with(|inst, id| {
-            inst.call(|s| s.f.call_log.call(&mut s.store, id))?;
+            let code = inst.call(|s| s.f.call_log.call(&mut s.store, id))?;
+            inst.check_status(code)?;
             let out = inst.read()?;
             get_call_log(&mut Reader::new(&out)).map_err(|e| abi(e.0))
         })
@@ -1532,7 +1533,8 @@ impl Session {
     /// `Session::environment`: this session's limits and fuel total.
     pub fn environment(&mut self) -> Result<String, Error> {
         self.with(|inst, id| {
-            inst.call(|s| s.f.environment.call(&mut s.store, id))?;
+            let code = inst.call(|s| s.f.environment.call(&mut s.store, id))?;
+            inst.check_status(code)?;
             let out = inst.read()?;
             Reader::new(&out).string().map_err(|e| abi(e.0))
         })
@@ -1541,7 +1543,8 @@ impl Session {
     /// `Session::stubs`.
     pub fn stubs(&mut self) -> Result<Vec<(String, String)>, Error> {
         self.with(|inst, id| {
-            inst.call(|s| s.f.stubs.call(&mut s.store, id))?;
+            let code = inst.call(|s| s.f.stubs.call(&mut s.store, id))?;
+            inst.check_status(code)?;
             let out = inst.read()?;
             get_stubs(&mut Reader::new(&out)).map_err(|e| abi(e.0))
         })
@@ -1550,7 +1553,8 @@ impl Session {
     /// `Session::host_modules`.
     pub fn host_modules(&mut self) -> Result<Vec<HostModule>, Error> {
         self.with(|inst, id| {
-            inst.call(|s| s.f.host_modules.call(&mut s.store, id))?;
+            let code = inst.call(|s| s.f.host_modules.call(&mut s.store, id))?;
+            inst.check_status(code)?;
             let out = inst.read()?;
             get_modules(&mut Reader::new(&out)).map_err(|e| abi(e.0))
         })
@@ -1727,6 +1731,11 @@ mod tests {
             s.set_gc_yield(true),
             Err(Error::Abi("no such session".into()))
         );
+        // The getters check the status before reading their result.
+        assert_eq!(s.call_log(), Err(Error::Abi("no such session".into())));
+        assert_eq!(s.environment(), Err(Error::Abi("no such session".into())));
+        assert_eq!(s.stubs(), Err(Error::Abi("no such session".into())));
+        assert_eq!(s.host_modules(), Err(Error::Abi("no such session".into())));
         s.id = id;
         assert!(!s.is_dead());
         assert_eq!(s.cancel(), Ok(false));
