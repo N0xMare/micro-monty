@@ -3577,6 +3577,24 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "t = math.sumprod(xs, xs)",
         1,
     ),
+    // A star call into a native: `max(*xs)` laid out its 4M arguments on
+    // a stack grown in one step, then compared them all in it (73 to 107
+    // ms [M]). `min` and `max` now fold a long sequence a step at a time
+    // (`Vm::star_fold`), and any other native's layout grows the stack a
+    // slice per step (`Vm::grow_args`): 31 to 39 ms in one step for 4M
+    // arguments, now 14 to 22 ms the last, its copy [M].
+    (
+        Row::Bounded,
+        "xs = list(range(4_000_000))",
+        "m = max(*xs)",
+        1,
+    ),
+    (
+        Row::Bounded,
+        "xs = list(range(4_000_000))",
+        "s = '{}'.format(*xs)",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has

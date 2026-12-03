@@ -850,21 +850,44 @@ pub(crate) fn m_hypot(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 impl Vm {
-    /// Whether the `CALL_EX` at register `f` is `math.hypot(*t)` with a
-    /// long argument list or tuple `t` and no keywords: [`Vm::hypot_of`]
-    /// then folds `t` itself, a slice per step, instead of the call laying
-    /// a copy of it out on the stack in one go.
+    /// Whether the `CALL_EX` at register `f` is `math.hypot(*t)`,
+    /// `min(*t)` or `max(*t)` with a long argument list or tuple `t` and
+    /// no keywords: [`Vm::star_fold`] then folds `t` itself, a slice per
+    /// step, instead of the call laying a copy of it out on the stack in
+    /// one go and the native going over it in that step.
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn is_hypot_star(&self, f: usize) -> bool {
+    pub(crate) fn is_star_fold(&self, f: usize) -> bool {
+        use crate::builtins::{HYPOT, MAX, MIN};
         let [callee, t, kw] = [f, f + 1, f + 2].map(|i| self.stack[i]);
         (t.is_obj_kind(ty::TUPLE as u8) || t.is_obj_kind(ty::LIST as u8))
             && self.seq_words(t).len() >= crate::ops::SEQ_LONG
             && (kw == Value::NONE || self.dict_len(kw) == 0)
-            && callee
-                .as_native()
-                .and_then(crate::builtins::native)
-                .is_some_and(|n| n.module() == Some("math") && n.name() == "hypot")
+            && matches!(callee.as_native(), Some(MIN | MAX | HYPOT))
+    }
+
+    /// The `CALL_EX` at register `f` that [`Vm::is_star_fold`] took. With
+    /// two items or more, `min(*t)` and `max(*t)` are `min(t)` and
+    /// `max(t)`: the native itself, given `t` where the register holds it,
+    /// folds `t` a step at a time (73 to 107 ms in one step for 4M when the
+    /// call laid them out [M]).
+    #[inline(never)]
+    pub(crate) fn star_fold(&mut self, f: usize) -> Result<Value, Raised> {
+        let [callee, t] = [self.stack[f], self.stack[f + 1]];
+        match callee.as_native().and_then(crate::builtins::native) {
+            Some(n) if callee.as_native() != Some(crate::builtins::HYPOT) => {
+                let base = u32::try_from(f + 1).unwrap_or(u32::MAX);
+                (n.f)(
+                    self,
+                    CallArgs {
+                        base,
+                        n: 1,
+                        kw: u32::MAX,
+                    },
+                )
+            }
+            _ => self.hypot_of(t),
+        }
     }
 
     /// `math.hypot(*t)`, the coordinates the items of list or tuple `t`.

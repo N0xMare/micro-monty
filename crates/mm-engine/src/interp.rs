@@ -149,6 +149,10 @@ pub(crate) fn walk_frames(
     (sp == 0).then_some(out)
 }
 
+/// Stack slots `CALL_EX` fills in one step at most as it grows the stack
+/// for a layout (`Vm::grow_args`): 8 MiB, about 3.5 ms of fresh pages [M].
+const ARGS_SLICE: usize = 1 << 20;
+
 /// What a cleared dead register holds: `UNDEFINED`, or in debug builds a
 /// poison no program makes (a native function no table has, which is not
 /// a reference and reads back from an image as it is), which the dispatch
@@ -1425,6 +1429,19 @@ impl Vm {
 
     #[cold]
     fn grow_stack(&mut self, n: usize) -> Result<(), Raised> {
+        let new = self.reserve_stack(n)?;
+        self.stack.resize(new, Value::UNDEFINED);
+        Ok(())
+    }
+
+    /// Reserves room for at least `n` stack slots, doubling, charged to
+    /// the memory limit; the slots reserved.
+    #[allow(
+        clippy::inline_always,
+        reason = "a call from `grow_stack` was 60k Ir more in bench/aio.py's task stacks [M]"
+    )]
+    #[inline(always)]
+    fn reserve_stack(&mut self, n: usize) -> Result<usize, Raised> {
         if n > (1 << 24) {
             return Err(self.err(T::MemoryError, "stack overflow"));
         }
@@ -1435,7 +1452,30 @@ impl Vm {
         let result = self.stack.try_reserve_exact(new - self.stack.len());
         self.reserve_execution(0)?;
         result.map_err(|_| self.err(T::MemoryError, "stack allocation failed"))?;
-        self.stack.resize(new, Value::UNDEFINED);
+        Ok(new)
+    }
+
+    /// `CALL_EX`'s stack growth to `n` slots for its layout: reserved whole
+    /// as [`Vm::ensure_stack`] reserves, then filled at most [`ARGS_SLICE`]
+    /// slots a step. After a slice that leaves it short the instruction
+    /// stops before it starts (`check_before`, `Err` with no exception) and
+    /// runs again after a safepoint, so a deadline or a park request is
+    /// honoured between slices: writing the fresh pages was most of a long
+    /// layout's one step (27 of 35 ms for 4M arguments, the copy the rest
+    /// [M]). The stack's length and capacity are in the image, so the
+    /// slices fall alike in every run.
+    #[cold]
+    #[inline(never)]
+    fn grow_args(&mut self, n: usize) -> Result<(), Raised> {
+        if n > self.stack.capacity() {
+            self.reserve_stack(n)?;
+        }
+        let len = n.min(self.stack.len() + ARGS_SLICE);
+        self.stack.resize(len, Value::UNDEFINED);
+        if len < n {
+            self.check_before = true;
+            return Err(Raised);
+        }
         Ok(())
     }
 
@@ -5216,9 +5256,9 @@ impl Vm {
                 let o = reg!(opd!(0));
                 op_unit!(self.op_delitem(o, acc), 2, ("_op_delitem", &[o, acc]));
             }
-            op::CALL_EX if self.is_hypot_star(base + opd!(0)) => {
-                let t = reg!(opd!(0) + 1);
-                op_result!(self.hypot_of(t), 1, Cont::None, ("_unreachable", &[]));
+            op::CALL_EX if self.is_star_fold(base + opd!(0)) => {
+                let f = base + opd!(0);
+                op_result!(self.star_fold(f), 1, Cont::None, ("_unreachable", &[]));
             }
             op::CALL_EX => {
                 let ret_pc = pc + ilen!();
@@ -5696,19 +5736,27 @@ impl Vm {
             self.enter_frame(st, callee, cidx, top, call_pc, ret_pc, Cont::None)?;
             return Ok(None);
         }
+        // Arguments go above this frame; the callee's frame starts after
+        // them, and `call_value_at` lays a bound method's out again above
+        // that: the stack grows here, for all of it, a slice per step.
+        let scratch = st.base + nregs_here;
+        let n = npos + vals.len();
+        let need = scratch + 2 * n + 65;
+        if need > self.stack.len() {
+            self.grow_args(need).map_err(|e| {
+                if self.check_before {
+                    e
+                } else {
+                    self.oom_retry_expansion(st, call_pc)
+                }
+            })?;
+        }
         let kwnames = if names.is_empty() {
             Value::NONE
         } else {
             self.alloc_tuple(&names)
                 .map_err(|_| self.oom_retry_expansion(st, call_pc))?
         };
-        // Arguments go above this frame; the callee's frame starts after
-        // them, and `call_value_at` lays a bound method's out again above
-        // that: the stack grows here, once, for all of it.
-        let scratch = st.base + nregs_here;
-        let n = npos + vals.len();
-        self.ensure_stack(scratch + 2 * n + 65)
-            .map_err(|_| self.oom_retry_expansion(st, call_pc))?;
         // A copy's unit per 8 items, as the tuple a function gets.
         self.burn(npos as u64 / 8);
         Self::read_slots(&self.heap, sr, 0, &mut self.stack[scratch..scratch + npos]);

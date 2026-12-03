@@ -667,7 +667,18 @@ messages; copy wording where behaviour matches.
   `bytes`/`bytearray`, `min`/`max`/`sum`, `list.extend`, `+=`, unpacking
   (`*a`, `a, *b = it`, `f(*it)`), the `math` sums and products, slice
   assignment and `e.args = it`. A dict-update pair that is itself an
-  iterator goes to the twin before any of it is taken.
+  iterator goes to the twin before any of it is taken. A call's `*`
+  arguments, collected into the call's own list, are laid out on the
+  stack for a callee other than a Python function, whose `*args` gets a
+  tuple of them: the stack grows for the layout `ARGS_SLICE` (2^20) slots
+  a step, the `CALL_EX` stopping before it starts between slices
+  (`Vm::grow_args`), and the copy is one step (4M arguments: 31 to 39 ms in
+  one step before, now 14 to 22 ms the last [M]). `min`, `max` and
+  `math.hypot` take a list or tuple of `SEQ_LONG` (2^15) items or more
+  and no keywords without the layout (`Vm::star_fold`): `min(*t)` and
+  `max(*t)` are then `min(t)` and `max(t)`, a fold of `t` (73 to 107 ms in
+  one step for 4M before, comparing them all; now at most 6 ms a step
+  [M]).
   `list(enumerate(range(10**18)))` parks within a fuel slice, a deadline or
   a request, and ends in `MemoryError` at the memory limit.
 - **Bounded native steps.** On every site

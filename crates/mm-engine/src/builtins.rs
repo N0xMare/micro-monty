@@ -2091,6 +2091,11 @@ const _: () = assert!(CTX_SWAP != u32::MAX, "no native _mm.ctx_swap");
 pub(crate) const CLASS_SLOT: u32 = function_index("_prelude", "_class_slot");
 pub(crate) const INDEX_CALLABLE: u32 = function_index("_prelude", "_index_callable");
 pub(crate) const LOCALS: u32 = builtin_index("locals");
+/// The natives `Vm::star_fold` folds a long `*` sequence into.
+pub(crate) const MIN: u32 = builtin_index("min");
+pub(crate) const MAX: u32 = builtin_index("max");
+pub(crate) const HYPOT: u32 = function_index("math", "hypot");
+const _: () = assert!(HYPOT != u32::MAX, "no native math.hypot");
 const _: () = assert!(CLASS_SLOT != u32::MAX, "no native _prelude._class_slot");
 const _: () = assert!(
     INDEX_CALLABLE != u32::MAX,

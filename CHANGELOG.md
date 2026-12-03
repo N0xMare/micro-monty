@@ -74,6 +74,12 @@ hashes are pre-release history, kept in the private archive
   counts the limbs it reads toward the step's work, charging no fuel. A
   step of 2^17 additions of 65-bit ints took 44 ms, of `math.sumprod`'s
   products and additions 48 ms; now each step takes 2–9 ms [M].
+- A call with `*` arguments into a builtin no longer runs one native step
+  over all of them. The stack grows for their layout a slice per step, and
+  `min(*xs)`, `max(*xs)` and `math.hypot(*xs)` over 2^15 items or more,
+  without keywords, fold the sequence a step at a time instead of laying it out: `max(*xs)`
+  over 4M ints was one 73–107 ms step and takes at most 6 ms a step, a
+  4M-argument layout 31–39 ms and now 14–22 ms [M].
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates

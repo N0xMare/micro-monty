@@ -222,6 +222,47 @@ for i in range(1000):
     assert!((1_000..=1_100).contains(&parks), "{parks} parks");
 }
 
+/// A star call into a native grows the stack for its layout a slice per
+/// step (`Vm::grow_args`): with a deadline past at every check it parks
+/// between slices, and a session restored from a snapshot at every park,
+/// its stack half grown, goes on to the call's result.
+#[test]
+fn star_call_layout_parks_between_slices() {
+    let engine = Engine::new(EngineConfig::default());
+    let setup = engine
+        .compile("xs = list(range(600_000))", "setup.py")
+        .expect("compiles");
+    let parked = |src: &str| {
+        let mut s = Session::new(&engine).expect("session");
+        assert_eq!(s.start(&setup), Progress::Complete(None));
+        let code = engine.compile(src, "star.py").expect("compiles");
+        s.set_deadline_with(Box::new(|| 1), 1);
+        let mut p = s.start(&code);
+        let mut parks = 0;
+        while p
+            == (Progress::Parked {
+                reason: ParkReason::Deadline,
+            })
+        {
+            parks += 1;
+            s = engine
+                .restore(&s.snapshot().expect("snapshot"))
+                .expect("restore");
+            s.set_deadline_with(Box::new(|| 1), 1);
+            p = s.resume(Resume::Continue).expect("resumes");
+        }
+        (outcome(&p), parks)
+    };
+    let (built, list) = parked("ys = [*xs]\nlen(ys)");
+    assert_eq!(built, "complete Some(\"600000\")");
+    let (called, call) = parked("'{}|{}'.format(*xs)");
+    assert_eq!(called, "complete Some(\"'0|1'\")");
+    // The check the copy's charge forces, the only park the call added
+    // when the layout was one step, and the layout's stop: its 1.2M slots
+    // are more than one `ARGS_SLICE` past the stack's end.
+    assert_eq!(call, list + 2, "{call} parks, {list} for the list alone");
+}
+
 #[test]
 fn native_work_observes_control_without_a_fuel_limit() {
     for (setup, operation, check) in [
@@ -760,9 +801,12 @@ b2 = b1 * b1
         ("ba.split(b'z')", 2 * text),
         ("b''.join([ba, ba])", 4 * text),
         ("int.from_bytes(ba, 'big')", 2 * text),
-        // `max` walks the items; `[*L]` and its tuple copy them, a unit
-        // per 8 items each, as `list.extend` and `tuple(L)` do.
-        ("max(*L)", 375_000),
+        // `max` walks the items; `[*L]` and the call's layout copy them, a
+        // unit per 8 items each, as `list.extend` and `tuple(L)` do. A
+        // keyword keeps the layout; without one `max(*L)` folds the list
+        // itself, with no copy to charge (`Vm::star_fold`).
+        ("max(*L, key=None)", 375_000),
+        ("max(*L)", 337_500),
         ("dict.fromkeys(L)", 600_000),
         ("hex(big)", 48_000),
         ("big + big", 48_000),
