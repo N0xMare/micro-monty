@@ -3994,7 +3994,10 @@ opens a draft release.
   mark step, the
   step that ends the row's last collection and its first and last sweep
   steps (the collector charges no fuel), and snapshots the session
-  before each; callgrind
+  before each; a row none of whose steps charges 256 units (a slice of
+  the interpreter's fuel) does its work in natives fuel does not price,
+  so it is also run without a fuel total, as the timed oracle runs it,
+  and its targets there are counted too; callgrind
   then counts each of those steps alone, restored from its image on an
   engine the row's setup warmed. A row's largest is judged against its
   floor (`xtask/ir-floors/step-ir.txt`): past +1% and +10,000

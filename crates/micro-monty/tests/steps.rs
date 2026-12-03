@@ -3810,8 +3810,9 @@ fn no_slice_charges_more_than_one_step_past_its_fuel() {
 /// The instruction half of the oracle, for `cargo xtask step-ir`. Each
 /// step runs from a safepoint to the next that checks the deadline, as the
 /// timed half's steps do, on a clock that never moves and with a fuel total
-/// set (the bound holds with fuel set too, so fuel-only paths count), so a
-/// step's edges are the same in every run. With `MM_STEP_ROWS` unset it
+/// set (the bound holds with fuel set too, so fuel-only paths count), and
+/// for a row fuel says little about also without one, so a step's edges
+/// are the same in every run. With `MM_STEP_ROWS` unset it
 /// lists the rows: `index name kind shown`, the name a hash of the row's
 /// setup and program, the kind `bounded` or `open` as the timed half judges
 /// it on this allocator. Else it runs the rows `MM_STEP_ROWS` names,
@@ -3820,8 +3821,11 @@ fn no_slice_charges_more_than_one_step_past_its_fuel() {
 /// - the plan: each row's targets in order, each as `step:fuel`: its first
 ///   step, the first that charged the most fuel, and its last, and the
 ///   collector's steps [`collector_steps`] picks, which charge no fuel;
-/// - with `MM_STEP_IMAGES` set to a directory, rows as `index:step,step`:
-///   a snapshot before each target step, `<index>-<step>.img`;
+///   then, for a row no step of which charged [`TICKS`], `/step,step`, its
+///   targets without a fuel total;
+/// - with `MM_STEP_IMAGES` set to a directory, rows as
+///   `index:step,step/step,step`: a snapshot before each target step,
+///   `<index>-<step>.img`, and `<index>-f<step>.img` without fuel;
 /// - with `MM_STEP_COUNT` set to that directory, the same rows, under
 ///   callgrind with collection on only in [`COUNTED`]'s functions, the
 ///   n-th target in the n-th: each target step runs once, restored from
@@ -3859,57 +3863,39 @@ fn step_instructions() {
     let engine = Engine::new(EngineConfig::default());
     for spec in wanted.split(';') {
         let (index, targets) = spec.split_once(':').unwrap_or((spec, ""));
-        let targets: Vec<usize> = targets
-            .split(',')
-            .filter(|t| !t.is_empty())
-            .map(|t| t.parse().expect("a step index"))
-            .collect();
+        // `step,step` with a fuel total set, then `/step,step` without one.
+        let (fuel, free) = targets.split_once('/').unwrap_or((targets, ""));
+        let steps = |t: &str| -> Vec<usize> {
+            t.split(',')
+                .filter(|t| !t.is_empty())
+                .map(|t| t.parse().expect("a step index"))
+                .collect()
+        };
+        let (fuel, free) = (steps(fuel), steps(free));
         let (setup, src) = row_source(index);
         let src = &src;
         let code = engine.compile(src, "step.py").expect("compiles");
-        let mut s = Session::new(&engine).expect("session");
-        let p = s.start(&engine.compile(setup, "setup.py").expect("setup compiles"));
-        assert!(matches!(p, Progress::Complete(_)), "setup: {p:?}");
         if let Some(dir) = &count {
-            // The setup's session warmed the engine; it is not counted.
+            // The setup's session warms the engine; it is not counted.
+            let mut s = Session::new(&engine).expect("session");
+            let p = s.start(&engine.compile(setup, "setup.py").expect("setup compiles"));
+            assert!(matches!(p, Progress::Complete(_)), "setup: {p:?}");
             drop(s);
-            count_from_images(&engine, &format!("{dir}/{index}"), &targets, &code);
+            count_from_images(&engine, &format!("{dir}/{index}"), &fuel, &free, &code);
             println!("step-ir-counted\t{index}");
             continue;
         }
-        s.set_fuel_total(Some(u64::MAX / 2));
-        // The fuel of each step, and the collector's state at its edges.
-        let mut seen: Vec<u64> = Vec::new();
-        let mut collector: Vec<[Collector; 2]> = Vec::new();
-        let mut first = Some(&code);
-        let p = loop {
-            if let Some(dir) = &images
-                && targets.contains(&seen.len())
-            {
-                let image = s.snapshot().expect("snapshot");
-                std::fs::write(format!("{dir}/{index}-{}.img", seen.len()), image)
-                    .expect("writes the image");
-                if targets.last() == Some(&seen.len()) {
-                    break None;
+        if let Some(dir) = &images {
+            for (total, mode, targets) in [(Some(FUEL), "", &fuel), (None, "f", &free)] {
+                if !targets.is_empty() {
+                    let prefix = format!("{dir}/{index}-{mode}");
+                    walk(&engine, setup, &code, total, Some((&prefix, targets)));
                 }
             }
-            let fuel = s.fuel_total().unwrap_or(0);
-            let before = Collector::of(&s);
-            let p = plain_step(&mut s, first);
-            seen.push(fuel - s.fuel_total().unwrap_or(0));
-            collector.push([before, Collector::of(&s)]);
-            first = None;
-            if p != (Progress::Parked {
-                reason: ParkReason::Deadline,
-            }) {
-                break Some(p);
-            }
-        };
-        let Some(p) = p else {
             println!("step-ir-images\t{index}");
             continue;
-        };
-        assert!(matches!(p, Progress::Complete(_)), "{src}: {p:?}");
+        }
+        let (seen, collector) = walk(&engine, setup, &code, Some(FUEL), None);
         // The first step that charged the most fuel.
         let most = (0..seen.len())
             .max_by_key(|&i| (seen[i], std::cmp::Reverse(i)))
@@ -3918,12 +3904,83 @@ fn step_instructions() {
         picked.extend(collector_steps(&collector));
         picked.sort_unstable();
         picked.dedup();
-        let picked = picked
+        let mut plan = picked
             .iter()
             .map(|&i| format!("{i}:{}", seen[i]))
             .collect::<Vec<_>>()
             .join(",");
-        println!("step-ir-plan\t{index}\t{}\t{picked}", seen.len());
+        // A row none of whose steps charged a slice of the interpreter's
+        // fuel does its work in natives fuel does not price, so fuel says
+        // little about it: it is counted without a fuel total too, where
+        // the natives make no estimates (`Vm::native_short`) and the
+        // timed oracle runs it as well ([`gaps`]). Its targets there are
+        // the fuel run's that it reaches, its own first and last steps and
+        // its collector's steps.
+        if seen.iter().all(|&f| f < TICKS) {
+            let (steps, collector) = walk(&engine, setup, &code, None, None);
+            let mut free: Vec<usize> = picked.into_iter().filter(|&i| i < steps.len()).collect();
+            free.extend([0, steps.len() - 1]);
+            free.extend(collector_steps(&collector));
+            free.sort_unstable();
+            free.dedup();
+            let free: Vec<String> = free.iter().map(usize::to_string).collect();
+            plan = format!("{plan}/{}", free.join(","));
+        }
+        println!("step-ir-plan\t{index}\t{}\t{plan}", seen.len());
+    }
+}
+
+/// The fuel total a row's steps run with (the bound holds with fuel set
+/// too, so fuel-only paths count).
+const FUEL: u64 = u64::MAX / 2;
+
+/// The fuel the interpreter charges between two of its regular checks
+/// (`TICKS` in mm-engine): a step that ran guest code for a whole slice
+/// charges at least this much.
+const TICKS: u64 = 256;
+
+/// One run of a row's program, after its setup in a new session, with the
+/// fuel total `total`: each step's fuel and the collector's state at its
+/// edges. With `images`, `(prefix, targets)`, it snapshots the session
+/// before each target step to `<prefix><step>.img` instead, and stops at
+/// the last.
+fn walk(
+    engine: &Engine,
+    setup: &str,
+    code: &micro_monty::Code,
+    total: Option<u64>,
+    images: Option<(&str, &[usize])>,
+) -> (Vec<u64>, Vec<[Collector; 2]>) {
+    let mut s = Session::new(engine).expect("session");
+    let p = s.start(&engine.compile(setup, "setup.py").expect("setup compiles"));
+    assert!(matches!(p, Progress::Complete(_)), "setup: {p:?}");
+    s.set_fuel_total(total);
+    let mut seen: Vec<u64> = Vec::new();
+    let mut collector: Vec<[Collector; 2]> = Vec::new();
+    let mut first = Some(code);
+    loop {
+        if let Some((prefix, targets)) = images
+            && targets.contains(&seen.len())
+        {
+            let image = s.snapshot().expect("snapshot");
+            std::fs::write(format!("{prefix}{}.img", seen.len()), image).expect("writes the image");
+            if targets.last() == Some(&seen.len()) {
+                return (seen, collector);
+            }
+        }
+        let fuel = s.fuel_total().unwrap_or(0);
+        let before = Collector::of(&s);
+        let p = plain_step(&mut s, first);
+        seen.push(fuel - s.fuel_total().unwrap_or(0));
+        collector.push([before, Collector::of(&s)]);
+        first = None;
+        if p != (Progress::Parked {
+            reason: ParkReason::Deadline,
+        }) {
+            assert!(images.is_none(), "the row ended before its last target");
+            assert!(matches!(p, Progress::Complete(_)), "{p:?}");
+            return (seen, collector);
+        }
     }
 }
 
@@ -4018,13 +4075,28 @@ fn row_source(index: &str) -> (&'static str, String) {
     (setup, format!("{op}\n").repeat(times))
 }
 
-/// Restores each target step of a row from its image (`<prefix>-<step>.img`)
-/// on `engine` and runs the n-th in [`COUNTED`]'s n-th function, so
-/// callgrind counts each target alone.
-fn count_from_images(engine: &Engine, prefix: &str, targets: &[usize], code: &micro_monty::Code) {
-    assert!(targets.len() <= COUNTED.len(), "at most eight targets");
-    for (&t, counted) in targets.iter().zip(COUNTED) {
-        let image = std::fs::read(format!("{prefix}-{t}.img")).expect("an image");
+/// Restores each target step of a row from its image on `engine`, those
+/// of the run with a fuel total (`<prefix>-<step>.img`) then those of the
+/// run without one (`<prefix>-f<step>.img`; a snapshot keeps the total),
+/// and runs the n-th in [`COUNTED`]'s n-th function, so callgrind counts
+/// each target alone.
+fn count_from_images(
+    engine: &Engine,
+    prefix: &str,
+    fuel: &[usize],
+    free: &[usize],
+    code: &micro_monty::Code,
+) {
+    assert!(
+        fuel.len() + free.len() <= COUNTED.len(),
+        "at most 16 targets"
+    );
+    let targets = fuel
+        .iter()
+        .map(|&t| ("", t))
+        .chain(free.iter().map(|&t| ("f", t)));
+    for ((mode, t), counted) in targets.zip(COUNTED) {
+        let image = std::fs::read(format!("{prefix}-{mode}{t}.img")).expect("an image");
         let mut s = engine.restore(&image).expect("restores");
         counted(&mut s, (t == 0).then_some(code));
     }
@@ -4041,7 +4113,8 @@ fn plain_step(s: &mut Session, code: Option<&micro_monty::Code>) -> Progress {
 }
 
 /// [`plain_step`] in a function of its own for each of a row's targets, in
-/// order, which callgrind counts (`counted_0` to `counted_7`).
+/// order, which callgrind counts (`counted_00` to `counted_15`; no name
+/// holds another, so a `*counted_01*` toggle matches one).
 type Counted = fn(&mut Session, Option<&micro_monty::Code>) -> Progress;
 
 macro_rules! counted {
@@ -4054,19 +4127,27 @@ macro_rules! counted {
                 plain_step(s, code)
             }
         )*
-        const COUNTED: [Counted; 8] = [$($name),*];
+        const COUNTED: [Counted; 16] = [$($name),*];
     };
 }
 
 counted!(
-    counted_0 0_u8,
-    counted_1 1_u8,
-    counted_2 2_u8,
-    counted_3 3_u8,
-    counted_4 4_u8,
-    counted_5 5_u8,
-    counted_6 6_u8,
-    counted_7 7_u8
+    counted_00 0_u8,
+    counted_01 1_u8,
+    counted_02 2_u8,
+    counted_03 3_u8,
+    counted_04 4_u8,
+    counted_05 5_u8,
+    counted_06 6_u8,
+    counted_07 7_u8,
+    counted_08 8_u8,
+    counted_09 9_u8,
+    counted_10 10_u8,
+    counted_11 11_u8,
+    counted_12 12_u8,
+    counted_13 13_u8,
+    counted_14 14_u8,
+    counted_15 15_u8
 );
 
 /// A row's operation as its report shows it: its first line, and how many
