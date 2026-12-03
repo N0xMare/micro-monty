@@ -2410,7 +2410,11 @@ differs:
   order; a dataclass's generated `__doc__` shows an annotation as written
   (`typing.Optional[int]`, CPython's `int | None`; a user class `R`,
   CPython's `__main__.R`; `typing.Any` written so, CPython's `Any`) and is `None` with `init=False` and a hand-written
-  `__init__`; `re`'s ignore-case matching
+  `__init__`; a dataclass's `InitVar` with `init=False` reaches
+  `__post_init__` as that name in the globals of the module that applied
+  the decorator, else `NameError`, where CPython reads the class's own
+  module and then the builtins (an `InitVar` named `id` gets the builtin
+  there); `re`'s ignore-case matching
   misses a few case folds (`ﬅ`/`ﬆ`, the Kelvin sign in a class range);
   `OSError(errno, msg)` gives CPython's subclass for the errnos whose
   classes exist (1, 2, 13, 17, 20, 21, 110) and stays `OSError` for the
