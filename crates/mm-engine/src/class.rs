@@ -355,7 +355,7 @@ fn flagged(hash: u64, name: &[u8]) -> Option<(usize, u64)> {
 
 /// Most inline slots an instance gets; more attributes go to the overflow
 /// buffer.
-const MAX_INLINE: u64 = 32;
+pub(crate) const MAX_INLINE: u64 = 32;
 
 /// Wider objects use a dict: retaining every name-list prefix is quadratic.
 pub(crate) const MAX_SHAPE_ATTRS: usize = 32;

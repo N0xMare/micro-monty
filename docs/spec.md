@@ -2728,8 +2728,37 @@ positions must follow from its pass, and its two arrays differ from each
 other and from the list sorted. Every arena value slot holds a valid value
 encoding, and every reference, in the VM part and in every arena value
 slot, must name an object of its kind (`check_refs`,
-`Corrupt("references")`); raw slots, byte payloads and the weak intern
-table keep their own layouts and checks. The stop the facade's header names (idle, a host
+`Corrupt("references")`): an engine object, a `str` value an engine `str`
+and a byte reference a block of bytes, never a `str`'s, which a byte job
+would write in place (a finished step's state aside). Each object keeps
+the layout its type's readers index without a check, as its constructor
+makes it (`layout_ok`, `Corrupt("references")`): a list's item buffer, its
+length within it, and the buffer its own (no two lists share one, and
+only a chunked native's state names it besides its list); a range's
+nonzero step; a `re.Match`'s group count, four words a group; a heap
+int's whole limbs, its top one nonzero, within `MAX_BITS`, never a small
+int's value, and its sign; an instance's value slots, as many as
+`Vm::new_instance` gives; a class's slots, its MRO a tuple and its
+subclass list only classes, each version below the VM part's next
+(`Corrupt("registers")`, which also keeps the next under 2^62 and the
+recursion limit under its ceiling); a set's power-of-two table with an
+empty slot to end every probe and the `fill` and `used` its slots count;
+and a typed host function's binding (a check per name, the positional
+count within the names and the defaults within it, two flag bits). A
+stored code's columns lie within its source's text, where the source
+keeps one (`Corrupt("code")`): a traceback draws as many carets. Where a
+step's last step makes a `str` of a block as it is (json's long token
+and dump, unicodedata's normalization), the block is UTF-8 of the chars
+the state counts, and an `fsum` keeps at most `PARTIALS` partials; the
+json check decodes a long string again in its 64 KiB windows, scratch
+that is not metered. A trusted read checks none of these layouts. Raw
+slots, byte payloads and the weak intern table keep their own layouts and
+checks.
+
+The restoring engine's `Limits::recursion_depth` caps the restored
+recursion ceiling, and the limit under it, as its memory limit caps the
+image's, on a checked and a trusted read alike, so a template's trusted
+instantiation is the session `Engine::restore` makes of the same bytes. The stop the facade's header names (idle, a host
 call and its id, a wait on host futures, a park) must match the state the VM
 holds (`Corrupt("stop")`), and a waiting image must hold an answer or a
 future status, a cancelled one included, for every pending call; the intern

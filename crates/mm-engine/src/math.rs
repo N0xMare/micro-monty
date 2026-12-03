@@ -937,7 +937,7 @@ pub(crate) fn m_sumprod(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 ///          (pass 0 finds the largest, pass 1 sums the scaled squares)
 /// HYPOT    args, args, -                   as DIST
 /// ```
-const FSUM: u64 = 0;
+pub(crate) const FSUM: u64 = 0;
 const PROD: u64 = 1;
 const SUMPROD: u64 = 2;
 const DIST: u64 = 3;
@@ -945,7 +945,7 @@ const HYPOT: u64 = 4;
 
 /// Fsum's partials at most: they do not overlap, so at most one per bit
 /// position from 2^-1074 to 2^1023.
-const PARTIALS: usize = 2112;
+pub(crate) const PARTIALS: usize = 2112;
 
 /// SUMPROD flags: the int path is on, it holds a total, the float path
 /// is on, it holds one.

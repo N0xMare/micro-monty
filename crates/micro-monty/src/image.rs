@@ -176,7 +176,7 @@ pub(crate) fn read(engine: &Engine, bytes: &[u8], trusted: bool) -> Result<Image
     } else {
         Vm::read_snapshot
     };
-    let vm = read(
+    let mut vm = read(
         &mut r,
         mm_stdlib::MODULES,
         cache.clone(),
@@ -184,6 +184,9 @@ pub(crate) fn read(engine: &Engine, bytes: &[u8], trusted: bool) -> Result<Image
         engine.config.limits.memory,
     )
     .map_err(snap_error)?;
+    // The host's recursion depth stays authoritative, as its memory limit
+    // does (the smaller of the image's and the engine's).
+    vm.cap_recursion(engine.config.limits.recursion_depth);
     // The header's stop is what the session reports and which answer it
     // takes, so it must be what the VM is stopped at. A waiting cell's
     // futures may have been cancelled since (the host's answer to one is

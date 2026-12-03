@@ -42,7 +42,7 @@ fn fuzzed_images_restore_to_errors_not_panics() {
         .map(|p| (p.display().to_string(), std::fs::read(&p).expect("seed")))
         .collect();
     let n_seeds = seeds.len();
-    for pick in (0..6).chain([0xFE, 0xF0, 0xF1, 0xF2]) {
+    for pick in (0..6).chain([0xFE, 0xF0, 0xF1, 0xF2, 0xF3, 0xF4]) {
         // The image left mid-sweep holds a 20 MB heap, so its tail is
         // inverted over its last 128 bytes only.
         let from = if pick == 0xF1 {
@@ -59,7 +59,7 @@ fn fuzzed_images_restore_to_errors_not_panics() {
     // Each program's image unedited, restored checked and as a template:
     // the incremental mark's and the lazy sweep's among them, whose checks
     // borrow header bits, must write the trusted restore's image.
-    for pick in (0..6).chain([0xFE, 0xF0, 0xF1, 0xF2]) {
+    for pick in (0..6).chain([0xFE, 0xF0, 0xF1, 0xF2, 0xF3, 0xF4]) {
         seeds.push((format!("program {pick} unedited"), vec![0x81, pick]));
     }
     assert!(n_seeds >= 9, "seeds: {n_seeds}");

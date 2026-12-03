@@ -49,6 +49,23 @@ const GC_PROGRAMS: [&str; 3] = [
     "s = 'é' * 5000 + 'x' * 5000\nn = 0\nfor i in range(0, 10000, 3):\n    n += s[i] == 'x'\n",
 ];
 
+/// Programs whose images hold objects a checked restore checks the
+/// layout of (docs/spec.md §9.3), as setup and statement: a range, a
+/// `re.Match`, a frozenset and a heap int, idle; and an `fsum` parked
+/// between steps, its partials in its state. Picks 0xF3..=0xF4, which no
+/// stored seed uses.
+const LAYOUT_PROGRAMS: [(&str, &str); 2] = [
+    (
+        "import re\nr = range(5, 500, 7)\nm = re.match('(a)(b)?(c)', 'abc')\n\
+         f = frozenset({1, 2, 'x'})\nn = -(3 << 200)\n",
+        "x = m.span(2), n % 1000, 47 in r",
+    ),
+    (
+        "import math\nxs = [0.1, 1e100, -1e100, 1e-300] * 100_000\n",
+        "x = math.fsum(xs)",
+    ),
+];
+
 /// Which collector state a [`GC_PROGRAMS`] image is taken in.
 fn gc_state_reached(k: usize, s: &Session, parks: u32) -> bool {
     match k {
@@ -200,6 +217,23 @@ fn images(e: &Engine) -> Vec<Vec<u8>> {
         assert!(
             matches!(p, Progress::Parked { .. }),
             "GC program {k} ended before its state: {p:?}"
+        );
+        out.push(s.snapshot().expect("snapshot"));
+    }
+    for (k, (setup, stmt)) in LAYOUT_PROGRAMS.iter().enumerate() {
+        let mut s = session(e);
+        let p = s.start(&e.compile(setup, "setup.py").expect("compiles"));
+        assert!(
+            matches!(p, Progress::Complete(_)),
+            "layout program {k}: {p:?}"
+        );
+        // The fold parks after its first step.
+        s.set_fuel(Some(if k == 0 { u64::MAX } else { 1_000 }));
+        let p = s.start(&e.compile(stmt, "fuzz.py").expect("compiles"));
+        assert_eq!(
+            matches!(p, Progress::Parked { .. }),
+            k == 1,
+            "layout program {k}: {p:?}"
         );
         out.push(s.snapshot().expect("snapshot"));
     }
@@ -401,6 +435,8 @@ pub fn run(data: &[u8]) {
             PROGRAMS.len() - 1
         } else if (0xF0..0xF0 + u8::try_from(GC_PROGRAMS.len()).unwrap_or(0)).contains(&pick) {
             PROGRAMS.len() + usize::from(pick - 0xF0)
+        } else if (0xF3..0xF3 + u8::try_from(LAYOUT_PROGRAMS.len()).unwrap_or(0)).contains(&pick) {
+            PROGRAMS.len() + GC_PROGRAMS.len() + usize::from(pick - 0xF3)
         } else if forged.is_some() {
             usize::from(pick >> 2 & 3)
         } else {

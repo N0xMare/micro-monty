@@ -1412,7 +1412,9 @@ impl Engine {
     /// was saved with, and continues with the [`Resume`] it was waiting
     /// for. It has no output callback, deadline or park handle yet: set
     /// them as on a new session. The memory limit is the smaller of the
-    /// saved and restoring engine's limits, including future allocations.
+    /// saved and restoring engine's limits, including future allocations,
+    /// and so is the recursion depth (`sys.setrecursionlimit` stays under
+    /// it).
     /// Everything the session keeps must fit it, each part admitted before
     /// allocation: the arena, retained code and source, frames, scheduler
     /// tables, shapes, host definitions and fixed VM metadata, and with them

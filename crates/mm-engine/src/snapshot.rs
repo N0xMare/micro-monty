@@ -963,6 +963,9 @@ type Res<T> = Result<T, SnapError>;
 struct Rd<'a, 'h> {
     r: &'h mut Reader<'a>,
     heap: &'h Heap,
+    /// A checked read, which also asks [`ref_in`]'s questions of the
+    /// writer's word.
+    check: bool,
 }
 
 impl<'a> core::ops::Deref for Rd<'a, '_> {
@@ -985,11 +988,24 @@ impl Rd<'_, '_> {
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn value(&mut self) -> Option<Value> {
-        self.r.value().filter(|&v| ref_ok(self.heap, v))
+        let v = self.r.value()?;
+        let ok = if self.check {
+            ref_in(self.heap, v, 0)
+        } else {
+            ref_ok(self.heap, v)
+        };
+        ok.then_some(v)
     }
 }
 
-/// Does `v`, if a reference, name an object of its kind?
+/// Does `v`, if a reference, name an object of its kind? What a trusted
+/// read asks of the writer's word, as it costs each reset of a template
+/// (inlined in [`Rd::value`], as when it had no other caller).
+#[allow(
+    clippy::inline_always,
+    reason = "measured: out of line, +1.5M Ir (+0.5%) on a replay session"
+)]
+#[inline(always)]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn ref_ok(heap: &Heap, v: Value) -> bool {
     if !heap.snapshot_ref_live(v) {
@@ -1001,6 +1017,195 @@ fn ref_ok(heap: &Heap, v: Value) -> bool {
     }
 }
 
+/// [`ref_ok`], checked: also, a `str` value is one as the engine makes it
+/// (the intern table's tagged entries stay in the table), an object
+/// reference names an engine object (never the intern table) and not a
+/// list's buffer unless `shared` is `OWNED`, and a byte reference names a
+/// block of bytes, not a `str`'s, which a byte job would write in place.
+#[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
+fn ref_in(heap: &Heap, v: Value, shared: u8) -> bool {
+    ref_ok(heap, v)
+        && (v.as_str_ref().is_none() || Vm::is_str(v))
+        && v.as_byte_ref().is_none_or(|b| heap.str_flags(b).is_err())
+        && match (v.as_obj(), v.obj_kind()) {
+            (Some(o), Some(kind)) => {
+                u16::from(kind) >= mm_core::types::FIRST_ENGINE
+                    && heap
+                        .header(o)
+                        .is_ok_and(|h| h.flags() & !shared & OWNED == 0)
+            }
+            _ => true,
+        }
+}
+
+/// The engine header flag a checked restore sets, while it checks, on
+/// each list's item buffer ([`own_list_buffers`]); no writer sets it.
+const OWNED: u8 = 128;
+
+/// Sets (`tag`) or clears [`OWNED`] on the item buffer of every live
+/// list. Setting, whether each buffer was untagged: no two lists share
+/// one, as none do that the engine makes (a list's buffer moves to
+/// another list only with a new one left behind, `Vm::list_move`).
+#[cfg_attr(mm_shipped, optimize(size))]
+fn own_list_buffers(heap: &mut Heap, tag: bool) -> bool {
+    let mut at = mm_core::ObjectCursor::default();
+    let mut once = true;
+    while let Some((r, h)) = heap.next_object(&mut at) {
+        let list = Value::from_ref(r, ty::LIST as u8);
+        let Some(b) = (h.type_id() == ty::LIST && heap.snapshot_ref_live(list))
+            .then(|| heap.get(r, 0).ok())
+            .flatten()
+            .filter(|b| b.is_obj_kind(ty::BUF as u8))
+            .and_then(Value::as_obj)
+        else {
+            continue;
+        };
+        if let Ok(f) = heap.header(b).map(mm_core::Header::flags) {
+            once &= !tag || f & OWNED == 0;
+            let f = f & !mm_core::flags::CORE & !OWNED;
+            let _ = heap.set_flags(b, if tag { f | OWNED } else { f });
+        }
+    }
+    once
+}
+
+/// The layout every object of a type the engine reads by fixed slot
+/// numbers keeps, as its constructor makes it: value-slot and raw-word
+/// counts, the kinds of the objects it keeps its data in, and the words
+/// a native trusts as a divisor, a count or a size (spec §9.3). `w` is
+/// the object's slots; `version` takes the largest class version, which
+/// the VM part's next one must pass.
+#[cfg_attr(mm_shipped, optimize(size))]
+fn layout_ok(heap: &Heap, h: mm_core::Header, w: &[u64], version: &mut u64) -> bool {
+    use crate::class::{cls, inst};
+    let n = h.nvals() as usize;
+    let obj = |b: u64, kind: u16| {
+        Value::from_bits(b)
+            .filter(|v| v.is_obj_kind(kind as u8))
+            .and_then(Value::as_obj)
+    };
+    // The value slots of an all-values object of `kind`.
+    let items = |b: u64, kind: u16| {
+        obj(b, kind)
+            .and_then(|r| heap.object_words(r).ok())
+            .filter(|(h, w)| h.type_id() == kind && h.nvals() as usize == w.len())
+            .map(|(_, w)| w)
+    };
+    let int = |b: u64| Value::from_bits(b).and_then(Value::as_int);
+    let len = w.len();
+    match h.type_id() {
+        // `[buffer of items], [length]`: the items are the buffer's first
+        // `length` slots.
+        ty::LIST => {
+            n == 1 && len == 2 && items(w[0], ty::BUF).is_some_and(|b| w[1] <= b.len() as u64)
+        }
+        // `start, stop, step`, a step never 0.
+        ty::RANGE => n == 0 && len == 3 && w[2] != 0,
+        // `re, string, pos, endpos, lastindex, groups`, then four words a
+        // group, group 0 the match.
+        ty::MATCH => n == 2 && len > 6 && (w[5].checked_mul(4)) == Some(len as u64 - 6),
+        // `[magnitude], [negative]`: whole little-endian limbs, the top one
+        // nonzero, past a small int and within `MAX_BITS`.
+        ty::INT if n == 1 && len == 2 => {
+            let mag = Value::from_bits(w[0])
+                .and_then(Value::as_byte_ref)
+                .and_then(|b| heap.bytes(b).ok())
+                .unwrap_or(&[]);
+            let small = mag.len() <= 8 && {
+                let m = mag.iter().rev().fold(0u64, |m, &b| m << 8 | u64::from(b));
+                i64::try_from(m)
+                    .ok()
+                    .and_then(|i| Value::int(if w[1] == 1 { -i } else { i }))
+                    .is_some()
+            };
+            w[1] <= 1
+                && mag.len().is_multiple_of(4)
+                && mag.len() as u64 <= crate::intops::MAX_BITS / 8
+                && mag
+                    .get(mag.len().wrapping_sub(4)..)
+                    .is_some_and(|t| t != [0; 4])
+                && !small
+        }
+        // Only value slots, which an inline cache writes unchecked
+        // (`Vm::attr_ic_set`), as many as `Vm::new_instance` gives.
+        ty::INST => {
+            n == len
+                && (inst::FIRST as usize..=(inst::FIRST + crate::class::MAX_INLINE as u32) as usize)
+                    .contains(&len)
+        }
+        // A class's version is below the next one handed out, so a change
+        // gives it and its subclasses new ones (`Vm::class_changed`), and
+        // it lists only classes as its subclasses, whose versions it
+        // writes.
+        ty::CLASS if n == cls::VERSION as usize && len == cls::HINT as usize + 1 => {
+            // The list's items (its own layout is checked as any list's).
+            let subs = obj(w[cls::SUBS as usize], ty::LIST)
+                .and_then(|l| heap.slot_words(l).ok())
+                .and_then(|l| {
+                    let k = usize::try_from(*l.get(1)?).ok()?;
+                    items(*l.first()?, ty::BUF)?.get(..k)
+                });
+            *version = (*version).max(w[cls::VERSION as usize]);
+            obj(w[cls::MRO as usize], ty::TUPLE).is_some()
+                && subs.is_some_and(|s| {
+                    s.iter().all(|&c| {
+                        Value::from_bits(c).is_some_and(|c| c.is_obj_kind(ty::CLASS as u8))
+                    })
+                })
+        }
+        // `[keys, hashes], [fill, used, frozen, finger]`: a power-of-two
+        // table of live, deleted and empty slots, with an empty one where
+        // a probe ends, and `fill` and `used` within it. They are not
+        // matched to the slots: a stepped copy fills a table before it
+        // counts it (`Vm::bulk_slots`), and an insert into a table they
+        // understate finds no room the way a forged one does
+        // (`Vm::insert_clean`'s bound, the prelude's probe).
+        ty::SET if n == 2 && len == 6 => {
+            let (Some(keys), Some(hashes)) = (
+                items(w[0], ty::BUF),
+                obj(w[1], ty::RAW).and_then(|r| heap.raw_words(r).ok()),
+            ) else {
+                return false;
+            };
+            // A free slot's hash is 0 (empty) or -1 (deleted).
+            let undefined = Value::UNDEFINED.to_bits();
+            let pairs = || keys.iter().zip(hashes);
+            pairs().all(|(&k, &x)| k != undefined || x == 0 || x == u64::MAX)
+                && pairs().any(|(&k, &x)| k == undefined && x == 0)
+                && keys.len().is_power_of_two()
+                && hashes.len() == keys.len()
+                && w[2].max(w[3]) <= keys.len() as u64
+                && w[4] <= 1
+        }
+        // A typed host function's binding (`Vm::typed_hostfn`):
+        // `(names, argc, defaults, kwdefaults, checks, flags)`, its
+        // positional parameters within its names and its defaults within
+        // those, which the binder subtracts unchecked. The rest it reads
+        // by kind (`Vm::vslot`, `Vm::tuple_len`), any value falling back.
+        ty::HOSTFN if n == 4 && len == 5 => {
+            let b = w[crate::host::hostfn_slot::BINDING as usize];
+            let none = Value::NONE.to_bits();
+            b == none
+                || items(b, ty::TUPLE).is_some_and(|t| {
+                    let &[names, argc, defaults, kwdefaults, ..] = t else {
+                        return false;
+                    };
+                    let ndef = items(defaults, ty::TUPLE).map(<[u64]>::len);
+                    int(argc)
+                        .and_then(|a| usize::try_from(a).ok())
+                        .is_some_and(|a| {
+                            items(names, ty::TUPLE).is_some_and(|n| a <= n.len())
+                                && (defaults == none || ndef.is_some_and(|d| d <= a))
+                        })
+                        && (kwdefaults == none || obj(kwdefaults, ty::DICT).is_some())
+                })
+        }
+        ty::CLASS | ty::INT | ty::SET | ty::HOSTFN => false,
+        _ => true,
+    }
+}
+
 /// Every word in the arena's value slots is a valid value, and every
 /// reference among them names an object of its kind: the engine reads
 /// value slots as values without decoding them again. Only value slots
@@ -1008,11 +1213,16 @@ fn ref_ok(heap: &Heap, v: Value) -> bool {
 /// bounds, a sleep's wake time) and `RAW` buffers (a dict's index, a
 /// set's hashes) hold any words, and byte blocks are bytes; the intern
 /// table's entries are weak, and mm-core checks each when it reads the
-/// heap.
+/// heap. Each object keeps its type's layout ([`layout_ok`]), and a
+/// list's item buffer, tagged [`OWNED`], is that list's alone. A finished
+/// native step's state (`nstep::op::DONE`), which nothing reads again,
+/// may keep a block its last step made a `str` in place. The largest
+/// class version, for the VM part's check.
 #[cfg_attr(mm_shipped, optimize(size))]
-fn check_refs(heap: &Heap) -> Res<()> {
+fn check_refs(heap: &Heap) -> Res<u64> {
     let mut ok = true;
     let mut waiters_ok = true;
+    let mut version = 0;
     heap.for_each_object(&mut |r, h| {
         if !ok || h.type_id() == mm_core::types::INTERN_TABLE {
             return;
@@ -1022,9 +1232,19 @@ fn check_refs(heap: &Heap) -> Res<()> {
             return;
         };
         let n = (h.nvals() as usize).min(w.len());
-        ok = w[..n]
-            .iter()
-            .all(|&b| Value::from_bits(b).is_some_and(|v| ref_ok(heap, v)));
+        let done =
+            h.type_id() == ty::NSTATE && w.get(n) == Some(&u64::from(crate::nstep::op::DONE));
+        // A list's own buffer ([`OWNED`]), which a chunked native's state
+        // also names while it builds or sorts the list.
+        let list = h.type_id() == ty::LIST;
+        let step = h.type_id() == ty::NSTATE;
+        ok = layout_ok(heap, h, w, &mut version)
+            && w[..n].iter().enumerate().all(|(i, &b)| {
+                Value::from_bits(b).is_some_and(|v| {
+                    ref_in(heap, v, if list && i == 0 || step { OWNED } else { 0 })
+                        || (done && v.as_byte_ref().is_some() && heap.snapshot_ref_live(v))
+                })
+            });
         if matches!(h.type_id(), ty::TASK | ty::GATHER | ty::FUTURE | ty::SLEEP)
             && let Ok(v) = heap.get(r, crate::aio::aw::WAITERS)
             && v.is_obj_kind(ty::BUF as u8)
@@ -1041,7 +1261,7 @@ fn check_refs(heap: &Heap) -> Res<()> {
     if !waiters_ok {
         Err(SnapError::Corrupt("waiters"))
     } else if ok {
-        Ok(())
+        Ok(version)
     } else {
         Err(SnapError::Corrupt("references"))
     }
@@ -1707,6 +1927,16 @@ impl Vm {
         Self::read_snapshot_as(r, stdlib, module_cache, host_code, max_commit, true)
     }
 
+    /// Caps a restored session's recursion ceiling, and the limit
+    /// `sys.setrecursionlimit` set under it, at `depth`, the restoring
+    /// host's (`Limits::recursion_depth`): an image holds the writer's,
+    /// and the smaller is kept, as for the memory limit.
+    #[doc(hidden)]
+    pub fn cap_recursion(&mut self, depth: u32) {
+        self.recursion_ceiling = self.recursion_ceiling.min(depth);
+        self.recursion_limit = self.recursion_limit.min(self.recursion_ceiling);
+    }
+
     /// [`Vm::read_snapshot`] of an image this process already read with it
     /// under the same module cache (a session template's): the same
     /// session, built and admitted the same way, with every count, index
@@ -1741,7 +1971,7 @@ impl Vm {
         max_commit: u64,
         check: bool,
     ) -> Res<Vm> {
-        let heap = if check {
+        let mut heap = if check {
             Heap::read_snapshot(r, max_commit)
         } else {
             Heap::read_snapshot_trusted(r, max_commit)
@@ -1750,14 +1980,25 @@ impl Vm {
             mm_core::Error::OutOfMemory => SnapError::TooLarge,
             _ => SnapError::Corrupt("heap"),
         })?;
+        // The largest class version (0 unchecked).
+        let mut version = 0;
         if check {
-            check_refs(&heap)?;
+            // Untagged once the VM part, whose references must not name a
+            // list's buffer either, is read.
+            if !own_list_buffers(&mut heap, true) {
+                return Err(SnapError::Corrupt("references"));
+            }
+            version = check_refs(&heap)?;
             let indexes = crate::dict::check_indexes(&heap).ok_or(SnapError::TooLarge)?;
             if !indexes || !linear_dicts_ok(&heap) {
                 return Err(SnapError::Corrupt("dict index"));
             }
         }
-        let r = &mut Rd { r, heap: &heap };
+        let r = &mut Rd {
+            r,
+            heap: &heap,
+            check,
+        };
 
         let mut budget = heap.available_bytes();
         charge(&mut budget, Self::fixed_bytes(stdlib.len()))?;
@@ -1894,6 +2135,7 @@ impl Vm {
         let mut refs = 0usize;
         let mut n_ics = 0u32;
         let mut verify_scratch = 0;
+        let mut far = false;
         for i in 0..n {
             let ci = u32::try_from(i).map_err(|_| SnapError::Corrupt("code table"))?;
             let kind = need(r.u8(), "code")?;
@@ -2059,6 +2301,26 @@ impl Vm {
             if module_base > ci || (source != u32::MAX && source as usize >= sources.len()) {
                 return Err(SnapError::Corrupt("code"));
             }
+            // A traceback draws a stored code's position under its source's
+            // line, as many carets as its columns say (`Vm::format_frame`):
+            // each within the source. A source without text (a host
+            // program's) draws no line. Judged once the table shows the
+            // source is the code's own (not a prelude unit's).
+            if let (true, CODE_ENCODED, Some(s)) = (check, kind, sources.get(source as usize))
+                && !s.text.is_empty()
+            {
+                let room = s.text.len() as u64;
+                far |= code.positions.iter().any(|p| {
+                    [
+                        p.pos.col,
+                        p.pos.end_col,
+                        p.anchor.left_col,
+                        p.anchor.right_col,
+                    ]
+                    .iter()
+                    .any(|&c| u64::from(c) > room)
+                });
+            }
             // Whose instructions a first run decodes (`load_bytecode_in`):
             // a stdlib module's codes from its first, in its globals. Every
             // other code has its instructions.
@@ -2170,6 +2432,9 @@ impl Vm {
         if flagged.count() != refs {
             return Err(SnapError::Corrupt("code table"));
         }
+        if far {
+            return Err(SnapError::Corrupt("code"));
+        }
         if tramp as usize >= codes.len() {
             return Err(SnapError::Corrupt("code table"));
         }
@@ -2207,6 +2472,10 @@ impl Vm {
         let gver = need(r.u64(), "registers")?;
         let recursion_limit = need(r.u32(), "registers")?;
         let recursion_ceiling = need(r.u32(), "registers")?;
+        // `sys.setrecursionlimit` stays under the ceiling.
+        if recursion_limit > recursion_ceiling {
+            return Err(SnapError::Corrupt("registers"));
+        }
         let fuel = {
             let some = need(r.bool(), "registers")?;
             let f = need(r.u64(), "registers")?;
@@ -2240,6 +2509,12 @@ impl Vm {
         }
         let host_call = has_call.then_some(call);
         let next_version = need(r.u64(), "registers")?;
+        // Every class's version is below the next, which a live session's
+        // stays far from overflowing (`Vm::new_version`), as its pacing
+        // counters do (mm-core's `MAX_PACED`).
+        if next_version > 1 << 62 || (check && version >= next_version) {
+            return Err(SnapError::Corrupt("registers"));
+        }
         let want_text = need(r.bool(), "registers")?;
         let completion_text = if need(r.bool(), "registers")? {
             let mut values = [Value::NONE; 2];
@@ -2591,6 +2866,9 @@ impl Vm {
         // `HostArgs` setters cap the depth; keep the cap.
         host_args.max_depth = host_args.max_depth.min(1000);
 
+        if check {
+            own_list_buffers(&mut heap, false);
+        }
         let ics_len = n_ics as usize;
         let mut vm = Vm {
             heap,
@@ -2927,6 +3205,21 @@ pub(crate) fn rebuild_ok(vm: &Vm, out: Value, nk: Value, nv: Value, j: u64, n: u
     usize::try_from(n).is_ok_and(|n| moved == Some(n) && filled == n)
 }
 
+/// The chars of `t` if it is UTF-8, its last char begun (counted) but
+/// cut unless `whole`, and where its whole chars end: what a step that
+/// makes a `str` of a block counts. One copy for every step's check.
+#[inline(never)]
+pub(crate) fn text_chars(t: &[u8], whole: bool) -> Option<(u64, usize)> {
+    let end = match core::str::from_utf8(t) {
+        Ok(_) => t.len(),
+        Err(e) if !whole && e.error_len().is_none() => e.valid_up_to(),
+        Err(_) => return None,
+    };
+    // UTF-8 up to `end`: a char is each byte that does not continue one.
+    let chars = t.get(..end)?.iter().filter(|&&c| c & 0xC0 != 0x80).count();
+    Some((chars as u64 + u64::from(end < t.len()), end))
+}
+
 /// [`check_steps`] for one state of chunked native `o`: its value slots
 /// `v` and its raw words after the operation word, `w`.
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -2945,14 +3238,7 @@ fn step_ok(vm: &Vm, o: u8, v: &dyn Fn(usize) -> Value, w: &[u64]) -> bool {
     let built = |out: Value, o: u64, whole: bool| {
         let o = usize::try_from(o).ok()?;
         let t = vm.heap.bytes(out.as_byte_ref()?).ok()?.get(..o)?;
-        let (s, cut) = match core::str::from_utf8(t) {
-            Ok(s) => (s, 0),
-            Err(e) if !whole && e.error_len().is_none() => {
-                (core::str::from_utf8(t.get(..e.valid_up_to())?).ok()?, 1)
-            }
-            Err(_) => return None,
-        };
-        Some(s.chars().count() as u64 + cut)
+        Some(text_chars(t, whole)?.0)
     };
     match o {
         // A sort's list for `list.sort` (or `None`): its items go back
@@ -2993,7 +3279,18 @@ fn step_ok(vm: &Vm, o: u8, v: &dyn Fn(usize) -> Value, w: &[u64]) -> bool {
         op::SEQ_SCAN => w(3) <= w(1),
         // `sv, ctxs, aux`, then a growing object's new entries and index.
         #[cfg(feature = "json")]
-        op::JSON_SCAN => crate::json::grow_tables_ok(vm, v(1), (v(3), v(4)), &w),
+        op::JSON_SCAN => {
+            crate::json::grow_tables_ok(vm, v(1), (v(3), v(4)), &w)
+                && crate::json::long_ok(vm, v(0), v(2), &w)
+        }
+        // `levels, text, indent, keys, items, next` and `flags, chars, ..`.
+        #[cfg(feature = "json")]
+        op::JSON_DUMP => crate::json::dump_text_ok(vm, v(1), v(5), w(1)),
+        #[cfg(feature = "unicodedata")]
+        op::UNI_NORM => crate::unicodedata::norm_text_ok(vm, [v(0), v(1), v(2)], &w),
+        // `kind, i, partials`: an `fsum`'s partials, as many as a step
+        // keeps (each item's addition walks them all).
+        op::MATH_FOLD => w(0) != crate::math::FSUM || w(2) <= crate::math::PARTIALS as u64,
         op::STR_FILL | op::STR_JOIN => {
             // `part, its bytes done, out, chars`: what is done of a part
             // was written, and a str's chars are those written. A join

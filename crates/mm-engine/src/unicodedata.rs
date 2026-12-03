@@ -851,6 +851,55 @@ fn norm_ok(vm: &Vm, vals: &[Value; 3], wd: &[u64; nw::N]) -> bool {
         }
 }
 
+/// Whether a normalization's result, the unchanged start of input `sv`
+/// and then the byte blocks of list `parts`, is UTF-8 of the chars and
+/// bytes it counts, and while joining, block `blk` holds what was copied
+/// of it, up to the part and offset `word(i)` (raw word `wd[i]`) names.
+/// The last step makes a `str` of the block as it is (docs/spec.md §9.3).
+#[cfg_attr(mm_shipped, optimize(size))]
+pub(crate) fn norm_text_ok(
+    vm: &Vm,
+    [sv, parts, blk]: [Value; 3],
+    word: &dyn Fn(usize) -> u64,
+) -> bool {
+    let at = |i: usize| usize::try_from(word(i)).unwrap_or(usize::MAX);
+    let (same, part, off, pos) = (at(nw::SAME), at(nw::PART), at(nw::OFF), at(nw::POS));
+    let out = blk
+        .as_byte_ref()
+        .and_then(|r| vm.heap.bytes(r).ok())
+        .unwrap_or(&[]);
+    let joining = word(nw::PHASE) == 1;
+    // What of `piece`, at `start` of the result, is copied is in the block.
+    let copied = |start: usize, piece: &[u8]| {
+        let k = pos.saturating_sub(start).min(piece.len());
+        !joining || out.get(start..start + k) == piece.get(..k)
+    };
+    let Some(head) = vm.str_bytes(sv).get(..same).filter(|h| copied(0, h)) else {
+        return false;
+    };
+    let (mut end, mut chars) = (same, head.iter().filter(|&&c| c & 0xC0 != 0x80).count());
+    // The copy goes through the start, then the parts in order.
+    let mut place = pos < same && (part, off) == (0, 0);
+    for k in 0..vm.list_len(parts) {
+        let p = vm
+            .list_get(parts, k)
+            .as_byte_ref()
+            .and_then(|r| vm.heap.bytes(r).ok());
+        let Some((t, (n, _))) = p.and_then(|p| Some((p, crate::snapshot::text_chars(p, true)?)))
+        else {
+            return false;
+        };
+        place |= pos >= same && k == part && end.checked_add(off) == Some(pos);
+        if !copied(end, t) {
+            return false;
+        }
+        chars += n as usize;
+        end += t.len();
+    }
+    place |= pos == end && (part, off) == (vm.list_len(parts), 0);
+    (!joining || place) && end - same == at(nw::BYTES) && chars == at(nw::CHARS)
+}
+
 /// Goes on with the normalization in `vals` (the input, the list of parts,
 /// the result's block) and `wd` until it is done (its value) or the step's
 /// work is spent (`None`).

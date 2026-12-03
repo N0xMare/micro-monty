@@ -843,7 +843,8 @@ ran before a failure and are not undone.
 prompt, generated from the build: the modules that import, what is never
 available, the asyncio surface, the limits and the calling conventions.
 `Session::environment()` gives the session's own limits (a restored
-session's memory limit may be smaller) and what is left of its fuel total.
+session's memory limit and recursion depth may be smaller) and what is
+left of its fuel total.
 Add `Session::stubs()` for the host's own functions.
 
 **The error report.** `PyException::traceback` is what a host shows the
@@ -938,8 +939,8 @@ defaults), the deadline and `park_handle()` (take it again), and a cell
 budget other than the engine's `Limits::fuel`. **Kept in the image:**
 module dunders, `set_last_expr_value`, `set_host_args`, `set_text_limit`,
 `set_hint`, `set_local_timezone`, host definitions, what is left of the
-fuel total and the limits (the memory limit becomes the smaller of the
-image's and the restoring engine's).
+fuel total and the limits (the memory limit and the recursion depth
+become the smaller of the image's and the restoring engine's).
 
 **Invalidation.** A template image carries the build id like any snapshot,
 and a build with another id refuses it (`SnapshotError::Incompatible`).

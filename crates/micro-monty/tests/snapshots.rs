@@ -2680,6 +2680,85 @@ fn a_live_step_state_forged_finished_raises() {
     assert!(runs >= 8, "{runs} runs");
 }
 
+/// `image` with word `i` of the first object of type `kind`, `vals`
+/// value slots and `len` slots set to `x`, its checksum redone.
+fn forge_object(image: &[u8], (kind, vals, len): (u16, u8, u32), i: usize, x: u64) -> Vec<u8> {
+    let at = (0..image.len().saturating_sub(8 + 8 * len as usize))
+        .find(|&k| {
+            let h = &image[k..k + 8];
+            h[..2] == kind.to_le_bytes() && h[3] == vals && h[4..] == len.to_le_bytes()
+        })
+        .expect("the object");
+    let mut img = image.to_vec();
+    img[at + 8 + 8 * i..at + 16 + 8 * i].copy_from_slice(&x.to_le_bytes());
+    let end = img.len() - 8;
+    let sum = mm_core::xxh64(&img[..end], 0);
+    img[end..].copy_from_slice(&sum.to_le_bytes());
+    img
+}
+
+/// A checked restore refuses what a reader would trust: a `re.Match`'s
+/// group count past its spans, and an `fsum`'s partials past the most a
+/// step keeps. The restoring engine's recursion depth caps the image's,
+/// as its memory limit does.
+#[test]
+fn a_checked_restore_refuses_trusted_counts_and_keeps_the_hosts_depth() {
+    let e = engine();
+    let corrupt = |what: &str| Some(SnapshotError::Corrupt { what: what.into() });
+    if cfg!(feature = "mod-re") {
+        let mut s = Session::new(&e).expect("session");
+        let src = "import re\nm = re.match('a', 'ab')";
+        let p = s.start(&e.compile(src, "m.py").expect("compiles"));
+        assert!(matches!(p, Progress::Complete(_)), "{p:?}");
+        let image = s.snapshot().expect("snapshot");
+        assert!(e.restore(&image).is_ok());
+        // `re.Match` (type 59): pattern and subject, then four words and
+        // four a group; the count is word 5.
+        let forged = forge_object(&image, (59, 2, 10), 5, 1 << 40);
+        assert_eq!(e.restore(&forged).err(), corrupt("references"));
+    }
+    let fsum = (
+        "import math\nxs = [0.1] * 5_000_000",
+        "x = math.fsum(xs)",
+        13,
+        3,
+        11,
+    );
+    let (image, at) = parks_inside(&e, fsum).swap_remove(0);
+    assert!(e.restore(&image).is_ok());
+    // The partials' count, the third word after the operation word.
+    let mut img = image.clone();
+    img[at + 8 * 6..at + 8 * 7].copy_from_slice(&2113u64.to_le_bytes());
+    let end = img.len() - 8;
+    let sum = mm_core::xxh64(&img[..end], 0);
+    img[end..].copy_from_slice(&sum.to_le_bytes());
+    assert_eq!(e.restore(&img).err(), corrupt("native step"));
+
+    let mut s = Session::new(&e).expect("session");
+    let p = s.start(
+        &e.compile("import sys\nsys.setrecursionlimit(900)", "r.py")
+            .expect("compiles"),
+    );
+    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
+    let image = s.snapshot().expect("snapshot");
+    let shallow =
+        Engine::new(EngineConfig::new().with_limits(Limits::new().with_recursion_depth(100)));
+    for (eng, depth, limit) in [(&e, 1000, 900), (&shallow, 100, 100)] {
+        let mut r = eng.restore(&image).expect("restores");
+        assert_eq!(r.limits().recursion_depth, depth);
+        let check = format!(
+            "import sys\nassert sys.getrecursionlimit() == {limit}\n\
+             sys.setrecursionlimit(5000)\nassert sys.getrecursionlimit() == {depth}"
+        );
+        let p = r.start(&eng.compile(&check, "c.py").expect("compiles"));
+        assert!(
+            matches!(p, Progress::Complete(_)),
+            "{depth}: {}",
+            outcome(&p)
+        );
+    }
+}
+
 /// Runs `cells` (split at `#---`) in one session with host function `fut`,
 /// each call answered with its argument (`Resume::Future`, then a batch of
 /// every call a `Waiting` lists), under a fuel total that a cell polling

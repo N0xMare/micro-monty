@@ -310,12 +310,12 @@ while True:
     // Not a buffer: another object of enough slots.
     refuses(src, suspended, "generator", |vm| {
         for r in gens(vm) {
-            let list = vm.heap.alloc(ty::LIST, 0, 64, 0).expect("object");
+            let tuple = vm.heap.alloc(ty::TUPLE, 0, 64, 0).expect("object");
             vm.heap
                 .set(
                     r,
                     crate::generator::g::REGS,
-                    Value::from_ref(list, ty::LIST as u8),
+                    Value::from_ref(tuple, ty::TUPLE as u8),
                 )
                 .expect("slot");
         }
@@ -2990,8 +2990,9 @@ fn a_forged_strip_state_is_refused() {
     let parked = |vm: &Vm| step_state(vm, op::STR_SCAN).is_some();
     // The bitmap (slot 3) `chars`' own data block, its cursor back at 0:
     // the build would OR bits into `chars`, break its UTF-8 and slice past
-    // its buffer (review of 8bd14bc).
-    refuses(src, parked, "native step", |vm| {
+    // its buffer (review of 8bd14bc). A byte reference to a `str`'s block
+    // is refused wherever it is.
+    refuses(src, parked, "references", |vm| {
         let r = step_state(vm, op::STR_SCAN).expect("state");
         let chars = vm
             .heap
@@ -3068,10 +3069,11 @@ fn strptime_restores_both_scans_and_refuses_a_forged_index() {
     refuses(src, parked, "native step", |vm| {
         set_step_word(vm, STRPTIME, 1, u64::MAX);
     });
-    // A same-sized byte block is not a valid index if it backs an operand.
+    // A same-sized block is not a valid index if it backs an operand: the
+    // operand is a str, which no byte reference may name.
     let alias = "from bundled import strptime\n\
                  assert strptime(' ' * 280_000 + '2024', ' ' * 8750 + '%Y')[0][0] == 2024\n";
-    refuses(alias, parked, "native step", |vm| {
+    refuses(alias, parked, "references", |vm| {
         let r = step_state(vm, STRPTIME).expect("state");
         let fmt = vm
             .data_block(vm.heap.get(r, 1).expect("format"))
@@ -3286,4 +3288,277 @@ fn a_forged_struct_mixed_field_is_refused() {
             "word {word} = {bad} of {unpack}"
         );
     }
+}
+
+/// The first object of type `kind` whose slots pass `pick`.
+fn object_where(vm: &Vm, kind: u16, pick: impl Fn(&[u64]) -> bool) -> mm_core::Ref {
+    objects(vm, kind)
+        .into_iter()
+        .find(|&r| vm.heap.slot_words(r).is_ok_and(&pick))
+        .expect("an object")
+}
+
+/// A checked restore refuses an object off the layout its type's readers
+/// index without a check (spec §9.3): a list's buffer and length, a
+/// range's step, a heap int's limbs, an instance's slots, a set's table,
+/// a typed host function's binding, and a reference that names an
+/// mm-core object as an engine one.
+#[test]
+fn an_object_keeps_its_types_layout() {
+    let int = |x: i64| Value::int(x).expect("small").to_bits();
+    let lists = "xs = [1, 2]\nys = [3, 4, 5]\n";
+    let ys = |vm: &Vm| {
+        object_where(vm, ty::LIST, |w| {
+            w[1] == 3
+                && Value::from_bits(w[0])
+                    .and_then(Value::as_obj)
+                    .is_some_and(|b| {
+                        vm.heap.get(b, 0) == Value::from_bits(int(3)).ok_or(mm_core::Error::BadRef)
+                    })
+        })
+    };
+    // Two lists over one buffer: a push to one writes the other's items.
+    refuses(
+        lists,
+        |_| false,
+        "references",
+        |vm| {
+            let xs = object_where(vm, ty::LIST, |w| w[1] == 2);
+            let b = vm.heap.get(xs, 0).expect("buffer");
+            let ys = ys(vm);
+            vm.heap.set(ys, 0, b).expect("slot");
+        },
+    );
+    // A length past the buffer.
+    refuses(
+        lists,
+        |_| false,
+        "references",
+        |vm| {
+            let ys = ys(vm);
+            let b = vm.heap.get(ys, 0).expect("buffer").as_obj().expect("ref");
+            let n = vm.heap.slot_words(b).expect("buffer").len() as u64;
+            vm.heap.set_raw(ys, 1, n + 1).expect("length");
+        },
+    );
+    // A range's step of 0, a divisor of its length and searches.
+    refuses(
+        "r = range(0, 10, 2)\n",
+        |_| false,
+        "references",
+        |vm| {
+            let r = object_where(vm, ty::RANGE, |w| w == [0, 10, 2]);
+            vm.heap.set_raw(r, 2, 0).expect("step");
+        },
+    );
+    // A heap int: a sign other than 0 or 1, and a zero top limb.
+    let big = "n = -(1 << 100)\n";
+    let int_at = |vm: &Vm| object_where(vm, ty::INT, |w| w[1] == 1);
+    refuses(
+        big,
+        |_| false,
+        "references",
+        |vm| {
+            let r = int_at(vm);
+            vm.heap.set_raw(r, 1, 2).expect("sign");
+        },
+    );
+    refuses(
+        big,
+        |_| false,
+        "references",
+        |vm| {
+            let r = int_at(vm);
+            let b = vm
+                .heap
+                .get(r, 0)
+                .expect("limbs")
+                .as_byte_ref()
+                .expect("block");
+            let mag = vm.heap.bytes_mut(b).expect("bytes");
+            let n = mag.len();
+            mag[n - 4..].fill(0);
+        },
+    );
+    // An instance with a raw slot, which an inline cache writes as a value.
+    let inst = "class C:\n    pass\nc = C()\nc.a = 1\nxs = (c,)\n";
+    refuses(
+        inst,
+        |_| false,
+        "references",
+        |vm| {
+            let xs = object_where(vm, ty::TUPLE, |w| {
+                w.len() == 1
+                    && Value::from_bits(w[0]).is_some_and(|v| v.is_obj_kind(ty::INST as u8))
+            });
+            let c = vm.heap.get(xs, 0).expect("c").as_obj().expect("ref");
+            let (h, w) = vm.heap.object_words(c).expect("words");
+            let (n, w) = (h.nvals(), w.to_vec());
+            let f = vm.heap.alloc(ty::INST, 0, n - 1, 1).expect("object");
+            for (i, &x) in w[..n as usize - 1].iter().enumerate() {
+                let v = Value::from_bits(x).expect("value");
+                vm.heap
+                    .set(f, u32::try_from(i).expect("slot"), v)
+                    .expect("slot");
+            }
+            vm.heap
+                .set(xs, 0, Value::from_ref(f, ty::INST as u8))
+                .expect("slot");
+        },
+    );
+    // A set's table: a count past it, and no empty slot to end a probe.
+    let set = "s = {1, 2, 3}\n";
+    refuses(
+        set,
+        |_| false,
+        "references",
+        |vm| {
+            let s = object_where(vm, ty::SET, |w| w[3] == 3);
+            vm.heap.set_raw(s, 3, 1 << 40).expect("used");
+        },
+    );
+    refuses(
+        set,
+        |_| false,
+        "references",
+        |vm| {
+            let s = object_where(vm, ty::SET, |w| w[3] == 3);
+            let hashes = vm.heap.get(s, 1).expect("hashes").as_obj().expect("ref");
+            let filled = vm.heap.raw_words_mut(hashes).expect("words");
+            // Every free slot deleted, counted as `fill` counts them.
+            let n = filled.len() as u64;
+            let mut keys = Vec::new();
+            for (i, h) in filled.iter_mut().enumerate() {
+                if *h == 0 {
+                    *h = u64::MAX;
+                    keys.push(i);
+                }
+            }
+            let k = vm.heap.get(s, 0).expect("keys").as_obj().expect("ref");
+            assert!(keys.iter().all(|&i| {
+                vm.heap.get(k, u32::try_from(i).expect("slot")) == Ok(Value::UNDEFINED)
+            }));
+            vm.heap.set_raw(s, 2, n).expect("fill");
+        },
+    );
+    // An mm-core object (the intern table) named as an engine object.
+    refuses(
+        "n = 2\nxs = ('a', n)\n",
+        |_| false,
+        "references",
+        |vm| {
+            let t = objects(vm, mm_core::types::INTERN_TABLE)[0];
+            let xs = object_where(vm, ty::TUPLE, |w| w.get(1) == Some(&int(2)));
+            let v = Value::from_ref(t, u8::try_from(mm_core::types::INTERN_TABLE).expect("kind"));
+            vm.heap.set(xs, 0, v).expect("slot");
+        },
+    );
+}
+
+/// A typed host function's binding keeps its positional count within its
+/// names and its defaults within that count, which the binder subtracts
+/// unchecked.
+#[test]
+fn a_host_functions_binding_fits_its_parameters() {
+    let mut vm = Vm::new(VmConfig::default()).expect("vm");
+    vm.define_host_module(crate::HostDefinition {
+        name: "",
+        attrs: &["ask"],
+        constants: &[],
+        spec: HostValue::None,
+        program: None,
+        data: &HostValue::None,
+        typed: &[],
+        calls: &[],
+    })
+    .expect("defines");
+    let src = "x = ask()\n";
+    let prog = mm_compile::compile(
+        &mm_parse::parse(src).expect("parses"),
+        mm_compile::Options::default(),
+    )
+    .expect("compiles");
+    let entry = vm.load(&prog, "crafted.py", src).expect("loads");
+    assert!(matches!(vm.run(entry), Exit::HostCall(_)));
+    let f = objects(&vm, ty::HOSTFN)[0];
+    let name = vm.intern("a").expect("name");
+    let int = |x: i64| Value::int(x).expect("small");
+    let names = vm.alloc_tuple(&[name]).expect("tuple");
+    let checks = vm.alloc_tuple(&[Value::NONE]).expect("tuple");
+    let one = vm.alloc_tuple(&[int(0)]).expect("tuple");
+    // `(names, argc, defaults, kwdefaults, checks, flags)`.
+    let bind = |vm: &mut Vm, t: [Value; 6]| {
+        let b = vm.alloc_tuple(&t).expect("tuple");
+        vm.heap
+            .set(f, crate::host::hostfn_slot::BINDING, b)
+            .expect("slot");
+        restore(vm).err()
+    };
+    let good = [names, int(1), one, Value::NONE, checks, int(0)];
+    assert_eq!(
+        bind(&mut vm, good),
+        None,
+        "a binding as the engine makes it"
+    );
+    let refused = Some(SnapError::Corrupt("references"));
+    let mut cases = Vec::new();
+    // More positional parameters than names; more defaults than them.
+    cases.push([names, int(2), one, Value::NONE, checks, int(0)]);
+    cases.push([names, int(0), one, Value::NONE, checks, int(0)]);
+    for t in cases {
+        assert_eq!(bind(&mut vm, t), refused);
+    }
+}
+
+/// The VM part's registers keep the policy the session ran under: the
+/// recursion limit under its ceiling, and the next class version above
+/// every class's and far from overflowing.
+#[test]
+fn the_class_versions_and_recursion_registers_stay_in_range() {
+    let src = "class C:\n    pass\nclass D(C):\n    pass\n";
+    let mut vm = session(src, |_| false);
+    assert!(restore(&mut vm).is_ok());
+    let (limit, next) = (vm.recursion_limit, vm.next_version);
+    vm.recursion_limit = vm.recursion_ceiling + 1;
+    assert_eq!(
+        restore(&mut vm).err(),
+        Some(SnapError::Corrupt("registers"))
+    );
+    vm.recursion_limit = limit;
+    // A class at the next version: a change would not move past it.
+    let top = objects(&vm, ty::CLASS)
+        .into_iter()
+        .map(|c| raw(&vm, c, crate::class::cls::VERSION))
+        .max()
+        .expect("a class");
+    vm.next_version = top;
+    assert_eq!(
+        restore(&mut vm).err(),
+        Some(SnapError::Corrupt("registers"))
+    );
+    vm.next_version = (1 << 62) + 1;
+    assert_eq!(
+        restore(&mut vm).err(),
+        Some(SnapError::Corrupt("registers"))
+    );
+    vm.next_version = next;
+    assert!(restore(&mut vm).is_ok());
+}
+
+/// A stored code's positions lie within its source: a traceback draws as
+/// many carets as its columns say.
+#[test]
+fn a_stored_codes_positions_lie_in_its_source() {
+    let src = "x = 1\ny = x + 2\n";
+    refuses(
+        src,
+        |_| false,
+        "code",
+        |vm| {
+            let c = user_code(vm);
+            let code = Arc::make_mut(&mut c.code);
+            let p = code.positions.last_mut().expect("a position");
+            p.pos.end_col = u32::MAX;
+        },
+    );
 }

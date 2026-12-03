@@ -721,6 +721,55 @@ fn dump_ok(vm: &Vm, text: Value, next: Value, raw: &[u64; 6]) -> bool {
         && raw[dw::MOVED] <= n
 }
 
+/// Whether a dump's text block is UTF-8 of the `chars` it counts, and a
+/// move in progress (`next`) has copied its start: the last step makes a
+/// `str` of the block as it is (`Heap::str_from_block`), trusting both
+/// (docs/spec.md §9.3).
+#[cfg_attr(mm_shipped, optimize(size))]
+pub(crate) fn dump_text_ok(vm: &Vm, text: Value, next: Value, chars: u64) -> bool {
+    let bytes = |v: Value| v.as_byte_ref().and_then(|b| vm.heap.bytes(b).ok());
+    let t = bytes(text).unwrap_or(&[]);
+    crate::snapshot::text_chars(t, true).map(|(n, _)| n) == Some(chars)
+        && (next == Value::NONE || bytes(next).is_some_and(|n| t.starts_with(n)))
+}
+
+/// Whether a long token's block (`aux`) holds a start the rest of input
+/// `sv` completes to the bytes and chars the measure counted, as `word(i)`,
+/// raw word `wd[i]`, has them: a raw number's ASCII text, or a string's
+/// UTF-8, decoded from the read position on as the fill decodes it. The
+/// last step makes a `str` of the block as it is (docs/spec.md §9.3); the
+/// start is not matched to the input, as a forged image may hold any text.
+#[cfg_attr(mm_shipped, optimize(size))]
+pub(crate) fn long_ok(vm: &Vm, sv: Value, aux: Value, word: &dyn Fn(usize) -> u64) -> bool {
+    let at = |i: usize| usize::try_from(word(i)).unwrap_or(usize::MAX);
+    let b = vm.str_bytes(sv);
+    let blk = aux
+        .as_byte_ref()
+        .and_then(|r| vm.heap.bytes(r).ok())
+        .unwrap_or(&[]);
+    let (q, r, c, d) = (at(w::Q), at(w::R), at(w::C), at(w::D));
+    match word(w::LONG) {
+        LONG_TEXT => b.get(q..c).is_some_and(<[u8]>::is_ascii) && blk.get(..d) == b.get(q..r),
+        LONG_FILL if q < r && r <= c && c <= b.len() => {
+            // A char a window cut is the start of the input's at `r`.
+            let Some(((k, end), pre)) = blk
+                .get(..d)
+                .and_then(|p| Some((crate::snapshot::text_chars(p, false)?, p)))
+            else {
+                return false;
+            };
+            let mut i = r;
+            let mut n = [d as u64, k];
+            r.checked_sub(d - end).and_then(|s| b.get(s..r)) == pre.get(end..)
+                && str_run(b, &mut i, c, false, q, &mut n, None) == Ok(true)
+                && i == c
+                && n == [word(w::A), word(w::B)]
+        }
+        LONG_FILL => false,
+        _ => true,
+    }
+}
+
 /// Saves `stack` into list `levels`, four items a level: the value written
 /// (the str for a long str), a dict's sorted keys, the next index, and the
 /// kind (0 sequence, 1 dict, 2 sorted dict, 3 str; +4 before a dict's

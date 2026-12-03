@@ -19,7 +19,10 @@
 //! 0xF0..=0xF2 edit images that hold collector state in flight, which a
 //! restore validates: an incremental mark (marks, mark stack, partial
 //! scans), a lazy sweep's pending segments beside free lists, and a long
-//! str's char positions. Raw bytes with bit 6 set get their checksum
+//! str's char positions. Picks 0xF3..=0xF4 edit images holding objects
+//! whose layout a checked restore checks (a range, a `re.Match`, a
+//! frozenset, a heap int, typed host functions) and an `fsum` parked
+//! between steps. Raw bytes with bit 6 set get their checksum
 //! recomputed, so images the engine wrote (own cases, goldens) seed it.
 //! With bit 7 set, a session that restores writes its own image, and the
 //! session restored from that must go on exactly as it does: the same
