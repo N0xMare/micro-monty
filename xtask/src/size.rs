@@ -287,7 +287,15 @@ fn added(root: &Path, old: &str, new: Option<&str>) -> Result<usize, String> {
                 "crates",
             ],
         )?,
-        None => git(root, &["diff", "--name-only", "HEAD", "--", "crates"])?,
+        // Untracked files too: a new module's marks are added marks.
+        None => {
+            git(root, &["diff", "--name-only", "HEAD", "--", "crates"])?
+                + "\n"
+                + &git(
+                    root,
+                    &["ls-files", "--others", "--exclude-standard", "--", "crates"],
+                )?
+        }
     };
     let marks = |src: &str| -> Vec<String> {
         crate::optimize_attrs(src)

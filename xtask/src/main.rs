@@ -1270,12 +1270,25 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
             "crates/mm-engine/src/structmod.rs",
             "crates/mm-engine/src/text.rs",
             "crates/mm-engine/src/unicodedata.rs",
+            "crates/mm-engine/src/walk.rs",
+            "crates/mm-engine/src/exc.rs",
+            "crates/mm-engine/src/hints.rs",
+            "crates/mm-engine/src/astmod.rs",
+            "crates/mm-engine/src/tokmod.rs",
+            "crates/mm-engine/src/random.rs",
+            "crates/mm-engine/src/host.rs",
+            "crates/mm-engine/src/matching.rs",
             // Copies and compares that take another path on musl.
             "crates/mm-core/src/heap.rs",
             "crates/mm-core/src/string.rs",
+            // The collector's steps, which the rows run.
+            "crates/mm-core/src/gc",
+            "crates/mm-core/src/space.rs",
         ],
         &["steps-build", "steps-fuel"],
     ),
+    // The differential parser gate, which only the release gate ran.
+    (&["crates/mm-parse/"], &["parse-diff"]),
     (
         &["xtask/src/wasm_ir.rs", "xtask/ir-floors/wasm-ir.txt"],
         &["wasm-ir"],
@@ -1319,6 +1332,7 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
         &[
             "crates/micro-monty/src/lib.rs",
             "crates/mm-engine/src/vm.rs",
+            "crates/mm-engine/src/lifecycle.rs",
             "crates/mm-core/src/heap.rs",
             "crates/mm-core/src/space.rs",
             "crates/mm-core/src/gc",
@@ -1327,7 +1341,7 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
         ],
         &["fresh-copy"],
     ),
-    (&["crates/mm-wasm-"], &["wasm", "wasm-host"]),
+    (&["crates/mm-wasm-"], &["wasm", "wasm-host", "js-host"]),
     // The JS host and its tests, on the guests `size-head` builds and
     // `wasm-host`'s second build. v8-ir, which hashes the host's JS into
     // its keys, judges it in the release gate after the push.
@@ -1621,16 +1635,32 @@ fn next_fn(mut src: &str) -> Option<&str> {
     None
 }
 
-/// The lines of `toml`'s `[profile.*]` tables, without comments.
-fn profile_lines(toml: &str) -> Vec<&str> {
-    let mut inside = false;
+/// The lines of `toml` that set a profile, without comments, each with
+/// its table: those of a `[profile]` or `[profile.*]` table (spaces and
+/// quotes in the header ignored, as TOML does), and top-level `profile`
+/// or `profile.*` keys (dotted or inline tables).
+fn profile_lines(toml: &str) -> Vec<String> {
+    // A key path without spaces or quotes: `[ "profile" . release ]` is
+    // `profile.release`.
+    let path = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+            .collect()
+    };
+    let profile = |p: &str| p == "profile" || p.starts_with("profile.");
+    let mut table = String::new();
     toml.lines()
         .map(str::trim)
-        .filter(|line| {
-            if line.starts_with('[') {
-                inside = line.starts_with("[profile.");
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            if let Some(header) = line.strip_prefix('[') {
+                let header = header.split('#').next().unwrap_or_default();
+                table = path(header.trim_end().trim_end_matches(']'));
+                return profile(&table).then(|| format!("[{table}]"));
             }
-            inside && !line.is_empty() && !line.starts_with('#')
+            let key = path(line.split('=').next().unwrap_or_default());
+            (profile(&table) || table.is_empty() && profile(&key))
+                .then(|| format!("{table}\t{line}"))
         })
         .collect()
 }
@@ -1839,7 +1869,13 @@ mod tests {
         // an image path, not a dispatch one.
         assert_eq!(
             stages("crates/mm-core/src/gc_inc.rs\ncrates/mm-engine/src/snapshot.rs\n"),
-            ["durability-cross", "fresh-copy", "memory-probes"]
+            [
+                "durability-cross",
+                "steps-build",
+                "steps-fuel",
+                "fresh-copy",
+                "memory-probes"
+            ]
         );
         assert_eq!(
             stages("README.md\ncrates/mm-wasm-host/src/lib.rs\ncrates/mm-engine/src/vm.rs\n"),
@@ -1849,6 +1885,7 @@ mod tests {
                 "fresh-copy",
                 "wasm",
                 "wasm-host",
+                "js-host",
                 "memory-probes"
             ]
         );
@@ -1957,6 +1994,14 @@ mod tests {
             "structmod.rs",
             "text.rs",
             "unicodedata.rs",
+            "walk.rs",
+            "exc.rs",
+            "hints.rs",
+            "astmod.rs",
+            "tokmod.rs",
+            "random.rs",
+            "host.rs",
+            "matching.rs",
         ] {
             let path = format!("crates/mm-engine/src/{module}");
             assert_eq!(
@@ -1968,6 +2013,55 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn every_spelling_of_a_profile_setting_is_a_profile_line() {
+        let lines = |toml: &str| super::profile_lines(toml);
+        let base = "[workspace]\nmembers = []\n";
+        for toml in [
+            "[profile.release]\nlto = true\n",
+            "[ profile.release ] # spaced\nlto = true\n",
+            "[profile.\"release\"]\nlto = true\n",
+            "[profile]\nrelease = { lto = true }\n",
+            "profile.release.lto = true\n[workspace]\n",
+        ] {
+            assert!(!lines(toml).is_empty(), "{toml}");
+            assert_ne!(lines(&format!("{toml}{base}")), lines(base), "{toml}");
+        }
+        // Not a profile: a table after one, a key in another table.
+        assert_eq!(
+            lines("[profile.release]\n[workspace]\nprofile = 1\n").len(),
+            1
+        );
+        assert_eq!(lines("[package]\nprofile = 1\n"), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_change_to_the_parser_or_another_engine_path_adds_its_stages() {
+        assert!(
+            dev_adds("crates/mm-parse/src/lexer.rs")
+                .iter()
+                .any(|(stages, _)| stages.contains(&"parse-diff"))
+        );
+        for path in ["crates/mm-core/src/gc.rs", "crates/mm-core/src/space.rs"] {
+            assert!(
+                dev_adds(path)
+                    .iter()
+                    .any(|(stages, _)| stages.contains(&"steps-fuel")),
+                "{path}"
+            );
+        }
+        assert!(
+            dev_adds("crates/mm-engine/src/lifecycle.rs")
+                .iter()
+                .any(|(stages, _)| stages.contains(&"fresh-copy"))
+        );
+        assert!(
+            dev_adds("crates/mm-wasm-guest/src/lib.rs")
+                .iter()
+                .any(|(stages, _)| stages.contains(&"js-host"))
+        );
     }
 
     #[test]

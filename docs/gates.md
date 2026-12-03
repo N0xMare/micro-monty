@@ -37,11 +37,12 @@ How micro-monty's local gates run and judge a change. AGENTS.md has the rules an
 
 - What an image holds (`mm-engine`'s and `mm-core`'s `snapshot.rs`, `mm-core/src/gc*`, `micro-monty/src/image.rs`, the golden images, `mm-compile/src/encode.rs`): `durability-cross` and durability at `1:1000`.
 - An own case or its rows (`conformance/own/`, `conformance/durability-results.txt`): `durability-cross` on the cases the change names, each changed case that still exists and each case whose lines in the results file changed, one `durability --cross-target --filter` run apiece. Only that run judges an own case's cross-target rows, so a new case without them passes native durability.
-- Dispatch, park state and the native operations with chunked-step rows, plus the copies and compares that take another path on musl (`mm-core`'s `heap.rs` and `string.rs`): the step oracle's fuel half (`steps-build`, `steps-fuel`).
+- Dispatch, park state and the native operations with step rows (among them `walk.rs`, `exc.rs`, `hints.rs`, `astmod.rs`, `tokmod.rs`, `random.rs`, `host.rs` and `matching.rs`), the collector (`mm-core`'s `gc*` and `space.rs`), plus the copies and compares that take another path on musl (`mm-core`'s `heap.rs` and `string.rs`): the step oracle's fuel half (`steps-build`, `steps-fuel`).
+- The parser (`crates/mm-parse/`): `parse-diff`, the parity test against the ruff oracle, besides `memory-probes`.
 - The step rows and their floors (`tests/steps.rs`, `tests/steps_mimalloc.rs`, `xtask/ir-floors/step-ir.txt`): `step-ir-rows` (Linux) after `steps-build`. The shipped steps test lists its rows (`step_instructions` with `MM_STEP_LIST`), and `cargo xtask step-ir --rows <listing>` checks that every bounded row has a line under its key on glibc, musl and mimalloc (not the rows open on mimalloc only), by name and key alone: no plan pass, no callgrind. A row without its lines would fail the release gate's step-ir on "a new count" after the push; this fails before it and prints `cargo xtask step-ir --write-floors`. It costs the shipped steps build (`steps-build`, which engine changes add anyway) and a second or so. It runs in the release gate too, in lane 0, minutes before step-ir would.
 - The Wasmtime Ir gate and its floors (`wasm-ir`), the glibc loader smoke test (`glibc-loader`, glibc hosts), the overflow gate (`overflow-wasip1`), the package gate (`package`), and the synthetic code-mode inputs (`codemode`, Linux).
-- What copies a new session (the facade's `lib.rs`, `mm-engine`'s `vm.rs`, `mm-core`'s heap, space, gc, string and `lib.rs`): `fresh-copy`, the corpus and every case's durability with every session copied (`MM_FRESH_COPY=1`).
-- A `crates/mm-wasm-*` crate: `wasm` and `wasm-host`.
+- What copies a new session (the facade's `lib.rs`, `mm-engine`'s `vm.rs` and `lifecycle.rs`, `mm-core`'s heap, space, gc, string and `lib.rs`): `fresh-copy`, the corpus and every case's durability with every session copied (`MM_FRESH_COPY=1`).
+- A `crates/mm-wasm-*` crate: `wasm`, `wasm-host` and `js-host`.
 - The JS host (`hosts/js/`): `wasm-host` and `js-host`. The recorded real sessions (`conformance/codemode/real/`): `real-replay`. v8-ir, which hashes the host's JS, and replay-ir, which counts the same traces, judge them in the release gate after the push.
 - `crates/mm-cell-worker/`: `musl` (Linux), where the worker's musl-only seccomp rules are built and tested.
 - Parser, compiler, core, engine and facade sources, the bundled prelude and stdlib inputs, and the probes themselves: `memory-probes` (compile, run, snapshot and restore heap bounds).
@@ -51,13 +52,13 @@ How micro-monty's local gates run and judge a change. AGENTS.md has the rules an
 Plain `check` runs every stage, and says why, when the files changed since the merge base with `--base` (committed or not, untracked included, both names of a rename) include:
 
 - a path of `RELEASE_GATE_PATHS` in `xtask/src/main.rs`: the shipped recipe (`xtask/src/wasm.rs`, `shipped.rs`); the release-gate-only Ir gates' code and data (`v8_ir.rs`, `replay_ir.rs`, `replay_worker.rs`, `tag_reference.rs`, `xtask/tag-reference/`, `accept.rs`, `floors.rs`, `xtask/ir-floors/v8-ir.txt` and `replay-ir.txt`); `rust-toolchain.toml`, `Cargo.lock`, `.cargo/` or `.agents/setup`;
-- a line of a `[profile.*]` table in `Cargo.toml`;
+- a profile setting in `Cargo.toml`: a line of a `[profile]` or `[profile.*]` table, its header read as TOML reads it (spaces and quotes ignored), or a top-level `profile` or `profile.*` key;
 - an `optimize` mark (`size`, `speed` or `none`, bare or in `cfg_attr`) added, removed, edited or moved to another function: a changed line under `crates/` that names `optimize(`, or a `.rs` file under `crates/` whose `optimize` attributes, each with the next `fn` outside comments and attributes, differ from the merge base's;
 - or no merge base to tell.
 
 `check --dev-only` keeps the dev tier anyway and prints the path it would have escalated for. Lanes gate their stacks with it; the split gate on main's tip is then their only release gate.
 
-`check` cannot see these, so they need `--release-gate` by hand: a mark chosen by a macro invocation, by a cfg set in `build.rs` or by a feature list; in a file under `crates/` that is not `.rs` (an `include!`d one), a mark in an untracked file, a multi-line condition edited or a mark moved to another function (a mark added on one line of a tracked file is seen); and a change around a mark on a closure or an async block, which is paired with the next function of the file.
+`check` cannot see these, so they need `--release-gate` by hand: a mark chosen by a macro invocation, by a cfg set in `build.rs` or by a feature list; in a file under `crates/` that is not `.rs` (an `include!`d one), a multi-line condition edited or a mark moved to another function (a mark added on one line of a tracked file is seen); and a change around a mark on a closure or an async block, which is paired with the next function of the file.
 
 ### Release gate
 
