@@ -68,7 +68,7 @@ An intended rise says why in its commit, with the table, and carries an accept l
 
 - `cargo xtask size` compares each shipped artifact with the base and the last `v*` tag. A rise past the base needs a trailer `Size: <artifact> <±bytes> <why>` in the commit that makes it; the gate judges the measured net change of the push, not the trailers' sum, so an intended rise lands in its own push.
 - A rise past the tag must fit that release's budget in `xtask/size-budget.txt`. Only the owner adds budget lines, and one lands before the growth it allows.
-- A commit that adds `optimize(size)` marks under `crates/` (a mark moved to another function or given another condition counts as added) carries `Size-Marks: <n> added, <run> run by an Ir workload (<how>)`, `<run>` at least 1.
+- A commit that adds `optimize(size)` marks under `crates/` (a mark moved to another function or given another condition counts as added) carries `Size-Marks: <n> added, <run> run by an Ir workload (<how>)`, `<run>` at least 1, or 0 when every mark is on a cold error path no Ir workload runs and `<how>` starts with `cold`.
 - A mark on for wasm only is `cfg_attr(all(mm_shipped, any(target_arch = "wasm32", mm_size_wasm)), optimize(size))`, so replay-ir counts it.
 - `xtask/size-ceilings.txt` is history; do not write ceiling lines.
 

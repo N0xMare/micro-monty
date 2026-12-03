@@ -194,7 +194,8 @@ const MARK: &str = "optimize(size)";
 /// added, <run> run by an Ir workload (<how>)` with `<run>` from 1 to N,
 /// since a marked function the workloads never run can slow down unseen
 /// (an `await` loop +17%, `gather` +21% with every gate green; size review
-/// of A+B). A mark is its attribute, whitespace aside, with the function
+/// of A+B); or with `<run>` 0 and `<how>` starting `cold`, for marks on
+/// cold error paths only, whose speed no workload sees. A mark is its attribute, whitespace aside, with the function
 /// it marks (`crate::optimize_attrs`, as the release-gate tier reads
 /// marks): a mark moved to another function, or given another condition,
 /// is an added mark. The check reads the statement; it does not count the
@@ -225,11 +226,15 @@ fn marks(root: &Path, base: &str) -> Result<Vec<String>, String> {
             [a, run] if a == n && (1..=a).contains(&run) => {
                 println!("size: {short} adds {n} {MARK} marks; {run} run by an Ir workload");
             }
+            [a, 0] if a == n && said.contains("workload (cold") => {
+                println!("size: {short} adds {n} {MARK} marks, on cold error paths");
+            }
             [a, 0] if a == n => failed.push(format!(
                 "{short} adds {n} {MARK} marks and says no Ir workload runs any of them: a mark \
                  no workload runs can slow down unseen, so a bench program or a recorded \
                  session must run at least one (`Size-Marks: {n} added, <run> run by an Ir \
-                 workload (<how>)`, <run> from 1)"
+                 workload (<how>)`, <run> from 1), unless every mark is on a cold error path \
+                 (`Size-Marks: {n} added, 0 run by an Ir workload (cold: <which>)`)"
             )),
             _ => failed.push(format!(
                 "{short} adds {n} {MARK} marks: its message needs a trailer `Size-Marks: {n} \
@@ -988,6 +993,13 @@ mod tests {
             failed.iter().any(|f| f.contains("mm_size_wasm")),
             "{failed:?}"
         );
+        // Marks on cold error paths alone may say none runs.
+        let start = commit(&m.repeat(2), "restart");
+        commit(
+            &m.repeat(3),
+            "cold\n\nSize-Marks: 1 added, 0 run by an Ir workload (cold: the binders' errors)",
+        );
+        assert_eq!(marks(&dir, &start).unwrap(), Vec::<String>::new());
         fs::remove_dir_all(&dir).unwrap();
     }
 }
