@@ -14,6 +14,7 @@
 //! each loop iteration is a safepoint, so a catastrophic pattern burns
 //! fuel and parks instead of hanging the host.
 
+use crate::scratch::NativeVec;
 use crate::types::{T, ty};
 use crate::vm::{CallArgs, Raised, Vm};
 use alloc::{format, vec, vec::Vec};
@@ -1314,6 +1315,51 @@ struct Slice {
     ngroups: usize,
 }
 
+/// [`exec_slice`], its inputs admitted first. Decoding the program and the
+/// saved state is byte work, each call, and their words are copies as large
+/// as the bytes: admitted after the argument checks, held until the slice
+/// returns. Held here, out of `exec_slice`: live across its first-char
+/// skip, the admission took a register from that loop, two instructions a
+/// char (+3.2% on a 60M-char `findall`) [M]; `exec_slice` checks the
+/// arguments again for its own reads.
+#[allow(clippy::too_many_arguments, reason = "`_exec`'s arguments")]
+#[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
+fn run_slice(
+    vm: &mut Vm,
+    code_v: Value,
+    subj_v: Value,
+    span: (i64, i64),
+    mode_arg: u32,
+    limit: i64,
+    saved: Value,
+    must_advance: bool,
+    hint: (Option<i64>, Option<i64>),
+) -> Result<Slice, Raised> {
+    if !Vm::is_bytes(code_v) {
+        return Err(vm.err(T::TypeError, "re: bad _exec arguments"));
+    }
+    if !Vm::is_str(subj_v) && !Vm::is_bytes(subj_v) {
+        return Err(vm.err(T::TypeError, "re: bad _exec subject"));
+    }
+    let saved_len = vm.bytes_like(saved).map_or(0, <[u8]>::len);
+    let in_len = vm.bytes_data(code_v).len() + saved_len;
+    vm.burn_bytes(in_len);
+    let res = vm.heap.reserve_scratch(in_len);
+    let _inputs = vm.hx(res)?;
+    exec_slice(
+        vm,
+        code_v,
+        subj_v,
+        span,
+        mode_arg,
+        limit,
+        saved,
+        must_advance,
+        hint,
+    )
+}
+
 /// Runs program `code_v` over `subj_v` from char `span.0` to `span.1` for
 /// one step slice. `mode_arg`: the mode in its low 2 bits, the output kind
 /// above; `saved`, `must_advance` and `hint` continue an earlier slice.
@@ -1339,9 +1385,6 @@ fn exec_slice(
         return Err(vm.err(T::TypeError, "re: bad _exec subject"));
     }
     let (mode, out_kind) = (mode_arg & 3, mode_arg >> 2);
-    // Decoding the program and the saved state is byte work, each call.
-    let saved_len = vm.bytes_like(saved).map_or(0, <[u8]>::len);
-    vm.burn_bytes(vm.bytes_data(code_v).len() + saved_len);
     let code: Vec<u32> = vm
         .bytes_data(code_v)
         .as_chunks::<4>()
@@ -1679,7 +1722,7 @@ pub(crate) fn re_exec(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         saved: saved_out,
         hint: hint_out,
         ngroups,
-    } = exec_slice(
+    } = run_slice(
         vm,
         code_v,
         subj_v,
@@ -1827,18 +1870,25 @@ fn find_char(s: &Subj<'_>, from: usize, c: u32) -> Option<usize> {
 /// `u32`s).
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn re_pack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let Some(items) = vm.seq_items(vm.arg_o(&a, 0)) else {
+    let l = vm.arg_o(&a, 0);
+    let Some(n) = vm.seq_items_len(l) else {
         return Err(vm.err(T::TypeError, "re: _pack needs a list"));
     };
-    let mut out = Vec::with_capacity(items.len() * 4);
-    for v in items {
+    // The words are read in place; their bytes are admitted before the
+    // copy `new_bytes` makes of them.
+    let mut out = NativeVec::<u8>::default();
+    let res = out.reserve(&mut vm.heap, n.saturating_mul(4));
+    vm.hx(res)?;
+    for i in 0..n {
+        let w = vm.seq_words(l).get(i).copied().unwrap_or(0);
+        let v = Value::from_bits(w).unwrap_or(Value::NONE);
         let x = vm.int_of_o(v).and_then(|i| u32::try_from(i).ok());
         let Some(x) = x else {
             return Err(vm.err(T::OverflowError, "re: program word out of range"));
         };
-        out.extend_from_slice(&x.to_le_bytes());
+        let res = out.extend_from_slice(&mut vm.heap, &x.to_le_bytes());
+        vm.hx(res)?;
     }
-    // `new_bytes` charges the copy.
     vm.new_bytes(&out)
 }
 
@@ -1920,7 +1970,7 @@ pub(crate) fn re_match(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (Some(pos), Some(endpos), Some(mode @ 0..=2), true) = (pos, endpos, mode, own) else {
         return match_py(vm, &a, Value::NONE);
     };
-    let s = exec_slice(
+    let s = run_slice(
         vm,
         code,
         subj,

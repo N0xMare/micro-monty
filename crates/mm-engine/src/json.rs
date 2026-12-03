@@ -274,6 +274,7 @@ pub(crate) fn pl_json_str(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             key_sep: String::new(),
             item_sep: String::new(),
             flags: if ascii { ASCII } else { 0 },
+            _charge: None,
         };
         return dump_start(vm, &enc, s, Value::NONE, Value::NONE, Value::NONE);
     }
@@ -297,6 +298,10 @@ struct Enc {
     key_sep: String,
     item_sep: String,
     flags: u64,
+    /// The copies' charge, past 256 bytes (copied uncharged, a
+    /// constant): an indent or separator can be as long as the memory
+    /// limit allows.
+    _charge: Option<Scratch>,
 }
 
 const SORT_KEYS: u64 = 1;
@@ -394,18 +399,27 @@ pub(crate) fn pl_json_encode(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> 
             flags |= f;
         }
     }
-    let enc = Enc::read(vm, indent, ks, is, flags);
+    let enc = Enc::read(vm, indent, ks, is, flags)?;
     dump_start(vm, &enc, vm.arg(&a, 0), indent, ks, is)
 }
 
 impl Enc {
-    fn read(vm: &Vm, indent: Value, ks: Value, is: Value, flags: u64) -> Enc {
-        Enc {
+    /// The options, charged before they are copied.
+    fn read(vm: &mut Vm, indent: Value, ks: Value, is: Value, flags: u64) -> Result<Enc, Raised> {
+        let bytes = [indent, ks, is].map(|v| vm.str_ref(v).len()).iter().sum();
+        let charge = if bytes > 256 {
+            let res = vm.heap.reserve_scratch(bytes);
+            Some(vm.hx(res)?)
+        } else {
+            None
+        };
+        Ok(Enc {
             indent: Vm::is_str(indent).then(|| String::from(vm.str_ref(indent))),
             key_sep: String::from(vm.str_ref(ks)),
             item_sep: String::from(vm.str_ref(is)),
             flags,
-        }
+            _charge: charge,
+        })
     }
 }
 
@@ -637,7 +651,7 @@ impl Vm {
             }
             return Ok(S::More);
         }
-        let enc = Enc::read(self, indent, ks, is, raw[dw::FLAGS]);
+        let enc = Enc::read(self, indent, ks, is, raw[dw::FLAGS])?;
         let w0 = self.work.get();
         let mut stack = load_levels(self, levels)?;
         let mut active = NativeIds::default();

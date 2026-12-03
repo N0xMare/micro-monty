@@ -3408,6 +3408,8 @@ borrows (§5).
   lists, tuples and unsorted dicts through arena cursors, admits sorted
   dicts' key and entry storage, and tracks cycles with an admitted identity
   table of the current ancestor path (none with `check_circular=False`).
+  Each step admits its copies of the indent and separators, past 256
+  bytes.
   Decoding admits its input copy, its array and object buffers, a
   per-document key memo (arena references in a half-full table, 4,096 keys
   at most) and escaped strings; unescaped strings borrow input ranges. Both
@@ -3415,14 +3417,16 @@ borrows (§5).
 - **Host-value conversion.** The `HostValue` trees the engine builds for
   host-call arguments and completion values reserve from the session
   budget as they grow, and the conversion keeps its nesting on a charged
-  explicit stack. Past the budget, a strict argument conversion raises
-  `MemoryError` at the call, a lenient one yields `TooLarge`, and a
-  completion gets no host value (its `repr` still comes back). The charge
+  explicit stack; a call's keyword names are charged with them. Past the
+  budget, a strict argument conversion raises `MemoryError` at the call, a
+  lenient one yields `TooLarge`, and a completion gets no host value (its
+  `repr` still comes back). The charge
   is released when the tree is handed to the host (a 64 MiB session
   returning 3,000,000 ints peaks at 101,508 KiB RSS [M]).
 - **Guest-sized buffers elsewhere** are admitted or bounded by a constant:
   `re` matches waiting for the arena (a call ends its slice after 2^16 span
-  words) and the backtrack stack (12 bytes a word past 2^16); `str.join`
+  words), the backtrack stack (12 bytes a word past 2^16), the program and
+  saved-state words a call decodes, and `_pack`'s program bytes; `str.join`
   over str subclasses; split ranges; `strptime`'s
   fast path (formats past 4,096 tokens go to Python); `ast.parse` (512
   bytes per source byte, at most 32 KiB of source) and `tokenize` (64; at

@@ -1234,6 +1234,37 @@ fn tuple_constants_survive_a_snapshot() {
 }
 
 #[test]
+fn host_keyword_names_are_charged_before_they_are_copied() {
+    // A keyword's name is copied into the call: one as long as the memory
+    // limit allows is refused before the copy; a short one arrives.
+    let engine = Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(16 << 20)));
+    let mut s = Session::new(&engine).expect("session");
+    let out = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&out);
+    s.set_output(Box::new(move |t: &str| {
+        sink.lock().expect("output lock").push_str(t);
+    }));
+    s.define(&HostModule::untyped("", &["send"]))
+        .expect("defined");
+    let src = "\
+try:
+    send(**{'k' * (9 << 20): 0})
+except MemoryError:
+    print('MemoryError')
+send(1, key=2)
+";
+    let p = start(&engine, &mut s, src);
+    assert_eq!(out.lock().expect("output lock").as_str(), "MemoryError\n");
+    let Progress::HostCall { args, kwargs, .. } = p else {
+        panic!("{p:?}")
+    };
+    assert_eq!(args.iter().map(int).collect::<Vec<_>>(), [1]);
+    assert!(matches!(&kwargs[..], [(k, v)] if k == "key" && int(v) == 2));
+    let p = s.resume(Resume::Value(HostValue::None)).expect("resumes");
+    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
+}
+
+#[test]
 fn host_value_conversion_is_charged_to_the_session_memory_limit() {
     // A host value tree takes about five times the arena's bytes per small
     // int; it used to be built outside `Limits::memory` (a 64 MiB session

@@ -1039,12 +1039,17 @@ impl Vm {
             pos.push(self.host_arg(v, &name, &mut conv)?);
         }
         let mut kwargs = Vec::with_capacity(nkw);
-        if kwnames != Value::NONE {
-            for (k, n) in self.tuple_items(kwnames).into_iter().enumerate() {
-                let v = self.stack[args + npos + k];
-                let hv = self.host_arg(v, &name, &mut conv)?;
-                kwargs.push((String::from(self.str_ref_hot(n)), hv));
+        for k in 0..nkw {
+            // A keyword's name is copied too, charged first: `f(**d)`
+            // passes names as long as the memory limit allows.
+            let n = self.vslot(kwnames, u32::try_from(k).unwrap_or(u32::MAX));
+            let len = self.str_ref_hot(n).len();
+            if !self.hold(&mut conv, len) {
+                return Err(self.err(T::MemoryError, ""));
             }
+            let v = self.stack[args + npos + k];
+            let hv = self.host_arg(v, &name, &mut conv)?;
+            kwargs.push((String::from(self.str_ref_hot(n)), hv));
         }
         let id = self.next_call;
         self.log_call(id, function)?;

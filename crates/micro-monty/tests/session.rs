@@ -2606,6 +2606,28 @@ fn json_output_is_admitted_before_building_and_arena_copying() {
     }
 }
 
+/// `json.dumps`' indent and separators are copied for the encoding:
+/// past a few hundred bytes the copies are admitted first, so options as
+/// long as the memory allows raise `MemoryError` even where a separator is
+/// never written, and short ones encode as before.
+#[test]
+fn json_options_are_admitted_before_they_are_copied() {
+    let src = "\
+import json
+s = ' ' * (9 << 20)
+for kw in [dict(separators=(s, ':')), dict(separators=(',', s)), dict(indent=s)]:
+    try:
+        json.dumps({}, **kw)
+    except MemoryError:
+        print('refused')
+s = None
+print(json.dumps({'a': [1, 2]}, indent=' ' * 300, separators=(',', ': ')).count(' '))
+";
+    let (p, out) = run_with(Limits::new().with_memory(16 << 20), src);
+    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
+    assert_eq!(out, "refused\nrefused\nrefused\n1801\n");
+}
+
 #[test]
 fn sorted_json_entries_share_the_memory_budget() {
     // Sorted encoding refuses cleanly near the limit and recovers. Sorted
