@@ -356,6 +356,17 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         if strs {
             return join_big(vm, sep, seq);
         }
+        // Instances among the strs (a str subclass's join as their values):
+        // the prelude takes their values first; joined here, 4M of them were
+        // one 113 to 129 ms step [M]. A scan of its own, which the first
+        // stops short of at its first instance: one scan testing both cost
+        // every join of strs 2 Ir an item [M].
+        if vm.seq_words(seq).iter().all(|&w| {
+            Value::from_bits(w).is_some_and(|v| Vm::is_str(v) || v.is_obj_kind(ty::INST as u8))
+        }) {
+            let args = alloc::vec![sep, seq];
+            return vm.prelude_request("_str_join_values", args, crate::cont::Cont::None);
+        }
     }
     let items = match vm.collect(vm.arg_o(&a, 1)) {
         Ok(items) => items,

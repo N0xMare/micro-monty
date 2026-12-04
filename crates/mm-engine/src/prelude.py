@@ -6632,6 +6632,22 @@ def _seq_scan_rest(s, x, i, stop, kind, c):
     raise ValueError('list.remove(x): x not in list')
 
 
+def _str_join_values(sep, seq):
+    # `sep.join(seq)` for a long list or tuple with instances among its strs
+    # (StrEnum members): their values gathered here, a safepoint an item,
+    # then joined a step at a time (`join_big`). A continuation, packed
+    # here: `_str_join`'s group has no room.
+    vals = []
+    i = 0
+    for x in seq:
+        v = _bx_value(x)
+        if type(v) is not str:
+            raise TypeError(f'sequence item {i}: expected str instance, {type(x).__name__} found')
+        vals.append(v)
+        i += 1
+    return sep.join(vals)
+
+
 # pack: module registry and importlib entry point
 
 # Keep the lazy registry units away from sys's eager exports, which

@@ -827,7 +827,8 @@ messages; copy wording where behaviour matches.
     spare room. Either way the old text and the new room are admitted
     together (§9.2). A text past 64 MiB is a `MemoryError`. `dumps` writes
     a str over 4 KiB a slice a step and leaves the keys of a dict over
-    4,096 entries under `sort_keys` to the prelude's `list.sort`.
+    4,096 entries under `sort_keys`, of any type JSON writes (bools and
+    `None` too), to the prelude's `list.sort`.
   - **unicodedata, ast, tokenize.** `unicodedata.normalize` and
     `is_normalized` (`op::UNI_NORM`) take a long str a slice a step, each
     slice ending before a char whose decomposition starts with a starter
@@ -947,6 +948,10 @@ messages; copy wording where behaviour matches.
   subclass without its own `__repr__`. A float counts two visits, ten when
   its shortest digits need exact distances (a slice of 2^17 subnormals at
   one visit was one 49–86 ms step [M]).
+  `str.join` of a long list or tuple with instances among its strs (a str
+  subclass's, `StrEnum` members) takes their values in the prelude
+  (`_str_join_values`), an item per safepoint, then joins them a step at a
+  time.
 - **Allocations outside the arena are bounded too.** The compiler's AST and
   bytecode buffers count against the source limits; natives build results in the
   arena, not in unbounded Rust `Vec`s (§11).

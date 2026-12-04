@@ -3661,6 +3661,21 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "s = repr(xs)",
         1,
     ),
+    // A long dict with a bool key under `sort_keys`, sorted natively: 146
+    // ms in one step [M].
+    (
+        Row::Bounded,
+        "import json\nd = dict.fromkeys(range(2, 2_000_000), 0)\nd[True] = 0",
+        "s = json.dumps(d, sort_keys=True)",
+        1,
+    ),
+    // `join` of 4M str-subclass items: 113 to 129 ms in one step [M].
+    (
+        Row::Bounded,
+        "class S(str):\n    pass\nxs = [S('ab')] * 4_000_000",
+        "s = ','.join(xs)",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has

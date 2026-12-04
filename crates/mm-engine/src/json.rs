@@ -1239,11 +1239,15 @@ fn value(vm: &mut Vm, enc: &Enc, v: Value, out: &mut Out, work: &mut u64) -> Res
                 vm.hx_hot(res)?;
             }
         }
-        if count > SORT_NATIVE
-            && keys
-                .iter()
-                .all(|&k| Vm::is_str(k) || is_int(k) || k.as_float().is_some())
-        {
+        // Every key type JSON writes, bools and `None` too: a long dict
+        // with one was sorted here, 146 ms for 2M keys in one step [M].
+        let json_key = |k: Value| {
+            Vm::is_str(k)
+                || is_int(k)
+                || k.as_float().is_some()
+                || matches!(k, Value::TRUE | Value::FALSE | Value::NONE)
+        };
+        if count > SORT_NATIVE && keys.iter().all(|&k| json_key(k)) {
             // Sorted by the prelude, in steps: the level is read again
             // after.
             let l = vm.new_list(&keys)?;
