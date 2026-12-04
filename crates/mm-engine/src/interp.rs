@@ -833,8 +833,15 @@ impl Vm {
     /// Finds a handler for the pending exception (or a continuation that
     /// takes it).
     fn unwind(&mut self, st: &mut State, mut reraise: bool) -> Unwound {
+        // Through a pointer, as `oom_retry_fault`: inlined, a hook in
+        // `execute` moved `pop_frame` out of it (exceptions +0.19% [M]).
+        if core::mem::take(&mut self.slow)
+            && !reraise
+            && core::hint::black_box(Vm::iter_fault as fn(&mut Vm, &mut State) -> bool)(self, st)
+        {
+            return Unwound::Handled;
+        }
         self.request = None;
-        self.slow = false;
         if self.partial.is_some() {
             self.drop_partial();
         }
@@ -2252,6 +2259,47 @@ impl Vm {
         };
         let acc = st.acc;
         self.landing(st, r, pc, base, acc)
+    }
+
+    /// A fault at `st.pc` with "needs Python code" pending (`unwind`): at
+    /// `FOR_ITER` or `SEND`, whose native `next()` asked for it, a `zip` or
+    /// `enumerate` reading too many iterators for one step
+    /// (`ops::LONG_NEXT`), it goes on in the prelude's `_nest_next`, whose
+    /// item or end the instruction's continuation takes. True when it
+    /// landed there; false at another instruction or iterator, or when it
+    /// raised at `st.pc`, which then unwinds. Here and not in their dispatch
+    /// arms, which a third outcome made 5 instructions an item slower on
+    /// wasm (dict +0.14% [M]).
+    #[cold]
+    #[inline(never)]
+    fn iter_fault(&mut self, st: &mut State) -> bool {
+        let pc = st.pc;
+        let bc = &self.codes[st.ci as usize].code.bytecode;
+        let (w, x) = (bc[pc], bc.get(pc + 1).copied().unwrap_or(0));
+        let cont = match op_of(w) {
+            op::FOR_ITER | op::FOR_ITER_STAR | op::FOR_RANGE | op::FOR_RANGE_STAR => {
+                Cont::ForIter(x)
+            }
+            // SEND's `rj` layout: the 24-bit exit pc in the second word.
+            op::SEND => Cont::Send(x & 0xff_ffff),
+            _ => return false,
+        };
+        let it = self.stack[st.base + ((w >> 8) & 0xff) as usize];
+        if !Vm::nests(it) {
+            return false;
+        }
+        match self
+            .nest_next(it, cont)
+            .and_then(|_| self.land(st, pc, pc + 2, Cont::None))
+        {
+            Ok(Landed::Go) => return true,
+            Ok(_) => {
+                self.err(T::SystemError, "micro-monty: a stepped next() did not land");
+            }
+            Err(Raised) => {}
+        }
+        st.pc = pc;
+        false
     }
 
     /// `BUILD_STRING` at `st.pc` over parts too long for one step: the

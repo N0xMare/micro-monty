@@ -751,6 +751,60 @@ def _seq_iter(v):
         yield err
 
 
+def _zip_long(a):
+    # `zip()` of more iterables than one native step takes (`ops::LONG_NEXT`),
+    # list `a`: their iterators, one per safepoint, in a `zip` (`_mm.nest`).
+    from _mm import nest
+    for i in range(len(a)):
+        a[i] = iter(a[i])
+    t = tuple(a)
+    z = nest(t)
+    return _zip_gen(t, False) if z is None else z
+
+
+def _nest_next(it):
+    # `next()` of a zip or enumerate that reads more iterators than one
+    # native step may (`ops::LONG_NEXT`), as `Vm::iter_walk`: the pending
+    # zips and enumerates on a list, an iterator per safepoint.
+    from _mm import nest
+    stack = []
+    while True:
+        if it is not None:
+            p = nest(it)
+            if p is None:
+                got = next(it, _MISSING)
+            elif len(stack) >= 100_000:
+                raise RecursionError('maximum recursion depth exceeded')
+            elif p.__class__ is not tuple:
+                stack.append([it, None, 0, None])
+                it = p
+                continue
+            elif p:
+                stack.append([it, p, 0, []])
+                it = p[0]
+                continue
+            else:
+                got = _MISSING
+        if not stack:
+            if got is _MISSING:
+                raise StopIteration
+            return got
+        top = stack[-1]
+        p = top[1]
+        it = None
+        if got is not _MISSING:
+            if p is None:
+                got = nest(top[0], got)
+            else:
+                top[3].append(got)
+                i = top[2] = top[2] + 1
+                if i < len(p):
+                    it = p[i]
+                    continue
+                got = tuple(top[3])
+        stack.pop()
+
+
 # pack: binary operators
 
 

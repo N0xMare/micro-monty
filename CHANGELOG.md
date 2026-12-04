@@ -127,6 +127,10 @@ hashes are pre-release history, kept in the private archive
   sorts it in steps (2M keys: one 146 ms step, now 28–31 ms), and
   `str.join` of a long list of str-subclass items takes their values in
   the prelude (4M items: one 113–129 ms step, now 22–24 ms) [M].
+- A `zip` of more than 2^16 iterators, alone or inside an `enumerate` or
+  another `zip`, is built and read an iterator per safepoint and stays a
+  `zip` (2M iterators: one 55–57 ms step to build and 47–69 ms a `next()`,
+  now at most 25 ms and 3.5 ms) [M].
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates

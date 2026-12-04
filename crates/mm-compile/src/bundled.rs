@@ -35,6 +35,7 @@ const CORE: &[&str] = &[
     "os_function",
     "rec_new",
     "locals",
+    "nest",
 ];
 const DATETIME: &[&str] = &["dt_iso", "dt_ord", "dt_ymd", "dt_strptime"];
 const ASYNCIO: &[&str] = &[

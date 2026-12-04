@@ -3676,6 +3676,27 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "s = ','.join(xs)",
         1,
     ),
+    // `zip` of 2M iterators: built in one 55 to 57 ms step, and each
+    // `next()` read every iterator in one 47 to 69 ms step, also inside an
+    // `enumerate` [M].
+    (
+        Row::Bounded,
+        "its = [iter((1, 2)) for _ in range(2_000_000)]",
+        "z = zip(*its)",
+        1,
+    ),
+    (
+        Row::Bounded,
+        "its = [iter((1, 2)) for _ in range(2_000_000)]\nz = zip(*its)",
+        "t = next(z)",
+        1,
+    ),
+    (
+        Row::Bounded,
+        "its = [iter((1, 2)) for _ in range(2_000_000)]\nz = enumerate(zip(*its))",
+        "for t in z:\n    pass",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has

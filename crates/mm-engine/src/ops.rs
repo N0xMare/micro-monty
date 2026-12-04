@@ -54,6 +54,13 @@ const DEAD: u64 = u64::MAX;
 /// deadline or park request is seen at least once per chunk.
 pub(crate) const COLLECT_CHUNK: usize = 1 << 16;
 
+/// Iterators one native `next()` of a `zip` or `enumerate` reads at most,
+/// its own and those of the zips and enumerates it reads. Past it the
+/// `next()` reads none and goes on in the prelude (`_nest_next`, through
+/// [`Vm::nest_next`]), an iterator per safepoint: one over 2M iterators
+/// was one 47 to 69 ms step, about 25 ns an iterator [M].
+pub(crate) const LONG_NEXT: usize = 1 << 16;
+
 /// The Python type of an iterator of kind `k`.
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn iter_type(k: u64) -> T {
@@ -3224,7 +3231,7 @@ impl Vm {
                 if iters.is_empty() {
                     return Ok(None);
                 }
-                if iters.iter().any(|&i| Self::nests(i)) {
+                if iters.len() > LONG_NEXT || iters.iter().any(|&i| Self::nests(i)) {
                     return self.iter_next_nested(itv);
                 }
                 let mut out = Vec::with_capacity(iters.len());
@@ -3286,7 +3293,7 @@ impl Vm {
 
     /// Is `it` an `enumerate` or `zip`, whose `next()` reads other
     /// iterators?
-    fn nests(it: Value) -> bool {
+    pub(crate) fn nests(it: Value) -> bool {
         matches!(it.obj_kind().map(u16::from), Some(ty::ENUMERATE | ty::ZIP))
     }
 
@@ -3294,14 +3301,89 @@ impl Vm {
     /// (`e = enumerate(e)` in a loop), with the pending ones on an
     /// explicit stack instead of the Rust stack (docs/spec.md §5). Their
     /// innermost iterators are builtin ones that read no others. A visit
-    /// of an `enumerate` or `zip` is a fuel unit.
+    /// of an `enumerate` or `zip` is a fuel unit. A `zip` of more than
+    /// [`LONG_NEXT`] iterators comes here too, to ask for Python code
+    /// outside `iter_next` (its `need_py` there cost every call [M]).
     #[cold]
     #[inline(never)]
     fn iter_next_nested(&mut self, root: Value) -> Result<Option<Value>, Raised> {
+        let wide =
+            root.is_obj_kind(ty::ZIP as u8) && self.tuple_len(self.vslot(root, 0)) > LONG_NEXT;
+        if wide || self.nest_long(root) {
+            return Err(self.need_py());
+        }
         let mut visits = 0;
         let r = self.iter_walk(root, &mut visits);
         self.burn(visits);
         r
+    }
+
+    /// Whether `next()` of `root`, an `enumerate` or `zip` that reads
+    /// another, would read more than [`LONG_NEXT`] iterators: each zip's
+    /// and each enumerate's, counted before any is read and only up to
+    /// there, so this costs at most that many visits, charged only when it
+    /// answers yes. More than 16 pending nested ones answer yes too: the
+    /// prelude reads any shape as the walk does, only slower.
+    fn nest_long(&mut self, root: Value) -> bool {
+        let mut todo = [Value::NONE; 16];
+        let (mut n, mut reads) = (0usize, 0);
+        let mut at = Some(root);
+        while let Some(it) = at.take().or_else(|| {
+            n = n.checked_sub(1)?;
+            Some(todo[n])
+        }) {
+            reads += 1;
+            let inner = self.vslot(it, 0);
+            if it.is_obj_kind(ty::ZIP as u8) {
+                let w = self.tuple_len(inner);
+                reads += w;
+                for i in 0..w.min(LONG_NEXT) {
+                    let x = self.vslot(inner, i as u32);
+                    if Self::nests(x) {
+                        let Some(slot) = todo.get_mut(n) else {
+                            return true;
+                        };
+                        *slot = x;
+                        n += 1;
+                    }
+                }
+            } else if Self::nests(inner) {
+                at = Some(inner);
+            }
+            if reads > LONG_NEXT {
+                self.burn(reads as u64);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `next()` of `it`, an `enumerate` or `zip` whose native `next()`
+    /// asked for Python code ([`LONG_NEXT`]): the prelude's `_nest_next`
+    /// reads its iterators an item per safepoint, then `cont` takes its
+    /// item (or its `StopIteration`).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn nest_next(
+        &mut self,
+        it: Value,
+        cont: crate::cont::Cont,
+    ) -> Result<Value, Raised> {
+        self.slow = false;
+        self.prelude_request("_nest_next", alloc::vec![it], cont)
+    }
+
+    /// The next item of enumerate `r` around `x`, its count going up by
+    /// one ([`Vm::enum_big`] past `i64`).
+    pub(crate) fn enum_item(&mut self, r: Ref, x: Value) -> Result<Value, Raised> {
+        let n = self.raw(r, 2).cast_signed();
+        let iv = if n == i64::MAX {
+            self.enum_big(r)?
+        } else {
+            self.set_raw(r, 2, (n + 1).cast_unsigned());
+            self.new_int(n)?
+        };
+        self.alloc_tuple(&[iv, x])
     }
 
     fn iter_walk(&mut self, root: Value, visits: &mut u64) -> Result<Option<Value>, Raised> {
@@ -3361,14 +3443,7 @@ impl Vm {
                 got = Some(self.alloc_tuple(items.get(start as usize..).unwrap_or(&[]))?);
                 items.truncate(start as usize);
             } else if let (Some(x), Some(r)) = (got, it.as_obj()) {
-                let n = self.raw(r, 2).cast_signed();
-                let iv = if n == i64::MAX {
-                    self.enum_big(r)?
-                } else {
-                    self.set_raw(r, 2, (n + 1).cast_unsigned());
-                    self.new_int(n)?
-                };
-                got = Some(self.alloc_tuple(&[iv, x])?);
+                got = Some(self.enum_item(r, x)?);
             }
             stack.pop();
         }

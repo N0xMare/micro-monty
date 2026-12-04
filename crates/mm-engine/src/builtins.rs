@@ -1467,6 +1467,7 @@ const DEFS: &[Def] = &[
     m!("_mm", "gc_wait", 0, 0, NO, NO, crate::mmmod::mm_gc_wait),
     m!("_mm", "urandom", 1, 1, NO, NO, crate::mmmod::mm_urandom),
     m!("_mm", "hint", 1, 1, NO, NO, crate::hints::mm_hint),
+    m!("_mm", "nest", 1, 2, NO, NO, mm_nest),
     m!("_mm", "host_help", 1, 1, NO, NO, crate::host::mm_host_help),
     m!(
         "_mm",
@@ -5760,7 +5761,11 @@ fn bi_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if vm.user_class(it).is_some() {
         return vm.op_user_next(it, Cont::Next(d));
     }
-    if let Some(v) = vm.iter_next(it)? {
+    let next = match vm.iter_next(it) {
+        Err(Raised) if vm.slow => return vm.nest_next(it, Cont::Next(d)),
+        next => next?,
+    };
+    if let Some(v) = next {
         Ok(v)
     } else {
         let d = vm.arg_o(&a, 1);
@@ -7576,9 +7581,11 @@ fn gen_send(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 fn gen_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let g = vm.arg_o(&a, 0);
     if Vm::is_native_iter(g) {
-        return match vm.iter_next(g)? {
-            Some(v) => Ok(v),
-            None => Err(vm.raise_stop(Value::NONE)),
+        return match vm.iter_next(g) {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => Err(vm.raise_stop(Value::NONE)),
+            Err(Raised) if vm.slow => vm.nest_next(g, Cont::None),
+            Err(e) => Err(e),
         };
     }
     if g.is_obj_kind(ty::CALLITER as u8) {
@@ -8983,6 +8990,16 @@ fn bi_zip(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if flag_arg(vm, vm.kwarg(&a, 0))? {
         return Err(vm.need_py());
     }
+    if a.n as usize > crate::ops::LONG_NEXT {
+        // Their iterators are taken in the prelude, one per safepoint: 2M
+        // arguments were one 55 to 57 ms step [M]. Read off the stack, not
+        // through `args_vec`: a size-optimized caller of `arg_o` that is not
+        // inlined loses its promoted arguments on wasm (`Vm::arg_o`).
+        let base = a.base as usize;
+        let args = vm.stack[base..base + a.n as usize].to_vec();
+        let l = vm.new_list(&args)?;
+        return vm.prelude_request("_zip_long", alloc::vec![l], Cont::None);
+    }
     let mut iters = Vec::with_capacity(a.n as usize);
     for i in 0..a.n {
         let it = vm.get_iter(vm.arg_o(&a, i))?;
@@ -8994,6 +9011,42 @@ fn bi_zip(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let t = vm.alloc_tuple(&iters)?;
     let r = {
         let res = vm.heap.alloc_init(ty::ZIP, 0, &[t], &[]);
+        vm.hx(res)
+    }?;
+    Ok(Value::from_ref(r, ty::ZIP as u8))
+}
+
+/// `_mm.nest(x)`: for `_zip_long`, the `zip` of tuple `x`'s iterators, or
+/// `None` when one of them runs Python code; for `_nest_next`, the
+/// iterators tuple of a `zip`, the iterator an `enumerate` reads, or
+/// `None` for another iterator. `nest(e, x)` is enumerate `e`'s next item
+/// around `x`, its count going up by one. A module function, not a
+/// prelude native: those are bound at every session's start.
+fn mm_nest(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    let x = vm.arg_o(&a, 0);
+    if a.n == 2 {
+        return match x.as_obj().filter(|_| x.is_obj_kind(ty::ENUMERATE as u8)) {
+            Some(r) => vm.enum_item(r, vm.arg_o(&a, 1)),
+            None => Ok(Value::NONE),
+        };
+    }
+    if Vm::nests(x) {
+        return Ok(vm.vslot(x, 0));
+    }
+    let Some(t) = x.as_obj().filter(|_| x.is_obj_kind(ty::TUPLE as u8)) else {
+        return Ok(Value::NONE);
+    };
+    let words = vm.heap.slot_words(t).unwrap_or(&[]);
+    vm.burn(words.len() as u64 / 8);
+    let words = vm.heap.slot_words(t).unwrap_or(&[]);
+    if !words
+        .iter()
+        .all(|&w| Value::from_bits(w).is_some_and(Vm::is_native_iter))
+    {
+        return Ok(Value::NONE);
+    }
+    let r = {
+        let res = vm.heap.alloc_init(ty::ZIP, 0, &[x], &[]);
         vm.hx(res)
     }?;
     Ok(Value::from_ref(r, ty::ZIP as u8))

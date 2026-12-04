@@ -683,6 +683,16 @@ messages; copy wording where behaviour matches.
   [M]).
   `list(enumerate(range(10**18)))` parks within a fuel slice, a deadline or
   a request, and ends in `MemoryError` at the memory limit.
+- **A wide `zip` reads its iterators in steps.** One native `next()` of a
+  `zip` or `enumerate` reads at most `ops::LONG_NEXT` (2^16) iterators, its
+  own and those of the zips and enumerates it reads (counted first,
+  `Vm::nest_long`). Past that it reads none and `_nest_next` takes the
+  item in the prelude, an iterator per loop step, as `Vm::iter_walk` would
+  (the same order, the same 100,000-level limit). `zip()` of more than
+  2^16 arguments takes their iterators in `_zip_long` the same way. Either
+  way the object stays a `zip`: only its work moves (2M iterators: one
+  55–57 ms step to build and 47–69 ms a `next()`, now at most 25 ms and
+  3.5 ms [M]).
 - **Bounded native steps.** On every site
   `crates/micro-monty/tests/steps.rs` lists as `Bounded`, no native step
   runs longer than about 50 ms between two safepoints at the default
