@@ -14,9 +14,9 @@ as part of its conformance gate.
 
 ## Size and specs
 
-Measured on v0.0.3 (the release commit, on `0c970b8` and its landing) [M]:
+Measured on v0.0.4 (the release commit, on `a29c5a2` and its landing) [M]:
 
-- `hello.wasm` 2,259,536 B, native `hello` 2,451,824 B (stripped, the whole
+- `hello.wasm` 2,247,358 B, native `hello` 2,414,904 B (stripped, the whole
   engine and its default stdlib).
 - About 95 KB per set-up session, and 0.10 ms for a new session plus setup
   (measured on v0.0.1; not re-measured since).
@@ -58,7 +58,7 @@ From crates.io, as a library (`cargo add micro-monty`):
 
 ```toml
 [dependencies]
-micro-monty = "0.0.3"
+micro-monty = "0.0.4"
 ```
 
 The [user guide](docs/user-guide.md) is the crate's documentation: embedding,

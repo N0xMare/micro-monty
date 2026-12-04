@@ -1,6 +1,6 @@
 # micro-monty: architecture
 
-Status: released as 0.0.3; this file describes `main`. Owner: n0x.
+Status: released as 0.0.4; this file describes `main`. Owner: n0x.
 
 This is the architecture of micro-monty: how it works, the rules it keeps,
 its contracts with hosts and its limits. Read it before changing engine
@@ -1358,15 +1358,16 @@ because executable formats and code size differ per target. The ceilings
 until 2026-11-13 and the reasons for their raises stay in
 `xtask/size-ceilings.txt`, read-only (owner decision D2).
 
-**Sizes at v0.0.3** [M, the release commit on `0c970b8` and its landing, Rust 1.100.0,
+**Sizes at v0.0.4** [M, the release commit on `a29c5a2` and its landing, Rust 1.100.0,
 binaryen 133, `cargo xtask size`]:
 
 | Artifact | Bytes |
 |---|---:|
-| `hello.wasm` (`wasm32-unknown-unknown`, after `wasm-opt -Oz`) | 2,259,536 |
-| native `hello` (x86_64, PIE) | 2,451,824 |
-| `mm_wasm_guest.wasm` | 2,355,222 |
-| `mm_wasm_guest_bundle.wasm` | 2,354,493 |
+| `hello.wasm` (`wasm32-unknown-unknown`, after `wasm-opt -Oz`) | 2,247,358 |
+| native `hello` (x86_64, PIE) | 2,414,904 |
+| `mm_wasm_guest.wasm` | 2,345,446 |
+| `mm_wasm_guest_bundle.wasm` | 2,344,709 |
+| `mm_wasm_guest_codemode.wasm` | 2,140,873 |
 
 At v0.0.1 (`1cfcde3`; not re-measured since), `hello.wasm` was
 1,811,762 bytes of code and 455,312 of data. Code by crate: mm-engine

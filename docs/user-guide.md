@@ -17,11 +17,11 @@ release builds, unless stated.
 
 ```toml
 [dependencies]
-micro-monty = "0.0.3"   # or { git = "https://github.com/N0xMare/micro-monty" }
+micro-monty = "0.0.4"   # or { git = "https://github.com/N0xMare/micro-monty" }
 ```
 
 Releases are `0.0.x`, and Cargo treats each one as incompatible with the
-next: `"0.0.3"` never upgrades to 0.0.4 on its own. With no compatibility
+next: `"0.0.4"` never upgrades to 0.0.5 on its own. With no compatibility
 layers between releases, moving is a deliberate change, and its snapshots
 follow [Upgrading: drain old builds](#upgrading-drain-old-builds).
 
@@ -1701,11 +1701,12 @@ after any restore. Instance linear memory does not shrink while reused.
 
 ## Binary size
 
-Sizes of the shipped builds at v0.0.3 (`cargo xtask size`: release,
+Sizes of the shipped builds at v0.0.4 (`cargo xtask size`: release,
 `panic=immediate-abort`, `wasm-opt -Oz` on wasm) \[M\]: `hello.wasm` (the
-facade's example, `wasm32-unknown-unknown`) 2,259,536 B, native `hello`
-(x86_64 Linux) 2,451,824 B, `mm_wasm_guest.wasm` 2,355,222 B and
-`mm_wasm_guest_bundle.wasm` 2,354,493 B.
+facade's example, `wasm32-unknown-unknown`) 2,247,358 B, native `hello`
+(x86_64 Linux) 2,414,904 B, `mm_wasm_guest.wasm` 2,345,446 B,
+`mm_wasm_guest_bundle.wasm` 2,344,709 B and `mm_wasm_guest_codemode.wasm`
+2,140,873 B.
 
 **Native RELR.** Shipped GNU/Linux executables use packed relative
 relocations and require glibc 2.36 or newer. Embedders enable RELR at their
@@ -1759,7 +1760,7 @@ named references, but not names only HTML 5 defines. `ast` is CPython's
 tree) and adds about 48 KB to `hello.wasm` \[M\]. To enable one, list it:
 
 ```toml
-micro-monty = { version = "0.0.3", features = ["mod-uuid", "mod-ast"] }
+micro-monty = { version = "0.0.4", features = ["mod-uuid", "mod-ast"] }
 ```
 
 To leave default modules out, turn off the default features and list the
@@ -1773,7 +1774,7 @@ module only when called and need it listed too: `time.strptime` needs
 feature changes the build id.
 
 ```toml
-micro-monty = { version = "0.0.3", default-features = false, features = ["mod-re", "mod-collections"] }
+micro-monty = { version = "0.0.4", default-features = false, features = ["mod-re", "mod-collections"] }
 ```
 
 ### Smaller module sets for code-mode agents
@@ -1804,7 +1805,7 @@ of its instances already. `cargo xtask size` ships the default guest built
 with it.
 
 ```toml
-micro-monty = { version = "0.0.3", default-features = false, features = ["codemode"] }
+micro-monty = { version = "0.0.4", default-features = false, features = ["codemode"] }
 ```
 
 **Code mode** (37 features): every module that at least 2% of either corpus
@@ -1816,7 +1817,7 @@ solutions (2.4%) fail on an import (`zoneinfo` 21, `calendar` 9, `tomllib`
 9, `shlex` 3).
 
 ```toml
-micro-monty = { version = "0.0.3", default-features = false, features = [
+micro-monty = { version = "0.0.4", default-features = false, features = [
     "mod-json", "mod-re", "mod-collections", "mod-itertools", "mod-functools",
     "mod-datetime", "mod-random", "mod-asyncio", "mod-typing", "mod-base64",
     "mod-hashlib", "mod-operator", "mod-heapq", "mod-bisect", "mod-textwrap",
@@ -1837,7 +1838,7 @@ import, mostly `datetime`, `csv`, `statistics`, `html`, `urllib.parse` and
 `decimal`. Use it only for agents that read and search code.
 
 ```toml
-micro-monty = { version = "0.0.3", default-features = false, features = [
+micro-monty = { version = "0.0.4", default-features = false, features = [
     "mod-json", "mod-re", "mod-collections", "mod-itertools", "mod-functools",
     "mod-random", "mod-asyncio", "mod-typing", "mod-base64", "mod-hashlib",
     "mod-operator", "mod-heapq", "mod-bisect", "mod-binascii", "mod-os",

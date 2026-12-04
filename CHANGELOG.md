@@ -10,26 +10,120 @@ repository. The 0.0.1 entry stays as published: the docs it cites
 hashes are pre-release history, kept in the private archive
 `N0xMare/micro-monty-archive` (branch `history-0.0.1`).
 
-## Unreleased
+## 0.0.4 (2026-12-04)
 
-- `Session::define` is all or nothing: a redefinition refused for memory
-  part way leaves the module, its classes, the builtins and an imported
-  copy as they were. A typed function's default can be an instance of a
-  class of its own module. Definitions refuse what no call could reach: a
-  Python keyword as a name, a parameter, method or field named twice, and
-  two modules that name one thing (a submodule beside a class of its
-  name, a module beside a dotted builtin under it). A host method checks
-  its receiver.
-- A `Session::reset` that fails leaves the session as it was, its stopped
-  cell and host function ids included, and a reset gives a module's ids in
-  the order a define does, so its image is a new session's.
-- A typed host function's dotted annotation naming another module's host
-  class is looked up at the call: the check no longer depends on the
-  order the modules were defined in, and a session, its reset and its
-  restore agree. While no module defines the class the parameter is not
-  checked (a class removed by a later `define` used to match no value). A
-  bare annotation naming a builtins-module class is still resolved when
-  the function is defined.
+The fourth release, from `a29c5a2` and the commits of its landing
+before this one: the reset, bindings and checked-restore stack with its
+native steps, the `mm-cell-worker` Cancel fix (HB-01) and the zip stack
+(this entry as of 2026-12-04). Every API may have changed since 0.0.3,
+and images written by 0.0.3 do not restore: the build ids below are new.
+
+### Build ids
+
+A snapshot restores only on a build with the id that wrote it [M, on
+the release commit, `micro-monty`'s `build_id` example and `mm
+version`]:
+
+- `bd41f6a3a57c864c6e8a9fbc3dec32e9de4861fcd2409184e3e59717c76480f7`: the facade's default features: an embedding with no
+  opt-in module, the shipped mm-wasm guest and the bundle guest, and
+  `mm-cell-worker` built on its own.
+- `1ea375f51790c27f7c5ab70bba76b08af5f69ad2dd09aa3d8441b4f35321079c`: with `mod-uuid`, `mod-unicodedata`, `mod-html-entities`
+  and `mod-ast`, as `mm` (native and `wasm32-wasip1`) builds it, and any
+  binary built together with `mm`.
+- `c1b419b154154e7bc02e4cb3b121d58dc990a21ddb5a5e9e5f99befe5710f59b`: the facade with `default-features = false` and the
+  `codemode` preset, as the new code-mode guest builds it.
+
+### Published crates
+
+The same six as 0.0.3, at 0.0.4 and pinning each other with `=0.0.4`:
+`micro-monty` and `mm-core`, `mm-compile`, `mm-parse`, `mm-engine` and
+`mm-stdlib`. Still not published: `mm-cli`, `mm-cell-worker`,
+`mm-wasm-abi`, `mm-wasm-guest`, `mm-wasm-host` and `mm-wasm-alloc`. The
+GitHub release also attaches the three mm-wasm guests, the code-mode
+guest new among them.
+
+### Added
+
+- A `codemode` feature on the facade: a preset to use with
+  `default-features = false`. It turns on the 26 modules that the 2,841
+  recorded code-mode cells (`conformance/codemode/real`) import, plus every
+  module those import, including imports inside functions: `abc`,
+  `asyncio`, `base64`, `binascii`, `bisect`, `collections`, `contextlib`,
+  `contextvars`, `fnmatch`, `functools`, `hashlib`, `heapq`, `io`,
+  `itertools`, `json`, `operator`, `os`, `pathlib`, `random`, `re`,
+  `struct`, `textwrap`, `tokenize`, `traceback`, `typing` and `warnings`,
+  with `sys` and `math`. `re` warns through `warnings`, `typing` imports
+  `contextlib`, asyncio's report of a task exception nobody retrieved
+  imports `traceback`, and `asyncio.Runner` imports `contextvars`; a set
+  without one of these raises `ModuleNotFoundError` on that path. No
+  recorded cell imports `cmath`, so the preset leaves it out. Every
+  recorded session replays on the preset exactly as on the default build.
+  The preset makes `hello.wasm` and the guest about 204 KB smaller (9%;
+  185 KB after brotli, 18%) and native `hello` 208 KB smaller. On the
+  default guest that is also 183 KB less data that V8 copies into each
+  instance [M]. The mm-wasm guest passes the feature through: its
+  `default` feature is the facade's default set, and
+  `--no-default-features --features codemode` builds the preset. The
+  user guide's "Code mode" list grows to 37 features with `tokenize`,
+  `contextlib` and `traceback`. In a smaller set, a first import of a
+  Python stdlib module runs 0.3–0.6% more instructions because it shares
+  its strings with fewer modules [M].
+- A third shipped guest, `mm_wasm_guest_codemode.wasm`: the default guest
+  with the `codemode` preset (above), gated by `cargo xtask size` and tested
+  by `cargo xtask wasm-host` like the other two, with its own build id.
+- `cmath` has its own feature, `mod-cmath`, in the default set; without it
+  `import cmath` raises `ModuleNotFoundError` as any module the build leaves
+  out does. `complex` numbers stay in every build. The default build's id
+  moves.
+- `sys.modules` is a live, read-only view of the session's import registry
+  (`registry['asyncio.locks'] is asyncio.locks`, `.get('fractions')`, `in`),
+  and `importlib` is an engine module, always built, with `import_module`
+  alone (relative names with a package included), through the session's
+  importer, with no path or loader hooks. Before, `sys.modules` was not
+  provided and `importlib` could not be imported. `import asyncio` now
+  attaches and registers its submodules `events`, `exceptions`, `futures`,
+  `locks`, `queues`, `runners`, `taskgroups`, `tasks` and `timeouts`, each a
+  module of its own with its `__all__`, so `from asyncio.locks import Lock`
+  and `asyncio.tasks.gather is asyncio.gather` work. Parent and children
+  start with the same objects, but an assignment or deletion in one does not
+  change the others; an entry is built when it is first read (`vars()` builds
+  a module's entries, `dir()` reads only names), across snapshots too. An
+  import refused the memory for these namespaces raises `MemoryError` and
+  publishes no partial package [M, own cases 880 and 881]. The engine's
+  private helpers (`_mm`) stay out of `sys.modules` and cannot be imported.
+  The build id moves.
+
+- `locals()`, and `vars()` without an argument, read the guest caller's
+  scope; both were missing (0.0.3's known issue, among the smaller
+  differences). Builtin and prelude frames in between are skipped, so a
+  call through a wrapper still reads the guest frame that called it. At
+  module level and in a class body they return the same live, read-only
+  view as `globals()`, so a write raises `TypeError`. In a function they
+  return a new dict of the bound names, captured variables included, and
+  writing to it does not change the variables, as in CPython. The dict's
+  keys are in the engine's register order, which can differ from
+  CPython's (Known issues). Monty's `iter__user_class.py` now passes
+  (1,937 to 2,024 fuel), and `functools__lru_cache.py` now gets as far as
+  its unsupported `eval()` (8,752 to 8,862). Fuel rises on six own cases:
+  314 +1, 386 +8, 390 +4, 391 +1, 603 +21 and 635 +3 [M, own case 1020].
+  The build id moves.
+
+- `mm exec` takes `--as PATH`, which names the program `PATH` instead of
+  the file's absolute path (its code's file name and, with
+  `--main-module`, `__file__`), and `--snapshot-every N
+  --restore-in-process`, which runs the park-snapshot-restore chain in one
+  process: at each park it prints the park line, hands the image and the
+  host's side over in memory, drops the engine and session that wrote
+  them and restores into a new `Engine`, as `mm resume` does in a new
+  process. Programs spend fuel on the text of their own path, so the fuel
+  of 36 of 1,129 conformance cases followed the directory they ran in;
+  named `/durability/<case>`, no case's fuel differs across five
+  directories [M]. The durability oracle uses both: its fine restore
+  chains run in one process (own case 466 at 1:1000 went from 297 s to
+  101 s), and the output is the same byte for byte [M].
+
+### Changed
+
 - Shipped Linux binaries pack relative relocations (RELR); GNU/Linux now
   requires glibc 2.36 or newer, and the musl build remains static.
 - `Session::snapshot` leaves its source unchanged, even during a collection.
@@ -37,13 +131,6 @@ hashes are pre-release history, kept in the private archive
   reclamation debt and charged capacities: later outcomes, fuel and final
   images match uninterrupted execution. Images can include garbage and be
   larger. `SessionTemplate::capture` collects before taking its snapshot.
-- `cmath` has its own feature, `mod-cmath`, in the default set; without it
-  `import cmath` raises `ModuleNotFoundError` as any module the build leaves
-  out does. `complex` numbers stay in every build. The default build's id
-  moves.
-- A third shipped guest, `mm_wasm_guest_codemode.wasm`: the default guest
-  with the `codemode` preset (below), gated by `cargo xtask size` and tested
-  by `cargo xtask wasm-host` like the other two, with its own build id.
 - A `str` is one byte-space block instead of a word object and a data
   block: each takes less memory, so a session near its memory limit fits
   more strings, and fuel can move where it depends on when collections
@@ -57,13 +144,6 @@ hashes are pre-release history, kept in the private archive
   all under wasmtime against 0.62 s; finds of 8 to 16 MB needles took 10
   to 20 ms a step on musl and take 5 to 10 ms [M]. glibc keeps its
   `memcmp`, which is as fast or faster.
-- A checked restore (`Engine::restore`) charges the session at least the
-  code and execution state it rebuilt, so an image that states a smaller
-  memory charge can no longer leave the guest more memory than its limit.
-  A trusted restore (`SessionTemplate::instantiate`, `reset_to`) charges
-  what the image states, as before. The one-char string cache is charged
-  when it is made, so an image's stated charge always covers it. Every
-  build id moves.
 - `Session::reset` clears the call log, as `start` does. Call ids keep
   counting up across resets; they never restart.
 - Docs: an iterator moves past an item before it makes it, as CPython's
@@ -76,6 +156,1385 @@ hashes are pre-release history, kept in the private archive
   `Error::Snapshot(SnapshotError::Mismatch)` and the JavaScript host as
   `kind: "snapshot"` with `detail.kind: "mismatch"`, instead of an ABI
   error. Guests and hosts of version 3 refuse each other.
+- Snapshot writers append to `mm_core::Sink`, an enum of a byte count
+  (to size the buffer first) and the buffer itself, instead of a
+  `&mut dyn FnMut(&[u8])` closure, so a field of one to eight bytes no
+  longer costs an indirect call and a libc `memcpy` call (musl's small
+  `memcpy` is about ten times glibc's). Images are byte for byte the
+  same. On the durable replay of the recorded sessions, snapshot wall
+  time falls 19% on musl (11.3 s to 9.2 s) and 2.6% on glibc, and
+  `Vm::emit_snapshot` takes 6.6% fewer instructions on glibc [M, the
+  musl measurement lane's prototype, on cd4f79b].
+- `bytearray`: `append` and `extend` within the spare capacity write the
+  new bytes straight into it, with no resize call and no zero-fill pass,
+  and `sum()` of a short bytearray adds its bytes without dispatching
+  each item, leaving the iterator, fuel and image as the generic fold
+  does. The shipped native `bytearray` bench takes 1,585,418,240 to
+  1,275,073,183 instructions gated (1,585,581,173 to 1,275,236,116
+  whole), its median wall time 94.00 to 83.95 ms after the first; repeated
+  three-byte sums take 42.55 to 24.71 ms and repeated 120,003-byte sums
+  527.50 to 21.31 ms, median [M]. No fuel moves.
+- Size: the JSON scanner's resumable long-token step and the sort's
+  pause bookkeeping are outlined from their hot loops, and the dunder
+  name table is one text blob with boundaries computed at compile time
+  instead of a pointer per name; work, fuel and images are unchanged.
+  `hello` is 5,744 bytes smaller (1,072, 1,376 and 3,296),
+  `hello.wasm` 1,632, `mm_wasm_guest.wasm` 1,570 and
+  `mm_wasm_guest_bundle.wasm` 1,571, by the commits' `Size:` trailers.
+
+- Imports: a first import of a native module fills its namespace at its
+  final size from names interned at build time, and charges a fuel unit per
+  entry besides its allocations and loading: against the build before, 389
+  of 1,051 corpus and own-case fuel rows rose by 6 to 85 units and none
+  fell, the most on short cells that import `sys` (27 units more:
+  `import__error_cannot_import` 46 to 73) [M]; with the asyncio submodules
+  above, 6 to 169 units [M]. The bundled modules' and the prelude's
+  `from _mm import ...` are now bound when they are compiled, at build time,
+  so no `_mm` namespace is built or looked up at run time: 282 of 1,056
+  cases spend 22,372 units fewer in all, one rises (own case 419, +678, a
+  shifted collection schedule), and `hello` is 880 bytes smaller and
+  `hello.wasm` 522 [M]. No report changes. The build id moves.
+- `itertools.product`, `permutations`, `combinations` and
+  `combinations_with_replacement` build each tuple from a list display
+  instead of a generator expression, with the same items, order and errors:
+  Monty's `itertools__combinatoric` spends 47,209 fuel units instead of
+  53,688, own case 524 3,014 instead of 3,209, and every shipped artifact is
+  about 160 bytes smaller [M].
+- Shipped size [M, each commit's `Size:` trailers, `hello` and
+  `mm_wasm_guest.wasm`]: the native callables share their interned
+  signatures in a smaller record (−4,544 and −2,189 bytes), the snapshot
+  codecs one reader for value vectors (−464 and −1,732) and one admission
+  and cold error formatting (−3,024 and −2,974), the bytecode's opcode
+  formats one table of operand layouts (−1,616 and −832), and the builtin
+  names blob reuses overlapping bytes (−256 and −263); on the wasm builds
+  the allocator's entry points are outlined (`hello.wasm` −1,492,
+  `mm_wasm_guest.wasm` −2,412) and the `wasm32-unknown-unknown` artifacts
+  run `wasm-opt -Oz --converge` (−1,590 and −1,629; wasip1 keeps its
+  inlining cap). Behavior, messages and images do not change; the build id
+  moves where the codec and bytecode tables changed.
+
+- Generators run faster. Reading a suspended generator's saved metadata
+  takes one check of its fixed prefix. `SEND` to an exact generator (as
+  in `yield from`) takes the fast generator entry that `for` already
+  used. An exact generator frame driven by `FOR_ITER` or `SEND` keeps its
+  continuation in the frame word it already has, not in the continuation
+  table. Together these take the native `generators` program from
+  2,281.4 M to 2,150.3 M gated instructions (−5.7%). The last change
+  alone takes it from 3,514.5 M to 3,334.3 M under wasmtime and from
+  3,191.9 M to 3,041.9 M on V8's plain guest. It also saves 61.157
+  instructions per output of a bare drain and 309.860 per output through
+  four levels of delegation [M]. With `list.append`'s checked single-slot
+  store, `list(gen)` falls from 1,701.712 to 1,606.493 instructions an
+  item. With a fast path for `sum`'s private check on a small-int total,
+  `sum(gen)` falls from 1,888.327 to 1,787.010. Suspending a coroutine
+  driven by hand no longer makes temporary allocations: from 9,425.715 to
+  9,223.807 instructions an output at depth 1, and from 16,976.385 to
+  16,035.171 at depth 4 [M, shipped native]. Reports, fuel and
+  final-state digests do not change on the own cases and the passing
+  Monty cases. Own case 960 covers `yield from` a running generator and a
+  delegate that another driver exhausted. `SNAPSHOT_EPOCH` and the build
+  id move.
+- Bundled bytecode is smaller. A qualified name is derived from the
+  code's name, or from an earlier code's name and a separator, where it
+  matches one of those forms. Location data is left out of a sectioned
+  program that has none. In the sync golden image, the prelude's unpack
+  peak falls from 11,750 to 11,726 B, and the saved code debt and the
+  external charge each fall by 259 B [M]. Prelude units are now grouped
+  into chunks by explicit `# pack:` markers in `prelude.py`, and the
+  build fails when a group passes 4,096 unpacked bytes. Before, greedy
+  packing let one unit that grew by a byte move every later cut. On the
+  SDK census that separated units loaded together and cost 104,111
+  instructions outside the allocator [M]. A decoder's header table is
+  now built on the stack instead of in a `Vec`. An image now carries only
+  the prelude's unpacking peak, which is the same on every target. The
+  restoring target recomputes the program decode peak in its own sizes,
+  which depend on pointer width. Each of these moves the build id.
+
+- Typed host functions bind and check their arguments natively. A typed
+  function or method used to be an `_mm.signature` function that wrapped
+  a generated `_host_impl`. Each one took about 2.2 KB of compiled code
+  and 1.9 KB of heap in every image, compiling that source was 75% of a
+  cold define, and a call cost 5 more fuel than an untyped call (8 more
+  with `dict_as_kwargs`) [M]. It is now a host function that carries its
+  binding table (names, defaults, keyword-only split, checks,
+  `dict_as_kwargs`) as a tuple in its own object, so an image holds the
+  table like any other object. The call binds with the binder of Python
+  functions, with CPython's rules and messages, and checks in Rust inside
+  the `CALL`. No Python runs and no nested dispatch happens, and a typed
+  call costs the same fuel as an untyped one. Messages still name and
+  refuse it as a builtin function. Host classes and exceptions are still
+  generated Python, and their methods are typed host functions set on the
+  class.
+  What a cell sees changes in three ways:
+  - `help()` of a host class's method prints its stub, as `help()` of a
+    typed function does.
+  - A parameter named like a keyword is refused by name instead of by a
+    `SyntaxError` from the generated source.
+  - An annotation naming a class of another module that a later `define`
+    removed raises the usual `TypeError`
+    (`use() argument 'e' must be files.Entry, not Entry`); it raised
+    `KeyError`.
+
+  Defining a module of typed functions is also linear now: the
+  repeated-name check and the host-id lookup each use an index, and the
+  module's spec is moved instead of cloned. Instructions per warm define:
+  100 typed functions 5.05 M → 4.52 M, 1,000 functions 106.1 M → 49.6 M
+  [M]. One define call, against the user guide's figures before:
+  - 100 typed functions: 0.4 ms native, where a cold define took 8 ms,
+    and 1.5 ms on the wasm guest, where it took 13 ms.
+  - 1,000 typed functions: 5.2 ms, against 122 ms cold.
+  - 10,000 typed functions: 0.10 s, against 1.8 s.
+
+  The image of 100 typed functions is 122 KB instead of 462 KB, and it
+  restores in 0.2 ms. 100,000 typed functions define in 6.8 s at the
+  default limits [M]. `SNAPSHOT_EPOCH` 25, and the build id moves. The
+  mm-wasm ABI does not change.
+- On native builds, `Session::new` on a warm `Engine` copies a kept
+  session instead of building one. The `Engine` keeps the VM its second
+  session built, for that session's limits, in the module cache its
+  clones share, and later sessions with those limits copy it exactly: the
+  same heap layout, addresses, free lists, statistics and buffer
+  capacities. A copied session's image, charge and fuel are therefore
+  those of a built session, and it shares nothing mutable with the kept
+  VM. Warm `Session::new` goes from 20.9 µs to 2.1 µs and from 341k to
+  56.5k instructions. The second session, which makes the copy, takes
+  about 60 to 90 µs. A cold `Engine::new` plus `Session::new` is
+  unchanged (342.1k to 342.8k instructions) [M]. The engine holds
+  109,888 bytes for the kept VM and frees it when dropped [M]. An
+  engine's first session builds and keeps nothing, and an engine without
+  a module cache builds every session. Wasm builds leave the copy out:
+  its code would take about 12 KB, and the wasm hosts put one session in
+  each instance by default. Native `hello` grows by 11,712 B [M].
+  Separately, a new session reads each builtin type's name from its type
+  object instead of interning it again (77 fewer intern lookups, and the
+  image is unchanged). With that change, `mm run` of `print(0)` takes
+  399,355 gated instructions instead of 425,600, and warm `Session::new`
+  goes from 367k to 341k instructions (23.0 to 20.9 µs) [M].
+- String formatting and string building, with results and fuel
+  unchanged:
+  - `%s` of an exact `str` skips the conversion scan (`fmt` −29.1 M
+    instructions native, −70.2 M on wasip1, −54.6 M on each V8 guest).
+  - Short `%`-format inputs stay on the stack (`fmt`: 60,000 fewer
+    `malloc` calls, −11.2 M native instructions).
+  - Short plain integers are left-padded in the digit buffer (`fmt`:
+    −56.3 M instructions native, −95.6 M on wasip1, −57.0 M on each V8
+    guest, 180,000 fewer `malloc` calls).
+  - Short `str` repeats build on the stack (`held`: 430,000 fewer
+    `malloc`/`free` pairs, −1.19% native, −1.08% on wasip1, −1.62% on
+    both V8 guests) [M].
+
+  `isalpha`, `isalnum` and `isdigit` check ASCII chars without the
+  Unicode tables, a one-byte receiver skips the UTF-8 scan, and an
+  integer subscript of a `str` reads the string's metadata once.
+- List and tuple subscripts share one slot read, and exact `bytes`
+  buffers are routed ahead of it. In gated native instructions, `sort`
+  goes from 1,412.9 M to 1,393.8 M, `interp` from 1,992.5 M to 1,971.4 M
+  and `bytearray` from 1,273.0 M to 1,264.4 M, while `fmt` rises from
+  1,443.4 M to 1,445.5 M [M]. Sorting with a key decodes its indexes with
+  the range check (652 to 704 B smaller), and ordering two exact tuples
+  reads their slots directly.
+- Generators and dispatch:
+  - The rare-opcode handler borrows the active code instead of cloning
+    an `Arc` per instruction. `generators` goes from 2,109.9 M to
+    2,082.3 M native instructions, from 3,241.6 M to 3,187.1 M on
+    wasip1, and from 2,984.0 M to 2,936.1 M on V8 [M].
+  - `SEND` decodes its operands directly (`generators` −6.9 M native,
+    −11.3 M on wasip1, −11.6 M on each V8 guest [M]).
+  - A range iterator's state is read in one access.
+  - Generator entry reads its slots narrowly.
+  - A yield writes its state in one guarded access.
+  - A plain generator yielding to an inline `for` or `SEND` restores its
+    caller directly.
+  - An arena block is checked as one range before its header is
+    written.
+
+  Reports, fuel and digests do not change.
+- Code size of the shipped builds:
+  - The native string-walk and chunk-operation bodies are outlined from
+    their dispatchers. Each guest is about 5.2 KB and 4.9 KB smaller,
+    `hello.wasm` 5.3 and 5.0 KB, and native `hello` 8.3 and 8.2 KB.
+  - Python and host functions share one bounded `repr` walk (806 B
+    smaller per guest) [M].
+  - 262 cold engine functions get `optimize(size)` in shipped builds.
+    The guests are 57,287 B smaller, `hello.wasm` 57,612 B and native
+    `hello` 70,384 B [M].
+  - 47 of those marks are removed again because a step row or a case
+    runs those functions hot. With the mark, the `shake_128` digest row
+    took 10.25 G instructions instead of 2.70 G. The guests are 16,259 B
+    larger for it [M].
+  - Three marks that 0.0.3 shipped are removed because they sat on hot
+    native loops: `json::str_run`, `structmod::pack_one` and, native
+    only, `Vm::set_must_cancel`. Best wall time [M]:
+    - `json.loads` of a 45 MB escaped string: 273 ms → 247 ms.
+    - `json.loads` of 30M `é`: 216 ms → 164 ms.
+    - `json.loads` of `'a' * 60M`: 199 ms → 148 ms.
+    - `_pack('<4000000I')`: 109 ms → 97 ms.
+
+    These cost 1,843 B per guest [M].
+  - 16 cold big-int helpers and two snapshot checks get `optimize(size)`
+    (3,443 B smaller per guest). The worst bounded step row's best
+    step-to-limit ratio goes from 0.825 to 0.646 on glibc and from 0.912
+    to 0.807 on musl [M].
+
+- `Session::setup_done()` collects the session in full, uncharged, as
+  `SessionTemplate::capture` does (unless nothing was allocated since the
+  last collection), so the garbage the setup left is freed once, before
+  the first cell; `capture` right after it does not collect again. A
+  `reset()`, the setup and `setup_done()` now leave the usable memory a
+  `reset_to` of a template captured after them leaves; before, the cell
+  after them fit a buffer more or less than after `reset_to` at several
+  fill sizes of the test's sweep, and now all 132 match [M]. The mm-wasm
+  guest's `mm_setup_done` and `mm-cell-worker` call it, so they collect
+  once after each bootstrap: on the test's setup that costs 555,185
+  instructions (+4.7%), and over the 159 recorded sessions on the replay
+  worker about 83K instructions in a short session, 1.0001 in total, at
+  most 1.062 (`phase2.codex-ptc-cache.loc-census`) [M]. Not in an image;
+  the build id does not move.
+- `Session::reset()` makes the session a new session of its engine and
+  defines the host's modules again in the order they were last defined,
+  instead of clearing it in place. The next cell reports, is charged and
+  spends the fuel it would in a new session with the same definitions, at
+  the memory limit too; before, the heap's free-block layout, the
+  collector's count since its last collection, the safepoint phase, the
+  intern table and the bundled code earlier cells loaded stayed, so a
+  reset, the setup and `setup_done()` could give a cell other fuel and
+  room than a new session, the setup and `setup_done()` (the test's fill
+  sweep at 151 sizes fails on the build before) [M]. An import after a
+  reset now charges what a first import does. The session keeps its host
+  side (limits, settings, local time zone, hint overrides, host
+  arguments, fuel state, host function ids, `outside_reads`), and call
+  ids and `Task-N` numbers continue; the old session's memory is given
+  back whole. A reset of a session that has run no cell, compile,
+  `setup_done` or `set_module_dunders` since it was made or last reset,
+  each host module defined once after its hint overrides, returns at
+  once: the replay worker's reset before each bootstrap takes 37
+  instructions where the full reset took 419K [M]. `reset_to` starts its
+  setup's phase from a new session's, so a template captured after it
+  measures its setup as one captured after a reset. The build id moves.
+- Speed [M, shipped native `mm`, callgrind unless stated]:
+  - bytes: `translate(None, delete)` and `strip`, `lstrip` and `rstrip`
+    with a set of more than 256 bytes mark it sixteen bytes a round
+    instead of one: over a 64 MiB set the loop took 41.7 ms where it
+    crossed a 64-byte line and 24 to 25 ms elsewhere, and now 15.6 to
+    16.4 ms at every offset (microbenchmark, Ice Lake). Own case 1210
+    covers sets of 257 to 300 bytes.
+  - math: under a fuel limit, `math.gcd` and `math.lcm` price their
+    arguments where they are on the stack, without copying them: 1M calls
+    of `math.gcd(i, 6)` take 5,392.8M to 5,261.8M instructions, of
+    `math.lcm(i, 6, 4)` 11,626.6M to 11,509.6M; without a fuel limit
+    nothing moves. The fuel is the same.
+  - `globals()` and a class-syntax `TypedDict` no longer copy the
+    program's file name and build a tuple they do not read: a
+    `globals()` call takes 4,376 to 3,157 instructions with a 14-byte
+    path (-28%) and 4,889 to 3,212 with a 113-byte one (-34%), a
+    `TypedDict` class 1.0 to 1.2% fewer. Their fuel no longer follows the
+    length of the path the host names the program by: from a path of 64
+    bytes or more, own case 373 spent 365 units and spends 350, as from a
+    short one. The build id moves.
+
+- A typed host function's dotted annotation that names another module's
+  host class (`use(p: b.Point)`) is now looked up when the function is
+  called, not when it is defined. Before, the check was fixed at the
+  define: if `b` was not defined yet, the parameter had no check. A
+  redefinition moves its module to the end of the define order and a
+  reset defines in that order, so after `b`, `a` and `b` again, the
+  reset lost `a.f`'s check while a restore kept it. A session, its reset,
+  its restore and a new session given the same definitions could check
+  differently. Now they agree, and the define order does not matter. By
+  the owner's decision, two documented behaviors change. While no module
+  defines the class (it was never defined, or a later `define` removed
+  it), the parameter is not checked, as for an annotation that names no
+  class; before, a removed class matched no value and the call raised
+  `TypeError`. A function defined before the module of the class it
+  names now checks that class. A bare annotation that is not the
+  module's own class is still resolved at the define: to the builtins
+  module's class of that name if one is defined then, else to no check,
+  so `Any` costs a call nothing. The lookups are kept until the next
+  define or collection step and are never in an image. Per typed call,
+  native callgrind: a `b.Point` parameter given a Point takes 12,372
+  instructions against 13,701, `str` and `Any` take 5 to 7 fewer, and a
+  dotted class whose module is not defined takes 158 more (8,226) [M].
+  `SNAPSHOT_EPOCH` 28.
+
+### Fixed
+
+- `+x` of an exact int stored on the heap (past the small-int range but
+  within 64 bits, such as `2 ** 47` or `-2 ** 47 - 1`) returns `x`
+  itself, as CPython 3.14.7 does: it built an equal new int, so `(+big)
+  is big` was `False`. `+True` is still the int `1` [own case 24].
+- `__index__` is looked up on the type as CPython's numeric slots are: a
+  subclass that sets `__index__ = None` is refused (`TypeError`) instead
+  of calling the inherited method, and a `staticmethod`, a descriptor
+  or a native method such as `list.__len__` assigned as `__index__` is
+  bound and called as CPython does, for `bin()`, sequence indexing,
+  slicing and `range()` [own case 612]. Monty's `class__numeric.py` now
+  passes (611 of 726 corpus cases). Fuel: own cases 444 and 524 +96
+  units, 582 +5 [M, accepted by the owner]. `bytes(x)` and
+  `bytearray(x)` of an object whose `__index__` is `None` and that has
+  no other conversion raise CPython's `cannot convert 'X' object to
+  bytes` instead of reporting a call on `None` [own case 632; fuel 2 to
+  16 units lower on own cases 340, 367, 375, 425, 485, 505, 506, 522,
+  578 and 606, M].
+- `x in it` over an iterator, when an item's equality needs Python code
+  (an `__eq__`), tests the item it stopped at and leaves the iterator
+  just past the match: the twin started over from the iterator, so the
+  current item was never compared and a match there was missed or the
+  iterator read further, where CPython 3.14.7 gives `True` and the tail
+  `[1]` for `EqualsZero() in iter([0, 1])` [own case 613]. No fuel or
+  report moves on existing cases.
+- An operation that collects up to four one-shot iterators and then a
+  fifth (four slice assignments `t[:] = it` and then `d.items() & it`
+  with no call or loop between them) hands off to Python before it
+  drains the fifth, which it could not replay: the twin read an empty
+  iterator and the intersection came out wrong [own case 631]. Monty's
+  `list__slice_assignment.py` takes 1,709 to 1,732 units [M].
+- Set methods with several arguments (`update`, `union`,
+  `intersection`, `intersection_update`, `difference`,
+  `difference_update`, `symmetric_difference_update`) drive one stepped
+  native operation per argument, in order, as the one-argument calls do:
+  each read an iterable whole and in one native step, could replay a
+  source after a collection, and `intersection_update` changed the
+  receiver before a later argument's `__hash__` raised. Now an iterable
+  is read an item at a time, so an error leaves the rest of it unread;
+  `update` and `difference_update` keep what they did up to the error,
+  and `intersection_update` installs its result only once every
+  argument succeeded, as CPython 3.14.7 does. The receiver is checked
+  against the descriptor's owner. The step oracle times seven new rows
+  (750,000-key sets with sources of 500,000, and a Python generator's
+  1.1M deletes) and all are `Bounded` [own cases 614, 623 to 626].
+- `set.__init__(s, src)` clears `s` before it reads `src` and then adds
+  item by item, as CPython 3.14.7 does: `set.__init__(s, s)` leaves `s`
+  empty, a generator over `s` sees it empty, and an error part way leaves
+  the items added before it. Exact sources it can read without handing
+  off, dicts with their stored hashes among them, still go through the
+  native update [own case 615]. Fuel: own case 441 574 to 591, 443 238
+  to 240 [M, accepted by the owner]. `hello` is 240 bytes smaller.
+- Set probes compare colliding keys in probe order as CPython's do: a
+  lookup that met a key only Python can compare could skip it when the
+  identical object sat later in the chain, so `s - s`, `s.difference(t)`
+  and `s <= t` called fewer `__eq__`s than CPython 3.14.7 [own case 627].
+  An `add` after a Python comparison inserts into the slot its first
+  probe chose (the last deleted slot it passed, or the empty slot it
+  reached) instead of probing again; a deleted slot that a comparison
+  refilled restarts the add [own case 629].
+- Bulk set operators follow CPython 3.14.7: `s -= t` takes the same path
+  as `difference_update`, so with a set `t` more than eight times as
+  large it builds the intersection before it deletes anything, and a
+  subclass goes through the stepped method before any key is removed
+  [own case 628]; an intersection stops early when it has matched every
+  key of the probed set only for a non-set iterable, and reads a set
+  source to the end, also when an `__eq__` shrinks the probed set [own
+  case 660]; `s -= s` and `s ^= s` on an exact set clear it as the named
+  methods do (insertion order afterwards is CPython's), and `s |= s` is
+  a no-op that compares no keys [own case 661].
+- `traceback.extract_tb(tb, True)` and the other `limit` arguments take a
+  `bool` as its int: `True` keeps the outermost frame as `1` does; it took
+  the innermost [own case 616].
+- `type(name, bases, {'__qualname__': v})` with a non-str `v` names `v`'s
+  type in the `TypeError` (`must be a str, not NoneType`), as CPython
+  3.14.7 does; it always said `not int` [own case 617].
+- Name and attribute hints suggest what CPython 3.14.7 suggests:
+  `False`, `None` and `True` for a misspelt name (`Flase`, `Nnoe`,
+  `Ture`), the methods a user subclass inherits from a builtin
+  (`Names(list).apped` → `append`), and `bytearray`'s own mutators and
+  the methods it shares with `bytes` (`decdoe`, `exetnd`, `apend`) [own
+  cases 620, 635]. Fuel: own cases 314, 386, 390, 391 and 603 3 to 63
+  units more [M].
+- `bytearray` in place: a growth that opens a gap below the end (slice
+  assignment, `insert`) in a bytearray whose shrink had failed for
+  memory kept the old block but only set its length, leaving the tail
+  where it was and the new bytes unzeroed: `b[5:5] = b'xyz'` gave
+  `01234xyz89ab...` with three stale bytes at the end, where CPython
+  3.14.7 gives `01234xyz5678...` [M]. A failed shrink now goes on to the
+  in-place path, which moves the tail and zeroes the gap [own case 622,
+  a 64 MiB bytearray cut to 8 MiB with memory full].
+- Stdlib: a functional `TypedDict('T', fields, total=False)` passes
+  `total` to the class hook, so its keys are optional
+  (`__optional_keys__`), where they came out required [own case 618];
+  a `TypedDict` instance takes a field named `total` as a field
+  (`Cart(items=2, total=9.5)`), where `total` was taken as the class
+  option and dropped [own case 621]; and the functional form honors
+  `Required[...]`, `NotRequired[...]` and `Annotated[...]` around them,
+  and a class that inherits functional TypedDicts takes their required
+  and optional keys [own case 634]. Fuel: own case 115 3,013 to 3,004
+  [M].
+- Stdlib: `StringIO.truncate(n)` and `BytesIO.truncate(n)` convert `n`
+  with `__index__`, refuse a negative size with CPython's `ValueError`
+  (`Negative size value -1` for `StringIO`, `negative size value -1` for
+  `BytesIO`) without truncating, and refuse an `__index__` that returns
+  a non-int with `TypeError`, also in `seek` [own case 619].
+- Stdlib: `re.sub` with a callable replacement drops only a `None`
+  result; `False`, `0` or `[]` raise CPython 3.14.7's `TypeError` where
+  they were taken as an empty string [own case 633]. Fuel falls by 1 to
+  1,013 units on twelve own and corpus cases (Monty's
+  `os_path__pure.py` 24,700 to 23,687, own 321 8,849 to 8,763) [M].
+- Stdlib: `PurePath.full_match` matches by path segment with the bundled
+  glob translation: `*` stays within a segment and `**` spans zero or
+  more segments, so `PurePosixPath('src/pkg/main.py')` no longer matches
+  `src/*.py` and `src/main.py` matches `src/**/*.py`, as in CPython
+  3.14.7 [own case 630; own case 305 5,424 to 5,439 units, M].
+- asyncio: what waits on a future or task (done callbacks, gathers,
+  blocked tasks) is kept in a buffer that grows in place, doubling and
+  dropping dead entries only when full, instead of a new tuple built
+  from a scan of all the earlier ones at every registration. 40,000
+  tasks awaiting one future took 1.26 s and 262,028 KiB peak RSS and
+  ran only 7,588 tasks, the rest raising `MemoryError`; now 0.05 s,
+  41,336 KiB, all 40,000 succeed, and the longest shipped step falls
+  from 0.97–1.13 s to 18.18–20.28 ms [M]. The scheduler also makes a
+  check of its own every 256 task starts or gather notifications, after
+  16,384 units of native work or when the fuel is spent, since a task
+  that starts and blocks with no call or loop passes no safepoint:
+  200,000 of them were one step of 66.9 ms [M]; the check charges no
+  tick of its own. Wakeups run in registration order. Fuel: own case
+  587 5,721 to 5,688, and 78 of 1,500 cancel seeds 3 units lower; the
+  40,000-waiter row of the step oracle is `Bounded` [M].
+- `bytearray` fuel follows the bytes touched: a slice replacement charged
+  a unit per 64 bytes of the whole bytearray and now charges the incoming
+  bytes and, apart, the tail it moves in place (a tail moved into a new
+  block is covered by the block's charge, also on a stepped growth's last
+  step and in `insert`); `remove` charges every byte it scanned, also on
+  a miss (an 8,192-byte miss costs 128 units more). The `bytearray`
+  bench takes 401,720,532 to 1,760,532 units [M]. Fuel: own case 341
+  2,959 to 2,953, 477 20,353,085 to 20,213,820, 578 4,237,947 to
+  4,187,417 and 622 28,408,914 to 28,277,842 [M, approved]; reports and
+  final digests do not move.
+- Large byte and affix operations stay within a native step:
+  `bytearray.remove` searches a word at a time, a reversal and a short
+  overlapping move skip unchanged chunks so demand-zero pages stay
+  untouched, `str.removeprefix` and `removesuffix` compare the affix in
+  place instead of validating and copying it, and `bytes.strip` and
+  `translate` mark a large byte set in a table before packing it. Seven
+  new step-oracle rows on 64 MiB data (`b.remove`, `b.pop(0)`,
+  `b.reverse()`, `removeprefix`, `removesuffix`, `translate`, `strip`)
+  are `Bounded`; fuel does not move.
+- Memory: the class names of records and host objects and an opaque
+  value's type name copied into a host call's arguments are charged
+  (their UTF-8 bytes) before they are copied, at the call and when a
+  restore rebuilds the stopped call; keyword vectors are made the size
+  admitted and an opaque value's repr buffer is trimmed before it is
+  handed over, so the arguments the host receives stay within what was
+  charged. The argument-size budget, fuel and image layout do not move.
+- Restore: the host call or wait an image is stopped at is charged to the
+  memory limit before the restore builds its argument and keyword vectors
+  and a wait's call list, at the rates the live call charged them, so an
+  image's header can no longer allocate past the limit; past it the
+  restore is `TooLarge`, where a host value past the budget was reported
+  as `Corrupt` (only malformed bytes are `Corrupt("session")` now). A
+  restore charges nothing the live call did not, so an image restores at
+  its writer's limit.
+- Restore: a dict's index is checked in time linear in its table: the
+  check followed every entry's probe to its slot, so 60,000 entries of
+  one hash took about 1.8e9 probes, some 18 s a restore in a debug build;
+  now 6.0 ms, and a 2^21-entry dict of string keys 215 ms, release. Its
+  scratch is a bit per entry and two per slot, and the restore of the
+  2^21-key memory probe stays within its bound of limit + image +
+  16 MiB at 16, 64 and 256 MiB (an earlier form of the check took
+  48 MiB there). The same images are refused (200,000 random edits of
+  forged indexes judged alike), and a slot naming a deleted entry is now
+  refused too.
+- Restore: the pcs of stopped states, frames, suspended generators and
+  coroutines and host calls are checked against each code's instruction
+  starts, found in one walk per code, instead of a walk of the code per
+  pc: 20,000 generators suspended in one 20,000-statement function took
+  3.79 s to restore and take 6 to 10 ms, 20,000 alternating between two
+  12,000-statement functions 9 ms [M, release, three runs]. The same
+  images restore and are refused, with the same labels.
+- Restore: a parked native step's cursors are checked to lie inside an
+  object (a byte job's position, end and start, an extended-slice
+  deletion's count, a SHAKE digest's written length, a power-of-two digit
+  text's offsets), so a 32-bit target cannot read a cut value where a
+  64-bit one reads the stored one. A code's parameter count is summed in
+  64 bits and checked against its registers and names, and a frame's or
+  stopped state's base plus its window with checked arithmetic: a forged
+  image whose counts wrapped passed `Code::verify` in a release build
+  and panicked a debug one, or on a 32-bit target named a window inside
+  the stack; each is now `Corrupt("code verification")`,
+  `Corrupt("state")` or `Corrupt("frame")`.
+- wasm32: `del b[1::2**40]` on a `bytearray`, a stride that does not fit
+  32 bits, divided by zero and trapped the guest; it now deletes the one
+  byte, as natively [own case 478, on wasm32-wasip1].
+
+- `view.isdisjoint(it)` of a dict's keys or items view with a one-shot
+  iterator stops at the first item it finds in the view, as CPython does,
+  and leaves the rest of the iterator to the caller; it read the whole
+  iterator first [M, own case 636].
+- `==` and `!=` of two lists whose item `__eq__` shrinks either list read
+  both lists' current lengths after each Python comparison, as CPython
+  does, and the lengths decide when the walk reaches either end; it raised
+  `IndexError` [M, own case 639]. A false item result decides only while its
+  index still exists. Comparisons that hand items to Python spend less fuel:
+  own case 310 7,321,920 units instead of 7,355,563 [M].
+- `type.mro` read on `type` is the unbound method (`<method 'mro' of 'type'
+  objects>`, `type.mro(C)` gives `C`'s MRO) and checks that its receiver is
+  a class, a class with a metaclass included; it was bound to `type`, so
+  `type.mro(C)` raised `TypeError`. `C.mro()` stays bound [M, own case 650].
+- `object.__init_subclass__` is a class method, bound to the class it is
+  read from, also through an instance (`C().__init_subclass__.__self__ is
+  C`), as in CPython [M, own case 863].
+- `str.split` and `str.rsplit` with a separator of the wrong type raise
+  CPython's `TypeError: must be str or None, not int` (it said `str` alone)
+  [M, own case 861].
+- A `set` subclass that overrides the binary `-`, `&`, `|` or `^` but not
+  the in-place one runs the inherited `set.__isub__` (and the others) for
+  `s -= t`, in place, keeping the instance, as CPython does, where the
+  binary override was called; an own `__isub__` still runs, and one that
+  returns `NotImplemented` falls back to the binary method. `s == s` and
+  `s != s` on a set probe its keys, so an item's `__eq__` runs as in
+  CPython; `[s] == [s]` still takes the identity shortcut [M, own case
+  862].
+- `a OP b` with `type(b)` a subclass of `type(a)` calls `b`'s reflected
+  method first only when the subclass overrides it, as CPython's
+  `method_is_overloaded` decides: a subclass that inherits `__radd__` (or
+  holds the base's own function) had it called before `a.__add__`, a silent
+  wrong dispatch. Comparisons were already right. Found by the differential
+  fuzzer [M, own case 780].
+- An argument with both `__index__` and `__iter__` gives its int to the
+  natives that want one (`hex`, `range`, `chr`, `list.pop`, `str.zfill`,
+  `round(x, o)`, `math.factorial`, `int.to_bytes`, ...), which raised
+  `TypeError: 'list' object cannot be interpreted as an integer`, and
+  `bytes(o)` and `bytearray(o)` zero-fill to its `__index__` as CPython's
+  `bytes_new` does, where they iterated it; `extend` and `int.from_bytes`
+  still iterate. Nine own cases spend 3 to 39 more fuel units. Found by the
+  differential fuzzer [M, own case 781].
+- An instance of a `float` subclass is read as its stored value where
+  CPython wants a C double (`PyFloat_AsDouble`): `math`'s functions,
+  `math.fsum`, `math.isclose`, `divmod`'s float path and one-argument
+  `complex()`, which silently computed with what the class's `__float__`
+  returned. `float(o)` and `complex(r, i)` still call `__float__`, as in
+  CPython. A second read of `__float__` on the real-argument path is gone:
+  own case 522 (9,000 real arguments per `math.hypot` call) spends
+  2,846,235 fuel units instead of 3,126,167 (−8.95%) [M]. Found by the
+  differential fuzzer [M, own case 782].
+- `object.__new__(C)`, `C.__new__(C)` and `super().__new__(cls)` of a class
+  whose `__abstractmethods__` is not empty raise CPython's `Can't
+  instantiate abstract class C without an implementation for abstract
+  method 'm'`; only `ABCMeta.__call__` checked, so these made an instance
+  silently. An exception class keeps its own `__new__`, as in CPython. Found
+  by the differential fuzzer [M, own case 783].
+- A `dict` subclass whose class defines `__iter__` merges through `keys()`
+  and `__getitem__` in `{} | o`, `o | x`, `d |= o` and `o.copy()`, as
+  CPython's `dict_merge` does and as `dict(o)`, `{**o}` and `update(o)`
+  already did; they copied its stored entries. `o.copy()` of such a
+  subclass returns a plain dict, as in CPython. Found by the differential
+  fuzzer [M, own case 785].
+- A str format spec with an explicit fill `0`, alignment `=` and the `0`
+  flag (`format('x', '0=05')`) raises CPython's `'=' alignment not allowed
+  in string format specifier`, on short and long strings; it was taken for
+  the implicit `=` a bare `0` gives and formatted silently. Found by the
+  differential fuzzer [M, own case 786].
+- A positional-only parameter passed by keyword raises at the first
+  keyword no parameter takes, before an unexpected-keyword or
+  too-many-positionals error, and names every positional-only parameter
+  any keyword names, in parameter order, in one quoted list (`'a, b'`), as
+  CPython does; with `**kwargs` the keyword goes there. The check is off the
+  hot binder: `hello` is 672 bytes smaller and the guests about 400 [M].
+  Found by the differential fuzzer [M, own case 787].
+- `C.name` on a class whose metaclass defines `__getattr__` calls it on a
+  miss, as CPython's `slot_tp_getattr_hook` does: a direct read raised
+  `AttributeError`, and `getattr(C, 'x', d)` and `hasattr(C, 'x')`
+  silently gave the default and `False`. Special-method lookups on the
+  type do not reach it, as in CPython. Found by the differential fuzzer [M,
+  own case 789].
+- `json.JSONDecoder.raw_decode(s, idx)` takes `idx` through `__index__`
+  (`True` and an object with `__index__` included), raises `TypeError` for
+  `None`, a str or a float, `ValueError: idx cannot be negative` for a
+  negative one and `OverflowError` past 64 bits, and a `JSONDecodeError`
+  past the end reports the `idx` given as its `pos`, as CPython does [M, own
+  case 637].
+- `json.dumps` of a `list` or `tuple` subclass whose class defines
+  `__iter__` encodes what `__iter__` yields, as CPython does; it wrote the
+  stored items. A sequence or `dict` subclass is judged empty by what it
+  holds (what it yields, its stored entries), not by its `__bool__` or
+  `__len__`, which made it `[]` or `{}`; overriding only `__len__` or
+  `__getitem__` changes nothing, as in CPython. Silent before; found by the
+  differential fuzzer [M, own cases 784 and 788].
+- A class-syntax `TypedDict` field annotated with `Required`,
+  `NotRequired` or `ReadOnly` (through an alias, `typing.` or `Annotated`
+  included) raises `TypeError: micro-monty does not support Required in
+  class-syntax TypedDict fields; use the functional form`; annotations are
+  kept as source text, so the qualifier was silently ignored and the
+  required and optional keys were wrong. The field's leading name is looked
+  up in the class and the module, without evaluating the annotation, so a
+  class attribute that shadows a qualifier's name is not taken for it [M,
+  own case 638]. The functional form takes the qualifiers.
+- `struct.unpack_from` and `Struct.unpack_from` with an offset outside a
+  C `ssize_t` raise CPython's `OverflowError: Python int too large to convert
+  to C ssize_t`; past 64 bits it was read as 0. The minimum-buffer message
+  prints the size an offset near the top needs unsigned, as CPython does
+  [M, own case 860].
+- `operator.index` and the stdlib's other index conversions (`bisect`,
+  `io` seeks, `itertools.repeat` and `islice`, `deque` indexes,
+  `re.Match.group`, `binascii`, ...) look `__index__` up on the type, not
+  the instance, reject a result that is not an int with CPython's
+  `__index__ returned non-int (type float)`, and turn an `int` subclass
+  into an int without calling its overrides. A probe of 294 such calls
+  against CPython matches 289 instead of 200; 125 of 1,048 existing cases
+  move fuel, 38 up (at most +120 units) and 87 down, with no report change
+  [M, own case 864].
+- Memory refused near the limit (found by the 0.0.4 budget sweep, which
+  refuses each memory charge of an own case in turn):
+  - A call of a Python function or of a method bound to one (`CALL`,
+    `CALL_METHOD`, `CALL_KW`, `CALL_METHOD_KW`, and `CALL_EX` of a bound
+    method) whose frame, stack growth or bound arguments did not fit waits
+    for a collection and runs again once, as `CALL_EX` of a Python function
+    did; so does an `async with` exit of a coroutine function. A call of a
+    builtin, a method bound to one or a builtin type whose stack growth did
+    not fit does too: `type(self)` at depth 191 at 8 MiB raised
+    `MemoryError` with nearly the whole heap garbage. In the sweep, a
+    refusal at `Lock.acquire`'s wake-up of the next waiter or at a
+    Barrier's `async with` exit left a task never woken and ended the cell
+    in "every task is waiting"; those runs now match the unrefused ones.
+    native-ir: every program within +0.06% [M].
+  - `str(e)` of a builtin exception other than a `SyntaxError` or a Unicode
+    error, with builtin scalar arguments, waits for a collection when its
+    text does not fit, where it raised `MemoryError` (CPython's `str(e)`
+    cannot fail) and `traceback` printed `<exception str() failed>`: 235 of
+    the sweep's 247 such lines now match [M].
+  - A refusal that a result was built around raises the `MemoryError`
+    instead of a wrong result: a cell whose final value's `repr` is user
+    code and whose rendering could not be loaded completed with `SystemError:
+    micro-monty: this operation needs Python code here` from the host's
+    repr; an unhashable key whose detail text was refused raised `cannot use
+    'list' as a dict key ()`; an import error without room for its name had
+    `e.name` `None` (`__import__('nope.sub')`). The session goes on.
+  - A `**` spread refused memory takes out, before its retry, only the keys
+    it put in: it took out every key of its source, the duplicate that an
+    explicit keyword or an earlier spread had put there included, so a
+    refused `got multiple values for keyword argument` error was retried
+    into a call of the function.
+- A first `Future.set_exception` whose prelude code had no room to load
+  waits for a collection and runs again, as `set_result` does: in a loop
+  callback, where no program can catch it, it was logged as "Exception in
+  callback", and a `shield` whose inner callback lost it never finished
+  ("every task is waiting"); the sweep's run now prints CPython's output
+  [M].
+- Steps: these natives no longer run one native step over their whole
+  input, and park and restore part way (snapshot states checked on
+  restore), each row of `tests/steps.rs` `Bounded`:
+  - `struct.pack` and `struct.unpack`: a large `s` field, alone or in a
+    record with other items, is copied a step's budget at a time (one field
+    of 32 MiB was one step of about 44 ms and 4.7M fuel units, 44 to 86 ms
+    beside another item; now the longest steps are 1.6 to 1.7 ms at 64 MiB),
+    and scalar fields are written in steps after the format is checked in
+    windows. The fuel sweep's overdraw of a 64-unit slice for a 32 MiB
+    field fell from 4,718,536 units to 655,304 [M]. A non-bytes argument
+    for an `s` field raises `struct.error` before the field is charged
+    (8.39M units at 64 MiB before). A conversion that calls Python
+    (`__index__`) resumes at its field, so a mutable operand already packed
+    is not read again, as in CPython; a late `__index__` spends 218,986
+    units instead of 406,485. A negative `unpack_from` offset that is both
+    too close to the end and out of range raises `not enough data to
+    unpack` before `offset ... out of range`, as CPython does. A large field costs about 2 fuel units more per MiB
+    [M, own cases 670, 842 and 845].
+  - `str.strip`, `lstrip` and `rstrip` with a long `chars` or receiver
+    trim through a membership bitmap built in the heap a step at a time,
+    charged to the memory limit: they collected `chars` into a list outside
+    the heap's accounting each step and searched it per char, 227 ms a step
+    on a miss and about 8.4 s a step on a late hit, at 400 to 530 MB peak
+    RSS under a 256 MiB limit; the longest steps are now 1.6 to 4.7 ms.
+    Fuel is the work done: `('a' * 3_000_000).strip('a' * 60_000_000)`
+    took 2.81e12 units and 0.23 s, now 1,359,493 units and 0.19 s, and a
+    late hit through 64 MiB of chars 1,048,729 units instead of 210,763,775;
+    a short strip of astral chars pays its 136 KiB bitmap, 2,178 units
+    instead of 2 [M, own case 671].
+  - `time.strptime` and `datetime.strptime` on the native ASCII path index
+    long whitespace runs (over 64 KiB, in data or format) in windows, so
+    rejecting an alternative does not rescan the run: a long whitespace
+    data string spends 10,525,156 fuel units instead of 13,113,923 (a long
+    format 10,525,155 instead of 10,491,859, for the index) [M, own case
+    843].
+  - `str.startswith`, `str.endswith` and the `bytes` and `bytearray` ones
+    with a tuple compare its members in order, carry their place between
+    steps and charge only what they read, where they prepaid every member
+    [M, own case 840].
+
+- A class whose explicit metaclass and its bases' metaclasses include
+  two that are not subclasses of each other raises CPython's `TypeError:
+  metaclass conflict: the metaclass of a derived class must be a
+  (non-strict) subclass of the metaclasses of all its bases`. This holds
+  in a `class` statement, in `type(name, bases, ns)` and in a
+  metaclass's `type.__new__`. Before, the first metaclass found was used
+  and the class was built silently. A metaclass that is not a class (a
+  function) is still called as is. No existing case moves fuel [M, own
+  case 790].
+- `object.__init_subclass__` refusing keyword arguments names the class
+  by its `__qualname__`, as CPython 3.14.7 does. For a class made in a
+  function it says `f.<locals>.K.__init_subclass__() takes no keyword
+  arguments`, where it said `K.__init_subclass__()`, and a `__qualname__`
+  renamed in the class body is used too. 6 of the case's 14 lines
+  differed before [M, own case 972].
+- An int format spec that combines `z` with an unknown type code
+  (`format(255, 'zs')`, `'{:>zs}'.format(255)`, `f'{255:zs}'`) raises
+  `Unknown format code 's' for object of type 'int'`, as CPython 3.14.7
+  does. Before, it raised `Negative zero coercion (z) not allowed in
+  integer format specifier`. The `z` check now comes after the
+  unknown-code and precision checks, in CPython's order. 35 of the case's
+  120 lines differed before [M, own case 971].
+- `str.format` with the field index `{4294967295}` raises `IndexError`
+  like any other index out of range. Before, the index wrapped, so
+  `'{4294967295}'.format()` returned the receiver (with overflow checks
+  on, the `run_source` fuzz target crashed). 11 of the case's 42 lines
+  differed before [M, own case 920].
+- Three builtins' argument errors match CPython's wording and order:
+  - `reversed()` with no argument or two says `reversed expected 1
+    argument, got N`.
+  - `sum(iterable=[1])` says `sum() takes at least 1 positional argument
+    (0 given)`, checked before the keywords.
+  - `enumerate` checks its keywords before it normalizes its arguments,
+    so a missing `iterable`, a third positional argument and an invalid
+    keyword each get CPython's message. `enumerate(start=7,
+    iterable=['x'])` still works.
+
+  No existing case moves fuel or report, and the build id does not move
+  [M, own cases 990 to 992].
+- Comparing two lists for order reads the current pair after each
+  element's `__eq__`. Before, an `__eq__` that shortened either list, or
+  replaced the first differing pair, left the old pair to be ordered.
+  Now the lengths are checked again and the live elements are compared,
+  as CPython does. Fuel rises by 1 to 28 units on seven own and Monty
+  cases [M, own case 940].
+- `isinstance` against a `@runtime_checkable` `typing.Protocol` checks
+  the protocol's members on the object, as CPython does. Before, the
+  check was by class, so `isinstance([], SizedProto)` was silently
+  `False`. Without `@runtime_checkable`, the check raises CPython's
+  `TypeError`. `typing.get_protocol_members` now returns a `frozenset`
+  that includes annotated and inherited members. The protocol's
+  metaclass derives from `type`, not from `ABCMeta`, so `import typing`
+  still loads no `abc`. With `ABCMeta`, every cell that imported
+  `typing` would have paid 186 fuel units more [M]. The edges that
+  follow are listed under Known issues. `import typing` alone goes from
+  1,565 to 1,575 fuel. Most cases that import it rise 10 units, and own
+  case 115 rises 163 [M, own cases 791 and 792]. The build id moves.
+- `typing.Callable[[int], str]` holds `(int, str)` in `__args__`, as
+  CPython 3.14.7 does. Its repr is `typing.Callable[[int], str]` and it
+  can be hashed. Before, the list was kept as one argument, so the repr
+  showed `[<class 'int'>]` and hashing raised `TypeError: unhashable
+  type: 'list'`. Another arity raises CPython's `TypeError`. The repr and
+  `get_args` gather the list back, except when the first argument is
+  `...`, a `ParamSpec` or a `Concatenate`. Smaller fixes in the same
+  module:
+  - `get_origin` of an alias (`Callable`, `Mapping`, a subscripted one)
+    is the class the alias stands for.
+  - `isinstance({1}, typing.AbstractSet)` returns a result instead of
+    raising.
+  - An alias's repr writes `NoneType`.
+  - `__parameters__` lists each `TypeVar` once.
+
+  23 of the case's 40 lines differed before, and then the case stopped
+  at the unhashable alias. Fuel rises by 2 to 16 units on nine own cases
+  [M, own case 970]. The build id moves.
+- Ordering compares of `deque`s walk both deques with live iterators,
+  not list copies. An `__eq__` that changes either deque before the next
+  pair is needed raises `RuntimeError: deque mutated during iteration`.
+  A result already decided by the current pair is returned. Replacing
+  `operator.lt` no longer changes how deques order. Monty's
+  `lookup__mutation.py` now passes. `collections__deque.py` goes from
+  2,620 to 3,019 fuel, and 16 other cases rise by 1 to 1,551 units [M,
+  own case 941]. The build id moves.
+- Every collection guest code causes, apart from the heap's own trigger,
+  is charged a unit per 64 bytes of the memory limit, at most 2^20
+  units. This now includes `gc.collect()`, which was free: 4,000 calls
+  with 100,000 live lists took 5 s for 120,076 units [M]. It also
+  includes the collection a raise of the shared `MemoryError` asks for.
+  A cell that caught an exception that no longer fit ran a full
+  collection for about one fuel unit per loop: 2.4 ms each at 8 MiB and
+  79 ms at 256 MiB [M]. A raise, or a failed byte job, now asks for a
+  collection only when one could make room for the refusal behind it,
+  and a request past the object size cap counts as past the limit.
+  Before, 1,000 caught `bytearray(10**12)` ran 1,000 collections in about
+  1 s [M]. A rerun that fails after its retry's collection no longer pays
+  for a second collection. A refusal that raised nothing no longer stays
+  behind for a later cell to collect and pay for. Such a leftover made a
+  straight run and a restored one differ, at 6 MiB by 98,304 fuel units
+  and one collection [M]. The `memory_bound` fuzz target now checks that
+  a cell's collections stay within `4 + fuel / 4096`. 13 of 1,190 own
+  and Monty runs move fuel, by one or more whole collection charges (for
+  example `monty/functools__gc` from 1,248 to 2,098,400, own 528 +16.8
+  M). Exits and error types do not change [M].
+- After `gc.collect()`, or the retry after a `MemoryError`, an empty
+  bump segment is given back to the session's shared memory budget. An
+  empty segment still counted against the budget, and the other space
+  could not use its room. At 8 MiB, a fill after either trigger holds
+  1 MiB more; at 256 MiB, 1 MiB more after `gc.collect()` only [M].
+  Collections that a refusal without a retry or a large result causes
+  keep the bump, and a segment holding a live object is not recovered.
+  An image keeps a release that is armed but not yet done across a park.
+  `SNAPSHOT_EPOCH` and the build id move.
+- An image taken between cells keeps a budget that `Session::set_fuel`
+  set for the next cell. Before, the restored session's next cell ran on
+  the engine's `Limits::fuel`, by default unlimited, so a cell that the
+  session would have parked for fuel ran to its end after a restore.
+  `reset_to` already kept the budget. The image header gains the field,
+  and the build id moves.
+- A restore refuses two kinds of forged image as corrupt. Both need a
+  forged checksum to reach the reader:
+  - An image whose next host-call id was already handed out: to the
+    pending call, a waiting future or the call log, or the last id there
+    is. Restored, its next host call reused an id. The call log went out
+    of order, a task waited for ever on a future that was replaced, and
+    at the last id the increment overflowed (a panic in debug builds).
+  - An image whose code table holds an entry the session would not have
+    written: a stored code at the trampoline's index, under a host
+    program's or a prelude unit's source, or in a bundled module's range.
+    Restored, the session's own next image was refused or named other
+    code. The `snapshot_restore` fuzz target found this one: moving one
+    bit of a host code's source put it under the user's source.
+
+  The build id moves.
+- A debug build no longer panics on code whose live table
+  `Code::check_live` refuses (edited bytecode, or a forged image). It
+  clears that code's dead registers to `UNDEFINED` and raises the
+  documented `TypeError`, as a shipped build does. Code that passes the
+  check is still cleared to the poison value that the debug assertions
+  catch. Shipped builds are byte-identical, and the build id does not
+  move [M].
+- `%` formatting of `inf` or `nan` with a large precision is no longer
+  charged digit work for that precision: the output is the same short
+  token at any precision. `'%.*f' % (2_147_482_624, inf)` overdrew a
+  1,000-unit slice by 268,434,329 units, past the 2,228,224-unit cap;
+  now the overdraft is 0 [M]. Own case 208 falls from 250,013,713 to
+  13,707 fuel, and Monty's `str__percent_format.py` from 500,002,252 to
+  2,240 [M, own case 942].
+
+- A function's read of a local could skip the unbound check when an
+  earlier store did not run on every path. The cases were a walrus in a
+  short-circuited `and`/`or` operand, a comparison chain, either arm of a
+  conditional expression, a `while` condition with an `else`, an `except`
+  clause read from `finally`, a `with` target that unpacks and is
+  suppressed part way, and an `assert` message. The read went on with an
+  internal sentinel (`<object object at 0x7f0000000000>`), or raised
+  `TypeError` or `AttributeError` on it, where CPython raises
+  `UnboundLocalError` [M, checked on the build before]. The compiler now
+  treats a store as definite only when every path that reaches the read
+  runs it, and keeps the checked load otherwise. No existing case moves
+  in fuel or report, and the build id does not move [own case 1110].
+- `list.sort` raises `ValueError: list modified during sort` when a key
+  function or `__lt__` inserts into the list being sorted and removes
+  what it inserted again (`append` then `pop`, `items[:] = [...]` then
+  `clear()`), as CPython does. Before, only a list that was non-empty at
+  the end counted as modified. The detached list gets a buffer with no
+  capacity, and the first insertion replaces it. The mark survives a park
+  and is in the image. Empty operations on the detached list (`clear()`,
+  `extend([])`, a nested empty sort) do not count. An exception from the
+  callback takes precedence, and the sorted items are back in the list
+  before the `ValueError` is raised. Own case 73 costs 2,009 fuel units
+  instead of 2,011 [M]. `SNAPSHOT_EPOCH` 24, and the build id moves
+  [own case 1080].
+- A native that has to hand off to its prelude twin (`repr(x)` or
+  `str(x)` of a list holding a user `__repr__`) raised `MemoryError` at
+  once when the hand-off was refused room. Other natives refused room
+  wait for a collection and run again. Beside 8 MB of garbage at limits
+  of 8, 16 and 32 MiB, both calls raised [M]. The hand-off interns the
+  twin's name, builds its argument tuple and loads its unit, and nothing
+  of the twin runs before that. A native that took nothing from its
+  arguments therefore now runs again after a collection, and the user
+  `__repr__` runs once. This covers natives called straight from a
+  `CALL` (now including `str`, `int` and `float`) and those called as a
+  builtin type. The build id moves.
+- A session reserves room for unpacking one prelude chunk from its start:
+  the chunk's parts, at most 4,096 bytes, and one part's decoder
+  workspace, about 10 KB in all [M]. Before, that room was charged at
+  the first prelude lookup, so a fill to the memory limit before any
+  lookup could leave less than it. A chunked native's hand-off to
+  `_steps` was then refused, and `bytearray.count` of 8 MiB raised
+  `MemoryError`: natively at 3 of 280 limits between 16 and 17.1 MiB,
+  and in own case 622 on wasm32 with a smaller `str` [M]. Almost every
+  session reaches the prelude and held this much anyway from its first
+  lookup on. A first lookup at the limit is now refused only for its
+  unit's own code, a few hundred bytes. A restore reserves at least as
+  much, and the image keeps the measured peak, so an image means what it
+  did. The build id moves.
+- A long sort no longer copies an already-ordered left run in one
+  unbounded, uncharged move. The shortcut is taken only when the step's
+  remaining output and visit allowances can pay for the whole copy, which
+  is charged a visit per 16 items, as the stepped tail is. Otherwise the
+  ordinary merge goes on, and a pass stops at a pair or pass boundary
+  when the slice runs out. The fuel of four existing cases moves: own 425
+  +14, 427 +3,328, 463 −67, 492 +3,333 [M]. Own case 1150 goes from
+  506,385 to 960,991 units [M]. A new bounded step row covers `sorted` of
+  `list(range(4_194_304))`. The comparison order on a list with a NaN
+  changes, with the owner's approval (Known issues).
+- A checked restore (`Engine::restore`) refuses more forged images that
+  the collector or the engine would misread:
+  - A word-space object whose value-slot count exceeds its slot count
+    (`BadSnapshot`).
+  - A value slot whose word is not a valid value encoding
+    (`Corrupt("references")`).
+  - Mark lists that name an object twice, a partly scanned object whose
+    next slot is not past its first chunk and short of its end, or a
+    mark in progress whose rescan cursor is 0.
+  - A lazy sweep's pending segment with no marked block. A collection
+    releases such a segment instead of leaving it to the sweep.
+  - GC pacing counters (collections, live bytes, bytes allocated since
+    the last collection) above 2^62, which no live heap nears, so later
+    additions cannot overflow. A trusted restore refuses these too, and
+    the cumulative statistics (collections, bytes freed) now saturate.
+
+  A trusted restore is otherwise unchanged. Each of these moves the build
+  id.
+- A checked restore charges what it builds and its checks take no room
+  beside the restored heap, so it needs the room a trusted restore needs.
+  It admits the partial-scan list within the memory budget before
+  allocating it, as it already did the mark stack (a typed
+  `OutOfMemory`, `TooLarge` at the facade). It also charges two kinds of
+  strings before allocating them: the type name of a host value's
+  too-large marker, and a host module's recipe strings while its code is
+  looked up (`TooLarge` past the limit). Before, the heap checks used
+  tables beside the heap that were not charged: a bit per byte-space unit
+  for `str` data and a list of free blocks. They now use header bits no
+  writer sets and start bits, cleared at the end. The mark-list check
+  uses two header bits instead of sorted copies of both lists. An image
+  whose heap fills its limit mid-mark restores checked wherever it
+  restores trusted. The table of segments a lazy sweep has left is now
+  charged with the other segment tables, in a live heap and before a
+  restore allocates it, so a restored heap holds what it is charged. The
+  budget read on every admission takes two fewer instructions (`fmt`
+  0.9988, `held` 0.9997 [M]). The build id moves.
+- The wasm hosts enforce their boundary contracts, with no change to the
+  wire or the ABI.
+  - On `mm-wasm-host`, `setup_done`, `set_fuel`, `set_fuel_total`,
+    `set_deadline`, `set_text_cut`, `set_local_timezone`,
+    `set_int_bits_text`, `set_gc_stress` and `set_gc_yield` return the
+    guest's failure status as an error; they returned `Ok` whatever the
+    guest answered. `cancel` reports an unknown status as an error
+    instead of `true`.
+  - On `mm-wasm-host`, an input longer than a `u32` is refused before it
+    is narrowed. A deadline past the host clock's range clamps to its
+    last finite tick, and the clock stays below the guest's no-deadline
+    marker.
+  - On the JavaScript host, the driver starts only on an idle session
+    and owns it until the run settles, including while it awaits tools
+    or yields. It takes only own callable tool entries. `fuelBudget`
+    applies with or without slicing and never goes past the session's
+    smaller remaining total. Running out of fuel cancels a stopped cell
+    with `budget`, but a cell that finished keeps its result.
+  - On the JavaScript host, invalid argument widths and types, unsafe
+    fuel numbers and the reserved `u64::MAX` are rejected before Wasm is
+    entered, and fuel getters reject results that are not safe integers.
+    Cancel and setter failures are checked. `setDeadline(null)` clears a
+    deadline, a zero or negative delay requests one at once, and a
+    non-finite or unreachable deadline is rejected.
+  - On the JavaScript host, a callback that re-enters an active instance
+    (an export, input staging or a dispose) gets an ABI error before the
+    call; `requestPark()` stays safe. An exception escaping a guest
+    export invalidates every affected handle.
+  - On the JavaScript host, `toJs()` defines record and mapping keys as
+    own data properties, so a key named `__proto__` or `constructor` no
+    longer goes through a prototype setter.
+  - On the JavaScript host, `Runtime.stats()` counts live template-only
+    instances and drops trapped instances, with their sessions and
+    memory, at once.
+
+- A walrus evaluated after an operand no longer changes the value the
+  operand was read as. In `o.a += v`, `x[i] += v`, `x[i] = v` and
+  `del x[i]`, a walrus in `i` or `v` that rebound the local holding the
+  receiver made the store, update or delete act on the rebound local, not
+  the object CPython evaluated; and `x + (lambda a=(x := 1): a)()` read
+  the new `x`, since a lambda's defaults run where the lambda is. Own case
+  1230 covers calls, comprehensions, lambda defaults and the targets; the
+  build before fails its lambda-default and target sections. The golden
+  images continue under the same build id.
+- `map`, `filter`, `zip`, `enumerate`, the iterator `iter(o)` makes over
+  `__getitem__` and a `deque`'s iterator stay usable after an exception
+  from the function they call or the iterator they read, as CPython's
+  plain iterators do: the exception reaches the caller of `next()`, and
+  the next `next()` goes on. They are generators here (the prelude's and
+  `collections`'), which the exception finished, so the next `next()`
+  raised `StopIteration`, and a function that raised `StopIteration` in
+  `map` or `filter` became `RuntimeError` (PEP 479). A strict `zip` or
+  `map` raises its length error and checks again at the next call; a
+  deque's iterator keeps raising its mutation error. `reversed` over
+  `__getitem__` ends at any exception from it, and ends quietly
+  (`StopIteration`) at an `IndexError` or `StopIteration`, where it
+  passed an `IndexError` on and turned a `StopIteration` into
+  `RuntimeError`; `itertools.batched`, `islice`, `pairwise` and
+  `zip_longest` end at an exception from their iterator, where they went
+  on with the next item (the other itertools already went on, as
+  CPython's do). Each exception that passes through one of these
+  iterators costs one fuel unit more. Differences left: Known issues
+  [own case 1200].
+- `reversed(o)` over `__len__` and `__getitem__` calls `__len__` when it
+  is called, not at the first `next()`, so an error from it is raised at
+  the call and a length changed in between is not used; `reversed(d)` of
+  a deque takes the deque's state and length when called, so a deque
+  changed before the first `next()` raises `RuntimeError: deque mutated
+  during iteration`, and once its items are out the reverse iterator ends
+  whatever the deque does after, as CPython's `reversed_new`,
+  `deque_reviter_new` and `dequereviter_next` do. Such a `reversed()`
+  costs one fuel unit more. Own cases 1240 and 1241; on the build before
+  6 and 15 of their output lines differ [M].
+- `zip(..., strict=x)`, `map(..., strict=x)`, `sorted(..., reverse=x)`
+  and `list.sort(reverse=x)` take the flag's truth once, before anything
+  else, as CPython's argument parsers do. The native `zip`, `sorted` and
+  `list.sort` counted an object with a user `__bool__` or `__len__` as
+  true without calling it (`sorted([3, 1, 2], reverse=F())` with a false
+  `F` sorted descending) and lost an exception from it, and the prelude
+  paths they hand off to tested the object later and more than once:
+  `zip` at the first shorter iterator (never when the lengths matched),
+  `sorted` after every key call and again after the merge, `map` after
+  its `iter()` calls. A flag that needs Python code now goes to the
+  prelude's sort. Own cases 1242 and 1243; on the build before 10 and 40
+  of their output lines differ [M]. No existing case's fuel moves [M].
+- `sum` refuses a `bytearray` start, and a start that is an instance of a
+  `str`, `bytes` or `bytearray` subclass, with CPython's messages, after
+  it has called `iter()` on the iterable and before it reads an item, as
+  `builtin_sum_impl` does: `sum([], bytearray())` returned
+  `bytearray(b'')`, `sum([bytearray(b'a')], bytearray())`
+  `bytearray(b'a')`, `sum([], S())` of a `str` subclass the start, and
+  `sum(5, '')` raised "can't sum strings" where CPython says the int is
+  not iterable. Own case 1245; on the build before 28 of its output lines
+  differ [M].
+- Natives and the bundled stdlib's binders report argument errors in the
+  order CPython's C parsers do. The `datetime` constructors (`date`,
+  `time`, `datetime`, `combine`, `timezone`) and `datetime.isoformat`
+  convert each argument as they bind it, as `PyArg_ParseTupleAndKeywords`
+  does, so `date('x', year=1)` reports the `'str'` conversion error, not
+  the conflict. The Rust binder and `decimal`'s, `itertools`' and
+  `re.sub`'s report a missing argument, then the earliest parameter given
+  by name and position, then the first unknown keyword, as Argument
+  Clinic does, where they reported a conflict or an unknown keyword as
+  soon as they met it (asyncio's natives still report an unknown keyword
+  first, as the Python `def`s they are in CPython do); `decimal` says
+  "keyword arguments" when no positional was passed. A probe of 86
+  callables with missing, duplicate, wrong-type, too-many and unknown
+  arguments, 79,148 calls against CPython 3.14.7: 10,890 now match that
+  did not, and none that matched changed [M]. Calls that bind run the
+  code they ran. Importing `datetime` costs 72 fuel units fewer. Own
+  cases 1231 and 1233; the build before gets 22 of 23 and 7 of 13 of
+  their rows wrong [M].
+- A bundled `def` that stands in for a CPython C function reports a call
+  that fails to bind as CPython's C parser does: `bisect_left() missing
+  required argument 'a' (pos 1)`, not "missing 2 required positional
+  arguments: 'a' and 'x'". A function of no parameter or one
+  positional-only one gets `METH_NOARGS` or `METH_O` wording by its
+  qualified name; others `_PyArg_UnpackKeywords`' by bare name: the
+  total, then the positional count, a missing argument, the earliest
+  parameter given by name and position, then the first unknown keyword
+  with CPython's suggestion, the receiver not counted. 69 stand-ins carry
+  the mark: 42 `METH_NOARGS` (`date` and `datetime` methods, `Decimal`'s
+  predicates, the `copy`, `items`, `keys` and `values` of `OrderedDict`,
+  `defaultdict` and `contextvars.Context`, `gc`'s getters), 4 `METH_O`
+  (`gc.is_finalized`, `gc.is_tracked`, `Struct.iter_unpack`,
+  `Struct.unpack`) and 23 others (`bisect`'s four, `codecs.decode` and
+  `encode`, `OrderedDict.fromkeys`, `move_to_end`, `popitem` and
+  `setdefault`, `datetime.fromtimestamp`, `functools.cmp_to_key`,
+  `gc.collect`, `os.scandir`, `Pattern`'s `findall`, `finditer`,
+  `fullmatch`, `match`, `scanner`, `search` and `split`,
+  `Struct.unpack_from`, `struct.unpack_from`). A probe of every
+  binding-error shape of their signatures against CPython 3.14.7: 359 of
+  359 rows match, 19 before; the 204 probed stand-ins left unmarked change
+  in no row [M]. Calls that bind cost the same (native-ir 0.9998 [M]).
+  Monty's `args__macro_errors` now passes. The mark is a bundled-only
+  decorator, `@__mm_clinic__`, an ordinary name in user code (own case
+  1232); it rides in the code record's `posonly` count, so
+  `SNAPSHOT_EPOCH` 27 and the build id moves.
+- `PurePath.match` matches as CPython 3.14's: the parts of path and
+  pattern from the right, the anchor one of them; "empty pattern" only
+  for a pattern with no parts (`Path('/').match('/')` is `True`, and
+  raised); a path longer than an anchored pattern fails; each part
+  matches as `glob.translate` compiles it for one segment (a lone `*` does
+  not match the `/` anchor, and `?` and `*` match no `/`); and
+  `case_sensitive=False` matches ignoring case, where it was ignored. Own
+  case 1244; on the build before 5 of its output lines differ [M].
+- A dataclass `InitVar` field with `init=False` reaches `__post_init__` as
+  CPython's generated `__init__` passes it: by its name, read at each call
+  in the globals of the module that applied the decorator, or
+  `NameError: name 'x' is not defined` when that module has none; it
+  raised `KeyError: 'x'`. Own case 1246; on the build before 6 of its
+  output lines differ [M]. Two differences left: Known issues.
+- `deque.__init__` called again on a deque with items counts as a
+  mutation, as CPython's `deque_init` clears such a deque first (after
+  its argument checks): it set the mutation count to 0, so a live
+  iterator whose count came back to its value (a deque of three items
+  re-initialized with three or fewer) ran on over the new items instead
+  of raising `RuntimeError: deque mutated during iteration`. Own case
+  1247; on the build before 31 of its output lines differ [M].
+- A class-syntax `TypedDict` defined in a function looks its fields'
+  annotation names up as CPython 3.14 does: in the class, then in the
+  locals of the functions it is defined in, then in the module. A local
+  that shadows a qualifier is no longer taken for one, and a qualifier
+  imported in the function is recognized and refused as at module level.
+  A class-body annotation now captures the names it reads from enclosing
+  functions without evaluating them, as CPython's `__annotate__` closes
+  over them, so a function's local that only an annotation names is a
+  cell the class body closes over. Own case 1248; on the build before its
+  first class raises `TypeError`.
+- An uncaught exception's host report and a "Did you mean" hint no longer
+  copy past their caps. The report read every note whole, however often a
+  list repeated one, and its traceback and hint past the cap, before the
+  facade cut the text; notes are now read in place, and notes, hint and
+  frames stop at the cap as the message already did. A hint collected
+  owned copies of every candidate name (along the MRO for an attribute,
+  the globals' and builtins' keys for a name) and now counts them in
+  place and keeps at most 750 references. Under the counting allocator, a
+  report with repeated notes took 2.56 to 2.57 times the memory limit at
+  16, 64 and 256 MiB and takes 0.26 to 0.07, an attribute hint along a
+  long MRO 3.14 to 3.19 times and now 0.03 to 0.07 [M]. A
+  `TextCut::HeadTail` report stops its frames, notes and chained
+  exceptions at a quarter of the walk, says `... [more omitted]` there,
+  and still ends with the last `ExcType: message` line and its notes;
+  the facade keeps both ends around ` ... [more omitted] ... `. Hints,
+  their wording and their fuel do not change; a name hint reads each key
+  once, so the 22 recorded sessions that format one take 0.9917 to 1.0008
+  of the instructions and 0.3% to 6.0% fewer allocator calls [M].
+- Three copies are charged to the memory limit that were not: a host
+  call's keyword names (`f(**d)` passes names as long as the limit
+  allows) are charged with the argument trees before they are copied, and
+  a refused one raises `MemoryError` at the call; `re`'s matcher admits
+  the program and saved-state words it decodes, as large as their bytes,
+  before it builds them, and `_pack` reads its list in place and admits
+  its bytes; `json.dumps` admits its copies of `indent` and the
+  separators past 256 bytes for each encoding step. Step row #44
+  (`re.findall` over 60M chars) stays within 0.01% of the base's
+  instructions [M].
+- `mm-cell-worker` no longer loses a `Cancel` of the cell or a kill that
+  comes while its bootstrap runs. The bootstrap answered every park with
+  `Continue`, so when it reached a park check first it took the request,
+  and the cell ran to its end (or forever). The bootstrap still finishes;
+  a park request it took is requested again for the cell, which parks at
+  its first safepoint and ends with `cell cancelled by the host` or
+  `cell worker killed`.
+- `mm-wasm-host` and the JavaScript host check the status of
+  `mm_call_log`, `mm_environment`, `mm_stubs` and `mm_host_modules`
+  before reading their output, as they do for the setters, `cancel` and
+  `setup_done`: for a session id the guest does not hold they read the
+  guest's message as data (`environment()` returned "no such session")
+  or failed with an unrelated decode error (`callLog()`), and now report
+  the guest's error. The shipped guest fails these only for a session it
+  does not hold, which no public handle reaches.
+- The JavaScript host writes every constant of a `HostModule` as given,
+  as the wasmtime host does: it wrote them through a `Map`, so a name
+  given twice reached the guest once, with its last value, and `define`
+  succeeded where `Session::define` refuses the module (`"X" is defined
+  twice`).
+- The JavaScript driver makes only a sync tool's own failure the cell's
+  error. It called the tool and resumed the session in one `try`, so an
+  answer that does not encode (a tool returning a function) raised
+  `RuntimeError` in the cell instead of failing the run, and a resume the
+  guest refused was answered again with an error built from the host's
+  `MmError`. Now either rejects `run`, with the stopped cell cancelled,
+  as for an async tool; a tool that throws, or an async one that rejects,
+  still reaches the cell as a Python exception. docs/user-guide.md and
+  hosts/js/README.md state the contract.
+- `mm-wasm-host` counts a pending park request toward the park grace only
+  during `start` and `resume`, the calls that run a cell. Every other
+  export call but `snapshot`, `SessionTemplate::capture` and `reset_to`
+  counted it too (`define`, `reset`, `setup_done`'s full collection,
+  `cancel`, the getters, setters and the input and output transfers), so
+  one that outlasted the grace with a request pending (a request made as
+  a cell ended on its own stays for the next cell) trapped the instance
+  and lost every session in it: at the default config and a 64 MiB limit
+  (grace 148 ms), `define` of 300 host classes of 10 fields and 3 methods
+  trapped after 156 ms, and now takes 304 ms and succeeds [M]. The
+  request stays for the next `start` or `resume`; the other calls cannot
+  park, and only `call_budget` bounds them.
+
+- `math.sumprod` whose product is a long `bytes` repeat finishes the
+  repeat before adding it, as `math.prod` already did.
+  `math.sumprod([b'a'], [10_000_000])` raised `TypeError: unsupported
+  operand type(s) for +: 'int' and 'object'`, naming the native-step
+  sentinel it had added; it now raises CPython 3.14.7's error, which
+  names `bytes`. The copy runs in the fold's step: 21 to 33 ms for 60 MB
+  on shipped codegen, with or without fuel [M]. Like `math.prod`'s
+  product, it is one pass under the 64 MiB object cap. Own case 1300
+  covers both orders of the pair, a short repeat, a str repeat and a
+  later pair.
+- A checked restore (`Engine::restore`, `SessionTemplate::from_image`)
+  checks more before it installs any state: what the engine's readers
+  trust without a check. A forged image that breaks any of these is
+  refused with `SnapshotError::Corrupt`:
+  - object layouts: a list's item buffer, its length and the buffer
+    being its own; a range's nonzero step; a `re.Match`'s group count; a
+    heap int's trimmed limbs within `MAX_BITS`, never a small int's
+    value; an instance's value slots; a class's slots, MRO tuple and
+    subclass list; a set's power-of-two table with an empty slot to end
+    every probe and counts within it; a typed host function's positional
+    count and defaults;
+  - references: a `str` value is an engine `str`, a byte reference never
+    names a `str`'s block, and an object reference never names an
+    mm-core object;
+  - registers: the recursion limit under its ceiling, and class versions
+    below the next, which stays under 2^62;
+  - stored code: position columns within the source's text;
+  - native-step states: json's long token and dump and unicodedata's
+    normalization hold UTF-8 of the chars they count, and an `fsum`
+    keeps at most `PARTIALS` partials.
+
+  The restoring engine's `Limits::recursion_depth` now caps the restored
+  recursion ceiling and limit on checked and trusted reads alike, as its
+  memory limit caps the image's. So `Session::environment()` can report
+  a smaller recursion depth after a restore. Valid images restore as
+  before. A trusted read (`SessionTemplate::instantiate`, `reset_to`)
+  checks none of the new layouts, so its contract is unchanged. On the
+  replay worker, which reads its template trusted at each cell, the
+  costliest recorded session moves +0.65M of 289.9M instructions; asked
+  on the trusted read too, the checks would have cost up to +1.18% [M].
+  The image format is unchanged and there is no `SNAPSHOT_EPOCH` bump.
+- A checked restore (`Engine::restore`) charges the session at least the
+  code and execution state it rebuilt, so an image that states a smaller
+  memory charge can no longer leave the guest more memory than its limit,
+  and a trusted read (`SessionTemplate::instantiate`, `reset_to`) now
+  takes the same floor. The one-char string cache is charged when it is
+  made, so an image's stated charge always covers it.
+  `SessionTemplate::from_image` checks its bytes once and then reads them
+  trusted for each instance. So an image that understated its memory
+  charge passed the check, and every instance came back charged below
+  what it held: the guest got more memory than its limit. The
+  `snapshot_restore` fuzz target found this as a difference between a
+  template's session and a checked restore's. In 0.0.3 no read took the
+  floor, so template instances there kept an understated charge too. A
+  writer's own image is always charged at least
+  that much, so no valid image's charge moves. A restore also no longer
+  charges the one-char `str` cache's room twice. The restore reserves
+  and charges that room with the image's other tables, and the first
+  one-char `str` made after it charged the room again: 2,056 bytes more
+  on the restored session than on the one that went on, until the next
+  recount. In a long loop that recounts nothing, that moved a
+  collection. A cell restored inside the walk of a 99,999-deep zip chain
+  ended with 560 more live bytes after the same eighth collection, so
+  its final-state digest differed under `restore` and
+  `restore-vs-snapshot` [M]. Own case 1370, restored at strides of 300k,
+  2M and 5M fuel units, now ends with the unparked digest, and unparked
+  runs are unchanged [M].
+- `zip()` of many iterators, and its `next()`, no longer run one native
+  step over all of them. Before, `zip()` over 2M iterators built itself
+  in one 55 to 57 ms step on shipped codegen. Each `next()` read every
+  iterator in one 47 to 69 ms step, also inside an `enumerate` or another
+  `zip`, and `list(zip(*its))` of two items was one 107 to 109 ms step
+  [M]. One native `next()` now reads at most 2^19 iterators: its own and
+  those of the zips and enumerates it reads. Past that, the prelude
+  reads the item, one iterator per loop step, in the same order and with
+  the same 100,000-level `RecursionError`. `zip()` of more than 2^19
+  arguments takes their iterators the same way. The object stays a
+  `zip`: its type, repr and every consumer are as before. 2M iterators
+  now build in steps of at most 22 to 25 ms and read in steps of at most
+  2.4 to 3.5 ms [M]. The limit was first 2^16. At that limit, own case
+  493's 99,999-deep `enumerate` and `zip` chains went to the prelude,
+  and its fuel rose from 7,637,172 to 21,782,320, so the limit is 2^19
+  and 493 stays native with its old fuel. The longest step still native
+  is a `next()` of a 74,898-deep chain of six-wide zips (524,286 reads):
+  21.1 to 30.0 ms [M]. Peak memory is unchanged: 2M iterators of tuples
+  fit at the default limit and 2.1M raise `MemoryError`, as before. Small
+  zips and `for` loops do not change. Own case 1370 zips 530,000
+  iterators through every consumer and walks a 99,999-deep chain of
+  six-wide zips; it matches CPython 3.14.7.
+- `repr` no longer runs past its native slice in one step in two cases.
+  First, a subclass of `list`, `tuple`, `dict` or `set` without its own
+  `__repr__`, at the top or nested, was walked whole: 4M items were one
+  235 to 291 ms step [M]. It is now walked a slice at a time, as its base
+  is, with the same text. Second, a float counted as one visit toward the
+  slice, though its repr costs far more than an int's. A slice of 2^17
+  floats was one step of 18 to 26 ms for whole floats, 33 to 40 ms for
+  `random()` values and 49 to 86 ms for subnormals [M]. A float now
+  counts as two visits, and as ten when its shortest digits need exact
+  distances, charging no fuel; such steps are now 11 to 22 ms [M].
+  Output and fuel are unchanged. Own case 1340 covers subclasses at the
+  top and nested, a subclass of a subclass, one with its own `__repr__`,
+  deep nesting, cycles, and `str`, `format` and `ascii`.
+- `json.dumps(sort_keys=True)` of a dict over 4,096 entries hands its
+  sort to the prelude's stepped `list.sort` for every key type JSON
+  writes. One `bool` or `None` key used to send the whole dict to the
+  native sort: 2M keys were one 146 ms step, now steps of 28 to 31 ms
+  [M]. `str.join` of a long list or tuple that holds `str`-subclass
+  instances (`StrEnum` members, say) no longer unboxes and copies all of
+  them in one native step. The prelude takes each item's value, one item
+  per safepoint, raising CPython's `TypeError` for a non-str, and then
+  joins the values in steps. 4M items were one 113 to 129 ms step and
+  now take 22 to 24 ms [M]. A sequence of plain strs is joined as
+  before. Own cases 1330 (keys of every JSON type: the order and the
+  `TypeError`s) and 1350 (subclass items, `StrEnum` members, a subclass
+  separator, a non-str item) match CPython 3.14.7.
+- A codec name of 64 KiB or more (`str.encode`, `bytes.decode`,
+  `bytes()`, `bytearray()`, `str()`) is normalized by the prelude, one
+  char per safepoint, as `encodings.normalize_encoding` does. The scan
+  stops once the name is past 24 normalized chars, the length at which no
+  codec matches. A shorter result is checked as `codecs.lookup` checks it
+  and passed on as a short name that normalizes the same way. An unknown
+  name raises `LookupError` with the whole name. Walked natively, 60 MB
+  names were one long step on native release `mm`: 278 to 310 ms of
+  punctuation, 565 ms of `é`s after a letter and 2.3 s of `€`s [M]. Steps
+  now take at most 3.5 ms [M]. That work is now charged fuel, where the
+  native scan charged none (Known issues). Names under 64 KiB stay
+  native: the worst, all `€`, takes 1.4 to 1.8 ms [M]. Own case 1310
+  covers names on both sides of the threshold through every entry point,
+  an unknown error handler and long unknown names. It matches CPython
+  3.14.7 byte for byte, and 1,200 random calls give the same output as
+  the build before.
+- `struct.calcsize` and the arity query of a format longer than a step's
+  work scan it a window a step, through the scan pass that `pack` and
+  `unpack` already use. A 60 MB format was one 356 to 371 ms step, with
+  or without fuel, and is now 459 steps of at most 2.3 ms [M]. Own case
+  1320 covers long formats through `calcsize`, `Struct` and `pack`:
+  sizes, alignment, counts, whitespace and the errors at the end.
+- `datetime.fromisoformat` and `time.fromisoformat` find the zone and
+  the end of a long fraction a word at a time, and read the fraction
+  once. A 60 MB fraction was read twice, a byte at a time, in one 67 to
+  87 ms step. It is now one step of 21 to 25 ms, and a 64 MiB non-digit
+  tail takes 16 ms [M]. Under a fuel limit, a long parse that the fuel
+  left cannot pay now parks before it starts, with
+  `Session::fuel_wanted` set to its charge, as `sorted` does. Before, it
+  overdrew 7.5M units in one step, past the one-step bound. The charge
+  is unchanged, so no case's fuel moves. `unicodedata.lookup` refuses a
+  name past 256 bytes before copying it: a 60 MB name was one 41 to 43 ms
+  step and now takes 14 µs [M]. Every message stays as it was. Results
+  match CPython 3.14.7 on 40,000 random datetime and time strings and
+  150,000 short strings over digits, separators and zone marks, and own
+  case 1360 pins the long fractions.
+- `Session::define` is all or nothing. A redefinition refused for memory
+  part of the way used to leave a mix: the module's old entries gone and
+  its attributes plain host functions (`m.Point` a function, a typed
+  function's check gone, so `typed.fn0(1)` reached the host with an
+  int). That broke `DefineError`'s promise that the previous definition
+  stays. At a 4 MiB limit with a cell holding 2.6 to 3.8 MB, 199 of 300
+  fill sizes refused a larger redefinition, and 169 of those left the
+  module unusable [M]. The module's classes, typed and untyped functions,
+  constants, builtins and imported copy now stay as a session that never
+  tried the define. Only what nothing reads stays: ids given to new call
+  names (stable per name), interned names and the program's code. A
+  module's classes are now defined before its functions, so a typed
+  function's default can be an instance of a class of its own module.
+  That used to raise "unknown host class".
+- `Session::define` refuses definitions that no call could reach as
+  written, with `DefineError::Invalid`, and defines nothing:
+  - A parameter named twice is refused with CPython's message, "f:
+    duplicate argument 'a' in function definition". Before, it defined,
+    and every call failed.
+  - A method or field named twice in one class is refused with
+    "\"Point.norm\" is defined twice".
+  - A Python keyword is refused as any name.
+  - Two modules that name one thing are refused, in either order: a
+    submodule `a.B` beside a class, function or constant `B` of `a`
+    (method `a.B.f` and the submodule's `f` shared a call name and its
+    id), or a module `Path` beside the dotted builtin `Path.exists`.
+
+  Names that only look alike still define. A host method now checks its
+  receiver as a parameter annotated with its class:
+  `Point.norm('s')` raises `TypeError: Point.norm() argument 'self' must
+  be Point, not str` before any host call, where it reached the host
+  with a `str` as `self`. An instance of a subclass passes.
+- A `Session::reset` that fails leaves the session as it was: a stopped
+  cell, its payload and the host function ids included. The new session
+  gets the definitions before it replaces the old one. Before, a failure
+  part of the way could leave a facade that said Idle over a VM still
+  stopped. A definition that failed after the swap left the session
+  reset without the modules, with their ids gone, and poisoned it on an
+  engine panic. A reset also gives a module's ids in the order a define
+  does (methods, then typed functions, then untyped ones). A module with
+  both a method and a function never matched, so its reset image
+  differed from a new session's with the same definitions.
+  `SessionTemplate::capture` of a poisoned session returns
+  `SnapshotError::Poisoned` before collecting, instead of walking the
+  poisoned heap outside the panic guard.
+- `mm-cell-worker`: a `Cancel` of the running cell is no longer lost when
+  the reader thread is held more than 100 ms between its two steps (on a
+  loaded host). The reader first requests a park and then queues the
+  `Cancel` frame. The parked cell waited only 100 ms (`CANCEL_GRACE`) for
+  the frame and then continued as if no `Cancel` had come. With the
+  request spent, the cell ran to its end, or forever. The cell now waits
+  for the frame with no timer: the reader always queues it right after
+  the request, or the input ends, which ends the worker. With the reader
+  held 300 ms, the bootstrap cancel test completed instead of stopping
+  every time before, and passes now [M].
 - Under a fuel limit, `sum` and `math.prod` of a list or tuple no longer
   estimate every item before the call starts. Each big-int addition or
   product of at least 2^16 units starts a fold step of its own and parks
@@ -102,40 +1561,296 @@ hashes are pre-release history, kept in the private archive
   addition of two such ints does (8), charging no fuel: a `min` or `max`
   step of 2^17 65-bit ints spread over 3M took 37–52 ms, shuffled 56–69
   ms, and now 6–11 ms [M].
-- `math.sumprod` whose product is a long `bytes` repeat finishes the
-  repeat before adding it, as `math.prod` does: it added the native-step
-  sentinel instead, so `math.sumprod([b'a'], [10_000_000])` raised a
-  `TypeError` naming `object`, and now CPython's, naming `bytes`.
-- A codec name of 64 KiB or more is normalized by the prelude, a char per
-  safepoint, and passed on as a short name that normalizes alike; shorter
-  ones stay native. Walked natively, 60 MB of punctuation was one 278–310
-  ms step, of `é`s after a letter 0.57 s and of `€`s 2.3 s; now each step
-  takes at most 3.5 ms [M].
-- `struct.calcsize` and the arity query of a format longer than a step's
-  work scan it a window a step: a 60 MB format was one 356–371 ms step,
-  now 2.3 ms at most [M].
-- `datetime.fromisoformat` reads a long fraction once, a word at a time,
-  and `unicodedata.lookup` checks a name's length before copying it: 60 MB
-  inputs were one 67–87 ms and 41–43 ms step, now 21–25 ms and 14 µs [M].
-  Under a fuel limit a long `fromisoformat` parks before it starts when the
-  fuel left cannot pay its charge, as `sorted` does.
-- `repr` of a container subclass without its own `__repr__` walks a slice
-  a step as its base does (4M items: one 235–291 ms step, now 5–9 ms), and
-  a float counts toward the slice by its digit work (2^17 subnormals: one
-  49–86 ms step, now 15–22 ms) [M].
-- `json.dumps(sort_keys=True)` of a long dict with a bool or `None` key
-  sorts it in steps (2M keys: one 146 ms step, now 28–31 ms), and
-  `str.join` of a long list of str-subclass items takes their values in
-  the prelude (4M items: one 113–129 ms step, now 22–24 ms) [M].
-- A `zip` of more than 2^19 iterators, alone or inside an `enumerate` or
-  another `zip`, is built and read an iterator per safepoint and stays a
-  `zip` (2M iterators: one 55–57 ms step to build and 47–69 ms a `next()`,
-  now at most 25 ms and 3.5 ms) [M].
+
+### Measured at release [M]
+
+On the release commit's tree (`a29c5a2` and its landing, with the
+version bump):
+
+- 550 of the 568 CPython-scored cases of Monty's test corpus
+  (`conformance/results/micro-monty.md`), where 0.0.3 passed 546:
+  `args__macro_errors`, `class__numeric`, `iter__user_class` and
+  `lookup__mutation` pass now. Of the 69 scored host-tagged cases 66
+  pass, where 0.0.3 passed 62 (`builtin__setattr` and three `dataclass__`
+  cases).
+- 2,841 recorded cells from 160 real code-mode sessions replay as
+  `conformance/codemode/real/results/gate.jsonl` records them: the same
+  53 cells as at 0.0.3 differ from their recording, each with its reason
+  there.
+- Shipped sizes (`cargo xtask size`), against 0.0.3: `hello.wasm`
+  2,247,358 B (−12,178 from 2,259,536), native `hello` 2,414,904 B
+  (−36,920 from 2,451,824), `mm_wasm_guest.wasm` 2,345,446 B (−9,776
+  from 2,355,222), `mm_wasm_guest_bundle.wasm` 2,344,709 B (−9,784 from
+  2,354,493), and the new `mm_wasm_guest_codemode.wasm` 2,140,873 B, each
+  inside the owner's budget of +36,500 B past 0.0.3 (the code-mode
+  guest's: 2,187,734 B).
+
+### Known issues
+
+- Images carry the charges of the target that wrote them: restored on a
+  target of another pointer width, a session counts the writer's
+  code-reclamation debt until its next reclamation and goes on from
+  there as a session that ran on that target, so its final image
+  differs from the plain run's in memory-accounting fields; reports and
+  fuel agree. The durability gate compares no digest across targets for
+  this reason, and `conformance/durability-results.txt` records only the
+  near-limit fuel of own cases 535 and 536 on wasm32 (below).
+- Class-syntax `TypedDict` refuses `Required`, `NotRequired` and
+  `ReadOnly` fields; the functional form takes them (above).
+- Stdlib index conversion takes an `__index__` result of type `bool` or of
+  an `int` subclass without CPython's `DeprecationWarning`.
+- `str(e)` of an instance of a user exception class, a `SyntaxError`, a
+  Unicode error, or an exception holding other arguments, is not retried
+  after a collection and can still raise `MemoryError` beside garbage,
+  where CPython's cannot (the budget sweep's 12 remaining lines, own cases
+  386, 391 and 552 [M]); a plain `with` exit refused memory is not retried.
+- `strptime`'s Python fallback (unsupported directives, non-ASCII input,
+  parse errors) is not covered by the native step bound.
+- `sys.modules` is read-only, and `importlib` has only `import_module`.
+- `type` has no `__subclasses__`, `__prepare__`, `__instancecheck__`,
+  `__subclasscheck__` or `__sizeof__`, and `type.__new__` has no
+  `__self__`.
+- Differences from CPython the 0.0.4 differential fuzzer found and left,
+  now in the user guide [M]. Loud, with another text or type: `hash`,
+  `len` and `iter` of an instance of a builtin type's subclass name the
+  base type (`'LS'` in CPython), and `len` and `iter` of a class whose
+  metaclass is `M` name `'type'`; `type('D', (1,), {})` raises `bases must
+  be types, not int` (CPython: the metaclass-conflict `TypeError`); a key
+  or element error names a class defined in a function without its
+  qualifier; `object(1)` and `filter(None)` have other argument-count
+  messages; an unknown format code for a `bool` names `'int'`, and a str
+  spec with grouping and a precision (`'{:.8_n}'`) gets `Unknown format
+  code 'n'`; `heapq.heappop([])` says `pop from empty list`; `islice` with
+  a stop below -1 has another message; `range(2 ** 70, 'ab')` raises
+  `OverflowError` before the `TypeError`; `'3' % bytearray(b'q')` raises
+  where CPython gives `'3'`; `slice` objects do not order. Silent:
+  `type(reversed(t))` of a tuple is `list_reverseiterator` and of an object
+  reversed through `__len__` and `__getitem__` `generator`, and
+  `type(iter(o))` of a `__getitem__`-only object `generator`; `~` on a bool
+  writes no `DeprecationWarning`. Missing: the builtin types' dunders as
+  instance attributes, their data descriptors as type attributes
+  (`getattr(int, 'real', d)` silently gives `d`), `gi_frame`,
+  `gi_yieldfrom` and a dict view's `mapping`; `singledispatch.register`
+  takes no type from an annotation.
+
+- A `typing.Protocol` class and an ABC (or a `collections.abc` class)
+  as bases of one class raise `TypeError: metaclass conflict: ...`,
+  because micro-monty's protocol metaclass derives from `type` and
+  CPython's from `ABCMeta` (owner's choice). Three silent differences
+  remain:
+  - `isinstance` against a runtime-checkable protocol tests each member
+    with `hasattr`, where CPython looks it up statically. An object whose
+    `__getattr__` answers every name matches, a member set to `None`
+    counts as present, and a property that raises passes its exception
+    on (CPython: `False`, `False`, `True`).
+  - `issubclass` against a protocol checks by class:
+    `issubclass(list, SizedProto)` is `False`.
+  - A class that derives from a protocol with an `abc.abstractmethod`,
+    and leaves it abstract, can be instantiated.
+
+  These are documented in docs/user-guide.md.
+- `locals()` in a function returns its names in the engine's register
+  order, which may differ from CPython's.
+- A session that a 64-bit build saved with a completion text limit past
+  4 GiB reads that limit as 4 GiB − 1 on a 32-bit target, and writes the
+  clamped value in its next image. No completion text that long fits a
+  32-bit target's memory, so only the image differs. Documented in
+  docs/spec.md rather than fixed.
+
+- Sorting with inconsistent comparisons, such as floats that include a
+  NaN or a cyclic `__lt__`, can give a different order from CPython's.
+  The sort stays stable for equal keys and calls the key function once
+  per item in input order. The user guide and spec now say so, and the
+  owner approved the change of NaN order that the bounded ordered-run
+  copy brought (own case 1150).
+- `extend` of the list being sorted with an empty generator does not
+  count as a mutation here. CPython preallocates from the generator's
+  length hint, so there it does (documented in the user guide).
+- Defining 10,000 or more typed host functions in one module is still
+  quadratic in one place: `reserve_code` sums the id table's names for
+  each new id.
+- A checked restore's dict-index check uses scratch memory that is not
+  metered. Metering it would refuse valid near-limit images: the room
+  left once the heap is read is only what the VM's own tables take next,
+  about 862 KB in a near-limit session [M]. The scratch is bounded
+  instead. An index has at most 2^21 slots, so the scratch is at most
+  768 KiB [E], under 1/42 of the index it checks, which the budget
+  charges.
+- In the JavaScript driver's unsliced mode, the guest chooses the
+  per-cell grant, and its saturating total can hide an overdraft when the
+  fuel runs out. The reported charge is then a lower bound, and a larger
+  session total that existed before is treated as spent rather than
+  restored. In either mode, an operation that charges after it runs can
+  overdraw its grant, so `fuelBudget` is not a wall-time bound.
+
+- The builtin iterators that are generators here (`map`, `filter`, and
+  `zip` and `enumerate` over an iterator that is not builtin, a strict
+  `zip`, or an `enumerate` start with `__index__`, and the `__getitem__`
+  iterator) end for good once their iterator has raised `StopIteration`,
+  where CPython asks it again, which only an iterator that goes on after
+  its `StopIteration` tells apart; and `map` of one iterable, `filter` and
+  `enumerate` call the `__iter__` of the iterator they read once more than
+  CPython does, and again after each exception it raised (docs/user-guide.md).
+- A `deque`'s iterator that has reached the end raises `StopIteration`
+  when the deque changes afterwards, where CPython raises `RuntimeError:
+  deque mutated during iteration` (docs/user-guide.md).
+- A dataclass `InitVar` with `init=False` is read in the globals of the
+  module that applied the decorator, else `NameError`; CPython reads the
+  class's own module and then the builtins, so an `InitVar` named like a
+  builtin (`id`) gets the builtin there, and a class decorated from
+  another module reads its own module. The engine has no `builtins`
+  module to look a name up in, and a class does not name its module's
+  globals (docs/user-guide.md, owner-approved).
+- Bundled stand-ins for C functions left unmarked still report binding
+  errors with the `def` binder's messages: those CPython names by their C
+  module (`_operator.`, `_heapq.`, `_codecs.`, `_struct.`, `posix.`,
+  `_abc.`, `_csv.`, `_contextvars.`), those that take keywords here where
+  CPython's parameter is positional-only (`operator`, `heapq`, the codecs
+  error handlers, `tzinfo`'s methods, `ContextVar.set` and `reset`,
+  `hmac.compare_digest`), and those whose signatures differ from
+  CPython's (`strptime`, `fromordinal`, `get_clock_info`, `os.access`).
+
+- A codec name of 64 KiB or more is normalized in bytecode at about 60
+  to 85 ns a char [M]. A 60 MB hostile name takes seconds in total,
+  though in steps of at most 3.5 ms (1M `€`s: 7,821 steps, 130 ms in
+  all [M]). It is now charged fuel for that work (own case 1310: 7,318,233
+  units).
+- A `zip` or `enumerate` walk wider or deeper than 2^19 reads costs one
+  loop step of bytecode per iterator: far more fuel and time than a
+  native read. At the first limit, 2^16, own case 493 went from 7,637,172
+  to 21,782,320 units, and each `next()` took 10 to 13 times longer in
+  total [M]. Own case 1370 spends 47,256,663 units. The longest native
+  `next()` left, a 74,898-deep chain of six-wide zips, is a 21.1 to
+  30.0 ms step [M].
+- `unicodedata.lookup` of a 129 to 256-byte non-ASCII `bytes` name still
+  says "name too long", where CPython 3.14.7 says "undefined character
+  name". This is the same on the build before.
+- A checked restore's json check decodes a long string again in its
+  64 KiB windows, in scratch that is not charged to the session. A
+  trusted read (`SessionTemplate::instantiate`, `reset_to`) checks none
+  of the new object layouts or reference kinds, as before.
+- A host type check by a bare annotation naming a class of the builtins
+  module (`use(e: Entry)`) is still resolved when the function is
+  defined. It is checked only if the builtins module defined `Entry`
+  before the function's module was last defined. A reset defines in
+  that order, so it agrees.
+- A `define` refused for memory keeps the ids it gave new call names,
+  the names it interned and the program's code. Nothing reads them.
+- The argument count of a generic class's subscription is not checked:
+  with `class Box(typing.Generic[T])`, `Box[int, str]` is
+  `__main__.Box[int, str]` where CPython 3.14.7 raises `TypeError: Too
+  many arguments for <class '__main__.Box'>; actual 2, expected 1` [M].
+  The same on v0.0.3 [M]. Found by the difffuzz long run on `a29c5a2`.
 - The wasmtime known issue of 0.0.2 (Cranelift spilling the linear-memory
   base pointer in the dispatch loop, `Vm::execute`) is latent, not fixed:
   the dispatch-codegen study found no spill in the builds the gates
   measure, but some changes to the loop bring it back, such as making a
   handler arm `#[inline(never)]` [S]. The 0.0.2 entry stays as published.
+- Carried from 0.0.3, checked on this release's tree where marked [M],
+  otherwise not re-measured:
+  - A growth or a prune of the intern table is one step, linear in the
+    table, and passes the 50 ms bound on a large one (0.0.3's
+    measurements: 54 to 111 ms for a growth, 47 to 57 ms for the prune
+    of 4,194,304 slots, up to 142 ms for five forced growths between two
+    safepoints). The step oracle's rows for these are still `Open`.
+  - A session held without `reset()` keeps an intern table at the
+    largest size it grew to, also once its names are dropped (up to
+    4,194,304 slots, 32 MiB of its memory limit); `reset()`, `reset_to`
+    and a template restore give it back.
+  - A task with many waiters cancelled many times by separate `cancel()`
+    calls pays a read of its waiters at each call (each call a short
+    step).
+  - A `SystemExit` or `KeyboardInterrupt` that leaves a task: CPython
+    also cancels every pending task directly at the escape, and raises
+    `RuntimeError: Event loop stopped before Future completed.` when the
+    exception leaves in the main coroutine's last iteration with another
+    task pending (owner's ruling: not fixed, a step with no bound).
+  - After a task awaited itself, a second self-await raises `Task cannot
+    await on itself` again, where CPython 3.14.7 raises `RuntimeError:
+    await wasn't used with future` [M].
+  - With an async generator to close and no task left, the end of
+    `asyncio.run` makes fewer loop iterations than CPython.
+  - A gather cancelled after its last child, a task that cancelled itself
+    with a message and caught it, had returned raises `CancelledError()`
+    without that message.
+  - Older differences found by 0.0.3's review: `gen.throw(exc)` and
+    `gen.close()` overwrite a `__context__` the program set by hand;
+    `close()` through `yield from` passes the inner `GeneratorExit`
+    outward; a `StopIteration` raised by a resumed generator gets a
+    `__context__`; a `call_soon` callback sometimes runs one loop step
+    early; `asyncio.gather(coro)` outside a running loop is accepted
+    (where CPython raises `RuntimeError` [M]).
+  - A run that leaves 800,000 or more async generators unfinished with
+    something to run when closed has native steps past the 50 ms bound;
+    the step oracle's row for 1,600,000 is still `Open`.
+  - A `bytearray` with spare capacity that opens a gap near its start in
+    place is one step near the 50 ms bound (it first-touches the pages);
+    the step oracle's three rows for it are still `Open`.
+  - A dict of 2^20 entries or more that grows with less than 1/32 of the
+    memory limit to spare grows in one step; its row is still `Open`.
+  - With mimalloc on musl, a native that builds a list past 4M items
+    doubles its buffer in one step; the row (`V.rsplit(P)` of 60M chars)
+    is still not judged with mimalloc.
+  - On musl, recorded agent sessions take more engine time than on glibc
+    (0.0.3: +54% in memory and +82% with a snapshot and restore at every
+    host call with musl's `malloc`, +14% and +42% with mimalloc).
+  - A start at the wall reclaims dead code, and a session at its wall on
+    live data collects at every start refused part way (0.0.3: 47 ms a
+    start at 256 MiB).
+  - `mm-wasm-host`: an output sink slower than about 2.3 ms a call can
+    still run a requested park's grace out for a cell that prints in a
+    loop (a cell's sink calls still count toward the grace; the calls
+    outside `start` and `resume` no longer do).
+  - A collection step is not yet bounded where every task runs between
+    collections (0.0.3: 44.4 to 46.5 ms natively with 1,000 tasks of 500
+    frames each, [S]).
+  - A `UnicodeEncodeError` raised by encoding an instance of a `str`
+    subclass holds the plain `str` as its `object` (`e.object is s` is
+    `False`) [M].
+- Carried from 0.0.2, checked on this release's tree:
+  - Restores are transparent on the same target now: a snapshot no longer
+    collects or drops caches, and `conformance/durability-results.txt`
+    records no native-mode entry (own case 419, which 0.0.3 listed at
+    262,808 units with a snapshot every 5,000 against 251,845, spends
+    249,853 unparked, parked every 5,000 units and with a snapshot every
+    5,000 restored in one process [M]). Across pointer widths a run at
+    its memory limit can still end with other fuel: own cases 535 and 536
+    on wasm32 (the results file's only entries).
+  - Memory freed inside a cell is not always reused by that cell: after a
+    fill to `MemoryError` at the default 256 MiB limit and `del xs`, an
+    `import json` or `from collections import Counter` as the next
+    statement can raise `MemoryError` again where python3.14 completes.
+    Which fills do moved: the `[0] * 1000` fill that 0.0.3 measured now
+    lets `import json` run, while a fill of 1,000-char strs refuses it
+    (0.0.3 ran it), and `Counter` is refused after fills of strs, of
+    100-item lists and of 50-key dicts (0.0.3: strs and lists) [M]. The
+    next cell recovers.
+  - Steps past the 50 ms bound: a greedy `(a|b)*c` over 450,000 chars
+    and more, and `MemoryError` past about 650,000 chars where CPython
+    completes (`re.fullmatch('(a|b)*', 'ab' * 653_000)` raises
+    `MemoryError` [M]); `del b[::2]` on a 64 MiB bytearray and single
+    dict lookups, `map(d.get)`, `%`, itemgetter, comparisons and items
+    views over many colliding keys (not re-measured).
+  - Restoring a forged image can hang instead of being refused (not
+    re-checked). A checked restore refuses many more forged shapes now
+    (Fixed), a set table without an empty slot to end every probe among
+    them, but no commit claims the hang closed.
+  - Smaller differences from CPython [M]: dict bulk operations never
+    raise `dictionary keys changed during iteration`, and some results
+    depend on the table's layout (not re-checked);
+    `BaseException.__str__` called unbound skips the receiver check
+    (`BaseException.__str__(1)` is `''`) and its `__qualname__` is
+    `'__str__'`; `True + I(1)` and `0.5 + I(1)` call an int subclass's
+    `__radd__` where CPython does not; `in`, `find` and `count` on
+    `bytes` refuse an object with `__index__`;
+    `add_done_callback(cb, context=ctx)` does not run `cb` in `ctx`.
+    `locals` is no longer missing (Added).
+- Carried from 0.0.3's dict-merge fix [M]: a merge into a dict that is
+  empty when it starts (`dict(d)`, `d.copy()`, `{**d}`, `{} | d`)
+  compares keys whose hashes collide, where CPython copies without
+  comparing; and `f(**m)` refuses a key that is an instance of a `str`
+  subclass with `TypeError: keywords must be strings`, where CPython
+  takes it.
 
 ## 0.0.3 (2026-11-24)
 
