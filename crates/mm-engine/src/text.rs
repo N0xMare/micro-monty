@@ -1100,11 +1100,12 @@ impl Vm {
                 let (text, exact) = float_repr_exact(f);
                 writer!().push_str(&text);
                 // A float's repr counts as two visits toward the budget,
-                // and ten when it measured exact distances, charging no
+                // and 24 when it measured exact distances, charging no
                 // fuel: at one visit a slice of 2^17 was one step of 18 to
                 // 26 ms (whole floats), 33 to 40 ms (random()) and 49 to
-                // 86 ms (subnormals) [M].
-                self.work.set(self.work.get() + 1 + 8 * u64::from(exact));
+                // 86 ms (subnormals) [M]; at ten, subnormals were 55.7 ms
+                // on musl's malloc, whose Big allocations are slow [M].
+                self.work.set(self.work.get() + 1 + 22 * u64::from(exact));
                 continue;
             }
             // A long text, or a big int once the budget is spent, is left

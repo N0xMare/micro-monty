@@ -955,9 +955,10 @@ messages; copy wording where behaviour matches.
   transitions a unit per 8. A container
   `repr` walks at most `REPR_SLICE` (2^17) visits natively, with or
   without a fuel limit, before the twin goes on; so does one of a
-  subclass without its own `__repr__`. A float counts two visits, ten when
-  its shortest digits need exact distances (a slice of 2^17 subnormals at
-  one visit was one 49–86 ms step [M]).
+  subclass without its own `__repr__`. A float counts two visits, 24
+  when its shortest digits need exact distances (a slice of 2^17
+  subnormals at one visit was one 49–86 ms step, and at ten 55.7 ms on
+  musl's malloc [M]).
   `str.join` of a long list or tuple with instances among its strs (a str
   subclass's, `StrEnum` members) takes their values in the prelude
   (`_str_join_values`), an item per safepoint, then joins them a step at a

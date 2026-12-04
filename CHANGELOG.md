@@ -1426,8 +1426,9 @@ guest new among them.
   slice, though its repr costs far more than an int's. A slice of 2^17
   floats was one step of 18 to 26 ms for whole floats, 33 to 40 ms for
   `random()` values and 49 to 86 ms for subnormals [M]. A float now
-  counts as two visits, and as ten when its shortest digits need exact
-  distances, charging no fuel; such steps are now 11 to 22 ms [M].
+  counts as two visits, and as 24 when its shortest digits need exact
+  distances, charging no fuel; such steps are now 11 to 22 ms, and 25 to
+  28 ms for subnormals on musl's `malloc` (55.7 ms at ten) [M].
   Output and fuel are unchanged. Own case 1340 covers subclasses at the
   top and nested, a subclass of a subclass, one with its own `__repr__`,
   deep nesting, cycles, and `str`, `format` and `ascii`.
