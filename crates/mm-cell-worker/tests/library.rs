@@ -10,7 +10,7 @@
 
 use std::{
     io::{PipeReader, PipeWriter, Write},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::Instant,
 };
@@ -174,7 +174,7 @@ fn a_kill_ends_a_computing_cell_and_its_worker() {
 /// A bootstrap long enough to reach park checks, defining `BOOT` at its end.
 fn long_bootstrap() -> MontyBootstrap {
     MontyBootstrap {
-        source: "for _ in range(100_000):\n    pass\nBOOT = 1\n".to_owned(),
+        source: "# boot\nfor _ in range(100_000):\n    pass\nBOOT = 1\n".to_owned(),
         bindings: Vec::new(),
     }
 }
@@ -182,12 +182,73 @@ fn long_bootstrap() -> MontyBootstrap {
 /// A cell that completes on its own unless it is stopped.
 const COUNT: &str = "n = 0\nfor i in range(300_000):\n    n += 1\nn";
 
+/// A [`NativeEngine`] whose sessions start a bootstrap (a source starting
+/// `# boot`) only once a park has been requested through their park
+/// handle, as a `Cancel` or a kill does: the request is pending when the
+/// bootstrap starts, however the threads are scheduled.
+#[derive(Default)]
+struct Gated(NativeEngine, Arc<(Mutex<bool>, Condvar)>);
+
+struct GatedSession(Box<dyn CellSession>, Arc<(Mutex<bool>, Condvar)>);
+
+impl CellEngine for Gated {
+    fn session(&self, settings: &SessionSettings) -> Result<Box<dyn CellSession>, String> {
+        Ok(Box::new(GatedSession(
+            self.0.session(settings)?,
+            Arc::clone(&self.1),
+        )))
+    }
+}
+
+impl CellSession for GatedSession {
+    fn define(&mut self, module: &HostModule) -> Result<(), String> {
+        self.0.define(module)
+    }
+    fn start(&mut self, source: &str, filename: &str) -> Result<Result<Progress, String>, String> {
+        if source.starts_with("# boot") {
+            let (requested, made) = &*self.1;
+            let mut requested = requested.lock().expect("gate");
+            while !*requested {
+                requested = made.wait(requested).expect("gate");
+            }
+        }
+        self.0.start(source, filename)
+    }
+    fn resume(&mut self, answer: Resume) -> Result<Progress, String> {
+        self.0.resume(answer)
+    }
+    fn cancel(&mut self) {
+        self.0.cancel();
+    }
+    fn setup_done(&mut self) {
+        self.0.setup_done();
+    }
+    fn reset(&mut self) -> Result<(), String> {
+        self.0.reset()
+    }
+    fn set_deadline(&mut self, at: Option<Instant>) {
+        self.0.set_deadline(at);
+    }
+    fn set_output(&mut self, out: Box<dyn FnMut(&str) + Send>) {
+        self.0.set_output(out);
+    }
+    fn park(&self) -> Park {
+        let park = self.0.park();
+        let gate = Arc::clone(&self.1);
+        Arc::new(move || {
+            park();
+            *gate.0.lock().expect("gate") = true;
+            gate.1.notify_all();
+        })
+    }
+}
+
 /// A `Cancel` or a kill that lands while the cell's bootstrap runs is the
 /// cell's: the bootstrap parks for it and finishes, and the cell stops at
 /// its first park check instead of running to its end.
 #[test]
 fn a_cancel_or_kill_during_the_bootstrap_stops_its_cell() {
-    let mut worker = Thread::start(Options::default());
+    let mut worker = Thread::start_with(Options::default(), Gated::default());
     worker.start_cell(0, COUNT, Some(long_bootstrap()));
     worker.send(&HostFrame::Cancel { cell: 0 });
     assert_eq!(failure(worker.finish(0, 0).1), "cell cancelled by the host");
@@ -202,10 +263,13 @@ fn a_cancel_or_kill_during_the_bootstrap_stops_its_cell() {
     assert_eq!(worker.worker.join().expect("join"), Ok(()));
 
     let kill = Kill::default();
-    let mut worker = Thread::start(Options {
-        kill: kill.clone(),
-        ..Options::default()
-    });
+    let mut worker = Thread::start_with(
+        Options {
+            kill: kill.clone(),
+            ..Options::default()
+        },
+        Gated::default(),
+    );
     worker.start_cell(0, COUNT, Some(long_bootstrap()));
     kill.kill();
     match worker.recv() {
