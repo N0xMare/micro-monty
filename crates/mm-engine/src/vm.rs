@@ -3526,9 +3526,14 @@ impl Vm {
         let v = self.intern_hot(s)?;
         // Without room for the cache the table alone serves. It is charged
         // as it is made, so the charge an image states covers it: a
-        // checked restore charges at least what it rebuilt.
+        // checked restore charges at least what it rebuilt. Only the room
+        // not reserved yet is charged: a restore reserves it and charges its
+        // capacity with the image's (`Vm::reserve_capacities`), and charged
+        // again here it put 2,056 bytes on the restored session's charge
+        // until the next recount, which moved a collection [M].
         if self.shared_chars.is_empty() {
-            let room = (SHARED_CHARS * size_of::<Value>()) as u64;
+            let room = (SHARED_CHARS.saturating_sub(self.shared_chars.capacity())
+                * size_of::<Value>()) as u64;
             let charged = self.heap.external_bytes();
             if self.heap.set_external_bytes(charged + room).is_err() {
                 self.heap.take_refused();
