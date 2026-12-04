@@ -55,9 +55,6 @@ fn bytes(n: usize) -> u64 {
 const CANCELLED: &str = "cell cancelled by the host";
 /// No cell, in [`Control`] (cell ids count up from zero).
 const NO_CELL: u64 = u64::MAX;
-/// How long a cell parked by a park request waits for the `Cancel` that
-/// asked for it before it continues as if nothing happened.
-const CANCEL_GRACE: Duration = Duration::from_millis(100);
 
 /// A loss ends the worker: the frame it sends and the reason.
 struct Lost {
@@ -485,13 +482,12 @@ impl Worker {
     }
 
     /// The next host input, or `None` after acting on a timer instead: a
-    /// yield window that ran out while the cell waits on the host, or a
-    /// park request that no `Cancel` followed.
+    /// yield window that ran out while the cell waits on the host. A cell
+    /// parked for a `Cancel` has no timer: the reader queues that `Cancel`
+    /// right after it requests the park, however late it runs.
     fn next_input(&mut self) -> Result<Option<Input>, Lost> {
         let timer = self.running.as_ref().and_then(|running| {
-            if running.cancel_pending {
-                Some(Instant::now() + CANCEL_GRACE)
-            } else if running.yielded {
+            if running.cancel_pending || running.yielded {
                 None
             } else {
                 running.yield_at
@@ -517,12 +513,6 @@ impl Worker {
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
-        if running.cancel_pending {
-            running.cancel_pending = false;
-            running.parked = false;
-            let progress = self.resume(Resume::Continue)?;
-            return self.drive(progress);
-        }
         // The window ran out while the cell waits on nested results: it
         // yields there, as an engine-parked cell does at idle.
         running.yield_at = None;
