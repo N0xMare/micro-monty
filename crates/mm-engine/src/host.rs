@@ -428,7 +428,8 @@ impl HostProgram {
 /// One alternative a typed host function's parameter accepts
 /// ([`HostBindParam::checks`]): `isinstance` of the type (`Float` also
 /// takes `int`, `Sequence` is `list` or `tuple`), `None`, or a host class
-/// by its `_host_defs` key, looked up at each call.
+/// by the `_host_defs` keys it may have, looked up at the call (once per
+/// define, `Vm::host_class_of`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCheck {
     /// `None`.
@@ -447,8 +448,10 @@ pub enum HostCheck {
     Sequence,
     /// `dict`.
     Dict,
-    /// A host class, by its `_host_defs` key.
-    Class(String),
+    /// A host class, by the `_host_defs` keys it may have, the first one
+    /// defined as a class at the call taken; none: the parameter is not
+    /// checked.
+    Class(Vec<String>),
 }
 
 /// A parameter of a [`HostBinding`].
@@ -675,6 +678,7 @@ impl Vm {
         // to the next start: the bindings below allocate (`Heap::idle`).
         self.prepare_cell();
         self.heap.idle_collected = false;
+        self.host_classes.clear();
         let made = match d.program {
             Some(prog) => self.run_host_program(prog, d.data)?,
             None => Vec::new(),
@@ -958,8 +962,9 @@ impl Vm {
     /// the `BINDING` slot, so images keep it as they keep any object:
     /// `(names, argc, defaults, kwdefaults, checks, flags)`, `checks` one
     /// item per parameter, `None` or `(annotation, alternative...)` (an
-    /// alternative is a [`HostCheck`] code or a class key), `flags` bit 0
-    /// `dict_as_kwargs`, bit 1 a method.
+    /// alternative is a [`HostCheck`] code, a class key or a tuple of the
+    /// keys a class may have), `flags` bit 0 `dict_as_kwargs`, bit 1 a
+    /// method.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn typed_hostfn(&mut self, b: &HostBinding, id: u32) -> Result<Value, Raised> {
         let mut names = Vec::with_capacity(b.params.len());
@@ -996,8 +1001,15 @@ impl Vm {
                     HostCheck::Float => 5,
                     HostCheck::Sequence => 6,
                     HostCheck::Dict => 7,
-                    HostCheck::Class(key) => {
-                        alts.push(self.intern(key)?);
+                    HostCheck::Class(keys) => {
+                        let mut k = Vec::with_capacity(keys.len());
+                        for key in keys {
+                            k.push(self.intern(key)?);
+                        }
+                        alts.push(match k.as_slice() {
+                            [one] => *one,
+                            _ => self.alloc_tuple(&k)?,
+                        });
                         continue;
                     }
                 };
@@ -1149,7 +1161,7 @@ impl Vm {
     }
 
     /// Whether `v` is what alternative `a` of a binding's check accepts.
-    fn host_check(&self, v: Value, a: Value) -> bool {
+    fn host_check(&mut self, v: Value, a: Value) -> bool {
         let is = |t: T| self.instance_of(v, self.type_obj(t));
         match a.as_int() {
             Some(0) => v == Value::NONE,
@@ -1160,11 +1172,45 @@ impl Vm {
             Some(5) => is(T::int) || is(T::float),
             Some(6) => is(T::list) || is(T::tuple),
             Some(_) => is(T::dict),
-            // A host class, as the module now defines it.
-            None => self
-                .host_def(self.str_ref(a))
-                .is_some_and(|c| Vm::is_class(c) && self.instance_of(v, c)),
+            None => self.host_class_check(v, a),
         }
+    }
+
+    /// Whether `v` is an instance of the host class that alternative `a`
+    /// names now, or no module defines that class (the parameter is then
+    /// not checked, as one whose annotation names no class). Out of line
+    /// (and [`Vm::host_class_of`] with it, for wasm-opt), so
+    /// `Vm::call_value`, which inlines the binder, is as it was without the
+    /// class lookup.
+    #[inline(never)]
+    fn host_class_check(&mut self, v: Value, a: Value) -> bool {
+        self.host_class_of(a).is_none_or(|c| self.instance_of(v, c))
+    }
+
+    /// [`Vm::check_class`] through `host_classes`, which keeps the answer
+    /// until the next define.
+    fn host_class_of(&mut self, a: Value) -> Option<Value> {
+        if let Some(&(_, c)) = self.host_classes.iter().find(|&&(k, _)| k == a) {
+            return (c != Value::NONE).then_some(c);
+        }
+        let c = self.check_class(a);
+        // Only a cache: without room it is not kept.
+        if self.host_classes.try_reserve(1).is_ok() {
+            self.host_classes.push((a, c.unwrap_or(Value::NONE)));
+        }
+        c
+    }
+
+    /// The host class a check's alternative `a` names now: its key's, or
+    /// the first of its keys' defined as a class.
+    fn check_class(&self, a: Value) -> Option<Value> {
+        // Interned keys: looked up by value, without hashing a copy.
+        let defs = self.dict_get_str(self.prelude_globals, self.find_interned("_host_defs")?)?;
+        let class = |k: Value| self.dict_get_str(defs, k).filter(|c| Vm::is_class(*c));
+        if Vm::is_str(a) {
+            return class(a);
+        }
+        self.tuple_items(a).into_iter().find_map(class)
     }
 
     /// The host call for `callee(args...)`: converts the arguments or raises.
@@ -2023,6 +2069,16 @@ impl Vm {
             let attrs = m.functions.iter().chain(m.constants.iter().map(|(k, _)| k));
             (m.name.as_str(), attrs.map(String::as_str))
         })
+    }
+
+    /// Whether `_host_defs` holds a host class at `key` now (a defined
+    /// key is interned). Through `Vm::host_class_of`, whose second
+    /// caller this is in a build that defines host modules: wasm-opt
+    /// inlines a function with one caller, which would put the class
+    /// lookup in `Vm::call_value`.
+    pub fn host_class_defined(&mut self, key: &str) -> bool {
+        self.find_interned(key)
+            .is_some_and(|k| self.host_class_of(k).is_some())
     }
 
     /// Whether host module `name` is defined.

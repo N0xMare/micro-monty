@@ -1054,6 +1054,9 @@ impl Vm {
 
     /// A full collection or one step of an incremental one.
     fn gc(&mut self, st: &State, kind: Gc) {
+        // What a mark here finds dead may be freed from now on; an entry
+        // made after it names only live objects (`Vm::host_class_of`).
+        self.host_classes.clear();
         // A step that can take roots from an idle heap: a full collection,
         // or a step with one due or no sweep left (`Heap::collect_step`).
         let idle = !self.heap.marking() && (self.heap.should_collect() || !self.heap.sweeping());

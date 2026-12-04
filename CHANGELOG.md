@@ -23,6 +23,13 @@ hashes are pre-release history, kept in the private archive
 - A `Session::reset` that fails leaves the session as it was, its stopped
   cell and host function ids included, and a reset gives a module's ids in
   the order a define does, so its image is a new session's.
+- A typed host function's dotted annotation naming another module's host
+  class is looked up at the call: the check no longer depends on the
+  order the modules were defined in, and a session, its reset and its
+  restore agree. While no module defines the class the parameter is not
+  checked (a class removed by a later `define` used to match no value). A
+  bare annotation naming a builtins-module class is still resolved when
+  the function is defined.
 - Shipped Linux binaries pack relative relocations (RELR); GNU/Linux now
   requires glibc 2.36 or newer, and the musl build remains static.
 - `Session::snapshot` leaves its source unchanged, even during a collection.

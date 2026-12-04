@@ -1472,3 +1472,141 @@ fn definitions_that_no_call_could_reach_are_refused() {
     let names: Vec<&str> = calls.iter().map(|c| c.0.as_str()).collect();
     assert_eq!(names, ["m.f", "n.f", "m.sub.f", "m.match", "n.type"]);
 }
+
+/// A check naming another module's host class depends only on what is
+/// defined at the call, not on the order modules were defined in: here
+/// `a` names `b.Point` and `c.Point`, `c` is defined after `a` and `b`
+/// again after that. The session, its reset, a restore, the restore's
+/// reset and a new session given the definitions in their last order
+/// check the same; a class no module defines (`d.Point`) or a name that
+/// is no class (`Any`) is not checked, and a collection or a define that
+/// removes a class is seen at the next call.
+#[test]
+fn a_class_check_does_not_depend_on_the_order_modules_were_defined() {
+    let engine = Engine::new(EngineConfig::default());
+    let out = Arc::new(Mutex::new(String::new()));
+    let uses = |name: &str, annotation: &str| HostSignature {
+        name: name.to_owned(),
+        params: vec![param("p", annotation, None, ParamKind::PositionalOrKeyword)],
+        ..HostSignature::default()
+    };
+    let mod_b = module("b", vec![], vec![point_class()]);
+    let mod_a = module(
+        "a",
+        vec![
+            uses("f", "b.Point"),
+            uses("g", "c.Point"),
+            uses("h", "d.Point"),
+            uses("k", "Any"),
+        ],
+        vec![],
+    );
+    let mod_c = module("c", vec![], vec![point_class()]);
+    let cell = "\
+import a, b
+for call in (lambda: a.f('x'), lambda: a.f(b.Point(1, 2)), lambda: a.g('y'), lambda: a.h('z'), lambda: a.k('w')):
+    try:
+        call()
+    except TypeError as e:
+        print(e)
+";
+    let expect =
+        "f() argument 'p' must be b.Point, not str\ng() argument 'p' must be c.Point, not str\n";
+    let check = |s: &mut Session, what: &str| {
+        let (text, calls, end) = shown(&engine, s, &out, cell);
+        assert_eq!(end, "ok None", "{what}");
+        assert_eq!(text, expect, "{what}");
+        let names: Vec<&str> = calls.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(names, ["a.f", "a.h", "a.k"], "{what}");
+    };
+    let mut s = session(&engine, &out);
+    for m in [&mod_b, &mod_a, &mod_c, &mod_b] {
+        s.define(m).expect("defined");
+    }
+    check(&mut s, "live");
+    s.reset().expect("resets");
+    check(&mut s, "reset");
+    let mut r = engine
+        .restore(&s.snapshot().expect("snapshot"))
+        .expect("restores");
+    let sink = Arc::clone(&out);
+    r.set_output(Box::new(move |t: &str| {
+        sink.lock().expect("output lock").push_str(t);
+    }));
+    check(&mut r, "restored");
+    r.reset().expect("resets");
+    check(&mut r, "restored, reset");
+    let mut n = session(&engine, &out);
+    for m in [&mod_a, &mod_c, &mod_b] {
+        n.define(m).expect("defined");
+    }
+    check(&mut n, "new, last order");
+    // A collection empties the resolved classes; they resolve again.
+    let (text, calls, end) = shown(
+        &engine,
+        &mut n,
+        &out,
+        "import a, gc\nfor _ in range(3):\n    try:\n        a.f('x')\n    except TypeError as e:\n        print(e)\n    gc.collect()\n",
+    );
+    assert_eq!(end, "ok None");
+    assert_eq!(
+        text,
+        "f() argument 'p' must be b.Point, not str\n".repeat(3)
+    );
+    assert_eq!(calls.len(), 0);
+    // b redefined without Point: a.f is not checked any more.
+    n.define(&module("b", vec![], vec![])).expect("defined");
+    let (text, calls, _) = shown(&engine, &mut n, &out, "import a\na.f('x')\n");
+    assert_eq!(text, "");
+    assert_eq!(calls.len(), 1);
+}
+
+/// A bare annotation names a class of the module's own or of the builtins
+/// module (`""`), and the builtins one is resolved when the function is
+/// defined: `y.g` defined before the builtins module defines `Point` is not
+/// checked, `x.f` defined after is. A reset defines the modules in the order
+/// they were last defined, so it checks the same; `y` defined again checks
+/// `Point`, and a later define that removes the class leaves both unchecked.
+#[test]
+fn a_bare_class_annotation_is_resolved_when_defined() {
+    let engine = Engine::new(EngineConfig::default());
+    let out = Arc::new(Mutex::new(String::new()));
+    let uses = |name: &str| HostSignature {
+        name: name.to_owned(),
+        params: vec![param("p", "Point", None, ParamKind::PositionalOrKeyword)],
+        ..HostSignature::default()
+    };
+    let mod_y = module("y", vec![uses("g")], vec![]);
+    let cell = "\
+import x, y
+for call in (lambda: x.f('a'), lambda: x.f(Point(1, 2)), lambda: y.g('b')):
+    try:
+        call()
+    except TypeError as e:
+        print(e)
+";
+    let f = "f() argument 'p' must be Point, not str\n";
+    let g = "g() argument 'p' must be Point, not str\n";
+    let mut s = session(&engine, &out);
+    s.define(&mod_y).expect("defined");
+    s.define(&module("", vec![], vec![point_class()]))
+        .expect("defined");
+    s.define(&module("x", vec![uses("f")], vec![]))
+        .expect("defined");
+    for what in ["live", "reset"] {
+        let (text, calls, end) = shown(&engine, &mut s, &out, cell);
+        assert_eq!(end, "ok None", "{what}");
+        assert_eq!(text, f, "{what}");
+        let names: Vec<&str> = calls.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(names, ["x.f", "y.g"], "{what}");
+        s.reset().expect("resets");
+    }
+    s.define(&mod_y).expect("defined");
+    let (text, calls, _) = shown(&engine, &mut s, &out, cell);
+    assert_eq!(text, format!("{f}{g}"));
+    assert_eq!(calls.len(), 1);
+    s.define(&module("", vec![], vec![])).expect("defined");
+    let (text, calls, _) = shown(&engine, &mut s, &out, "import x, y\nx.f('a')\ny.g('b')\n");
+    assert_eq!(text, "");
+    assert_eq!(calls.len(), 2);
+}

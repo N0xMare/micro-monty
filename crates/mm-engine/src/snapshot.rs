@@ -79,7 +79,7 @@ const CODE_PRELUDE: u8 = 5;
 ///   set tables;
 /// - what an opcode's operands mean, with the same format;
 /// - how frames, generators or coroutines keep their state.
-pub(crate) const SNAPSHOT_EPOCH: u32 = 27;
+pub(crate) const SNAPSHOT_EPOCH: u32 = 28;
 
 /// This build's engine fingerprint for snapshot build ids: what an image
 /// written by this engine means. The layout epoch; the codecs and every
@@ -2603,6 +2603,7 @@ impl Vm {
             code_kept: 0,
             code_sums: (0, 0, 0),
             ics: Vec::new(),
+            host_classes: Vec::new(),
             globals,
             builtins,
             gver,

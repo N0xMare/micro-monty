@@ -293,9 +293,10 @@ fn union_parts(annotation: &str) -> Vec<&str> {
 }
 
 /// What a parameter annotated `annotation` accepts at the call, or
-/// nothing (no check) when some `|` part is not checkable. `class` gives a
-/// host class name's `_host_defs` key.
-fn checks(annotation: &str, class: &dyn Fn(&str) -> Option<String>) -> Vec<HostCheck> {
+/// nothing (no check) when some `|` part is not checkable. `class` gives
+/// the `_host_defs` keys a host class name may have, none for a name that
+/// cannot name one.
+fn checks(annotation: &str, class: &mut dyn FnMut(&str) -> Vec<String>) -> Vec<HostCheck> {
     if annotation.trim().is_empty() {
         return Vec::new();
     }
@@ -312,8 +313,8 @@ fn checks(annotation: &str, class: &dyn Fn(&str) -> Option<String>) -> Vec<HostC
             "float" => HostCheck::Float,
             "list" | "tuple" => HostCheck::Sequence,
             other => match class(other) {
-                Some(key) => HostCheck::Class(key),
-                None => return Vec::new(),
+                keys if keys.is_empty() => return Vec::new(),
+                keys => HostCheck::Class(keys),
             },
         });
     }
@@ -390,7 +391,7 @@ impl Callable<'_> {
         &self,
         call: String,
         method_of: Option<String>,
-        class: &dyn Fn(&str) -> Option<String>,
+        class: &mut dyn FnMut(&str) -> Vec<String>,
     ) -> HostBinding {
         // A method's receiver is an instance of its class, also when the
         // method is called on the class (`Point.norm(p)`).
@@ -404,7 +405,10 @@ impl Callable<'_> {
                 .get(..self.shown.len() - self.sig.name.len() - 1)
                 .unwrap_or_default()
                 .to_owned(),
-            checks: method_of.iter().cloned().map(HostCheck::Class).collect(),
+            checks: method_of
+                .iter()
+                .map(|c| HostCheck::Class(vec![c.clone()]))
+                .collect(),
         });
         let params = receiver
             .into_iter()
@@ -563,7 +567,7 @@ fn host_program(
     Ok(p)
 }
 
-/// The code a restored image's host module `name` (`spec`, `recipe`) ran,
+/// The code a restored image's host module `name` (`spec`) ran,
 /// for an Engine whose cache does not hold it for this definition:
 /// generated again, then taken from the cache by key or compiled (and
 /// cached). [`mm_engine::Vm::read_snapshot`] refuses it unless its key is
@@ -572,10 +576,9 @@ pub(crate) fn rebuild_host_program(
     cache: Option<&Arc<dyn mm_engine::ModuleCache>>,
     name: &str,
     spec: &HostValue,
-    recipe: &[String],
 ) -> Option<Arc<HostProgram>> {
     let module = decode_module(spec).filter(|m| m.name == name)?;
-    let g = generate(&module, &|| recipe.to_vec()).ok()?;
+    let g = generate(&module, &mut |_| false).ok()?;
     host_program(cache, name, &g.src, g.recipe, &|recipe| {
         HostProgram::definition_hash(name, spec, recipe)
     })
@@ -663,7 +666,7 @@ fn probe_code() -> Result<Vec<u8>, String> {
     // As a restore rebuilds it: from the spec an image stores.
     let spec = encode_module(&module);
     let module = decode_module(&spec).ok_or("the spec does not decode")?;
-    let g = generate(&module, &Vec::new).map_err(|e| format!("{e:?}"))?;
+    let g = generate(&module, &mut |_| false).map_err(|e| format!("{e:?}"))?;
     let code = crate::Engine::compile_source(&g.src, "<host>").map_err(|e| e.message)?;
     let mut out = Vec::new();
     mm_engine::put_host_value(&mut out, &spec);
@@ -787,7 +790,7 @@ impl Session {
             typed,
             data,
             recipe,
-        } = generate(module, &|| self.other_classes(name))?;
+        } = generate(module, &mut |c| self.vm.host_class_defined(c))?;
         // The spec (what `help` and stubs read, kept with snapshots), made
         // before the code only if the code is compiled now.
         let spec = std::cell::OnceCell::new();
@@ -884,23 +887,6 @@ impl Session {
             }
         }
         Ok(())
-    }
-
-    /// The classes of the other host modules, as `_host_defs` keys them:
-    /// what [`generate`] may refer to for `module`.
-    fn other_classes(&self, module: &str) -> Vec<String> {
-        self.vm
-            .host_module_specs()
-            .into_iter()
-            .filter(|(m, _, _)| m != module)
-            .filter_map(|(_, _, spec)| decode_module(&spec))
-            .flat_map(|m| {
-                m.classes
-                    .iter()
-                    .map(|c| key(&m.name, &c.name))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
     }
 
     /// Every host module defined, as given to [`Session::define`] (the
@@ -1436,18 +1422,16 @@ fn type_of(v: &HostValue) -> &str {
 /// class, exception and typed function is built by its own top-level
 /// helper, so no function's locals grow with the module (a function
 /// holds at most 250).
-/// `others` lists the other modules' classes; it is called only for an
-/// annotation that names none of the module's own.
+/// `builtin` says whether the builtins module defines a class of a name
+/// now; only the bindings read it, so a rebuild of the code passes any.
 fn generate(
     module: &HostModule,
-    others: &dyn Fn() -> Vec<String>,
+    builtin: &mut dyn FnMut(&str) -> bool,
 ) -> Result<Generated, DefineError> {
     const ARGS: &str = "(_host_data, _host_new)";
     let name = module.name.as_str();
     let classes: Vec<String> = module.classes.iter().map(|c| key(name, &c.name)).collect();
-    let others_once = std::cell::OnceCell::new();
-    let others = || others_once.get_or_init(others).as_slice();
-    let class_key = |annotation: &str| class_key(annotation, name, &classes, &others);
+    let mut class_key = |annotation: &str| class_keys(annotation, name, &classes, builtin);
 
     let mut src = String::new();
     let shown_module = if name.is_empty() { "builtins" } else { name };
@@ -1478,7 +1462,7 @@ fn generate(
             typed.push(callable.binding(
                 key(name, &callable.shown),
                 Some(classes[j].clone()),
-                &class_key,
+                &mut class_key,
             ));
         }
         let _ = writeln!(src, "def _host_class{j}{ARGS}:");
@@ -1503,7 +1487,7 @@ fn generate(
             receiver: None,
         };
         callable.check()?;
-        typed.push(callable.binding(key(name, &f.name), None, &class_key));
+        typed.push(callable.binding(key(name, &f.name), None, &mut class_key));
     }
     src.push_str(&make);
     src.push_str("    return _host_new\n_host_make(_host_data)\n");
@@ -1515,25 +1499,34 @@ fn generate(
     })
 }
 
-/// The `_host_defs` key of host class `annotation` as module `module`
-/// names it, if one is defined: one of `own` (the module's classes), else
-/// one of `others` (another module's).
-fn class_key<'a>(
+/// The `_host_defs` keys host class `annotation` may have as module
+/// `module` names it, looked up at each call: one of `own` (the module's
+/// classes); for a dotted name another module's (a submodule's by its
+/// relative name first), so its check does not depend on the order modules
+/// were defined; for a bare name a class the builtins module defines now
+/// (`builtin`), else none: a bare name is resolved at the define, so one
+/// naming no class (`Any`) costs a call nothing.
+fn class_keys(
     annotation: &str,
     module: &str,
     own: &[String],
-    others: &dyn Fn() -> &'a [String],
-) -> Option<String> {
+    builtin: &mut dyn FnMut(&str) -> bool,
+) -> Vec<String> {
     let full = key(module, annotation);
-    [&full, annotation]
-        .into_iter()
-        .find(|k| own.iter().any(|o| o == *k))
-        .or_else(|| {
-            [&full, annotation]
-                .into_iter()
-                .find(|k| others().iter().any(|o| o == *k))
-        })
-        .map(str::to_owned)
+    if own.contains(&full) {
+        vec![full]
+    } else if !annotation.contains('.') {
+        // The builtins module's own classes are in `own`.
+        if !module.is_empty() && builtin(annotation) {
+            vec![annotation.to_owned()]
+        } else {
+            Vec::new()
+        }
+    } else if own.iter().any(|o| o == annotation) || full == annotation {
+        vec![annotation.to_owned()]
+    } else {
+        vec![full, annotation.to_owned()]
+    }
 }
 
 #[cfg(test)]

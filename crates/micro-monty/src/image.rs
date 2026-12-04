@@ -180,9 +180,7 @@ pub(crate) fn read(engine: &Engine, bytes: &[u8], trusted: bool) -> Result<Image
         &mut r,
         mm_stdlib::MODULES,
         cache.clone(),
-        &mut |name, spec, recipe, _| {
-            host_defs::rebuild_host_program(cache.as_ref(), name, spec, recipe)
-        },
+        &mut |name, spec, _, _| host_defs::rebuild_host_program(cache.as_ref(), name, spec),
         engine.config.limits.memory,
     )
     .map_err(snap_error)?;

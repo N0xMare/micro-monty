@@ -2942,6 +2942,20 @@ the old one's place (`Vm::prepare_reset`, `Vm::finish_reset`), in the id
 order a define follows (a module's methods, its typed functions, its
 untyped ones), so a reset that fails leaves the session as it was and one
 that succeeds gives every id as a new session with the definitions does.
+A typed function's check of a host class holds the `_host_defs` keys the
+annotation may name (its module's class; for a dotted name another
+module's, a submodule's relative name first, then the name as written)
+and looks them up at the call; a parameter whose class no module defines
+then is not checked. A dotted check so depends only on what is defined at
+the call, not on the order of the defines, and a new session, a reset and
+a restore given the same definitions agree. A bare name that is not the
+module's own class is resolved at the define (`class_keys`): to the
+builtins module's class of that name if one is defined then, else to no
+check, so `Any` and other names of no class cost a call nothing; a reset
+defines the modules in their last order and so agrees. The lookups are
+kept until the next define or collection step (`Vm::host_class_of`), in
+no image, and run out of line (`Vm::host_class_check`), so
+`Vm::call_value`, which inlines the binder, is as it was without them.
 
 **Definition code is the host's, not a cell's.** The Python generated for a
 module's typed functions, classes and exceptions runs between cells

@@ -941,6 +941,13 @@ pub struct Vm {
     /// workspace. Reset wherever codes are removed.
     pub(crate) code_sums: (usize, u64, u64),
     pub(crate) ics: Vec<Ic>,
+    /// Each host-class alternative of a binding's check met since the last
+    /// define, with the class it names now (`NONE`: none), so
+    /// [`Vm::host_class_of`] resolves it once per define instead of at
+    /// every call. Emptied by every define and every collection step (so
+    /// no entry outlives what it names) and in no image: a restored or
+    /// reset VM starts empty.
+    pub(crate) host_classes: Vec<(Value, Value)>,
     pub(crate) globals: Value,
     pub(crate) builtins: Value,
     pub(crate) gver: u64,
@@ -1414,6 +1421,7 @@ impl Vm {
             code_kept: 0,
             code_sums: (0, 0, 0),
             ics: Vec::new(),
+            host_classes: Vec::new(),
             globals: Value::NONE,
             builtins: Value::NONE,
             gver: 0,
@@ -1570,6 +1578,7 @@ impl Vm {
             code_kept,
             code_sums,
             ics,
+            host_classes: _,
             globals,
             builtins,
             gver,
@@ -1715,6 +1724,7 @@ impl Vm {
             code_kept: *code_kept,
             code_sums: *code_sums,
             ics: copy_vec(ics),
+            host_classes: Vec::new(),
             globals: *globals,
             builtins: *builtins,
             gver: *gver,

@@ -479,10 +479,19 @@ for a class of the builtins module. Methods are typed host functions:
 class: `files.Entry.read('a')` raises `TypeError: Entry.read() argument
 'self' must be Entry, not str`, and an instance of a subclass passes. A
 function's default can be an instance of a class of its own module. An `Object` of an undefined class, or with other fields, raises
-`TypeError` where the host answer arrives. An annotation naming a class
-of another module that a later `define` removed matches no value, so the
-call raises the usual `TypeError`: `use() argument 'e' must be
-files.Entry, not Entry`. There are no proxy objects whose attribute
+`TypeError` where the host answer arrives. A dotted annotation naming a
+class of another module is looked up at the call, so the order modules
+are defined in does not matter: `use(e: files.Entry)` checks
+`files.Entry` once `files` defines it, whether `files` came before or
+after, and a reset or restore checks what a new session given the same
+definitions would. While no module defines the class (never defined, or
+a later `define` removed it) the parameter is not checked, as for an
+annotation that names no class. A bare annotation naming a class of the
+builtins module (`""`), `use(e: Entry)`, is the one exception: it is
+resolved when the function is defined, so it is checked only if the
+builtins module defined `Entry` before the function's module was last
+defined (a reset defines the modules in that order, so it agrees), and a
+bare name that names no class then, such as `Any`, is not checked. There are no proxy objects whose attribute
 access calls the host, so every value stays snapshot-safe: a
 handle (a job, a file revision) is a host class whose fields hold an id.
 
