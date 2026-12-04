@@ -489,6 +489,11 @@ pub(crate) fn judge(
     // floor keeps (its recount is this run's, not the file's): a file
     // stays the same on every host until a count moves.
     let mut have = here(root, gate)?;
+    let rekeyed = |have: &Floors, name: &str, f: &Floor| -> Option<Floor> {
+        have.get(name)
+            .filter(|l| l.build == f.build && l.key == f.key && rules.same(name, l.count, f.count))
+            .cloned()
+    };
     let mut want: BTreeMap<String, (Floor, String)> = BTreeMap::new();
     for (name, &h) in sides.head {
         let Some(key) = sides.keys.get(name) else {
@@ -539,13 +544,17 @@ pub(crate) fn judge(
                 );
                 (held.unwrap_or(at_head), why)
             }
+            // A rekeyed line is one read of the recount: it stands for this
+            // run's recount within the band (mimalloc's counts move by a
+            // few hundred Ir between reads), on the floor's build and this
+            // run's key, when judged and when written.
             Some(f)
                 if rules.rekeys
                     && sides.recounted.contains_key(name)
-                    && (write || have.get(name) == Some(f)) =>
+                    && (write || rekeyed(&have, name, f).is_some()) =>
             {
                 (
-                    f.clone(),
+                    rekeyed(&have, name, f).unwrap_or_else(|| f.clone()),
                     "a stale floor's recount, under this run's key".to_owned(),
                 )
             }
@@ -1283,6 +1292,92 @@ mod tests {
         };
         let (_, errors) = judge(&dir, "native-ir", &side(&head), &kept, false).unwrap();
         assert!(!errors.is_empty(), "the file must hold the base's line");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A rekeyed line written from one read of a mimalloc recount passes a
+    /// later read within the band (500 Ir) and fails past it; a glibc
+    /// line whose band is 0 at this count must match exactly.
+    #[test]
+    fn a_rekeyed_line_stands_for_its_recount_within_the_band() {
+        let (mi, gl) = ("mimalloc/r", "glibc/r");
+        let base = Floors::from([
+            (mi.to_owned(), keyed(10_000, "b-1", "k-a")),
+            (gl.to_owned(), keyed(10_000, "b-1", "k-a")),
+        ]);
+        let (dir, sha) = repo("rekey-band", &base);
+        let none = Counts::new();
+        let no_line = |_: &str, _: f64| false;
+        let rules = Rules {
+            accepted: &no_line,
+            past: &past,
+            swept: &|_| false,
+            band: |name, f| {
+                if name.starts_with("mimalloc/") {
+                    (f / 100_000).max(500)
+                } else {
+                    f / 100_000
+                }
+            },
+            rekeys: true,
+        };
+        let keys_b = keys(&[mi, gl], "k-b");
+        let head = counts(&[(mi, 10_000), (gl, 10_000)]);
+        let judged = |recount: &Counts| {
+            let sides = Sides {
+                base: &sha,
+                tag: false,
+                head: &head,
+                base_counts: &none,
+                keys: &keys_b,
+                head_build: "b-2",
+                recounted: recount,
+            };
+            judge(&dir, "native-ir", &sides, &rules, false).unwrap().1
+        };
+        let line = |m: u64, g: u64| {
+            write(
+                &dir,
+                "native-ir",
+                &Floors::from([
+                    (mi.to_owned(), keyed(m, "b-1", "k-b")),
+                    (gl.to_owned(), keyed(g, "b-1", "k-b")),
+                ]),
+            )
+            .unwrap();
+        };
+        let recount = counts(&[(mi, 10_000), (gl, 10_000)]);
+        line(10_300, 10_000);
+        assert!(judged(&recount).is_empty(), "300 Ir off on mimalloc");
+        line(10_600, 10_000);
+        let errors = judged(&recount);
+        assert!(
+            errors.iter().any(|e| e.contains(mi)),
+            "600 Ir off: {errors:?}"
+        );
+        line(10_000, 10_001);
+        let errors = judged(&recount);
+        assert!(
+            errors.iter().any(|e| e.contains(gl)),
+            "glibc exact: {errors:?}"
+        );
+        assert!(!errors.iter().any(|e| e.contains(mi)), "{errors:?}");
+        // Written, a line within the band is kept, one past it rewritten.
+        line(10_300, 10_000);
+        let sides = Sides {
+            base: &sha,
+            tag: false,
+            head: &head,
+            base_counts: &none,
+            keys: &keys_b,
+            head_build: "b-2",
+            recounted: &recount,
+        };
+        judge(&dir, "native-ir", &sides, &rules, true).unwrap();
+        assert_eq!(here(&dir, "native-ir").unwrap()[mi].count, 10_300);
+        line(10_600, 10_000);
+        judge(&dir, "native-ir", &sides, &rules, true).unwrap();
+        assert_eq!(here(&dir, "native-ir").unwrap()[mi].count, 10_000);
         fs::remove_dir_all(&dir).unwrap();
     }
 
