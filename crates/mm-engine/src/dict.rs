@@ -2075,6 +2075,30 @@ impl Vm {
         Ok(None)
     }
 
+    /// Grows indexed dict `d` once, before `more` stores that may not fit
+    /// its table, to the table its live entries now call for (as a growth
+    /// at the next store would), so that a batch of stores, such as a
+    /// redefined builtins module's, is not sized by the entries it
+    /// replaces in place: grown part way, the builtins' 133 entries took a
+    /// table twice as large as when the replaced ones were deleted first,
+    /// and its fill and scans cost a recorded session about 18k Ir [M].
+    /// Fails before any change.
+    pub(crate) fn dict_grow_for(&mut self, d: Value, more: usize) -> Result<(), Raised> {
+        let Some(r) = d.as_obj() else { return Ok(()) };
+        let Some(dv) = self.dv(r) else {
+            return Ok(());
+        };
+        let Some(index) = dv.index else {
+            return Ok(());
+        };
+        let room = self.heap.raw_words(index).map_or(0, |w| w.len() / 2);
+        if (dv.used as usize).saturating_add(more) <= room || dv.used >= 1 << 12 {
+            return Ok(());
+        }
+        self.dict_resize(d, r, dv.len as usize + 1, true, u64::MAX)?;
+        Ok(())
+    }
+
     /// The key and value of pair `x`, element `i` of a `dict(...)` or
     /// `update` source: a list or tuple natively, an iterator or user
     /// object in the prelude twin.

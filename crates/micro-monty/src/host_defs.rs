@@ -229,11 +229,12 @@ fn too_deep(v: &HostValue) -> bool {
 /// and Python's keywords, which no attribute or parameter can be named:
 /// `m.for` and `def f(import)` do not compile.
 fn check_ident(what: &str, name: &str) -> Result<(), DefineError> {
-    let mut chars = name.chars();
-    let ok = chars
+    // Bytes, not chars: a byte of a non-ASCII char fails as the char would.
+    let ok = name
+        .bytes()
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
         && !name.starts_with("_host");
     if !ok {
         return Err(value_error(&format!(
@@ -241,7 +242,7 @@ fn check_ident(what: &str, name: &str) -> Result<(), DefineError> {
             debug_quoted(name)
         )));
     }
-    if KEYWORDS.contains(&name) {
+    if is_keyword(name) {
         return Err(value_error(&format!(
             "invalid {what} name {}: a Python keyword",
             debug_quoted(name)
@@ -321,13 +322,49 @@ fn checks(annotation: &str, class: &mut dyn FnMut(&str) -> Vec<String>) -> Vec<H
     alternatives
 }
 
-/// Python's keywords (not the soft ones, which are names).
-const KEYWORDS: [&str; 35] = [
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
-    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
-    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
-    "with", "yield",
-];
+/// Whether `name` (a checked identifier) is one of Python's keywords (not
+/// the soft ones, which are names). A define checks every name it is
+/// given: a scan of the keywords as strings cost a recorded session's
+/// defines about 13k Ir [M], so a name of up to 8 bytes, as each keyword
+/// is, is looked up as one word among theirs, by halves.
+fn is_keyword(name: &str) -> bool {
+    name.len() <= 8 && KEYWORDS.binary_search(&word(name)).is_ok()
+}
+
+/// The bytes of `s`, of at most 8, as a word (zero past them; an
+/// identifier holds no zero byte).
+const fn word(s: &str) -> u64 {
+    let b = s.as_bytes();
+    let (mut w, mut i) = (0, 0);
+    while i < b.len() {
+        w |= (b[i] as u64) << (8 * i);
+        i += 1;
+    }
+    w
+}
+
+/// Python's keywords, as [`word`]s, sorted.
+const KEYWORDS: [u64; 35] = {
+    let names = [
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
+        "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
+        "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return",
+        "try", "while", "with", "yield",
+    ];
+    let mut words = [0; 35];
+    let mut i = 0;
+    while i < 35 {
+        // An insertion sort, at compile time.
+        let (w, mut j) = (word(names[i]), i);
+        while j > 0 && words[j - 1] > w {
+            words[j] = words[j - 1];
+            j -= 1;
+        }
+        words[j] = w;
+        i += 1;
+    }
+    words
+};
 
 /// One typed callable: its checks, binding table and stub.
 struct Callable<'a> {

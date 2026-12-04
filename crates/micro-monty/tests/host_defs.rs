@@ -1473,6 +1473,38 @@ fn definitions_that_no_call_could_reach_are_refused() {
     assert_eq!(names, ["m.f", "n.f", "m.sub.f", "m.match", "n.type"]);
 }
 
+/// Every Python keyword is refused as a name, and a keyword's prefix,
+/// extension or other case defines.
+#[test]
+fn every_keyword_is_refused_as_a_name() {
+    let engine = Engine::new(EngineConfig::default());
+    let out = Arc::new(Mutex::new(String::new()));
+    let mut s = session(&engine, &out);
+    let any = HostSignature::any;
+    // Every keyword of CPython 3.14's `keyword.kwlist`.
+    for kw in [
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
+        "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
+        "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return",
+        "try", "while", "with", "yield",
+    ] {
+        assert_eq!(
+            s.define(&module("d", vec![any(kw)], vec![])),
+            Err(DefineError::Invalid(format!(
+                "invalid function name \"{kw}\": a Python keyword"
+            )))
+        );
+    }
+    assert!(s.host_modules().is_empty(), "nothing defined");
+    // A keyword's prefix, extension or other case is a name.
+    s.define(&module(
+        "k",
+        vec![any("fo"), any("nonlocals"), any("Await"), any("iff")],
+        vec![],
+    ))
+    .expect("defined");
+}
+
 /// A check naming another module's host class depends only on what is
 /// defined at the call, not on the order modules were defined in: here
 /// `a` names `b.Point` and `c.Point`, `c` is defined after `a` and `b`

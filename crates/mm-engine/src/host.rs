@@ -693,10 +693,16 @@ impl Vm {
             Vm::is_str(k) && vm.str_ref(k).rsplit_once('.').map_or("", |(m, _)| m) == module
         };
         let items = self.dict_items_vec(live);
-        // A copy without the module's entries is staged, so a failure puts
-        // the live table back whole (for a first definition too: one path).
-        // Nothing collects before the next run, so the table not installed
-        // stays intact meanwhile.
+        // A definition that adds nothing to the table and has nothing in
+        // it (a module of plain host functions, as a worker's builtins
+        // are) leaves the table as it is: a copy per define and reset cost
+        // a recorded session about 25k Ir [M].
+        if made.is_empty() && d.typed.is_empty() && !items.iter().any(|&(k, _)| stale(self, k)) {
+            return self.define_staged(d, live, &made);
+        }
+        // Otherwise a copy without the module's entries is staged, so a
+        // failure puts the live table back whole. Nothing collects before
+        // the next run, so the table not installed stays intact meanwhile.
         let defs = self.new_dict()?;
         for (k, v) in items {
             if !stale(self, k) {
@@ -921,6 +927,7 @@ impl Vm {
     /// take-back needs no list of its own.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn dict_set_all(&mut self, d: Value, set: &mut [(Value, Value)]) -> Result<(), Raised> {
+        self.dict_grow_for(d, set.len())?;
         for i in 0..set.len() {
             let (k, v) = set[i];
             let was = self.dict_lookup_str(d, k).unwrap_or(Value::UNDEFINED);
