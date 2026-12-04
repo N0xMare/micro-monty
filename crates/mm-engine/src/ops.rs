@@ -59,7 +59,7 @@ pub(crate) const COLLECT_CHUNK: usize = 1 << 16;
 /// `next()` reads none and goes on in the prelude (`_nest_next`, through
 /// [`Vm::nest_next`]), an iterator per safepoint: one over 2M iterators
 /// was one 47 to 69 ms step, about 25 ns an iterator [M].
-pub(crate) const LONG_NEXT: usize = 1 << 16;
+pub(crate) const LONG_NEXT: usize = 1 << 19;
 
 /// The Python type of an iterator of kind `k`.
 #[cfg_attr(mm_shipped, optimize(size))]

@@ -3697,6 +3697,14 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "for t in z:\n    pass",
         1,
     ),
+    // The longest `next()` still native: a chain of six-wide zips just
+    // under `ops::LONG_NEXT` (2^19) reads, 21 to 30 ms in one step [M].
+    (
+        Row::Bounded,
+        "e = iter(range(3))\nfor i in range(74_898):\n    e = zip(e, range(4), 'abcd', range(4), (1, 2, 3, 4), [5, 6, 7])",
+        "t = next(e)",
+        1,
+    ),
 ];
 
 /// How many more times a bounded row over the limit runs. This host has

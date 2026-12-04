@@ -1,14 +1,15 @@
-# A zip of more iterators than one native step reads (65,536) builds its
+# A zip of more iterators than one native step reads (524,288) builds its
 # iterators and takes each item in the prelude, as a zip still: the type,
-# repr, every consumer, exhaustion and errors are CPython's.
-N = 70_000
+# repr, the ways of reading it, exhaustion and errors are CPython's. One
+# zip a way: each of 530,000 iterators costs a loop step.
+N = 530_000
 
 
-def rows(k=2):
+def rows(k=1):
     return [list(range(k))] * N
 
 
-z = zip(*rows())
+z = zip(*rows(2))
 print(type(z) is zip, repr(z).startswith('<zip object at '), iter(z) is z)
 t = next(z)
 print(type(t) is tuple, len(t), t[:3], set(t))
@@ -17,29 +18,12 @@ try:
     next(z)
 except StopIteration as e:
     print('StopIteration', e.args)
+del z, t
 
-# Consumers.
-print([len(t) for t in zip(*rows(3))])
-print(len(list(zip(*rows()))), len(tuple(zip(*rows()))), len(set(zip(*rows()))))
-print(sum(len(t) for t in zip(*rows())))
-print(max(zip(*rows()))[0], min(zip(*rows()))[0], sorted(zip(*rows()))[1][-1])
-print(any(zip(*rows())), all(zip(*rows())))
-print((1,) * N in zip(*rows()), (5,) * N in zip(*rows()))
-a, b = zip(*rows())
-print(a[-1], b[-1])
-try:
-    a, = zip(*rows())
-except ValueError as e:
-    print('ValueError', e)
-print([len(x) for x in map(list, zip(*rows()))])
-print(len(dict(enumerate(zip(*rows())))))
-try:
-    dict(zip(*rows()))
-except ValueError as e:
-    print('ValueError', str(e)[:40])
-l = [0]
-l.extend(zip(*rows()))
-print(len(l))
+# Collected, looped over (FOR_ITER), delegated to (SEND), unpacked.
+print([len(t) for t in list(zip(*rows()))])
+for i, t in enumerate(zip(*rows()), 10):
+    print(i, len(t), t[0], t[-1])
 
 
 def g():
@@ -48,20 +32,17 @@ def g():
 
 
 print([len(x) for x in g()])
+a, = zip(*rows())
+print(len(a), a[-1])
+del a
 
-# Nesting: enumerate and zip around a long zip, and a long zip of zips.
-for i, t in enumerate(zip(*rows(3)), 10):
-    print(i, len(t), t[0])
+# Nesting: a long zip inside another zip.
 print([(a, len(b)) for a, b in zip('xyz', zip(*rows()))])
-zz = zip(*[zip(range(2), 'ab') for _ in range(N)])
-t = next(zz)
-print(len(t), t[0], t[-1], len(next(zz)), next(zz, None))
-e = enumerate(zip(*rows()))
-print(next(e)[0], next(e)[0], next(e, 'done'))
 
 # A zip stops at its shortest iterator, having read the ones before it.
 its = [iter(range(5)) for _ in range(N)] + [iter(())] + [iter(range(5))]
 print(next(zip(*its), 'empty'), next(its[0]), next(its[-1]))
+del its
 
 # An iterator's error leaves at the item that raised it.
 d = {1: 1}
@@ -72,17 +53,21 @@ try:
     next(z)
 except RuntimeError as e:
     print('RuntimeError', e)
+del its, z
 
-# A long chain of enumerates reads more than a step's iterators too.
+# A deep chain of narrow zips reads more than a step's iterators too:
+# 99,999 levels of six (CPython recurses in C and stops not far past
+# 100,000).
 e = iter(range(3))
-for _ in range(N):
-    e = enumerate(e)
+for i in range(99_999):
+    e = zip(e, range(4), 'abcd', range(4), (1, 2, 3, 4), [5, 6, 7])
 x = next(e)
 k = 0
 while isinstance(x, tuple):
-    x = x[1]
     k += 1
+    x = x[0]
 print(k, x)
+del e
 
 # Arguments that are not iterable fail as for a short zip.
 try:
