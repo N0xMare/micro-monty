@@ -666,10 +666,6 @@ impl Vm {
     ///
     /// A pending exception: the program's, a `MemoryError` or a
     /// `RecursionError` for a constant nested too deep.
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "taken whole and read in place: consumed (spec moved, not cloned) the guests grew 487 B [M]"
-    )]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn define_host_module(&mut self, d: HostDefinition<'_>) -> Result<Vec<u32>, Raised> {
         // First, so a heap the last cell left at its wall is collected
@@ -708,7 +704,7 @@ impl Vm {
             }
         }
         self.dict_set(pg, dk, defs)?;
-        let done = self.define_staged(&d, defs, &made);
+        let done = self.define_staged(d, defs, &made);
         if done.is_err() {
             let _ = self.dict_set(pg, dk, live);
         }
@@ -717,11 +713,13 @@ impl Vm {
 
     /// [`Vm::define_host_module`] once `_host_defs` is staged as `defs`:
     /// adds the module's classes (`made`) and typed functions to it, gives
-    /// `d.calls` their ids, then registers the module.
+    /// `d.calls` their ids, then registers the module, whose spec it moves
+    /// into the registry: a copy cost a session's define about nine
+    /// allocations a function [M].
     #[cfg_attr(mm_shipped, optimize(size))]
     fn define_staged(
         &mut self,
-        d: &HostDefinition<'_>,
+        d: HostDefinition<'_>,
         defs: Value,
         made: &[(Value, Value)],
     ) -> Result<Vec<u32>, Raised> {
@@ -755,7 +753,7 @@ impl Vm {
             self.share_host_def(v);
         }
         let ids = self.host_ids_of(d.calls)?;
-        self.register_host_module(d.name, d.attrs, d.constants, &d.spec, d.program)?;
+        self.register_host_module(d.name, d.attrs, d.constants, d.spec, d.program)?;
         Ok(ids)
     }
 
@@ -770,7 +768,7 @@ impl Vm {
         name: &str,
         functions: &[&str],
         constants: &[(&str, HostValue)],
-        spec: &HostValue,
+        spec: HostValue,
         program: Option<&Arc<HostProgram>>,
     ) -> Result<(), Raised> {
         let mut bytes = (size_of::<HostModule>()
@@ -816,12 +814,16 @@ impl Vm {
                     0
                 },
         )?;
-        let mut prefixes: Vec<usize> = name.match_indices('.').map(|(i, _)| i).collect();
-        prefixes.push(name.len());
+        // Where each prefix of a dotted name ends, the name's own end last.
+        let prefixes = || {
+            name.match_indices('.')
+                .map(|(i, _)| i)
+                .chain(core::iter::once(name.len()))
+        };
         let result = (|| {
             // Intern all prefixes before changing any imported module. Slices
             // avoid a second, growing copy of a dotted module name.
-            for &end in &prefixes {
+            for end in prefixes() {
                 self.intern(&name[..end])?;
             }
             if grow {
@@ -836,7 +838,7 @@ impl Vm {
                     .iter()
                     .map(|(k, v)| (String::from(*k), v.clone()))
                     .collect(),
-                spec: spec.clone(),
+                spec,
                 program: program.cloned(),
                 bytes,
                 scratch,
@@ -844,7 +846,11 @@ impl Vm {
             // The builtins module: its attributes are builtins, made and
             // set before anything else changes.
             let b = self.builtins;
-            let mut set = Vec::new();
+            let mut set = Vec::with_capacity(if name.is_empty() {
+                functions.len() + constants.len()
+            } else {
+                0
+            });
             if name.is_empty() {
                 for f in functions {
                     let v = self.new_hostfn(f, f)?;
@@ -854,7 +860,7 @@ impl Vm {
                     let v = self.py_value(h)?;
                     set.push((self.intern(k)?, v));
                 }
-                self.dict_set_all(b, &set)?;
+                self.dict_set_all(b, &mut set)?;
             }
             // Nothing below fails.
             let old = self.host_modules.iter().position(|m| m.name == name);
@@ -866,14 +872,20 @@ impl Vm {
                 // The old names the new definition does not set, through an
                 // index of the new ones (no scan per name: a large builtins
                 // module redefined would be quadratic).
-                let new: Vec<&str> = functions
+                // Positions past the functions are the constants'.
+                let at = |j: u32| {
+                    let j = j as usize;
+                    match functions.get(j) {
+                        Some(&f) => Some(f),
+                        None => constants.get(j - functions.len()).map(|&(k, _)| k),
+                    }
+                };
+                let new = functions
                     .iter()
                     .copied()
-                    .chain(constants.iter().map(|&(k, _)| k))
-                    .collect();
-                let at = |j: u32| new.get(j as usize).copied();
-                let mut index = mm_core::name_index(new.len());
-                for (i, n) in new.iter().enumerate() {
+                    .chain(constants.iter().map(|&(k, _)| k));
+                let mut index = mm_core::name_index(functions.len() + constants.len());
+                for (i, n) in new.enumerate() {
                     let slot = mm_core::name_slot(&index, n, &at);
                     index[slot] = u32::try_from(i).unwrap_or(u32::MAX);
                 }
@@ -889,7 +901,7 @@ impl Vm {
                     }
                 }
             }
-            for &end in &prefixes {
+            for end in prefixes() {
                 if let Some(key) = self.find_interned(&name[..end]) {
                     let _ = self.dict_del(self.modules, key);
                 }
@@ -904,22 +916,25 @@ impl Vm {
 
     /// Sets `d[k] = v` for every pair of `set`, or for none: a store that
     /// does not fit takes back the ones before it (an existing key gets
-    /// its value back in place; nothing grows).
+    /// its value back in place; nothing grows). Each pair stored keeps the
+    /// key's value before it in place of `v` (`UNDEFINED`: none), so the
+    /// take-back needs no list of its own.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn dict_set_all(&mut self, d: Value, set: &[(Value, Value)]) -> Result<(), Raised> {
-        let mut before = Vec::with_capacity(set.len());
-        for &(k, v) in set {
-            let was = self.dict_lookup_str(d, k);
+    fn dict_set_all(&mut self, d: Value, set: &mut [(Value, Value)]) -> Result<(), Raised> {
+        for i in 0..set.len() {
+            let (k, v) = set[i];
+            let was = self.dict_lookup_str(d, k).unwrap_or(Value::UNDEFINED);
             if let Err(e) = self.dict_set(d, k, v) {
-                for (&(k, _), was) in set.iter().zip(before).rev() {
-                    let _ = match was {
-                        Some(w) => self.dict_set(d, k, w),
-                        None => self.dict_del(d, k).map(drop),
+                for &(k, w) in set[..i].iter().rev() {
+                    let _ = if w == Value::UNDEFINED {
+                        self.dict_del(d, k).map(drop)
+                    } else {
+                        self.dict_set(d, k, w)
                     };
                 }
                 return Err(e);
             }
-            before.push(was);
+            set[i].1 = was;
         }
         Ok(())
     }
