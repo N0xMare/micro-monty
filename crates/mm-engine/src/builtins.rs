@@ -5019,68 +5019,10 @@ impl Vm {
         let mut visits = 0u64;
         let mut at = [i, l, r, k];
         if pass == 0 {
-            let mut left = SORT_CAP;
-            // Runs of `1 << SORT_RUN_BITS` items sorted in place first,
-            // each in one go: the merge passes over the arrays in the heap
-            // start from there.
-            let mut i = at[0];
-            while i < n {
-                if visits >= SORT_SLICE {
-                    let state = [
-                        Value::int(0).unwrap_or(Value::NONE),
-                        Value::int(i as i64).unwrap_or(Value::NONE),
-                    ];
-                    return self.sort_pause(st, visits, &state);
-                }
-                let hi = (i + (1 << SORT_RUN_BITS)).min(n);
-                // CPython's reverse sort: reverse, stable ascending sort,
-                // reverse again (equal items keep their original order);
-                // the first reversal is in where each run reads from.
-                let at = |p: usize| if rev { n - 1 - p } else { p };
-                let mut items: Vec<Value> = if keyed {
-                    (i..hi)
-                        .map(|p| Value::int(at(p) as i64).unwrap_or(Value::NONE))
-                        .collect()
-                } else {
-                    let xw = self.seq_words(xs);
-                    (i..hi)
-                        .map(|p| {
-                            xw.get(at(p))
-                                .and_then(|&w| Value::from_bits(w))
-                                .unwrap_or(Value::NONE)
-                        })
-                        .collect()
-                };
-                let mut buf = items.clone();
-                let mut failure = None;
-                {
-                    let vm: &Vm = self;
-                    let kw = keyed.then_some(vm.seq_words(keys));
-                    let mut lt = |x: &Value, y: &Value| {
-                        if failure.is_some() {
-                            return false;
-                        }
-                        let (x, y) = (sort_key(kw, *x), sort_key(kw, *y));
-                        match sort_lt(vm, kind, x, y, &mut visits, &mut left) {
-                            Ok(b) => b,
-                            Err(e) => {
-                                failure = Some(e);
-                                false
-                            }
-                        }
-                    };
-                    merge_sort(&mut items, &mut buf, false, &mut lt);
-                }
-                visits += self.limits.text_over.take();
-                if let Some(e) = failure {
-                    self.burn(visits);
-                    return Ok(Sorted::Fail(e));
-                }
-                if let Some(buf) = self.list_buf(a) {
-                    let res = self.heap.set_values(buf, i as u32, &items);
-                    self.hx_hot(res)?;
-                }
-                i = hi;
+            if let Some(done) =
+                self.sort_pass0(xs, keys, a, st, n, rev, keyed, kind, at[0], &mut visits)?
+            {
+                return Ok(done);
             }
             pass = SORT_RUN_BITS;
             at = [0, 0, (1usize << pass).min(n), 0];
@@ -5129,53 +5071,7 @@ impl Vm {
                 let vm: &Vm = self;
                 let s = vm.seq_words(src);
                 let kw = keyed.then_some(vm.seq_words(keys));
-                let key = |v: Value| sort_key(kw, v);
-                let (h, at, out, vs) = (&vm.heap, &mut at, &mut out, &mut visits);
-                // One merge loop per key kind, each comparing directly.
-                match kind {
-                    kind::INTS => merge_slice(
-                        h,
-                        s,
-                        width,
-                        at,
-                        out,
-                        room,
-                        vs,
-                        |v| key(v).as_int(),
-                        |x, y, _| Ok(x < y),
-                    ),
-                    kind::FLOATS => merge_slice(
-                        h,
-                        s,
-                        width,
-                        at,
-                        out,
-                        room,
-                        vs,
-                        |v| key(v).as_float(),
-                        |x, y, _| Ok(x < y),
-                    ),
-                    kind::STRS => merge_slice(
-                        h,
-                        s,
-                        width,
-                        at,
-                        out,
-                        room,
-                        vs,
-                        |v| vm.str_bytes_hot(key(v)),
-                        |x, y, vs| {
-                            *vs += (x.len().min(y.len()) / 64) as u64;
-                            Ok(x < y)
-                        },
-                    ),
-                    _ => merge_slice(h, s, width, at, out, room, vs, key, |x, y, vs| {
-                        let mut left = crate::dict::WALK;
-                        let r = vm.order_pure(*x, *y, 0, &mut left);
-                        *vs += u64::from(crate::dict::WALK - left).saturating_sub(1);
-                        r.map(|o| o == Some(Ordering::Less))
-                    }),
-                }
+                merge_slice(vm, s, kw, kind, width, &mut at, &mut out, room, &mut visits)
             };
             // Long texts compared past a walk's budget (`spend_text`).
             visits += self.limits.text_over.take();
@@ -5217,21 +5113,118 @@ impl Vm {
             pass = FINISH_A + pass % 2;
             at[0] = 0;
         }
+        let done = if pass % 2 == 0 { a } else { b };
+        self.sort_finish(xs, done, st, pass, n, rev, keyed, at[0], room, &mut visits)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments, reason = "pass-0 sort state")]
+    fn sort_pass0(
+        &mut self,
+        xs: Value,
+        keys: Value,
+        a: Value,
+        st: Value,
+        n: usize,
+        rev: bool,
+        keyed: bool,
+        kind: i64,
+        mut i: usize,
+        visits: &mut u64,
+    ) -> Result<Option<Sorted>, Raised> {
+        let mut left = SORT_CAP;
+        // Runs of `1 << SORT_RUN_BITS` items sorted in place first, each in
+        // one go: the merge passes over the arrays in the heap start from there.
+        while i < n {
+            if *visits >= SORT_SLICE {
+                let state = [
+                    Value::int(0).unwrap_or(Value::NONE),
+                    Value::int(i as i64).unwrap_or(Value::NONE),
+                ];
+                return Ok(Some(self.sort_pause(st, *visits, &state)?));
+            }
+            let hi = (i + (1 << SORT_RUN_BITS)).min(n);
+            // CPython's reverse sort: reverse, stable ascending sort,
+            // reverse again (equal items keep their original order);
+            // the first reversal is in where each run reads from.
+            let at = |p: usize| if rev { n - 1 - p } else { p };
+            let mut items: Vec<Value> = if keyed {
+                (i..hi)
+                    .map(|p| Value::int(at(p) as i64).unwrap_or(Value::NONE))
+                    .collect()
+            } else {
+                let xw = self.seq_words(xs);
+                (i..hi)
+                    .map(|p| {
+                        xw.get(at(p))
+                            .and_then(|&w| Value::from_bits(w))
+                            .unwrap_or(Value::NONE)
+                    })
+                    .collect()
+            };
+            let mut buf = items.clone();
+            let mut failure = None;
+            {
+                let vm: &Vm = self;
+                let kw = keyed.then_some(vm.seq_words(keys));
+                let mut lt = |x: &Value, y: &Value| {
+                    if failure.is_some() {
+                        return false;
+                    }
+                    let (x, y) = (sort_key(kw, *x), sort_key(kw, *y));
+                    match sort_lt(vm, kind, x, y, visits, &mut left) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            failure = Some(e);
+                            false
+                        }
+                    }
+                };
+                merge_sort(&mut items, &mut buf, false, &mut lt);
+            }
+            *visits += self.limits.text_over.take();
+            if let Some(e) = failure {
+                self.burn(*visits);
+                return Ok(Some(Sorted::Fail(e)));
+            }
+            if let Some(buf) = self.list_buf(a) {
+                let res = self.heap.set_values(buf, i as u32, &items);
+                self.hx(res)?;
+            }
+            i = hi;
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments, reason = "finishing pass sort state")]
+    fn sort_finish(
+        &mut self,
+        xs: Value,
+        done: Value,
+        st: Value,
+        pass: usize,
+        n: usize,
+        rev: bool,
+        keyed: bool,
+        p0: usize,
+        room: usize,
+        visits: &mut u64,
+    ) -> Result<Sorted, Raised> {
         // The merged array is the result, in place: no second list of
         // garbage the size of the input. A reverse sort reverses it, and a
         // keyed one maps indexes to items, a slice per step.
-        let done = if pass % 2 == 0 { a } else { b };
         let end = match (rev, keyed) {
             (false, false) => 0,
             (true, _) => n.div_ceil(2),
             (false, true) => n,
         };
-        let (mut p, p0) = (at[0], at[0]);
+        let mut p = p0;
         while p < end {
             // A slice of the merge, or of this pass, per step.
-            if visits >= SORT_SLICE || p >= p0 + room {
+            if *visits >= SORT_SLICE || p >= p0 + room {
                 let int = |x: usize| Value::int(x as i64).unwrap_or(Value::NONE);
-                return self.sort_pause(st, visits, &[int(pass), int(p)]);
+                return self.sort_pause(st, *visits, &[int(pass), int(p)]);
             }
             // Items `p..p + m` take items `n - 1 - p..` reversed
             // (`reverse`), mapped from indexes to items (`key=`), and the
@@ -5254,15 +5247,15 @@ impl Vm {
             if let Some(buf) = self.list_buf(done) {
                 if rev {
                     let res = self.heap.set_values(buf, (n - p - m) as u32, &back[..m]);
-                    self.hx_hot(res)?;
+                    self.hx(res)?;
                 }
                 let res = self.heap.set_values(buf, p as u32, &front[..m]);
-                self.hx_hot(res)?;
+                self.hx(res)?;
             }
-            visits += ((p + m) / 16 - p / 16) as u64;
+            *visits += ((p + m) / 16 - p / 16) as u64;
             p += m;
         }
-        self.burn(visits);
+        self.burn(*visits);
         Ok(Sorted::Done(done))
     }
 
@@ -5316,24 +5309,49 @@ enum Merge {
     Oom,
 }
 
+#[inline]
+fn merge_lt(
+    vm: &Vm,
+    kind: i64,
+    x: Value,
+    y: Value,
+    visits: &mut u64,
+) -> Result<bool, crate::ops::OrdErr> {
+    match kind {
+        kind::INTS => Ok(x.as_int() < y.as_int()),
+        kind::FLOATS => Ok(x.as_float() < y.as_float()),
+        kind::STRS => {
+            let (a, b) = (vm.str_bytes(x), vm.str_bytes(y));
+            *visits += (a.len().min(b.len()) / 64) as u64;
+            Ok(a < b)
+        }
+        _ => {
+            let mut left = crate::dict::WALK;
+            let r = vm.order_pure(x, y, 0, &mut left);
+            *visits += u64::from(crate::dict::WALK - left).saturating_sub(1);
+            r.map(|o| o == Some(Ordering::Less))
+        }
+    }
+}
+
 /// Merges the run pairs of `width` items of one pass of a long sort, its
 /// source words `s`, from `at` (`[i, l, r, k]`: the pair's start, the read
-/// positions, the write position) into `out` until the pass ends or
-/// the step spends `room` output items or [`SORT_SLICE`] visits. `key`
-/// prepares an item for `lt`, which counts visits past the one each
-/// comparison costs. Generic so each key kind gets a direct comparison loop.
+/// positions, the write position) into `out` (pre-reserved to `(n - k0).min(room)`)
+/// until the pass ends or the step spends `room` output items or [`SORT_SLICE`]
+/// visits. Kept out of line and non-generic so `sort_more` does not inline four
+/// copies of the outer loop and OOM paths.
+#[inline(never)]
 #[allow(clippy::too_many_arguments, reason = "one merge step's state")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn merge_slice<P>(
-    heap: &mm_core::Heap,
+fn merge_slice(
+    vm: &Vm,
     s: &[u64],
+    kw: Option<&[u64]>,
+    kind: i64,
     width: usize,
     at: &mut [usize; 4],
     out: &mut NativeValues,
     room: usize,
     visits: &mut u64,
-    key: impl Fn(Value) -> P,
-    lt: impl Fn(&P, &P, &mut u64) -> Result<bool, crate::ops::OrdErr>,
 ) -> Merge {
     let n = s.len();
     let item = |j: usize| {
@@ -5364,12 +5382,20 @@ fn merge_slice<P>(
             && skips.worth()
         {
             *visits += 1;
-            match lt(&key(item(mid)), &key(item(mid - 1)), visits).map(|b| skips.hit(!b)) {
+            match merge_lt(
+                vm,
+                kind,
+                sort_key(kw, item(mid)),
+                sort_key(kw, item(mid - 1)),
+                visits,
+            )
+            .map(|b| skips.hit(!b))
+            {
                 Err(e) => break Merge::Fail(e),
                 // Nontrivial comparisons can add visits of their own.
                 Ok(true) if *visits + copy <= SORT_SLICE => {
                     for j in i..mid {
-                        if out.push_shared(heap, item(j)).is_err() {
+                        if !out.push_within(item(j)) {
                             break 'pass Merge::Oom;
                         }
                     }
@@ -5382,17 +5408,17 @@ fn merge_slice<P>(
         if l < mid && r < hi {
             // The two items compared next, decoded once, with their keys.
             let (mut xl, mut xr) = (item(l), item(r));
-            let (mut kl, mut kr) = (key(xl), key(xr));
+            let (mut kl, mut kr) = (sort_key(kw, xl), sort_key(kw, xr));
             loop {
                 if *visits >= SORT_SLICE || k == end {
                     break 'pass Merge::Paused;
                 }
                 *visits += 1;
-                let right = match lt(&kr, &kl, visits) {
+                let right = match merge_lt(vm, kind, kr, kl, visits) {
                     Ok(b) => b,
                     Err(e) => break 'pass Merge::Fail(e),
                 };
-                if out.push_shared(heap, if right { xr } else { xl }).is_err() {
+                if !out.push_within(if right { xr } else { xl }) {
                     break 'pass Merge::Oom;
                 }
                 k += 1;
@@ -5402,14 +5428,14 @@ fn merge_slice<P>(
                         break;
                     }
                     xr = item(r);
-                    kr = key(xr);
+                    kr = sort_key(kw, xr);
                 } else {
                     l += 1;
                     if l == mid {
                         break;
                     }
                     xl = item(l);
-                    kl = key(xl);
+                    kl = sort_key(kw, xl);
                 }
             }
         }
@@ -5420,7 +5446,7 @@ fn merge_slice<P>(
                 break 'pass Merge::Paused;
             }
             let j = if l < mid { &mut l } else { &mut r };
-            if out.push_shared(heap, item(*j)).is_err() {
+            if !out.push_within(item(*j)) {
                 break 'pass Merge::Oom;
             }
             *j += 1;

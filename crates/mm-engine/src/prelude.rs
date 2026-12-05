@@ -10,7 +10,7 @@ use crate::types::ty;
 use crate::vm::{
     DecodedModule, GSLOT_PRELUDE, ModuleCache, PreludeChunk, Raised, Unpackers, Vm, decoders,
 };
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use mm_compile::bytecode::Program;
 use mm_compile::section::COUNT;
 use mm_compile::{DecodeError, SharedStrings};
@@ -91,7 +91,7 @@ fn unpack_parts(
     unpackers: &mut Unpackers,
     budget: &mut u64,
     want: u16,
-) -> Result<[Vec<u8>; PARTS], DecodeError> {
+) -> Result<Box<[Vec<u8>]>, DecodeError> {
     let end = *CHUNK_END.get(chunk).ok_or(DecodeError::Invalid)? as usize;
     let start = match chunk {
         0 => HEADER,
@@ -120,7 +120,7 @@ fn unpack_parts(
     for len in &mut lens[..PARTS - 1] {
         *len = r.len().ok_or(DecodeError::Invalid)?;
     }
-    let mut parts: [Vec<u8>; PARTS] = Default::default();
+    let mut parts = alloc::vec![Vec::new(); PARTS].into_boxed_slice();
     for (k, len) in lens.into_iter().enumerate() {
         // The last part is the rest.
         let len = if k == PARTS - 1 { r.0.len() } else { len };

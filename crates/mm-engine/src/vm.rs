@@ -69,11 +69,7 @@ pub fn decoder_headers() -> usize {
 /// engine, by header ([`decoder_headers`]), kept across the modules and prelude
 /// chunks it unpacks. Each part is still charged its decoder workspace,
 /// so charges do not depend on what was built before.
-pub(crate) type Unpackers = Option<
-    Box<
-        [Option<Arc<mm_compile::pack::Tables>>; mm_compile::section::COUNT + crate::prelude::PARTS],
-    >,
->;
+pub(crate) type Unpackers = Option<Box<[Option<Arc<mm_compile::pack::Tables>>]>>;
 
 /// The decoder tables of header `k` (`header`): kept in `local`, else
 /// the engine's (`cache`), else built now and offered to it.
@@ -83,7 +79,8 @@ pub(crate) fn decoders(
     cache: Option<&dyn ModuleCache>,
     local: &mut Unpackers,
 ) -> Result<Arc<mm_compile::pack::Tables>, mm_compile::DecodeError> {
-    let local = local.get_or_insert_with(Box::default);
+    let local =
+        local.get_or_insert_with(|| alloc::vec![None; decoder_headers()].into_boxed_slice());
     let slot = local.get_mut(k).ok_or(mm_compile::DecodeError::Invalid)?;
     if let Some(t) = slot {
         return Ok(t.clone());
@@ -120,7 +117,7 @@ impl Packing {
         unpackers: &mut Unpackers,
         budget: &mut u64,
         want: u16,
-    ) -> Result<[Vec<u8>; mm_compile::section::COUNT], mm_compile::DecodeError> {
+    ) -> Result<Vec<Vec<u8>>, mm_compile::DecodeError> {
         use mm_compile::{DecodeError, section::COUNT};
         let mut lens = [0usize; COUNT];
         let mut rest = code;
@@ -138,7 +135,7 @@ impl Packing {
                 }
             }
         }
-        let mut sections: [Vec<u8>; COUNT] = Default::default();
+        let mut sections = alloc::vec![Vec::new(); COUNT];
         for (k, len) in lens.into_iter().enumerate() {
             // The last section is the rest.
             let len = if k == COUNT - 1 { rest.len() } else { len };
@@ -347,7 +344,7 @@ impl DecodedModule {
 pub struct PreludeChunk {
     /// Its parts, unpacked: the nine program sections of its units, then
     /// their records.
-    pub(crate) parts: [Vec<u8>; crate::prelude::PARTS],
+    pub(crate) parts: Box<[Vec<u8>]>,
     /// The unpacking workspace it took, charged to each session that uses
     /// it.
     pub(crate) workspace: u64,

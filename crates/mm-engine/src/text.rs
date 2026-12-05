@@ -337,21 +337,57 @@ impl<'a> ReprWriter<'a> {
         }
         self.push_str(core::str::from_utf8(&buf[..2 + digits]).unwrap_or(""));
     }
-}
 
-impl Write for ReprWriter<'_> {
     #[inline(never)]
-    fn write_fmt(&mut self, args: core::fmt::Arguments<'_>) -> core::fmt::Result {
-        core::fmt::write(self, args)
+    pub(crate) fn push_i64(&mut self, i: i64) {
+        let mut buf = [0u8; 20];
+        let k = i64_digits(i, &mut buf);
+        self.push_str(core::str::from_utf8(buf.get(k..).unwrap_or(&[])).unwrap_or(""));
     }
 
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        self.push_str(s);
-        if self.full() {
-            Err(core::fmt::Error)
-        } else {
-            Ok(())
+    #[inline(never)]
+    pub(crate) fn push_u64(&mut self, mut n: u64) {
+        let mut buf = [0u8; 20];
+        let mut k = buf.len();
+        loop {
+            k -= 1;
+            #[allow(clippy::cast_possible_truncation, reason = "a decimal digit")]
+            if let Some(b) = buf.get_mut(k) {
+                *b = b'0' + (n % 10) as u8;
+            }
+            n /= 10;
+            if n == 0 || k == 0 {
+                break;
+            }
         }
+        self.push_str(core::str::from_utf8(buf.get(k..).unwrap_or(&[])).unwrap_or(""));
+    }
+
+    #[inline(never)]
+    pub(crate) fn push_hex(&mut self, mut n: u64) {
+        let mut buf = [0u8; 16];
+        let mut k = buf.len();
+        loop {
+            k -= 1;
+            if let Some(b) = buf.get_mut(k) {
+                *b = b"0123456789abcdef"[(n & 15) as usize];
+            }
+            n >>= 4;
+            if n == 0 || k == 0 {
+                break;
+            }
+        }
+        self.push_str(core::str::from_utf8(buf.get(k..).unwrap_or(&[])).unwrap_or(""));
+    }
+
+    #[inline(never)]
+    fn push_addr(&mut self, prefix: &str, name: &str, mid: &str, addr: u64) {
+        self.push_str(prefix);
+        self.push_str(name);
+        self.push_str(mid);
+        self.push_str("0x");
+        self.push_hex(addr);
+        self.push_str(">");
     }
 }
 
@@ -488,6 +524,19 @@ enum Work {
     // Buffer, next slot, end slot, child depth, container type. Rendering
     // neither mutates containers nor collects, so cached storage stays valid.
     Items(Ref, u32, u32, usize, T),
+}
+
+struct ReprSink<'a> {
+    out: &'a mut String,
+    limit: usize,
+    charge: &'a mut Scratch,
+    failed: &'a mut Option<Error>,
+}
+
+impl ReprSink<'_> {
+    fn writer<'b>(&'b mut self, heap: &'b Heap) -> ReprWriter<'b> {
+        ReprWriter::charged(self.out, self.limit, heap, self.charge, self.failed)
+    }
 }
 
 /// The decimal digits of `i` at the end of `buf`; returns where they start.
@@ -1094,7 +1143,7 @@ impl Vm {
                 Work::Val(v, d) => (v, d),
             };
             if let Some(i) = v.as_int() {
-                let _ = write!(writer!(), "{i}");
+                writer!().push_i64(i);
                 continue;
             }
             if let Some(f) = v.as_float() {
@@ -1130,16 +1179,20 @@ impl Vm {
                 continue;
             }
             if Vm::is_bytearray(v) {
-                writer!().push_str("bytearray(");
-                bytearray_quoted(self.bytes_data(v), &mut writer!());
-                writer!().push_str(")");
+                let mut w = writer!();
+                w.push_str("bytearray(");
+                bytearray_quoted(self.bytes_data(v), &mut w);
+                w.push_str(")");
                 continue;
             }
             if Vm::is_heap_int(v) {
                 if self.render.int_bits_text {
                     let bits = self.heap_int_bits(v);
                     if bits > INT_BITS_TEXT_ABOVE {
-                        let _ = write!(writer!(), "<int with {bits} bits>");
+                        let mut w = writer!();
+                        w.push_str("<int with ");
+                        w.push_u64(bits);
+                        w.push_str(" bits>");
                         continue;
                     }
                 }
@@ -1159,7 +1212,9 @@ impl Vm {
                 // `S()`, `S({1})`.
                 if matches!(self.type_of(b), T::set | T::frozenset) {
                     let name = String::from(self.class_name(self.class_of(v)));
-                    let _ = write!(writer!(), "{name}(");
+                    let mut w = writer!();
+                    w.push_str(&name);
+                    w.push_str("(");
                     self.push_repr_work(&mut work, Work::Lit(")"))?;
                     if self.set_len(b) == 0 {
                         continue;
@@ -1184,79 +1239,18 @@ impl Vm {
                         | ty::CALLITER
                 )
             {
-                match kind {
-                    ty::INST => {
-                        let c = self.vslot_hot(v, crate::class::inst::CLASS);
-                        let name = self.class_repr_name(c);
-                        let _ = write!(writer!(), "<{name} object at 0x{:x}>", Vm::addr(v));
-                    }
-                    ty::CLASS => writer!().push_str(&self.class_repr(v)),
-                    ty::METHOD => {
-                        let f = self.vslot_hot(v, 1);
-                        // A callable instance (an lru_cache wrapper) shows
-                        // its own `__qualname__`, as CPython's getattr finds.
-                        let own = if f.is_obj_kind(ty::INST as u8) {
-                            self.find_interned("__qualname__")
-                                .and_then(|k| self.inst_get(f, k))
-                                .filter(|&q| Vm::is_str(q))
-                        } else {
-                            None
-                        };
-                        let q = if f.is_obj_kind(ty::FUNC as u8) {
-                            self.str_ref_hot(self.vslot_hot(f, fn_slot::QUALNAME))
-                        } else if let Some(q) = own {
-                            self.str_ref_hot(q)
-                        } else {
-                            "?"
-                        };
-                        let _ = write!(writer!(), "<bound method {q} of ");
-                        self.push_repr_work(&mut work, Work::Lit(">"))?;
-                        let receiver = self.vslot_hot(v, 0);
-                        self.push_repr_work(&mut work, Work::Val(receiver, depth + 1))?;
-                    }
-                    ty::GEN | ty::AGEN => writer!().push_str(&self.gen_repr(v)),
-                    ty::AGENOP => {
-                        let t = self.type_of(v).name();
-                        let _ = write!(writer!(), "<{t} object at 0x{:x}>", Vm::addr(v));
-                    }
-                    ty::STATICMETHOD | ty::CLASSMETHOD => {
-                        let k = if kind == ty::STATICMETHOD {
-                            "staticmethod"
-                        } else {
-                            "classmethod"
-                        };
-                        let _ = write!(writer!(), "<{k}(");
-                        self.push_repr_work(&mut work, Work::Lit(")>"))?;
-                        let wrapped = self.vslot_hot(v, 0);
-                        self.push_repr_work(&mut work, Work::Val(wrapped, depth + 1))?;
-                    }
-                    ty::SUPER => {
-                        // CPython names both types by `tp_name`: a class's
-                        // bare `__name__`, a builtin type's name. Bound to
-                        // a class (`super(A, B)`), the object type is the
-                        // class itself.
-                        let (c, o) = (self.vslot_hot(v, 0), self.vslot_hot(v, 1));
-                        let is_type = |x| Vm::is_class(x) || self.type_of_typeobj_hot(x).is_some();
-                        let own = if is_type(o) && self.type_of_typeobj_hot(c) != Some(T::type_) {
-                            self.class_name(o)
-                        } else {
-                            self.type_name(o)
-                        };
-                        let _ = write!(
-                            writer!(),
-                            "<super: <class '{}'>, <{own} object>>",
-                            self.class_name(c),
-                        );
-                    }
-                    _ => {
-                        let _ = write!(
-                            writer!(),
-                            "<{} object at 0x{:x}>",
-                            self.type_name(v),
-                            Vm::addr(v)
-                        );
-                    }
-                }
+                self.repr_special_obj(
+                    kind,
+                    v,
+                    depth,
+                    &mut ReprSink {
+                        out,
+                        limit,
+                        charge,
+                        failed: &mut failed,
+                    },
+                    &mut work,
+                )?;
                 continue;
             }
             let t = self.type_of(v);
@@ -1300,9 +1294,7 @@ impl Vm {
                 T::bool => writer!().push_str(if v == Value::TRUE { "True" } else { "False" }),
                 T::ellipsis => writer!().push_str("Ellipsis"),
                 T::NotImplementedType => writer!().push_str("NotImplemented"),
-                T::int => {
-                    let _ = write!(writer!(), "{}", self.int_of_o(v).unwrap_or(0));
-                }
+                T::int => writer!().push_i64(self.int_of_o(v).unwrap_or(0)),
                 T::list
                 | T::tuple
                 | T::set
@@ -1328,164 +1320,19 @@ impl Vm {
                         self.push_repr_work(&mut work, Work::Items(buf, 0, end, depth + 1, t))?;
                     }
                 }
-                T::type_ => {
-                    let t = self.type_of_typeobj_hot(v).unwrap_or(T::object);
-                    match t.module() {
-                        "builtins" => _ = write!(writer!(), "<class '{}'>", t.name()),
-                        m => _ = write!(writer!(), "<class '{m}.{}'>", t.name()),
-                    }
-                }
-                T::function => {
-                    let q = self.vslot_hot(v, fn_slot::QUALNAME);
-                    let _ = write!(
-                        writer!(),
-                        "<function {} at 0x{:x}>",
-                        self.str_ref_hot(q),
-                        Vm::addr(v)
-                    );
-                }
-                T::builtin => {
-                    if let Some(i) = v.as_native() {
-                        let n = crate::builtins::native(i);
-                        match n.and_then(|n| n.owner) {
-                            // Functions of modules CPython writes in
-                            // Python (`asyncio`) are Python functions there.
-                            None if n.is_some_and(|n| n.module() == Some("asyncio")) => {
-                                let _ = write!(
-                                    writer!(),
-                                    "<function {} at 0x{:x}>",
-                                    n.map_or("?", |n| n.name()),
-                                    0x7f00_0000_0000_u64 + (u64::from(i) << 4)
-                                );
-                            }
-                            None => {
-                                let _ = write!(
-                                    writer!(),
-                                    "<built-in function {}>",
-                                    n.map_or("?", |n| n.name())
-                                );
-                            }
-                            Some(o) => {
-                                let _ = write!(
-                                    writer!(),
-                                    "<method '{}' of '{}' objects>",
-                                    n.map_or("?", |n| n.name()),
-                                    o.name()
-                                );
-                            }
-                        }
-                    } else {
-                        let recv = self.vslot_hot(v, 0);
-                        let f = self.vslot_hot(v, 1);
-                        let name = f
-                            .as_native()
-                            .and_then(crate::builtins::native)
-                            .map_or("?", |n| n.name());
-                        let _ = write!(
-                            writer!(),
-                            "<built-in method {name} of {} object at 0x{:x}>",
-                            self.type_name(recv),
-                            Vm::addr(recv)
-                        );
-                    }
-                }
-                T::range => {
-                    let r = v.as_obj();
-                    let get = |i| r.map_or(0, |r| self.raw_hot(r, i).cast_signed());
-                    let (a, b, c) = (get(0), get(1), get(2));
-                    if c == 1 {
-                        let _ = write!(writer!(), "range({a}, {b})");
-                    } else {
-                        let _ = write!(writer!(), "range({a}, {b}, {c})");
-                    }
-                }
-                T::slice => {
-                    writer!().push_str("slice(");
-                    self.push_repr_work(&mut work, Work::Lit(")"))?;
-                    for i in (0..3).rev() {
-                        let part = self.vslot_hot(v, i);
-                        self.push_repr_work(&mut work, Work::Val(part, depth + 1))?;
-                        if i > 0 {
-                            self.push_repr_work(&mut work, Work::Lit(", "))?;
-                        }
-                    }
-                }
-                _ if v.is_obj_kind(ty::EXC as u8) => {
-                    let args = self.vslot_hot(v, exc_slot::ARGS);
-                    writer!().push_str(self.type_name(v));
-                    self.push_repr_work(&mut work, Work::Leave(v))?;
-                    if self.tuple_len(args) == 1 {
-                        writer!().push_str("(");
-                        self.push_repr_work(&mut work, Work::Lit(")"))?;
-                        let arg = self.vslot_hot(args, 0);
-                        self.push_repr_work(&mut work, Work::Val(arg, depth + 1))?;
-                    } else {
-                        self.push_repr_work(&mut work, Work::Val(args, depth + 1))?;
-                    }
-                }
-                #[cfg(feature = "re")]
-                T::Match => {
-                    let (a, b, g) = (self.modules.natives.hooks.match_repr_parts)(self, v)?;
-                    let _ = write!(writer!(), "<re.Match object; span=({a}, {b}), match=");
-                    if Vm::is_str(g) || self.type_of(g) == T::bytes {
-                        // `%.50R`: the group's repr cut at 50 characters (the writer
-                        // counts bytes, 4 at most per character).
-                        let mut r = String::new();
-                        let (data, bytes) = if Vm::is_str(g) {
-                            (self.str_bytes_hot(g), false)
-                        } else {
-                            (self.bytes_data(g), true)
-                        };
-                        quoted_repr(data, bytes, &mut ReprWriter::new(&mut r, 50 * 4));
-                        let cut = r.char_indices().nth(50).map_or(r.len(), |(i, _)| i);
-                        let _ = write!(writer!(), "{}>", &r[..cut]);
-                    } else {
-                        self.push_repr_work(&mut work, Work::Lit(">"))?;
-                        self.push_repr_work(&mut work, Work::Val(g, depth + 1))?;
-                    }
-                }
-                T::module => {
-                    let _ = write!(writer!(), "<module '{}' (built-in)>", self.module_name(v));
-                }
-                T::coroutine => {
-                    let f = self.vslot_hot(v, 0);
-                    let q = if v.is_obj_kind(ty::SLEEP as u8) {
-                        "sleep"
-                    } else {
-                        self.str_ref_hot(self.vslot_hot(f, fn_slot::QUALNAME))
-                    };
-                    let _ = write!(writer!(), "<coroutine object {q} at 0x{:x}>", Vm::addr(v));
-                }
-                // A task's or future's repr shows its result through reprlib
-                // (the prelude's `_aio_repr`).
-                T::Task | T::Future => return Err(self.need_py()),
-                T::TextIOWrapper => {
-                    let name = if self.stream_of(v) == Some(crate::vm::Stream::Stderr) {
-                        "<stderr>"
-                    } else {
-                        "<stdout>"
-                    };
-                    let _ = write!(
-                        writer!(),
-                        "<_io.TextIOWrapper name='{name}' mode='w' encoding='utf-8'>"
-                    );
-                }
-                T::cell => {
-                    let inner = self.vslot_hot(v, 0);
-                    if inner == Value::UNDEFINED {
-                        let _ = write!(writer!(), "<cell at 0x{:x}: empty>", Vm::addr(v));
-                    } else {
-                        let _ = write!(
-                            writer!(),
-                            "<cell at 0x{:x}: {} object at 0x{:x}>",
-                            Vm::addr(v),
-                            self.type_name(inner),
-                            Vm::addr(inner)
-                        );
-                    }
-                }
                 _ => {
-                    let _ = write!(writer!(), "<{} object at 0x{:x}>", t.name(), Vm::addr(v));
+                    self.repr_cold_type(
+                        t,
+                        v,
+                        depth,
+                        &mut ReprSink {
+                            out,
+                            limit,
+                            charge,
+                            failed: &mut failed,
+                        },
+                        &mut work,
+                    )?;
                 }
             }
         }
@@ -1497,6 +1344,292 @@ impl Vm {
             return self.hx_hot(Err(error));
         }
         Ok(Some(out.len() <= limit))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn repr_special_obj(
+        &mut self,
+        kind: u16,
+        v: Value,
+        depth: usize,
+        sink: &mut ReprSink<'_>,
+        work: &mut NativeVec<Work>,
+    ) -> Result<(), Raised> {
+        match kind {
+            ty::INST => {
+                let c = self.vslot(v, crate::class::inst::CLASS);
+                let name = self.class_repr_name(c);
+                sink.writer(&self.heap)
+                    .push_addr("<", &name, " object at ", Vm::addr(v));
+            }
+            ty::CLASS => {
+                let text = self.class_repr(v);
+                sink.writer(&self.heap).push_str(&text);
+            }
+            ty::METHOD => {
+                let f = self.vslot(v, 1);
+                // A callable instance (an lru_cache wrapper) shows
+                // its own `__qualname__`, as CPython's getattr finds.
+                let own = if f.is_obj_kind(ty::INST as u8) {
+                    self.find_interned("__qualname__")
+                        .and_then(|k| self.inst_get(f, k))
+                        .filter(|&q| Vm::is_str(q))
+                } else {
+                    None
+                };
+                let q = if f.is_obj_kind(ty::FUNC as u8) {
+                    self.str_ref(self.vslot(f, fn_slot::QUALNAME))
+                } else if let Some(q) = own {
+                    self.str_ref(q)
+                } else {
+                    "?"
+                };
+                let mut w = sink.writer(&self.heap);
+                w.push_str("<bound method ");
+                w.push_str(q);
+                w.push_str(" of ");
+                self.push_repr_work(work, Work::Lit(">"))?;
+                let receiver = self.vslot(v, 0);
+                self.push_repr_work(work, Work::Val(receiver, depth + 1))?;
+            }
+            ty::GEN | ty::AGEN => {
+                let text = self.gen_repr(v);
+                sink.writer(&self.heap).push_str(&text);
+            }
+            ty::AGENOP => {
+                let t = self.type_of(v).name();
+                sink.writer(&self.heap)
+                    .push_addr("<", t, " object at ", Vm::addr(v));
+            }
+            ty::STATICMETHOD | ty::CLASSMETHOD => {
+                let k = if kind == ty::STATICMETHOD {
+                    "<staticmethod("
+                } else {
+                    "<classmethod("
+                };
+                sink.writer(&self.heap).push_str(k);
+                self.push_repr_work(work, Work::Lit(")>"))?;
+                let wrapped = self.vslot(v, 0);
+                self.push_repr_work(work, Work::Val(wrapped, depth + 1))?;
+            }
+            ty::SUPER => {
+                // CPython names both types by `tp_name`: a class's
+                // bare `__name__`, a builtin type's name. Bound to
+                // a class (`super(A, B)`), the object type is the
+                // class itself.
+                let (c, o) = (self.vslot(v, 0), self.vslot(v, 1));
+                let is_type = |x| Vm::is_class(x) || self.type_of_typeobj(x).is_some();
+                let own = if is_type(o) && self.type_of_typeobj(c) != Some(T::type_) {
+                    self.class_name(o)
+                } else {
+                    self.type_name(o)
+                };
+                let cname = self.class_name(c);
+                let mut w = sink.writer(&self.heap);
+                w.push_str("<super: <class '");
+                w.push_str(cname);
+                w.push_str("'>, <");
+                w.push_str(own);
+                w.push_str(" object>>");
+            }
+            _ => {
+                let name = self.type_name(v);
+                sink.writer(&self.heap)
+                    .push_addr("<", name, " object at ", Vm::addr(v));
+            }
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_lines, reason = "one arm per cold built-in type")]
+    fn repr_cold_type(
+        &mut self,
+        t: T,
+        v: Value,
+        depth: usize,
+        sink: &mut ReprSink<'_>,
+        work: &mut NativeVec<Work>,
+    ) -> Result<(), Raised> {
+        match t {
+            T::type_ => {
+                let t = self.type_of_typeobj(v).unwrap_or(T::object);
+                let mut w = sink.writer(&self.heap);
+                w.push_str("<class '");
+                let m = t.module();
+                if m != "builtins" {
+                    w.push_str(m);
+                    w.push_str(".");
+                }
+                w.push_str(t.name());
+                w.push_str("'>");
+            }
+            T::function => {
+                let q = self.str_ref(self.vslot(v, fn_slot::QUALNAME));
+                sink.writer(&self.heap)
+                    .push_addr("<function ", q, " at ", Vm::addr(v));
+            }
+            T::builtin => {
+                if let Some(i) = v.as_native() {
+                    let n = crate::builtins::native(i);
+                    let name = n.map_or("?", |n| n.name());
+                    match n.and_then(|n| n.owner) {
+                        // Functions of modules CPython writes in
+                        // Python (`asyncio`) are Python functions there.
+                        None if n.is_some_and(|n| n.module() == Some("asyncio")) => {
+                            sink.writer(&self.heap).push_addr(
+                                "<function ",
+                                name,
+                                " at ",
+                                0x7f00_0000_0000_u64 + (u64::from(i) << 4),
+                            );
+                        }
+                        None => {
+                            let mut w = sink.writer(&self.heap);
+                            w.push_str("<built-in function ");
+                            w.push_str(name);
+                            w.push_str(">");
+                        }
+                        Some(o) => {
+                            let mut w = sink.writer(&self.heap);
+                            w.push_str("<method '");
+                            w.push_str(name);
+                            w.push_str("' of '");
+                            w.push_str(o.name());
+                            w.push_str("' objects>");
+                        }
+                    }
+                } else {
+                    let recv = self.vslot(v, 0);
+                    let f = self.vslot(v, 1);
+                    let name = f
+                        .as_native()
+                        .and_then(crate::builtins::native)
+                        .map_or("?", |n| n.name());
+                    let rname = self.type_name(recv);
+                    let mut w = sink.writer(&self.heap);
+                    w.push_str("<built-in method ");
+                    w.push_str(name);
+                    w.push_addr(" of ", rname, " object at ", Vm::addr(recv));
+                }
+            }
+            T::range => {
+                let r = v.as_obj();
+                let get = |i| r.map_or(0, |r| self.raw(r, i).cast_signed());
+                let (a, b, c) = (get(0), get(1), get(2));
+                let mut w = sink.writer(&self.heap);
+                w.push_str("range(");
+                w.push_i64(a);
+                w.push_str(", ");
+                w.push_i64(b);
+                if c != 1 {
+                    w.push_str(", ");
+                    w.push_i64(c);
+                }
+                w.push_str(")");
+            }
+            T::slice => {
+                sink.writer(&self.heap).push_str("slice(");
+                self.push_repr_work(work, Work::Lit(")"))?;
+                for i in (0..3).rev() {
+                    let part = self.vslot(v, i);
+                    self.push_repr_work(work, Work::Val(part, depth + 1))?;
+                    if i > 0 {
+                        self.push_repr_work(work, Work::Lit(", "))?;
+                    }
+                }
+            }
+            _ if v.is_obj_kind(ty::EXC as u8) => {
+                let args = self.vslot(v, exc_slot::ARGS);
+                let name = self.type_name(v);
+                sink.writer(&self.heap).push_str(name);
+                self.push_repr_work(work, Work::Leave(v))?;
+                if self.tuple_len(args) == 1 {
+                    sink.writer(&self.heap).push_str("(");
+                    self.push_repr_work(work, Work::Lit(")"))?;
+                    let arg = self.vslot(args, 0);
+                    self.push_repr_work(work, Work::Val(arg, depth + 1))?;
+                } else {
+                    self.push_repr_work(work, Work::Val(args, depth + 1))?;
+                }
+            }
+            #[cfg(feature = "re")]
+            T::Match => {
+                let (a, b, g) = (self.modules.natives.hooks.match_repr_parts)(self, v)?;
+                {
+                    let mut w = sink.writer(&self.heap);
+                    w.push_str("<re.Match object; span=(");
+                    w.push_i64(a);
+                    w.push_str(", ");
+                    w.push_i64(b);
+                    w.push_str("), match=");
+                }
+                if Vm::is_str(g) || self.type_of(g) == T::bytes {
+                    // `%.50R`: the group's repr cut at 50 characters (the writer
+                    // counts bytes, 4 at most per character).
+                    let mut r = String::new();
+                    let (data, bytes) = if Vm::is_str(g) {
+                        (self.str_bytes(g), false)
+                    } else {
+                        (self.bytes_data(g), true)
+                    };
+                    quoted_repr(data, bytes, &mut ReprWriter::new(&mut r, 50 * 4));
+                    let cut = r.char_indices().nth(50).map_or(r.len(), |(i, _)| i);
+                    let mut w = sink.writer(&self.heap);
+                    w.push_str(&r[..cut]);
+                    w.push_str(">");
+                } else {
+                    self.push_repr_work(work, Work::Lit(">"))?;
+                    self.push_repr_work(work, Work::Val(g, depth + 1))?;
+                }
+            }
+            T::module => {
+                let name = self.module_name(v);
+                let mut w = sink.writer(&self.heap);
+                w.push_str("<module '");
+                w.push_str(&name);
+                w.push_str("' (built-in)>");
+            }
+            T::coroutine => {
+                let f = self.vslot(v, 0);
+                let q = if v.is_obj_kind(ty::SLEEP as u8) {
+                    "sleep"
+                } else {
+                    self.str_ref(self.vslot(f, fn_slot::QUALNAME))
+                };
+                sink.writer(&self.heap)
+                    .push_addr("<coroutine object ", q, " at ", Vm::addr(v));
+            }
+            // A task's or future's repr shows its result through reprlib
+            // (the prelude's `_aio_repr`).
+            T::Task | T::Future => return Err(self.need_py()),
+            T::TextIOWrapper => {
+                let text = if self.stream_of(v) == Some(crate::vm::Stream::Stderr) {
+                    "<_io.TextIOWrapper name='<stderr>' mode='w' encoding='utf-8'>"
+                } else {
+                    "<_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>"
+                };
+                sink.writer(&self.heap).push_str(text);
+            }
+            T::cell => {
+                let inner = self.vslot(v, 0);
+                let mut w = sink.writer(&self.heap);
+                w.push_str("<cell at 0x");
+                w.push_hex(Vm::addr(v));
+                if inner == Value::UNDEFINED {
+                    w.push_str(": empty>");
+                } else {
+                    w.push_addr(": ", self.type_name(inner), " object at ", Vm::addr(inner));
+                }
+            }
+            _ => {
+                sink.writer(&self.heap)
+                    .push_addr("<", t.name(), " object at ", Vm::addr(v));
+            }
+        }
+        Ok(())
     }
 
     // ---------------------------------------------------------- format

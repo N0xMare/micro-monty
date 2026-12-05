@@ -103,6 +103,17 @@ impl<T> NativeVec<T> {
         self.push_shared(heap, value)
     }
 
+    /// Pushes `value` when capacity was already reserved; returns `false` if full.
+    #[inline]
+    pub(crate) fn push_within(&mut self, value: T) -> bool {
+        if self.items.len() < self.items.capacity() {
+            self.items.push(value);
+            true
+        } else {
+            false
+        }
+    }
+
     /// [`NativeVec::push`] with shared heap access, for natives that borrow
     /// the VM (comparison walks).
     #[cfg_attr(mm_shipped, optimize(size))]

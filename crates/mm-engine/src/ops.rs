@@ -2574,7 +2574,11 @@ impl Vm {
                     if step == 1 {
                         let s = usize::try_from(start.max(0)).unwrap_or(0).min(items.len());
                         let e = (s + len).min(items.len());
-                        items.splice(s..e, new.iter().copied());
+                        let mut rebuilt = Vec::with_capacity(items.len() - (e - s) + new.len());
+                        rebuilt.extend_from_slice(&items[..s]);
+                        rebuilt.extend_from_slice(&new);
+                        rebuilt.extend_from_slice(&items[e..]);
+                        items = rebuilt;
                     } else {
                         if new.len() != len {
                             return Err(self.err(

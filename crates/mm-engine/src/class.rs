@@ -1821,7 +1821,8 @@ impl Vm {
         mut args: Vec<Value>,
     ) -> Result<(Value, Vec<Value>), Raised> {
         if d.is_obj_kind(ty::INST as u8) && self.user_method(d, Dn::Get).is_some() {
-            args.splice(0..0, [d, obj]);
+            args.insert(0, obj);
+            args.insert(0, d);
             return Ok((self.prelude_fn("_descr_call")?, args));
         }
         Ok((self.bind_attr(d, obj, c)?, args))
