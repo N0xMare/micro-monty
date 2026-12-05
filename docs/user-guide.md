@@ -572,7 +572,14 @@ defining the hook replaces: `os.getcwd()` returns `'/'` (so `Path.cwd()`,
 `os.path.abspath` and `os.path.relpath` of relative paths compute against
 the root, as CPython-written code expects a working directory to exist),
 and `os.urandom`, `time.sleep` and `asyncio.sleep` use the built-in
-entropy, virtual sleep and virtual async sleep.
+entropy, virtual sleep and virtual async sleep. When `"asyncio.sleep"` is
+defined, `asyncio.sleep(delay, result=None)` validates `delay` like CPython,
+clamps negative delays to `0.0`, and returns a genuine coroutine that calls
+the host function with the float delay: answering `Resume::Future` awaits the
+host timer (supporting `asyncio.create_task`, `asyncio.gather`, cancellation,
+arbitrary Python `result` objects and snapshots), answering
+`Resume::Value(HostValue::None)` yields one event-loop turn, and answering
+`Resume::Error` raises in Python.
 
 The remaining ambient state is configurable:
 
@@ -764,6 +771,14 @@ the ones micro-monty cannot import and does not redirect (`cmd`,
 `argparse`, `weakref`, `inspect`, ...) get none here: 213 with the default
 module set, which leaves out `ast`, `unicodedata` and `uuid`, and 210 with
 `mm`'s \[M\]. Nor does a bundled module whose feature is off.
+
+**JavaScript-ism hints.** When a cell raises a `SyntaxError` whose line
+contains common JavaScript syntax (`const`/`let`/`var` assignments, `function`
+declarations, `=>`, `===`/`!==`, `&&`/`||`, leading `//` comments, backtick
+template literals, or `import(...)`), `CompileError::rendered` appends a
+`Hint: This is Python, not JavaScript; ...` line while `CompileError::message`
+stays CPython-exact. Likewise, an undefined `null`, `undefined`, `console` or
+`JSON` `NameError` appends a short Python hint to the rendered traceback only.
 
 **Did you forget 'await'.** A `TypeError` or `AttributeError` raised
 because a coroutine, a host future or an `asyncio.gather` was used where a
@@ -1636,7 +1651,10 @@ const again = rt.restore(image); // later, in any isolate with the same build lo
 
 The driver starts only on an idle session and owns it until the run settles,
 including while it awaits tools or yields. Only own callable tool entries
-are used. A tool's own failure (a sync throw or a rejected promise) reaches
+are used. Pass `sleep: true` (or `{ maxSeconds }`) with `"asyncio.sleep"`
+defined (`SLEEP_TOOL`) to back `asyncio.sleep` with real non-blocking
+`setTimeout` timers, and `yieldTimeMs` + `onYield` to cooperatively pause or
+stream progress across both compute deadlines and async tool waits. A tool's own failure (a sync throw or a rejected promise) reaches
 the cell as a Python exception; an answer that does not encode or a resume
 the guest refuses rejects `run`, with the stopped cell cancelled. `fuelBudget`
 applies with or without slicing, and never supersedes a smaller remaining

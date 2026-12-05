@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { run } from "../src/driver.ts";
+import { run, SLEEP_TOOL, type YieldInfo } from "../src/driver.ts";
 import {
 	Float,
 	type HostModule,
@@ -1266,5 +1266,109 @@ test("park_poll interrupts long native regex and bytes/str steps from another th
 		}
 	} finally {
 		s2.dispose();
+	}
+});
+
+test("the driver: host-driven asyncio.sleep runs real concurrent timers and enforces maxSeconds", async () => {
+	const s = rt.session(options);
+	s.define(untypedModule("", [SLEEP_TOOL]));
+	let out = "";
+	s.setOutput((_, t) => {
+		out += t;
+	});
+	try {
+		await assert.rejects(
+			run(s, "pass", { tools: {}, sleep: { maxSeconds: -1 } }),
+			/maxSeconds/,
+		);
+		const t0 = performance.now();
+		const r = await run(
+			s,
+			`import asyncio
+log = []
+async def bg():
+    log.append('bg')
+    await asyncio.sleep(0.4)
+
+async def main():
+    t = asyncio.create_task(bg())
+    await asyncio.sleep(0)
+    t.cancel()
+    try:
+        await t
+    except asyncio.CancelledError:
+        log.append('cancelled')
+    # Integral float delay (1) refused by maxSeconds
+    try:
+        await asyncio.sleep(1)
+    except ValueError as e:
+        log.append('max:' + str(e))
+    # Concurrent real timers with non-host-convertible result objects
+    a, b = await asyncio.gather(
+        asyncio.sleep(0.03, {1, 2}),
+        asyncio.sleep(0.03, 'ok'),
+    )
+    print(sorted(a), b, log)
+
+asyncio.run(main())
+`,
+			{ tools: {}, sleep: { maxSeconds: 0.5 } },
+		);
+		const elapsed = performance.now() - t0;
+		assert.equal(r.kind, "complete", JSON.stringify(r));
+		assert.ok(elapsed >= 20, `expected real timer delay, took ${elapsed}ms`);
+		assert.equal(out, "[1, 2] ok ['bg', 'cancelled', 'max:sleep delay 1s exceeds limit 0.5s']\n");
+	} finally {
+		s.dispose();
+	}
+});
+
+test("the driver: yieldTimeMs cooperatively yields during compute and async tool waits", async () => {
+	const s = rt.session(options);
+	s.define(untypedModule("", ["slow"]));
+	try {
+		for (const bad of [0, -5, NaN, Infinity]) {
+			await assert.rejects(run(s, "pass", { tools: {}, yieldTimeMs: bad }), /yieldTimeMs/);
+		}
+		await assert.rejects(run(s, "pass", { tools: {}, yieldTimeMs: 10, onYield: 1 as never }), /onYield/);
+
+		// 1. Compute phase: yields repeatedly with "continue", then pauses on "stop".
+		const computeYields: YieldInfo[] = [];
+		const r1 = await run(s, "n = 0\nwhile True:\n    n += 1\n", {
+			tools: {},
+			yieldTimeMs: 15,
+			onYield: async (info) => {
+				computeYields.push(info);
+				return computeYields.length >= 2 ? "stop" : "continue";
+			},
+		});
+		assert.equal(r1.kind, "stopped", JSON.stringify(r1));
+		assert.deepEqual(r1.progress, { kind: "parked", reason: "deadline" });
+		assert.equal(computeYields.length, 2);
+		assert.ok(computeYields.every((y) => y.phase === "compute"));
+		assert.equal(s.cancel(), true);
+
+		// 2. Waiting phase: yields while an async tool promise is pending, then finishes.
+		const waitYields: YieldInfo[] = [];
+		const r2 = await run(s, "import asyncio\nawait slow()", {
+			tools: {
+				slow: {
+					async: true,
+					fn: async () => {
+						await new Promise<void>((res) => setTimeout(res, 60));
+						return 99;
+					},
+				},
+			},
+			yieldTimeMs: 15,
+			onYield: (info) => {
+				waitYields.push(info);
+				return "continue";
+			},
+		});
+		assert.ok(r2.kind === "complete" && r2.progress.completion?.repr === "99", JSON.stringify(r2));
+		assert.ok(waitYields.length >= 1 && waitYields.some((y) => y.phase === "waiting"), JSON.stringify(waitYields));
+	} finally {
+		s.dispose();
 	}
 });

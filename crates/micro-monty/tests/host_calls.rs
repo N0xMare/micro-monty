@@ -2039,3 +2039,133 @@ fn host_args_depth_is_capped_and_completions_convert_strictly() {
     };
     assert_eq!((c.repr.as_str(), c.value), ("{1, 2}", None));
 }
+
+#[test]
+fn host_asyncio_sleep_validation_and_refusal() {
+    let out = Arc::new(Mutex::new(String::new()));
+    let (engine, mut s) = session(&out);
+    s.define(&HostModule::untyped("", &["asyncio.sleep"]))
+        .expect("defined");
+    for (expr, kind) in [
+        ("asyncio.sleep('bad')", "TypeError"),
+        ("asyncio.sleep(float('nan'))", "ValueError"),
+    ] {
+        let p = start(&engine, &mut s, &format!("import asyncio\n{expr}\n"));
+        let Progress::Error(e) = p else {
+            panic!("{expr}: {p:?}");
+        };
+        assert_eq!(e.type_name, kind);
+    }
+    let p = start(&engine, &mut s, "import asyncio\nawait asyncio.sleep(1)\n");
+    assert!(matches!(p, Progress::HostCall { ref name, .. } if name == "asyncio.sleep"));
+    let p = s
+        .resume(Resume::Error(HostError::new(
+            HostErrorKind::RuntimeError,
+            "sleep refused",
+        )))
+        .expect("resumes");
+    let Progress::Error(e) = p else {
+        panic!("{p:?}");
+    };
+    assert_eq!(
+        (e.type_name.as_str(), e.message.as_str()),
+        ("RuntimeError", "sleep refused")
+    );
+}
+
+#[test]
+fn host_asyncio_sleep_supports_tasks_gather_cancel_results_and_snapshots() {
+    let out = Arc::new(Mutex::new(String::new()));
+    let (engine, mut s) = session(&out);
+    s.define(&HostModule::untyped("", &["asyncio.sleep"]))
+        .expect("defined");
+    let src = "\
+import asyncio
+log = []
+class Tag:
+    def __init__(self, v):
+        self.v = v
+
+async def bg():
+    log.append('bg-start')
+    await asyncio.sleep(5, 'never')
+    log.append('bg-end')
+
+async def main():
+    t = asyncio.create_task(bg())
+    neg = await asyncio.sleep(-2, 'neg-ok')
+    assert neg == 'neg-ok' and log == ['bg-start']
+    t.cancel()
+    try:
+        await t
+    except asyncio.CancelledError:
+        log.append('bg-cancelled')
+    a, b = await asyncio.gather(
+        asyncio.sleep(0.05, {1, 2}),
+        asyncio.sleep(0.01, Tag('ok')),
+    )
+    print(sorted(a), b.v, log)
+
+asyncio.run(main())
+";
+    let mut p = start(&engine, &mut s, src);
+    let mut sleep_calls: Vec<(u64, f64)> = Vec::new();
+    let mut bg_call: Option<u64> = None;
+    let mut gather_calls: Vec<(u64, f64)> = Vec::new();
+    let mut snapshotted = false;
+
+    loop {
+        match p {
+            Progress::HostCall {
+                call, name, args, ..
+            } => {
+                assert_eq!(name, "asyncio.sleep");
+                let [HostValue::Float(secs)] = args.as_slice() else {
+                    panic!("expected single float delay, got {args:?}");
+                };
+                sleep_calls.push((call, *secs));
+                if *secs <= 0.0 {
+                    p = s.resume(Resume::Value(HostValue::None)).expect("resumes");
+                } else {
+                    if *secs > 1.0 {
+                        bg_call = Some(call);
+                    } else {
+                        gather_calls.push((call, *secs));
+                    }
+                    p = s.resume(Resume::Future).expect("future");
+                }
+            }
+            Progress::Waiting { calls } => {
+                assert_eq!(
+                    (gather_calls.len(), calls.len(), snapshotted),
+                    (2, 2, false)
+                );
+                snapshotted = true;
+                s = restored(&engine, &mut s, &out);
+                let short = gather_calls.iter().find(|(_, d)| *d < 0.02).expect("s").0;
+                let long = gather_calls.iter().find(|(_, d)| *d > 0.02).expect("l").0;
+                p = s
+                    .resume(Resume::Batch(vec![(short, Ok(HostValue::None))]))
+                    .expect("short");
+                assert_eq!(p, Progress::Waiting { calls: vec![long] });
+                p = s
+                    .resume(Resume::Batch(vec![(long, Ok(HostValue::None))]))
+                    .expect("long");
+            }
+            Progress::Complete(_) => break,
+            other => panic!("unexpected progress: {other:?}"),
+        }
+    }
+    assert!(snapshotted);
+    assert_eq!(
+        out.lock().expect("lock").as_str(),
+        "[1, 2] ok ['bg-start', 'bg-cancelled']\n"
+    );
+    let bg_id = bg_call.expect("bg call");
+    assert!(
+        s.call_log()
+            .iter()
+            .any(|c| c.call == bg_id && c.status == CallStatus::Abandoned)
+    );
+    assert!(sleep_calls.iter().any(|(_, d)| *d <= 0.0));
+}

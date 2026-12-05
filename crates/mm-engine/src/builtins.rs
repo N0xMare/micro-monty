@@ -3920,16 +3920,25 @@ fn aio_main_end(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 fn aio_sleep(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (d, r) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
     // A host function registered as `asyncio.sleep` replaces the virtual
-    // sleep (it answers with a future, or raises to refuse sleeping).
+    // sleep via a genuine coroutine (`_aio_host_sleep`) so `create_task`,
+    // `gather`, arbitrary Python `result` values, cancellation, and snapshots
+    // behave identically to CPython.
     if let Some(f) = vm
         .find_interned("asyncio.sleep")
         .and_then(|k| vm.dict_get_str(vm.code.builtins, k))
     {
-        let mut args = alloc::vec![d];
-        if r != Value::UNDEFINED {
-            args.push(r);
-        }
-        return vm.call_request(f, args, Cont::None);
+        let secs = vm.sleep_delay(d)?;
+        let r = if r == Value::UNDEFINED {
+            Value::NONE
+        } else {
+            r
+        };
+        let yield0 = vm.sleep(Value::float(0.0), r)?;
+        return vm.prelude_request(
+            "_aio_host_sleep",
+            alloc::vec![f, Value::float(secs.max(0.0)), r, yield0],
+            Cont::None,
+        );
     }
     vm.sleep(d, r)
 }

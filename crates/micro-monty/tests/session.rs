@@ -6078,3 +6078,91 @@ for _ in range(60_000):
     assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
     assert_eq!(out, "(True, True, False) [5] 60000 {5}\n");
 }
+
+#[test]
+fn js_syntax_and_name_hints_guide_models_without_altering_message() {
+    let engine = Engine::new(EngineConfig::default());
+
+    // JS syntax mistakes get a product-boundary hint in `rendered` only;
+    // `message` stays CPython-exact.
+    for (src, needle) in [
+        ("const x = 1\n", "without 'const'/'let'/'var'"),
+        ("let y = 2\n", "without 'const'/'let'/'var'"),
+        ("var z = 3\n", "without 'const'/'let'/'var'"),
+        ("function foo(a) { return a }\n", "with 'def' / 'async def'"),
+        ("async function bar() {}\n", "with 'def' / 'async def'"),
+        ("f = (x) => x + 1\n", "instead of '=>'"),
+        ("if a === b:\n    pass\n", "instead of '===' / '!=='"),
+        ("if a !== b:\n    pass\n", "instead of '===' / '!=='"),
+        ("if a && b:\n    pass\n", "instead of '&&' / '||'"),
+        ("if a || b:\n    pass\n", "instead of '&&' / '||'"),
+        ("// js comment\nx = 1\n", "comments start with '#'"),
+        ("s = `hello ${x}`\n", "template literals"),
+        ("m = import('json')\n", "instead of 'import(...)'"),
+    ] {
+        let err = engine.compile(src, "cell.py").expect_err(src);
+        assert_eq!(err.type_name, "SyntaxError", "{src}");
+        assert!(
+            err.rendered
+                .contains("  Hint: This is Python, not JavaScript;")
+                && err.rendered.contains(needle),
+            "{src}: rendered was:\n{}",
+            err.rendered
+        );
+        assert!(
+            !err.message.contains("JavaScript"),
+            "{src}: message must stay CPython-exact, got {}",
+            err.message
+        );
+    }
+
+    // No false positives on Python floor division, strings, comments, or plain syntax errors.
+    for src in [
+        "x = 1 //\n",
+        "'const x = 1' = 2\n",
+        "x = ( # && || ===\n",
+        "def (:\n",
+    ] {
+        let err = engine.compile(src, "cell.py").expect_err(src);
+        assert!(
+            !err.rendered.contains("JavaScript"),
+            "unexpected JS hint on {src}:\n{}",
+            err.rendered
+        );
+    }
+
+    // JS global NameError hints appear only in the rendered traceback;
+    // CPython's `true`/`false` fuzzy suggestions stay intact.
+    for (expr, msg, tb_needle) in [
+        ("null", "name 'null' is not defined", "use 'None'"),
+        ("undefined", "name 'undefined' is not defined", "use 'None'"),
+        (
+            "console.log(1)",
+            "name 'console' is not defined",
+            "use 'print(...)'",
+        ),
+        (
+            "JSON.parse('{}')",
+            "name 'JSON' is not defined",
+            "use 'import json'",
+        ),
+        ("true", "name 'true' is not defined", "Did you mean: 'True'"),
+        (
+            "false",
+            "name 'false' is not defined",
+            "Did you mean: 'False'",
+        ),
+    ] {
+        let (p, _) = run(expr);
+        let Progress::Error(e) = p else {
+            panic!("{expr}: {p:?}");
+        };
+        assert_eq!(e.type_name, "NameError", "{expr}");
+        assert_eq!(e.message, msg, "{expr}");
+        assert!(
+            e.traceback.contains(tb_needle),
+            "{expr}: traceback was:\n{}",
+            e.traceback
+        );
+    }
+}

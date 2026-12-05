@@ -1580,6 +1580,7 @@ fn memory_error() -> PyException {
 /// Renders a compile error as CPython prints a `SyntaxError`.
 fn compile_error(e: &mm_compile::CompileError, source: &str, filename: &str) -> CompileError {
     let mut rendered = String::new();
+    let mut hint: Option<&'static str> = None;
     if e.pos.line > 0 {
         let _ = writeln!(rendered, "  File \"{filename}\", line {}", e.pos.line);
         if let Some(text) = mm_compile::source_lines(source).nth(e.pos.line as usize - 1) {
@@ -1610,9 +1611,15 @@ fn compile_error(e: &mm_compile::CompileError, source: &str, filename: &str) -> 
                 let width = width.min(shown.chars().count().saturating_sub(col)).max(1);
                 let _ = writeln!(rendered, "    {}{}", " ".repeat(col), "^".repeat(width));
             }
+            if e.kind == "SyntaxError" && !null && !e.msg.starts_with("micro-monty") {
+                hint = js_syntax_hint(shown);
+            }
         }
     }
     let _ = writeln!(rendered, "{}: {}", e.kind, e.msg);
+    if let Some(h) = hint {
+        let _ = writeln!(rendered, "  Hint: This is Python, not JavaScript; {h}");
+    }
     CompileError {
         type_name: e.kind.to_owned(),
         message: e.msg.clone(),
@@ -1620,6 +1627,107 @@ fn compile_error(e: &mm_compile::CompileError, source: &str, filename: &str) -> 
         column: e.pos.col,
         rendered,
     }
+}
+
+/// Product-boundary heuristic for common JavaScript syntax accidentally
+/// emitted by an agent into a Python cell; appended only to
+/// `CompileError::rendered` so `mm-parse` and `CompileError::message` stay
+/// CPython-exact.
+#[cold]
+#[inline(never)]
+fn js_syntax_hint(line: &str) -> Option<&'static str> {
+    let b = line.as_bytes();
+    let len = b.len().min(512);
+    let b = &b[..len];
+    let mut i = 0;
+    let mut quote = 0u8;
+    let mut stmt_start = true;
+    while i < len {
+        let c = b[i];
+        if quote != 0 {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'#' {
+            break;
+        }
+        if c == b'\'' || c == b'"' {
+            quote = c;
+            stmt_start = false;
+            i += 1;
+            continue;
+        }
+        if c == b';' {
+            stmt_start = true;
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let rest = &b[i..];
+        if stmt_start {
+            if rest.starts_with(b"//") {
+                return Some("comments start with '#', not '//'.");
+            }
+            if let Some(after) = rest
+                .strip_prefix(b"const ")
+                .or_else(|| rest.strip_prefix(b"let "))
+                .or_else(|| rest.strip_prefix(b"var "))
+            {
+                let mut j = 0;
+                while j < after.len() && after[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let start_id = j;
+                while j < after.len()
+                    && (after[j].is_ascii_alphanumeric() || after[j] == b'_' || after[j] == b'$')
+                {
+                    j += 1;
+                }
+                if j > start_id {
+                    while j < after.len() && after[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if after.get(j) == Some(&b'=') && after.get(j + 1) != Some(&b'=') {
+                        return Some("assign variables without 'const'/'let'/'var'.");
+                    }
+                }
+            }
+            if rest.starts_with(b"function ") || rest.starts_with(b"async function ") {
+                return Some("define functions with 'def' / 'async def'.");
+            }
+            stmt_start = false;
+        }
+        if rest.starts_with(b"=>") {
+            return Some("use 'lambda' or 'def' instead of '=>'.");
+        }
+        if rest.starts_with(b"===") || rest.starts_with(b"!==") {
+            return Some("use '==' / '!=' instead of '===' / '!=='.");
+        }
+        if rest.starts_with(b"&&") || rest.starts_with(b"||") {
+            return Some("use 'and' / 'or' instead of '&&' / '||'.");
+        }
+        if c == b'`' {
+            return Some("use f\"...\" instead of template literals (`...`).");
+        }
+        if rest.starts_with(b"import(")
+            && (i == 0
+                || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.'))
+        {
+            return Some("use 'import module' instead of 'import(...)'.");
+        }
+        i += 1;
+    }
+    None
 }
 
 /// A Python session: globals, heap and the running program.

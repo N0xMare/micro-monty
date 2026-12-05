@@ -1297,6 +1297,16 @@ impl Vm {
             if !text.is_empty() {
                 let _ = write!(hint, "{} {text}", if s.is_some() { "" } else { "." });
             }
+        } else if s.is_none() {
+            let js = match name {
+                "null" | "undefined" => Some("'None'"),
+                "console" => Some("'print(...)'"),
+                "JSON" => Some("'import json'"),
+                _ => None,
+            };
+            if let Some(use_it) = js {
+                let _ = write!(hint, ". This is Python, not JavaScript; use {use_it}.");
+            }
         }
         (!hint.is_empty()).then_some(hint)
     }

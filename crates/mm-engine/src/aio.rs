@@ -3069,9 +3069,9 @@ impl Vm {
         Ok(st)
     }
 
-    /// `asyncio.sleep(delay, result=None)`.
+    /// Validates `asyncio.sleep(delay)`'s delay argument as CPython does.
     #[cfg(feature = "asyncio")]
-    pub(crate) fn sleep(&mut self, delay: Value, result: Value) -> Result<Value, Raised> {
+    pub(crate) fn sleep_delay(&mut self, delay: Value) -> Result<f64, Raised> {
         let d = match (self.int_of(delay), delay.as_float()) {
             (Some(i), _) => i as f64,
             (None, Some(f)) => f,
@@ -3088,6 +3088,13 @@ impl Vm {
         if d.is_nan() {
             return Err(self.err(T::ValueError, "Invalid delay: NaN (not a number)"));
         }
+        Ok(d)
+    }
+
+    /// `asyncio.sleep(delay, result=None)`.
+    #[cfg(feature = "asyncio")]
+    pub(crate) fn sleep(&mut self, delay: Value, result: Value) -> Result<Value, Raised> {
+        let d = self.sleep_delay(delay)?;
         let result = if result == Value::UNDEFINED {
             Value::NONE
         } else {

@@ -26,6 +26,7 @@
  *   so a collection step ends a slice too, without fuel charged for it.
  */
 
+import { Float } from "./abi.ts";
 import { type HostError, type HostValue, MmError, type Outcome, type Progress, type Resume, type Session, U64_MAX } from "./host.ts";
 
 export interface ToolCall {
@@ -38,6 +39,21 @@ export interface ToolCall {
 export type Tool = (call: ToolCall) => unknown;
 export type ToolEntry = Tool | { readonly fn: Tool; readonly async?: boolean };
 
+export interface SleepOptions {
+	/** Maximum allowed delay in seconds (larger delays raise `ValueError` in Python). */
+	maxSeconds?: number;
+}
+
+export interface YieldInfo {
+	elapsedMs: number;
+	slices: number;
+	fuel: number;
+	phase: "compute" | "waiting";
+}
+
+/** Builtin host-call name used to hook `asyncio.sleep(delay, result=None)`. */
+export const SLEEP_TOOL = "asyncio.sleep";
+
 export interface RunOptions {
 	/**
 	 * Tools by the host-call name the guest reports (`module.function`, or
@@ -49,11 +65,29 @@ export interface RunOptions {
 	tools: Record<string, ToolEntry>;
 	/** Tool names that return an awaitable host future instead of blocking the Python call. */
 	async?: ReadonlySet<string>;
+	/**
+	 * When set (and `"asyncio.sleep"` is registered as an untyped builtin on the
+	 * session), answers `asyncio.sleep(delay, result=None)` with real non-blocking
+	 * `setTimeout` timers (cleared automatically when the run ends).
+	 */
+	sleep?: boolean | SleepOptions;
 	filename?: string;
 	/** Positive safe integer fuel per slice; `undefined` uses the session's per-cell fuel. */
 	fuelSlice?: number;
 	/** Nonnegative safe integer fuel for the whole cell, with or without slicing. */
 	fuelBudget?: number;
+	/**
+	 * Periodic wall-clock yield window in milliseconds, covering both compute
+	 * (via `session.setDeadline`) and async tool waits. On runtimes whose clock
+	 * freezes during synchronous CPU (e.g. Cloudflare Workers), pair with `fuelSlice`.
+	 */
+	yieldTimeMs?: number;
+	/**
+	 * Called whenever `yieldTimeMs` elapses. Return `"continue"` to re-arm the
+	 * window and keep running, or `"stop"` to pause and return `{ kind: "stopped" }`.
+	 * Defaults to `"stop"` when omitted.
+	 */
+	onYield?: (info: YieldInfo) => "continue" | "stop" | Promise<"continue" | "stop">;
 	/** Yields between slices; default a macrotask (`setTimeout(0)`), which lets other requests run. */
 	yieldEvery?: () => Promise<void>;
 	/**
@@ -61,7 +95,7 @@ export interface RunOptions {
 	 * driver did not start (a restored session). Return the resume, or `undefined` to
 	 * end the run there and leave the session stopped (`stopped`).
 	 */
-	onStop?: (p: Progress) => import("./abi.ts").Resume | undefined;
+	onStop?: (p: Progress) => import("./abi.ts").Resume | undefined | Promise<import("./abi.ts").Resume | undefined>;
 }
 
 /** How a run ended; `fuel` is the metered charge (0 if unmetered). */
@@ -99,14 +133,23 @@ const min = (a: bigint, b: bigint) => (a < b ? a : b);
 
 /** Runs one cell to its end (or a stop `onStop` declines) and returns how it ended. */
 export async function run(session: Session, source: string, o: RunOptions): Promise<RunResult> {
-	const { fuelSlice, fuelBudget } = o;
+	const { fuelSlice, fuelBudget, yieldTimeMs } = o;
 	if (fuelSlice !== undefined && (!Number.isSafeInteger(fuelSlice) || fuelSlice <= 0)) {
 		throw new RangeError("fuelSlice must be a positive safe integer");
 	}
 	if (fuelBudget !== undefined && (!Number.isSafeInteger(fuelBudget) || fuelBudget < 0)) {
 		throw new RangeError("fuelBudget must be a nonnegative safe integer");
 	}
+	if (yieldTimeMs !== undefined && (!Number.isFinite(yieldTimeMs) || yieldTimeMs <= 0)) {
+		throw new RangeError("yieldTimeMs must be a positive finite number");
+	}
+	if (o.sleep && typeof o.sleep === "object" && o.sleep.maxSeconds !== undefined) {
+		if (!Number.isFinite(o.sleep.maxSeconds) || o.sleep.maxSeconds < 0) {
+			throw new RangeError("sleep.maxSeconds must be a nonnegative finite number");
+		}
+	}
 	if (o.yieldEvery !== undefined && typeof o.yieldEvery !== "function") throw new TypeError("yieldEvery must be callable");
+	if (o.onYield !== undefined && typeof o.onYield !== "function") throw new TypeError("onYield must be callable");
 	return session.runExclusive((call) => drive(
 		session, source, o, call,
 		fuelSlice === undefined ? undefined : BigInt(fuelSlice),
@@ -119,6 +162,7 @@ async function drive(
 	slice: bigint | undefined, budget: bigint | null,
 ): Promise<RunResult> {
 	const open = new Map<number, Open>();
+	const timers = new Set<ReturnType<typeof setTimeout>>();
 	const original = call(() => session.fuelTotal(true));
 	const cap = original === null ? budget : budget === null ? original : min(original, budget);
 	if (cap === 0n) return { kind: "budget", slices: 0, fuel: 0 };
@@ -126,12 +170,28 @@ async function drive(
 	// queued next-cell override. Its total then both authorizes and meters work.
 	const meter = slice === undefined ? cap : METER;
 	const replaceTotal = meter !== original;
+	const yieldMs = o.yieldTimeMs;
+	const sleepOpt = o.sleep === true ? {} : o.sleep && typeof o.sleep === "object" ? o.sleep : null;
 	let used = 0n;
 	let slices = 1;
 	let gcYield = false;
 	let queuedSlice = false;
 	let started = false;
-	const resume = (r: Resume) => call(() => session.resume(r));
+	let windowStart = performance.now();
+	const armWindow = () => {
+		if (yieldMs !== undefined) {
+			const rem = Math.max(0, yieldMs - (performance.now() - windowStart));
+			call(() => session.setDeadline(rem));
+		}
+	};
+	const resetWindow = () => {
+		windowStart = performance.now();
+		if (yieldMs !== undefined) call(() => session.setDeadline(yieldMs));
+	};
+	const resume = (r: Resume) => {
+		armWindow();
+		return call(() => session.resume(r));
+	};
 	try {
 		if (replaceTotal) call(() => session.setFuelTotal(meter));
 		if (slice !== undefined) {
@@ -142,6 +202,7 @@ async function drive(
 			call(() => session.setFuel(cap === null ? slice : min(slice, cap)));
 			queuedSlice = true;
 		}
+		if (yieldMs !== undefined) resetWindow();
 		const filename = o.filename ?? "cell.py";
 		let p = call(() => session.start(source, filename));
 		started = true;
@@ -163,6 +224,40 @@ async function drive(
 			switch (p.kind) {
 				case "host-call": {
 					const raw = Object.hasOwn(o.tools, p.name) ? o.tools[p.name] : undefined;
+					if (raw === undefined && p.name === SLEEP_TOOL && sleepOpt !== null) {
+						const arg0 = p.args[0];
+						const delay = typeof arg0 === "number" ? arg0 : arg0 instanceof Float ? arg0.value : 0;
+						if (sleepOpt.maxSeconds !== undefined && delay > sleepOpt.maxSeconds) {
+							p = resume({
+								kind: "error",
+								error: { kind: "ValueError", message: `sleep delay ${delay}s exceeds limit ${sleepOpt.maxSeconds}s` },
+							});
+							break;
+						}
+						if (!Number.isFinite(delay) || delay * 1000 > 2_147_483_647) {
+							p = resume({
+								kind: "error",
+								error: { kind: "ValueError", message: `sleep delay ${delay}s exceeds maximum timer duration` },
+							});
+							break;
+						}
+						if (delay <= 0) {
+							p = resume({ kind: "value", value: null });
+							break;
+						}
+						const entry: Open = { done: undefined, promise: Promise.resolve() };
+						entry.promise = new Promise<void>((resolve) => {
+							const id = setTimeout(() => {
+								timers.delete(id);
+								entry.done = { ok: true, value: null };
+								resolve();
+							}, delay * 1000);
+							timers.add(id);
+						});
+						open.set(p.call, entry);
+						p = resume({ kind: "future" });
+						break;
+					}
 					let tool: Tool | undefined;
 					let isAsync = false;
 					if (typeof raw === "function") {
@@ -206,13 +301,50 @@ async function drive(
 				case "waiting": {
 					const mine = p.calls.filter((c) => open.has(c));
 					if (mine.length === 0) {
-						const r = o.onStop?.(p);
+						const r = await o.onStop?.(p);
 						if (!r) return { kind: "stopped", progress: p, slices, fuel };
 						p = resume(r);
 						break;
 					}
+					let timedOut = false;
 					if (!mine.some((c) => open.get(c)?.done)) {
-						await Promise.race(mine.map((c) => (open.get(c) as Open).promise));
+						if (yieldMs !== undefined) {
+							const rem = Math.max(0, yieldMs - (performance.now() - windowStart));
+							let tid: ReturnType<typeof setTimeout> | undefined;
+							const timer = new Promise<"yield">((resolve) => {
+								tid = setTimeout(() => {
+									if (tid !== undefined) timers.delete(tid);
+									resolve("yield");
+								}, rem);
+								timers.add(tid);
+							});
+							const raced = await Promise.race([
+								Promise.race(mine.map((c) => (open.get(c) as Open).promise)).then(() => "ready" as const),
+								timer,
+							]);
+							if (tid !== undefined) {
+								clearTimeout(tid);
+								timers.delete(tid);
+							}
+							if (raced === "yield" && !mine.some((c) => open.get(c)?.done)) {
+								timedOut = true;
+							}
+						} else {
+							await Promise.race(mine.map((c) => (open.get(c) as Open).promise));
+						}
+					}
+					if (timedOut) {
+						const act = o.onYield
+							? await o.onYield({
+								elapsedMs: performance.now() - windowStart,
+								slices,
+								fuel,
+								phase: "waiting",
+							})
+							: "stop";
+						if (act === "stop") return { kind: "stopped", progress: p, slices, fuel };
+						resetWindow();
+						break;
 					}
 					const items: [number, Outcome][] = [];
 					for (const c of mine) {
@@ -226,8 +358,23 @@ async function drive(
 					break;
 				}
 				case "parked": {
+					if (p.reason === "deadline" && yieldMs !== undefined) {
+						const act = o.onYield
+							? await o.onYield({
+								elapsedMs: performance.now() - windowStart,
+								slices,
+								fuel,
+								phase: "compute",
+							})
+							: "stop";
+						if (act === "stop") return { kind: "stopped", progress: p, slices, fuel };
+						resetWindow();
+						slices++;
+						p = resume({ kind: "continue" });
+						break;
+					}
 					if (p.reason !== "fuel" || slice === undefined) {
-						const r = o.onStop?.(p);
+						const r = await o.onStop?.(p);
 						if (!r) return { kind: "stopped", progress: p, slices, fuel };
 						p = resume(r);
 						break;
@@ -246,18 +393,24 @@ async function drive(
 		if (started && !session.isDead) call(() => session.cancel());
 		throw e;
 	} finally {
+		for (const id of timers) clearTimeout(id);
+		timers.clear();
 		try {
-			if (replaceTotal && !session.isDead) {
-				// A saturated temporary cap hides any excess charge. Do not authorize
-				// later cells against a session balance we can no longer account for.
-				const rest = original === null ? null : used === meter ? 0n : original - min(original, used);
-				call(() => session.setFuelTotal(rest));
-			}
+			if (yieldMs !== undefined && !session.isDead) call(() => session.setDeadline(null));
 		} finally {
 			try {
-				if (queuedSlice && !session.isDead) call(() => session.setFuel(session.cellFuel));
+				if (replaceTotal && !session.isDead) {
+					// A saturated temporary cap hides any excess charge. Do not authorize
+					// later cells against a session balance we can no longer account for.
+					const rest = original === null ? null : used === meter ? 0n : original - min(original, used);
+					call(() => session.setFuelTotal(rest));
+				}
 			} finally {
-				if (gcYield && !session.isDead) call(() => session.setGcYield(false));
+				try {
+					if (queuedSlice && !session.isDead) call(() => session.setFuel(session.cellFuel));
+				} finally {
+					if (gcYield && !session.isDead) call(() => session.setGcYield(false));
+				}
 			}
 		}
 	}

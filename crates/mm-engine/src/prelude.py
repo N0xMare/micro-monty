@@ -3908,6 +3908,14 @@ def Future():
     return aio_future()
 
 
+async def _aio_host_sleep(host_fn, delay, result, yield0):
+    res = host_fn(delay)
+    if res is not None:
+        await res
+        return result
+    return await yield0
+
+
 __name__ = 'asyncio.locks'
 
 
