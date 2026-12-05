@@ -41,6 +41,9 @@
 //! against the remaining input, a container preallocates at most 1,024
 //! items, and nesting is depth-counted ([`MAX_DEPTH`]).
 
+#[cfg(feature = "guest")]
+pub mod guest;
+
 use micro_monty::{
     CallStatus, CompileError, Completion, DefineError, HintGroup, HostArgs, HostCallRecord,
     HostClass, HostError, HostErrorKind, HostException, HostFunctionRef, HostModule, HostParam,

@@ -118,6 +118,12 @@ opt-level = "z"
 opt-level = "z"
 strip = true
 
+# The mm-wasm ABI codec and guest export bodies are cold boundary plumbing
+# off the VM dispatch path; compiling them at `z` keeps `mm-wasm-guest`'s
+# opt-3 root crate from absorbing export glue and duplicating opt-3 drop glue.
+[profile.release.package.mm-wasm-abi]
+opt-level = "z"
+
 # `cargo xtask check`'s builds that measure nothing (the `mm` and workers the
 # conformance, durability and replay gates run, the golden images): thin
 # LTO on many codegen units, which a warm rebuild finishes several times

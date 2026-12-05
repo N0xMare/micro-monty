@@ -13,6 +13,12 @@ categories = ["wasm", "encoding"]
 # Published together with `mm-wasm-host`, not before.
 publish = false
 
+[features]
+# Guest runtime state and export bodies (`guest` module), compiled at
+# `opt-level = "z"` so `mm-wasm-guest`'s opt-3 trampolines stay thin.
+guest = []
+host-bundle = ["micro-monty/host-bundle"]
+
 [dependencies]
 # Only for the facade's plain data types (HostValue, Progress, ...). No
 # features, so the guest decides on `test-hooks` and the module set.

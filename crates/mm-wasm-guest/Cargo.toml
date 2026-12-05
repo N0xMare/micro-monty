@@ -21,7 +21,7 @@ codemode = ["micro-monty/codemode"]
 # The bundle guest: the prelude and bundled modules' bytecode travel as the
 # module's `mm.prelude` and `mm.stdlib` custom sections (appended by
 # `cargo xtask size`) and are read through `mm_host.bundle_read`.
-host-bundle = ["micro-monty/host-bundle"]
+host-bundle = ["micro-monty/host-bundle", "mm-wasm-abi/host-bundle"]
 # `mm_test_panic`: arms `micro_monty::test_hooks::panic_next` (the isolation
 # fault matrix). Not in shipped modules.
 test-hooks = ["micro-monty/test-hooks"]
@@ -35,7 +35,7 @@ mod-html-entities = ["micro-monty/mod-html-entities"]
 
 [dependencies]
 micro-monty.workspace = true
-mm-wasm-abi.workspace = true
+mm-wasm-abi = { workspace = true, features = ["guest"] }
 
 # Registered only on this target (src/lib.rs).
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
