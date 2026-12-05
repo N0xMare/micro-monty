@@ -287,7 +287,6 @@ const BA: Option<T> = Some(T::bytearray);
 const IN: Option<T> = Some(T::int);
 const FL: Option<T> = Some(T::float);
 const TY: Option<T> = Some(T::type_);
-const CX: Option<T> = Some(T::complex);
 #[cfg(feature = "asyncio")]
 const TK: Option<T> = Some(T::Task);
 const FU: Option<T> = Some(T::Future);
@@ -363,15 +362,6 @@ const DEFS: &[Def] = &[
     // Type constructors (installed as the type objects, not by name).
     n!("int", None, 0, 2, &["", "base"], NO, bi_int),
     n!("float", None, 0, 1, NO, NO, bi_float),
-    n!(
-        "complex",
-        None,
-        0,
-        2,
-        &["real", "imag"],
-        NO,
-        crate::complex::bi_complex
-    ),
     n!(
         "str",
         None,
@@ -608,34 +598,6 @@ const DEFS: &[Def] = &[
     n!("getter", PR, 2, 2, NO, NO, prop_getter),
     n!("setter", PR, 2, 2, NO, NO, prop_setter),
     n!("deleter", PR, 2, 2, NO, NO, prop_deleter),
-    // complex
-    n!(
-        "conjugate",
-        CX,
-        1,
-        1,
-        NO,
-        NO,
-        crate::complex::complex_conjugate
-    ),
-    n!(
-        "__complex__",
-        CX,
-        1,
-        1,
-        NO,
-        NO,
-        crate::complex::complex_complex
-    ),
-    n!(
-        "from_number",
-        CX,
-        1,
-        VAR,
-        NO,
-        NO,
-        crate::complex::complex_from_number
-    ),
     // list
     n!("append", L, 2, 2, NO, NO, list_append),
     n!("extend", L, 2, 2, NO, NO, list_extend),
@@ -1270,59 +1232,6 @@ const DEFS: &[Def] = &[
         &["delay", "result"],
         NO,
         aio_sleep
-    ),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "acos", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "acosh", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "asin", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "asinh", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "atan", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "atanh", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "cos", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "cosh", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "exp", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "log10", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "sin", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "sinh", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "sqrt", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "tan", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "tanh", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "phase", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "polar", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "isfinite", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "isinf", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "isnan", 1, 1, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "log", 1, 2, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!("cmath", "rect", 2, 2, NO, NO),
-    #[cfg(feature = "cmath")]
-    cm!(
-        "cmath",
-        "isclose",
-        2,
-        2,
-        &["a", "b"],
-        &["rel_tol", "abs_tol"]
     ),
     cm!("math", "exp", 1, 1, NO, NO),
     cm!("math", "expm1", 1, 1, NO, NO),
@@ -2323,7 +2232,6 @@ pub(crate) fn is_classmethod(n: &Native) -> bool {
             | (Some(T::str | T::bytes), "maketrans")
             | (Some(T::int), "from_bytes")
             | (Some(T::dict), "fromkeys")
-            | (Some(T::complex), "from_number")
             | (Some(T::object), "__init_subclass__")
     )
 }
@@ -2450,7 +2358,6 @@ pub fn method_names(owner: T) -> Vec<&'static str> {
         }
         T::int | T::bool => (T::int, &["denominator", "imag", "numerator", "real"]),
         T::float => (T::float, &["imag", "real"]),
-        T::complex => (T::complex, &["imag", "real"]),
         T::BaseException => (T::BaseException, &["args"]),
         T::range => (T::range, &["count", "index", "start", "step", "stop"]),
         T::Match => (
@@ -3213,10 +3120,7 @@ impl Vm {
                     "{name} expected at least {min} argument{}, got {got}",
                     s(min)
                 )
-            } else if matches!(
-                n.name(),
-                "complex" | "bytes" | "pow" | "round" | "sum" | "__import__"
-            ) {
+            } else if matches!(n.name(), "bytes" | "pow" | "round" | "sum" | "__import__") {
                 // Each takes two or more.
                 takes_msg(n.name(), "at most", max as usize, "", got as usize)
             } else {
@@ -4240,9 +4144,6 @@ fn bi_abs(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let Some(f) = n.as_float() {
         return Ok(Value::float(f.abs()));
     }
-    if let Some((re, im)) = vm.complex_of(n) {
-        return vm.complex_abs(re, im);
-    }
     let msg = format!("bad operand type for abs(): '{}'", vm.type_name(v));
     Err(vm.err(T::TypeError, &msg))
 }
@@ -4322,8 +4223,7 @@ mod fold {
 mod stage {
     pub const INT: u64 = 0;
     pub const FLOAT: u64 = 1;
-    pub const COMPLEX: u64 = 2;
-    pub const ANY: u64 = 3;
+    pub const ANY: u64 = 2;
 }
 
 /// Fold `kind` over iterator `it` from `acc` (`UNDEFINED` for `min`/`max`
@@ -4408,12 +4308,6 @@ fn sum_enter(vm: &Vm, acc: Value, from: u64, raw: &mut [u64; 6]) -> u64 {
     {
         raw[2] = f.to_bits();
         stage::FLOAT
-    } else if from <= stage::COMPLEX
-        && let Some((re, im)) = vm.complex_of(acc)
-    {
-        raw[2] = re.to_bits();
-        raw[4] = im.to_bits();
-        stage::COMPLEX
     } else {
         stage::ANY
     }
@@ -4452,7 +4346,6 @@ fn sum_value(vm: &mut Vm, acc: Value, raw: &[u64; 6]) -> Result<Value, Raised> {
     match raw[1] {
         stage::INT => vm.new_int(w[0].cast_signed()),
         stage::FLOAT => Ok(Value::float(cs_end(w))),
-        stage::COMPLEX => vm.new_complex(cs_end(w), cs_end(&w[2..])),
         _ => Ok(acc),
     }
 }
@@ -4467,10 +4360,6 @@ fn sum_total(vm: &mut Vm, acc: Value, raw: &[u64; 6]) -> Result<(Value, Value), 
         stage::FLOAT => (
             Value::float(f64::from_bits(w[0])),
             Value::float(f64::from_bits(w[1])),
-        ),
-        stage::COMPLEX => (
-            vm.new_complex(f64::from_bits(w[0]), f64::from_bits(w[2]))?,
-            vm.new_complex(f64::from_bits(w[1]), f64::from_bits(w[3]))?,
         ),
         _ => (acc, Value::float(0.0)),
     })
@@ -4587,27 +4476,16 @@ fn fold_run(
                         }
                         _ => false,
                     },
-                    stage::FLOAT | stage::COMPLEX => {
-                        let c = if stg == stage::COMPLEX {
-                            vm.complex_of(x)
-                        } else {
-                            None
-                        };
-                        let re = match c {
-                            Some((re, _)) => Some(re),
-                            None => match vm.num_to_f64(x) {
-                                Ok(f) => f,
-                                Err(e) => {
-                                    vm.burn(n);
-                                    return Err(e);
-                                }
-                            },
+                    stage::FLOAT => {
+                        let re = match vm.num_to_f64(x) {
+                            Ok(f) => f,
+                            Err(e) => {
+                                vm.burn(n);
+                                return Err(e);
+                            }
                         };
                         if let Some(re) = re {
                             cs_add(&mut w[..2], re);
-                            if let Some((_, im)) = c {
-                                cs_add(&mut w[2..], im);
-                            }
                         }
                         re.is_some()
                     }
@@ -5991,39 +5869,13 @@ fn bi_pow(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let (Some(b), Some(e), Some(md)) = (vm.big_of(x), vm.big_of(y), vm.big_of(m)) {
         return vm.big_modpow(&b, &e, &md);
     }
-    // CPython's `ternary_op` over the builtin slots, each slot once: int's
-    // declines unless all are ints, float's rejects any modulus, complex's
-    // rejects a modulus once both operands are numbers.
-    let slot = |v: Value| {
-        if Vm::is_intlike(v) {
-            1
-        } else if v.is_float() {
-            2
-        } else if Vm::is_complex(v) {
-            3
-        } else {
-            0
-        }
-    };
-    let sv = slot(x);
-    let sw = if slot(y) == sv { 0 } else { slot(y) };
-    let sz = if slot(m) == sv || slot(m) == sw {
-        0
-    } else {
-        slot(m)
-    };
-    let num = |v: Value| Vm::is_number(v) || Vm::is_complex(v);
-    for s in [sv, sw, sz] {
-        match s {
-            2 => {
-                return Err(vm.err(
-                    T::TypeError,
-                    "pow() 3rd argument not allowed unless all arguments are integers",
-                ));
-            }
-            3 if num(x) && num(y) => return Err(vm.err(T::ValueError, "complex modulo")),
-            _ => {}
-        }
+    // CPython's `ternary_op` over the builtin slots: int's declines unless
+    // all are ints, float's rejects any modulus.
+    if x.is_float() || y.is_float() || m.is_float() {
+        return Err(vm.err(
+            T::TypeError,
+            "pow() 3rd argument not allowed unless all arguments are integers",
+        ));
     }
     let msg = format!(
         "unsupported operand type(s) for ** or pow(): '{}', '{}', '{}'",
@@ -7022,10 +6874,7 @@ fn object_format(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             || fl & crate::class::f::REPR != 0 && !Vm::is_str(vm.unbx(v)));
     if Vm::is_str(spec)
         && !own_str
-        && matches!(
-            vm.type_of(vm.unbx(v)),
-            T::int | T::bool | T::float | T::complex | T::str
-        )
+        && matches!(vm.type_of(vm.unbx(v)), T::int | T::bool | T::float | T::str)
     {
         // A str subclass instance itself, which a no-op spec gives back.
         let v = if Vm::is_str(vm.unbx(v)) {
@@ -8640,7 +8489,7 @@ fn bi_float(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         }
     }
     if Vm::is_str(v) || Vm::is_bytes_like(v) {
-        return vm.num_from_text(v, false);
+        return vm.num_from_text(v);
     }
     Err(vm.err(
         T::TypeError,

@@ -72,16 +72,24 @@ r = repr(f)
 }
 
 #[test]
-fn complex_needs_no_cmath_module() {
+fn complex_and_cmath_are_rejected() {
     let engine = Engine::new(EngineConfig::default());
+    let err = engine
+        .compile("1j", "cell.py")
+        .expect_err("complex literal rejected");
+    assert!(
+        err.to_string()
+            .contains("micro-monty does not support complex numbers"),
+        "unexpected error: {err}"
+    );
     let mut s = Session::new(&engine).expect("session");
     assert_eq!(
         run_to_end(
             &engine,
             &mut s,
-            "[(1+2j) * (3-1j), complex('1-2j') ** 2, abs(complex(3, 4)), 2j.conjugate()]"
+            "try:\n    import cmath\n    r = 'imported'\nexcept ModuleNotFoundError as e:\n    r = str(e)\nr"
         ),
-        "[(5+5j), (-3-4j), 5.0, -2j]"
+        "\"No module named 'cmath'\""
     );
 }
 
@@ -94,7 +102,6 @@ fn a_module_imports_exactly_when_its_feature_is_on() {
         ("asyncio", cfg!(feature = "mod-asyncio")),
         ("asyncio.tasks", cfg!(feature = "mod-asyncio")),
         ("json", cfg!(feature = "mod-json")),
-        ("cmath", cfg!(feature = "mod-cmath")),
         ("ast", cfg!(feature = "mod-ast")),
         ("uuid", cfg!(feature = "mod-uuid")),
         // Engine modules with no feature, in every build.

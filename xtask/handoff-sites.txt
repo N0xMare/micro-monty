@@ -35,7 +35,6 @@ crates/mm-engine/src/bytes.rs	fromhex	1
 crates/mm-engine/src/bytes.rs	int_byte	1
 crates/mm-engine/src/bytes.rs	search_bound	1
 crates/mm-engine/src/bytes.rs	splitlines	1
-crates/mm-engine/src/complex.rs	complex_arg	1
 crates/mm-engine/src/dict.rs	dict_pair	1
 crates/mm-engine/src/dict.rs	eq_values	1
 crates/mm-engine/src/dict.rs	hard	1
@@ -44,9 +43,6 @@ crates/mm-engine/src/exc.rs	unicode_str	1
 crates/mm-engine/src/interp.rs	dispatch_rare	1
 crates/mm-engine/src/intops.rs	float_fromhex	1
 crates/mm-engine/src/intops.rs	int_from_bytes	1
-crates/mm-engine/src/matching.rs	match_class	2
-crates/mm-engine/src/matching.rs	match_keys	1
-crates/mm-engine/src/matching.rs	match_step	1
 crates/mm-engine/src/ops.rs	binop_bx	3
 crates/mm-engine/src/ops.rs	binop_in	5
 crates/mm-engine/src/ops.rs	collect	2

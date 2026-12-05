@@ -852,9 +852,6 @@ impl Vm {
             self.burn(units);
             return Ok(h);
         }
-        if let Some((re, im)) = self.complex_of(v) {
-            return Ok(crate::complex::hash(re, im));
-        }
         if self.type_of(v) == T::frozenset {
             self.burn(self.set_len(v) as u64);
             return Ok(self.frozenset_hash(v));

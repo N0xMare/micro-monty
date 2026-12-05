@@ -37,8 +37,7 @@ def calcsize(format, /):
 
 _CONVERT = ((_index, 'required argument is not an integer'),
             (float, 'required argument is not a float'),
-            (bool, None),
-            (complex, 'required argument is not a complex'))
+            (bool, None))
 
 
 def _pack_args(fmt, args):

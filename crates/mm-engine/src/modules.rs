@@ -296,9 +296,6 @@ impl Vm {
                     Binding::Float(i) => {
                         Value::float(crate::nstep::MATH_CONSTANTS[usize::from(i)].1)
                     }
-                    Binding::Imaginary(i) => {
-                        self.new_complex(0.0, crate::nstep::MATH_CONSTANTS[usize::from(i)].1)?
-                    }
                     Binding::Text(i) => self.new_str(spec::text(i))?,
                     Binding::Int(i) => self.new_int(spec::integer(i))?,
                     Binding::None => Value::NONE,

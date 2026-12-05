@@ -789,50 +789,6 @@ pub(crate) fn two_prod(a: f64, b: f64) -> (f64, f64) {
     (p, err)
 }
 
-/// CPython's `vector_norm`: the Euclidean norm of finite values whose
-/// largest magnitude is `max`.
-pub(crate) fn vector_norm(vec: &mut [f64], max: f64, found_nan: bool) -> f64 {
-    if max.is_infinite() {
-        return max;
-    }
-    if found_nan {
-        return f64::NAN;
-    }
-    if max == 0.0 || vec.len() <= 1 {
-        return max;
-    }
-    let (_, max_e) = frexp(max);
-    if max_e < -1023 {
-        for v in vec.iter_mut() {
-            *v /= f64::MIN_POSITIVE;
-        }
-        return f64::MIN_POSITIVE * vector_norm(vec, max / f64::MIN_POSITIVE, found_nan);
-    }
-    let scale = mm_engine::intops::ldexp(1.0, -i64::from(max_e));
-    let mut csum = 1.0;
-    let mut frac1 = 0.0;
-    let mut frac2 = 0.0;
-    for &v in vec.iter() {
-        let x = v * scale;
-        let (ph, pl) = two_prod(x, x);
-        let sh = csum + ph;
-        let sl = (csum - sh) + ph;
-        csum = sh;
-        frac1 += pl;
-        frac2 += sl;
-    }
-    let mut h = mm_engine::ops::sqrt(csum - 1.0 + (frac1 + frac2));
-    let (ph, pl) = two_prod(-h, h);
-    let sh = csum + ph;
-    let sl = (csum - sh) + ph;
-    csum = sh;
-    frac1 += pl;
-    frac2 += sl;
-    let x = csum - 1.0 + (frac1 + frac2);
-    h += x / (2.0 * h);
-    h / scale
-}
-
 /// `fmod(x, y)` for finite `x` and non-zero `y`: exact.
 pub(crate) fn fmod(x: f64, y: f64) -> f64 {
     if y.is_infinite() {
@@ -1046,48 +1002,6 @@ fn powf_special(x: f64, y: f64) -> f64 {
     let neg = x < 0.0 && odd;
     let r = if y > 0.0 { f64::INFINITY } else { 0.0 };
     if neg { -r } else { r }
-}
-
-/// 2-argument `hypot`, as `math.hypot` / `abs(complex)` compute it.
-pub(crate) fn hypot(x: f64, y: f64) -> f64 {
-    let (ax, ay) = (x.abs(), y.abs());
-    let nan = ax.is_nan() || ay.is_nan();
-    let mut max = 0.0;
-    for v in [ax, ay] {
-        if v > max {
-            max = v;
-        }
-    }
-    vector_norm(&mut [ax, ay], max, nan)
-}
-
-/// `_Py_c_pow`.
-pub(crate) fn c_pow(
-    a: mm_engine::complex::C,
-    b: mm_engine::complex::C,
-) -> Result<mm_engine::complex::C, mm_engine::complex::CErr> {
-    use mm_engine::complex::{C, CErr, adjust};
-    if b.re == 0.0 && b.im == 0.0 {
-        return Ok(C { re: 1.0, im: 0.0 });
-    }
-    if a.re == 0.0 && a.im == 0.0 {
-        if b.im != 0.0 || b.re < 0.0 {
-            return Err(CErr::Dom);
-        }
-        return Ok(C { re: 0.0, im: 0.0 });
-    }
-    let vabs = hypot(a.re, a.im);
-    let mut len = pow(vabs, b.re);
-    let at = atan2(a.im, a.re);
-    let mut phase = at * b.re;
-    if b.im != 0.0 {
-        len /= exp(at * b.im);
-        phase += b.im * log(vabs);
-    }
-    adjust(C {
-        re: len * cos(phase),
-        im: len * sin(phase),
-    })
 }
 
 /// `x ** y` for floats, as C's `pow` (no domain checks; callers handle

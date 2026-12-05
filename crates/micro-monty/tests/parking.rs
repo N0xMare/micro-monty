@@ -969,10 +969,6 @@ subject = 'a' * 100_000
             "try:\n    int(digits)\nexcept ValueError:\n    pass",
             15_000,
         ),
-        (
-            "try:\n    complex(digits)\nexcept ValueError:\n    pass",
-            15_000,
-        ),
         ("subject.replace('a', 'b')", 400_000),
     ] {
         let n = spent(&format!("{op}\n"));

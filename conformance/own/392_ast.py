@@ -149,12 +149,12 @@ print(isinstance(ast.Add(), ast.operator), issubclass(ast.Expr, ast.stmt),
       issubclass(ast.Name, ast.AST))
 
 # literal_eval.
-for text in ['1', '-2.5', '1+2j', "'s'", "b'x'", '[1, (2, 3), {4: 5}]',
-             '{1, 2}', 'set()', 'None', 'True', '  (1,)', '-(1)', '3 - 1j',
+for text in ['1', '-2.5', "'s'", "b'x'", '[1, (2, 3), {4: 5}]',
+             '{1, 2}', 'set()', 'None', 'True', '  (1,)', '-(1)',
              "{'a': [1, -2]}", '()']:
     print(repr(ast.literal_eval(text)))
 print(ast.literal_eval(ast.parse('[1, 2]', mode='eval')))
-for bad in ['x', 'f()', '1 + x', '[1, a]', '2 * 3', '{**a}', '1 if 2 else 3']:
+for bad in ['x', 'f()', '[1, a]', '2 * 3', '{**a}', '1 if 2 else 3']:
     try:
         ast.literal_eval(bad)
     except ValueError as err:

@@ -72,7 +72,7 @@ def set_debug(flags, /):
 
 @__mm_clinic__
 def is_tracked(obj, /):
-    return not isinstance(obj, (int, float, complex, str, bytes, bool, type(None)))
+    return not isinstance(obj, (int, float, str, bytes, bool, type(None)))
 
 
 @__mm_clinic__

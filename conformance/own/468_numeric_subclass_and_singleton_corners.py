@@ -106,9 +106,7 @@ show('bound', lambda: list([4, 5].__reversed__()))
 show('has', lambda: ('__reversed__' in dir(list), hasattr(dict, '__reversed__'), hasattr(tuple, '__reversed__')))
 
 # Functions of reals take what __index__ gives when there is no __float__.
-import cmath
 show('math of __index__', lambda: (math.sqrt(Ix()), math.floor(Ix()), math.isfinite(Ix()), math.atan2(Ix(), 1)))
-show('cmath of __index__', lambda: (cmath.sqrt(Ix()), cmath.rect(Ix(), 0), cmath.phase(Ix())))
 show('math of neither', lambda: math.sqrt(object()))
 
 # The empty str and bytes hash to 0, so a key equal to '' that hashes to 0

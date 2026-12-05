@@ -1200,10 +1200,6 @@ impl Vm {
                 writer!().push_str(&text);
                 continue;
             }
-            if let Some((re, im)) = self.complex_of(v) {
-                writer!().push_str(&crate::complex::repr(re, im));
-                continue;
-            }
             if self.uflags(v) & crate::class::f::REPR != 0 {
                 return Err(self.need_py());
             }
@@ -1710,9 +1706,7 @@ impl Vm {
         use crate::builtins::pw;
         let t = self.type_of(v);
         let int = matches!(t, T::int | T::bool);
-        if !(int || matches!(t, T::float | T::complex))
-            || self.uflags(v) & crate::class::f::FORMAT != 0
-        {
+        if !(int || t == T::float) || self.uflags(v) & crate::class::f::FORMAT != 0 {
             return None;
         }
         let spec = String::from(match spec {
@@ -1796,7 +1790,7 @@ impl Vm {
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn long_number_format(&self, v: Value, spec: &str) -> bool {
-        let number = matches!(self.type_of(v), T::int | T::bool | T::float | T::complex);
+        let number = matches!(self.type_of(v), T::int | T::bool | T::float);
         let wide = Spec::parse(spec).is_some_and(|s| {
             s.width.saturating_mul(s.fill.len_utf8()) >= crate::strmeth::FILL_BYTES
         });
@@ -1957,7 +1951,7 @@ impl Vm {
         // A fraction separator ('.6_n') is refused only with 'n'.
         let grouping = s.grouping.or(s.frac_grouping.filter(|_| s.ty == Some('n')));
         if let (Some(g), Some(c)) = (grouping, s.ty)
-            && matches!(t, T::int | T::bool | T::float | T::complex)
+            && matches!(t, T::int | T::bool | T::float)
             && !matches!(c, 'd' | 'e' | 'f' | 'g' | 'E' | 'G' | '%' | 'F')
             && (g == ',' || !matches!(c, 'b' | 'o' | 'x' | 'X'))
         {
@@ -2075,10 +2069,6 @@ impl Vm {
                 T::float => {
                     let f = v.as_float().unwrap_or(0.0);
                     self.format_float(f, &s)
-                }
-                T::complex => {
-                    let (re, im) = self.complex_of(v).unwrap_or((0.0, 0.0));
-                    self.format_complex(re, im, &s)
                 }
                 _ => {
                     let msg = format!(

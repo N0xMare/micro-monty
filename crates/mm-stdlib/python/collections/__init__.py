@@ -1566,9 +1566,6 @@ class UserString:
     def __float__(self):
         return float(self.data)
 
-    def __complex__(self):
-        return complex(self.data)
-
     def __getnewargs__(self):
         return (self.data[:],)
 

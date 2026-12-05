@@ -335,10 +335,9 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn import_hint(&mut self, name: &str) {
         let top = name.split('.').next().unwrap_or(name);
-        // The engine's own `asyncio`, `cmath` and `json`, off in this build,
+        // The engine's own `asyncio` and `json`, off in this build,
         // are reported as a disabled bundled module is.
-        let engine_off =
-            matches!(name, "asyncio" | "cmath" | "json") && !crate::BUNDLED.contains(&name);
+        let engine_off = matches!(name, "asyncio" | "json") && !crate::BUNDLED.contains(&name);
         if self.modules.known_modules.contains(&name) || engine_off {
             self.add_hint(HintGroup::NotEnabled, name);
             return;

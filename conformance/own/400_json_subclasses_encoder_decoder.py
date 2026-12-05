@@ -49,7 +49,7 @@ for v in [collections.OrderedDict(a=object()), D(a=[1, {2}]), {"k": X()}, [float
     for kw in [{}, {"indent": 2}, {"allow_nan": False}]:
         try: print(json.dumps(v, **kw))
         except Exception as e: print(type(e).__name__, e, e.__notes__ if hasattr(e, '__notes__') else None)
-try: json.dumps({"a": X()}, default=lambda o: {"x": 1j} if not isinstance(o, complex) else 1/0)
+try: json.dumps({"a": X()}, default=lambda o: {"x": object()} if isinstance(o, X) else 1/0)
 except Exception as e: print(type(e).__name__, e, e.__notes__)
 l = []; l.append(l)
 try: json.dumps({"a": l})

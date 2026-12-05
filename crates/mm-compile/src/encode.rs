@@ -300,11 +300,6 @@ impl<P: Strings> Out<'_, P> {
                     self.byte(8);
                     self.bytes(b);
                 }
-                Konst::Complex(re, im) => {
-                    self.byte(9);
-                    self.u64(re.to_bits());
-                    self.u64(im.to_bits());
-                }
                 Konst::Native(i) => {
                     self.byte(10);
                     self.byte(*i);
@@ -811,7 +806,6 @@ impl<'a> In<'a> {
             6 => Konst::Names(self.strs()?),
             7 => Konst::BigInt(self.str()?),
             8 => Konst::Bytes(self.bytes()?),
-            9 => Konst::Complex(f64::from_bits(self.u64()?), f64::from_bits(self.u64()?)),
             10 => Konst::Native(self.byte()?),
             _ => return None,
         })

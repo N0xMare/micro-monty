@@ -352,7 +352,7 @@ impl Unparser<'_> {
                 str_repr(s, self.out);
             }
             Const::Bytes(b) => bytes_repr(b, self.out),
-            Const::Float(_) | Const::BigInt(_) | Const::Complex(_) => self.verbatim(e),
+            Const::Float(_) | Const::BigInt(_) => self.verbatim(e),
         }
     }
 

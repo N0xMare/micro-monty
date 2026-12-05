@@ -1305,7 +1305,7 @@ pub fn ldexp(x: f64, e: i64) -> f64 {
 pub fn parse_int_text(s: &str, base: u32, limit: usize) -> Result<Big, Option<usize>> {
     let mut sc = IntScan::new(base);
     let mut at = 0;
-    crate::complex::scan_text(&mut sc, s.as_bytes(), true, &mut at, usize::MAX, &mut []);
+    crate::numtext::scan_text(&mut sc, s.as_bytes(), true, &mut at, usize::MAX, &mut []);
     if !sc.finish() {
         return Err(None);
     }
@@ -1409,8 +1409,8 @@ fn int_digits(
         let (c, w) = match text.get(i) {
             Some(&b) if b < 0x80 => (b, 1),
             _ => {
-                spent += crate::complex::WIDE - 1;
-                crate::complex::wide_char(text, i, is_str)
+                spent += crate::numtext::WIDE - 1;
+                crate::numtext::wide_char(text, i, is_str)
             }
         };
         if c != b'_'
@@ -1425,7 +1425,7 @@ fn int_digits(
     (n, spent)
 }
 
-impl crate::complex::TextFeed for IntScan {
+impl crate::numtext::TextFeed for IntScan {
     fn feed(&mut self, c: u8, i: usize, w: usize, _: &mut [u8]) {
         self.feed(c, i as u64, w as u64);
     }
@@ -1479,7 +1479,7 @@ impl IntScan {
     }
 
     fn feed(&mut self, c: u8, i: u64, w: u64) {
-        let space = crate::complex::num_space(c);
+        let space = crate::numtext::num_space(c);
         loop {
             match self.phase {
                 LEAD | TRAIL if space => {}
@@ -1767,7 +1767,7 @@ impl Vm {
         block: Value,
         state: Value,
     ) -> Result<crate::nstep::Step, Raised> {
-        use crate::complex::TextFeed;
+        use crate::numtext::TextFeed;
         let Some(r) = state.as_obj() else {
             return self
                 .text_rest(v, base + 1, block, at, sc.words())
@@ -1792,8 +1792,8 @@ impl Vm {
         w: [u64; 5],
         conv: [u64; 2],
     ) -> Result<crate::nstep::Step, Raised> {
-        use crate::complex::TextFeed;
         use crate::nstep::Step;
+        use crate::numtext::TextFeed;
         let mut sc = IntScan::from_words(w);
         if sc.phase == QUOTES {
             return self.int_scanned(v, base, sc, state, at);
@@ -2383,7 +2383,7 @@ fn any_nonzero(b: &[u8]) -> bool {
 /// [`HKEEP`] significant digits and whether any later one is nonzero: 80
 /// bits and a sticky digit decide a 53-bit rounding.
 fn hex_to_f64(text: &[u8]) -> Result<f64, bool> {
-    let space = crate::complex::num_space;
+    let space = crate::numtext::num_space;
     let start = skip(text, 0, space_word, space);
     let mut end = text.len();
     while end >= start + 8 && word_at(text, end - 8).is_some_and(space_word) {

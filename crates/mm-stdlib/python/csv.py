@@ -348,9 +348,9 @@ def reader(*args, **kwargs):
 
 
 def _is_number(v):
-    # PyNumber_Check: the type has a numeric conversion slot, or is complex.
+    # PyNumber_Check: the type has a numeric conversion slot.
     t = type(v)
-    return (isinstance(v, (int, float)) or t.__name__ == 'complex' or
+    return (isinstance(v, (int, float)) or
             hasattr(t, '__index__') or hasattr(t, '__int__') or hasattr(t, '__float__'))
 
 

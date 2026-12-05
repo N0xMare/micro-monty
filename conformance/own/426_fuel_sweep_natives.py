@@ -114,10 +114,6 @@ try:
     int(b'\xff' * 300)
 except ValueError as e:
     print(e)
-try:
-    complex('1' * 3000 + 'j' * 2)
-except ValueError as e:
-    print(e)
 xs = [[i, (i,)] for i in range(50_000)]
 t = str(xs)
 print(len(t), t[:20], t[-20:], repr({i: [i] for i in range(45_000)})[-15:])

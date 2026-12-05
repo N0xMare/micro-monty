@@ -164,8 +164,6 @@ class Complex(Number):
         """self == other"""
         raise NotImplementedError
 
-Complex.register(complex)
-
 
 class Real(Complex):
     """To Complex, Real adds the operations that work on real numbers.
@@ -265,10 +263,6 @@ class Real(Complex):
         raise NotImplementedError
 
     # Concrete implementations of Complex abstract methods.
-    def __complex__(self):
-        """complex(self) == complex(float(self), 0)"""
-        return complex(float(self))
-
     @property
     def real(self):
         """Real numbers are their real component."""

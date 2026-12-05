@@ -19,9 +19,6 @@ class Fl:
 class Ix:
     def __init__(self, v): self.v = v
     def __index__(self): log.append(('index', self.v)); return self.v
-class Cx:
-    def __init__(self, v): self.v = v
-    def __complex__(self): log.append(('complex', self.v)); return complex(self.v)
 class Obj: pass
 def t(name, f):
     log.clear()
@@ -30,11 +27,6 @@ def t(name, f):
     except Exception as e:
         r = f'{type(e).__name__}: {e}'
     print(name, repr(r), log)
-for a in (Fl(1), Ix(2), Cx(3), 'x', Obj(), 1.5, None, '1'):
-    for b in (Fl(4), Ix(5), Cx(6), 'y', Obj(), 2):
-        t(f'complex({type(a).__name__}, {type(b).__name__})', lambda: complex(a, b))
-        t(f'complex(imag={type(b).__name__})', lambda: complex(imag=b))
-        t(f'complex(real={type(a).__name__}, imag={type(b).__name__})', lambda: complex(real=a, imag=b))
 import math
 for a in (Fl(1), Ix(2), 'x', Obj(), 1.5):
     for b in (Fl(4), Ix(5), 'y', Obj(), 2):
@@ -141,6 +133,5 @@ t('from_bytes signed', lambda: int.from_bytes([Ix(255)], 'big', signed=True))
 t('bytes count', lambda: bytes(Ix(3)))
 t('ba setitem', lambda: (lambda b: (b.__setitem__(slice(0, 1), [Ix(70)]), b)[1])(bytearray(b'ab')))
 t('bytes join', lambda: b''.join([bytes([Ix(65)])]))
-t('complex imag only', lambda: complex(imag=Ix(5)))
 t('int base kw', lambda: int('11', base=Ix(2)))
 t('split kw', lambda: 'a b c'.split(maxsplit=Ix(1)))

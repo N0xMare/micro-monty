@@ -93,12 +93,6 @@ pub mod class;
     rustdoc::private_intra_doc_links,
     reason = "doc(hidden) internal module for mm-natives"
 )]
-pub mod complex;
-#[doc(hidden)]
-#[allow(
-    rustdoc::private_intra_doc_links,
-    reason = "doc(hidden) internal module for mm-natives"
-)]
 pub mod cont;
 mod dict;
 mod dunder;
@@ -129,6 +123,7 @@ pub mod modules;
     reason = "doc(hidden) internal module for mm-natives"
 )]
 pub mod nstep;
+mod numtext;
 #[doc(hidden)]
 #[allow(
     rustdoc::private_intra_doc_links,

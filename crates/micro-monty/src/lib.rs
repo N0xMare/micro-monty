@@ -1004,7 +1004,7 @@ fn environment(limits: Limits, fuel_total: Option<u64>) -> String {
         .filter(|n| !modules.contains(n) && public(n))
         .collect();
     // The engine's own modules a build can leave out.
-    for name in ["asyncio", "cmath", "json"] {
+    for name in ["asyncio", "json"] {
         if !modules.contains(&name)
             && let Err(at) = missing.binary_search(&name)
         {
@@ -2865,7 +2865,7 @@ impl Session {
                     // the host value, or its beginning.
                     _ if matches!(
                         self.vm.type_name_of(v),
-                        "str" | "bytes" | "bytearray" | "int" | "float" | "complex"
+                        "str" | "bytes" | "bytearray" | "int" | "float"
                     ) =>
                     {
                         whole

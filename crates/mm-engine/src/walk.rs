@@ -522,9 +522,6 @@ impl Vm {
         use Start::{Leaf, Push};
         loop {
             if a == b {
-                if let Some((re, im)) = self.complex_of(a) {
-                    return Leaf(Ok(Res::Bool(!re.is_nan() && !im.is_nan())));
-                }
                 return Leaf(Ok(Res::Bool(a.as_float().is_none_or(|f| !f.is_nan()))));
             }
             let Some(rest) = left.checked_sub(1) else {
@@ -572,17 +569,6 @@ impl Vm {
                 && let Some(y) = self.num_f64(b)
             {
                 return leaf(num_eq(self, a, b, x, y));
-            }
-            if let Some((re, im)) = self.complex_of(a).or_else(|| self.complex_of(b)) {
-                let other = if Vm::is_complex(a) { b } else { a };
-                if let Some((r2, i2)) = self.complex_of(other) {
-                    return leaf(re == r2 && im == i2);
-                }
-                if im != 0.0 || !Vm::is_number(other) {
-                    return leaf(false);
-                }
-                (a, b, depth) = (Value::float(re), other, depth.saturating_add(1));
-                continue;
             }
             let (ta, tb) = (self.type_of(a), self.type_of(b));
             return match (ta, tb) {

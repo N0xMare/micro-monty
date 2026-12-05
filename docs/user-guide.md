@@ -1769,11 +1769,10 @@ The default build bundles `json`, `re`, `collections`, `itertools`,
 `html.parser`), `warnings`, `codecs`, `platform`, `tempfile`, `decimal`,
 `numbers`, `contextvars`, `fractions`, `statistics`, `tomllib`, `calendar`,
 `hmac`, `zlib` (checksums only), `zoneinfo`, `tokenize` with `token`,
-`xml.etree.ElementTree` (its own non-validating parser, not expat),
-`email.utils` (the date functions only) and `cmath`, plus `sys`, `math` and
-the builtins, which are always built. `complex` numbers (the type, `1j` and
-their arithmetic) are part of the language and work without `cmath`. The
-engine's internal `_mm` is hidden: importing it raises
+`xml.etree.ElementTree` (its own non-validating parser, not expat) and
+`email.utils` (the date functions only), plus `sys`, `math` and
+the builtins, which are always built. `complex` numbers and `cmath` are not
+supported. The engine's internal `_mm` is hidden: importing it raises
 `ModuleNotFoundError`.
 
 Every bundled module has a `mod-*` feature on `micro-monty` (dots and
@@ -1824,8 +1823,7 @@ cells import, with the modules they import: `abc`, `asyncio`, `base64`,
 `binascii`, `bisect`, `collections`, `contextlib`, `contextvars`,
 `fnmatch`, `functools`, `hashlib`, `heapq`, `io`, `itertools`, `json`,
 `operator`, `os`, `pathlib`, `random`, `re`, `struct`, `textwrap`,
-`tokenize`, `traceback`, `typing` and `warnings`, plus `sys` and `math`
-(no recorded cell imports `cmath`). Every recorded session replays on it
+`tokenize`, `traceback`, `typing` and `warnings`, plus `sys` and `math`. Every recorded session replays on it
 exactly as on the default build \[M\]. It saves about 204 KB of
 `hello.wasm` and the guest (9%; 185 KB after brotli, 18%) and 208 KB of
 native `hello` \[M\]. On the default guest that is also 183 KB less data
@@ -1849,7 +1847,7 @@ micro-monty = { version = "0.0.4", default-features = false, features = ["codemo
 
 **The `codemode-ptc` preset** (27 root modules; 37 with transitive dependencies):
 passes all 1,793 synthetic programmatic-tool-calling solutions
-(`conformance/codemode`) while leaving out 20 unused default modules (`cmath`,
+(`conformance/codemode`) while leaving out 19 unused default modules (
 `codecs`, `collections-abc`, `contextlib`, `copy`, `dataclasses`, `difflib`,
 `fnmatch`, `gc`, `heapq`, `logging`, `pathlib`, `platform`, `posixpath`,
 `pprint`, `string`, `tempfile`, `tokenize`, `traceback`, `typing`, `warnings`).
@@ -1882,8 +1880,7 @@ micro-monty = { version = "0.0.4", default-features = false, features = [
 **Code review** (19 features; `mod-abc` comes with `mod-collections`): the
 smallest set that every recorded real cell still succeeds on. It saves
 about 220 KB of `hello.wasm` (10%), 230 KB of native `hello` and 220 KB of
-the guest \[E: 211, 221 and 211 KB measured before `cmath`, which it leaves
-out too, had a feature, plus its 9 to 11 KB\], but 549 of the 1,782 synthetic solutions (31%) fail on an
+the guest \[E\], but 549 of the 1,782 synthetic solutions (31%) fail on an
 import, mostly `datetime`, `csv`, `statistics`, `html`, `urllib.parse` and
 `decimal`. Use it only for agents that read and search code.
 

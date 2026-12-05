@@ -1432,12 +1432,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         1,
     ),
     (Row::Bounded, "s = '1' * 67_000_000", "f = float(s)", 1),
-    (
-        Row::Bounded,
-        "s = '1' * 67_000_000 + 'x'",
-        "try:\n    complex(s)\nexcept ValueError:\n    pass",
-        1,
-    ),
     // The message holds the whole repr, built in `_num_error` by `repr`
     // and `+`, both in steps (P1). At 100 MB the text, its repr and the
     // message do not fit the limit (`MemoryError`).

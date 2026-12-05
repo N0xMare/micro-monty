@@ -56,17 +56,11 @@ fn code_size(c: u8, native: bool) -> Option<(usize, usize)> {
         b'h' | b'H' | b'e' => 2,
         b'i' | b'I' | b'f' => 4,
         b'l' | b'L' if !native => 4,
-        b'l' | b'L' | b'q' | b'Q' | b'd' | b'F' => 8,
+        b'l' | b'L' | b'q' | b'Q' | b'd' => 8,
         b'n' | b'N' | b'P' if native => 8,
-        b'D' => 16,
         _ => return None,
     };
-    let align = match c {
-        _ if !native => 1,
-        b'F' => 4,
-        b'D' => 8,
-        _ => s,
-    };
+    let align = if native { s } else { 1 };
     Some((s, align))
 }
 
@@ -323,26 +317,6 @@ fn pack_one(vm: &Vm, code: u8, little: bool, v: Value, out: &mut [u8]) -> Packed
                     put(out, &b.to_le_bytes());
                 }
                 _ => put(out, &x.to_le_bytes()),
-            }
-        }
-        b'F' | b'D' => {
-            if user {
-                return Packed::Convert(3);
-            }
-            let Some((re, im)) = vm
-                .complex_of(v)
-                .or_else(|| real_of(vm, v).map(|x| (x, 0.0)))
-            else {
-                return Packed::Error("required argument is not a complex".into());
-            };
-            let h = out.len() / 2;
-            for (k, x) in [re, im].into_iter().enumerate() {
-                let part = &mut out[k * h..(k + 1) * h];
-                if h == 4 {
-                    put(part, &f32_bits(x).to_le_bytes());
-                } else {
-                    put(part, &x.to_le_bytes());
-                }
             }
         }
         code => {
@@ -888,11 +862,6 @@ fn unpack_one(vm: &mut Vm, code: u8, little: bool, wire: &mut [u8]) -> Result<Va
         b'c' => vm.new_bytes(wire),
         b'?' => Ok(Value::from_bool(wire[0] != 0)),
         b'e' | b'f' | b'd' => Ok(Value::float(float(wire))),
-        b'F' | b'D' => {
-            let (a, b) = wire.split_at(wire.len() / 2);
-            let (re, im) = if little { (a, b) } else { (b, a) };
-            vm.new_complex(float(re), float(im))
-        }
         _ => {
             let negative = code.is_ascii_lowercase() && wire[wire.len() - 1] >= 128;
             let mut bytes = [if negative { 255 } else { 0 }; 16];

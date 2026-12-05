@@ -8,8 +8,6 @@ use core::ops::Range;
 pub const BUNDLED: &[&str] = &[
     #[cfg(feature = "asyncio")]
     "asyncio",
-    #[cfg(feature = "cmath")]
-    "cmath",
     "importlib",
     #[cfg(feature = "json")]
     "json",
@@ -189,7 +187,6 @@ pub(crate) enum Binding {
     Eager(u8),
     Type(T),
     Float(u8),
-    Imaginary(u8),
     Text(u8),
     Int(u8),
     None,
@@ -538,7 +535,7 @@ const fn extras(out: &mut PackedModules, native: &mut Packed, m: usize, name: &s
             i += 1;
         }
     }
-    if str_eq(name, "cmath") || str_eq(name, "math") {
+    if str_eq(name, "math") {
         let mut i = 0;
         while i < crate::nstep::MATH_CONSTANTS.len() {
             out.entry(
@@ -548,10 +545,6 @@ const fn extras(out: &mut PackedModules, native: &mut Packed, m: usize, name: &s
                 Binding::Float(i as u8),
             );
             i += 1;
-        }
-        if str_eq(name, "cmath") {
-            out.entry(native, m, "infj", Binding::Imaginary(3));
-            out.entry(native, m, "nanj", Binding::Imaginary(4));
         }
     }
     if str_eq(name, "sys") {

@@ -31,7 +31,6 @@ datetime = ["mm-engine/datetime"]
 ast = ["mm-engine/ast"]
 tokenize = ["mm-engine/tokenize"]
 unicodedata = ["mm-engine/unicodedata"]
-cmath = ["mm-engine/cmath"]
 asyncio = ["mm-engine/asyncio"]
 json = ["mm-engine/json"]
 

@@ -30,7 +30,6 @@ class C:
     __trunc__ = P(lambda self: 9)
     __floor__ = P(lambda self: 8)
     __ceil__ = P(lambda self: 7)
-    __complex__ = P(lambda self: 1j)
     __ne__ = P(lambda self, o: 'ne')
     __gt__ = P(lambda self, o: 'gt')
     __missing__ = 1
@@ -74,7 +73,6 @@ t('round2', lambda: round(c, 2))
 t('trunc', lambda: math.trunc(c))
 t('floor', lambda: math.floor(c))
 t('ceil', lambda: math.ceil(c))
-t('complex', lambda: complex(c))
 t('ne', lambda: c != 1)
 t('gt', lambda: c > 1)
 async def f():

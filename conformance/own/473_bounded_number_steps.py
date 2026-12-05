@@ -56,11 +56,6 @@ show(float, ones + '.5e-' + str(N - 300))
 show(float, ones + 'x')
 show(float, '1' * 70_000 + '__1')
 show(float, ('1' * 70_000).encode() + b'\xa0')
-show(complex, '(' + ones + 'e-' + str(N) + '-' + ones + '.5e-3000000j)')
-show(complex, ones + 'j' + ' ' * N)
-show(complex, ones + 'x')
-show(complex, ones + '_')
-show(complex, '\u3000' * 1000 + '1_5j')
 
 xs = [((i * 7919) % 10007) / 7.0 - 700 for i in range(400_000)]
 print(math.fsum(xs), math.fsum(iter(xs)), math.fsum([1e308, -1e308] * 3))

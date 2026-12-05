@@ -416,11 +416,6 @@ pub trait ModuleCache: Send + Sync {
 pub struct ColdHooks {
     /// `libm::pow` for `ops::powf`.
     pub powf: fn(f64, f64) -> f64,
-    /// `hypot(x, y)` for `abs(complex)`.
-    pub hypot2: fn(f64, f64) -> f64,
-    /// General complex power `a ** b`.
-    pub c_pow:
-        fn(crate::complex::C, crate::complex::C) -> Result<crate::complex::C, crate::complex::CErr>,
     /// `math.hypot(*t)` chunked fold start.
     pub math_hypot_of: fn(&mut Vm, Value) -> Result<Value, Raised>,
     /// `math` chunked fold step (`op::MATH_FOLD`).
@@ -486,8 +481,6 @@ impl ColdHooks {
     /// Fallback hooks when `mm-natives` is not linked (core-only `mm-engine` tests).
     pub const EMPTY: Self = Self {
         powf: |_, _| f64::NAN,
-        hypot2: |_, _| f64::NAN,
-        c_pow: |_, _| Err(crate::complex::CErr::Dom),
         math_hypot_of: |vm, _| Err(vm.err(T::SystemError, "unlinked cold native")),
         math_fold_step: |vm, _| Err(vm.bad_step()),
         #[cfg(feature = "re")]
@@ -3442,7 +3435,6 @@ impl Vm {
                             }
                         }
                         Konst::Bytes(b) => self.new_bytes(b)?,
-                        Konst::Complex(re, im) => self.new_complex(*re, *im)?,
                         Konst::Native(offset) => {
                             let range = crate::builtins::PRIVATE_NATIVE_RANGE;
                             let i = range.start + u32::from(*offset);
@@ -4222,7 +4214,6 @@ impl Vm {
             ty::FUNC | ty::HOSTFN => T::function,
             ty::CELL => T::cell,
             ty::RANGE => T::range,
-            ty::COMPLEX => T::complex,
             ty::TYPE | ty::CLASS => T::type_,
             ty::INT => T::int,
             ty::SLICE => T::slice,

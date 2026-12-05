@@ -142,7 +142,6 @@ dunders! {
     Call = "__call__",
     Ceil = "__ceil__",
     ClassGetitem = "__class_getitem__",
-    Complex = "__complex__",
     Contains = "__contains__",
     Delattr = "__delattr__",
     Delete = "__delete__",
@@ -1934,7 +1933,7 @@ impl Vm {
             self.str_ref_hot(name),
             "real" | "imag" | "numerator" | "denominator"
         ) && let Some(b) = self.backing_hot(obj)
-            && matches!(self.type_of(b), T::int | T::bool | T::float | T::complex)
+            && matches!(self.type_of(b), T::int | T::bool | T::float)
         {
             return Ok(Got::Value(self.getattr(b, name)?));
         }

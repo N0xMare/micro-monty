@@ -2739,7 +2739,6 @@ impl<'a> Compiler<'a> {
                     Const::Bool(b) => Konst::Bool(*b),
                     Const::BigInt(s) => Konst::BigInt(s.clone()),
                     Const::Bytes(b) => Konst::Bytes(b.clone()),
-                    Const::Complex(f) => Konst::Complex(0.0, *f),
                 })?;
                 self.emit_u(op::LDA_CONST, k);
             }

@@ -93,8 +93,8 @@ pub mod op {
     pub const STR_MAP: u8 = 10;
     /// Chunked: `count` and the `is*` predicates.
     pub const STR_SCAN: u8 = 11;
-    /// Chunked: `int()`, `float()` or `complex()` of a long text, then an
-    /// `int()`'s digits (`complex.rs`, `intops.rs`); a big int's
+    /// Chunked: `int()` or `float()` of a long text, then an
+    /// `int()`'s digits (`numtext.rs`, `intops.rs`); a big int's
     /// power-of-two digits (`builtins::DIGITS`).
     pub const NUM_TEXT: u8 = 12;
     /// Chunked: `math.fsum`, `prod`, `sumprod`, `dist` and `hypot` over a

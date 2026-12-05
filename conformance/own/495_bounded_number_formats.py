@@ -54,7 +54,7 @@ print(fp('%(a)x %(b)#o' % {'a': n, 'b': -n}))
 
 # Numbers padded to a width of millions, and CPython's grouped zeros.
 W = '8500000'
-for v in [-5, True, 10**3000 + 7, -0.0, float('inf'), 12345.678, 1 + 2j]:
+for v in [-5, True, 10**3000 + 7, -0.0, float('inf'), 12345.678]:
     for spec in ['>' + W, '^' + W, '+=' + W, '0' + W + ',', '#0' + W + '_x', 'é=' + W, '0' + W + 'n', '0' + W + ',.2f']:
         show(spec, lambda: (fp(format(v, spec)), format(v, spec) == f'{v:{spec}}'))
 for v, spec in [(65, '>' + W + 'c'), (43, '0' + W + 'c'), (-5, 'z' + W), (5, '0' + W + '.2d'),

@@ -93,7 +93,6 @@ default = [
     "mod-tokenize",
     "mod-xml",
     "mod-email",
-    "mod-cmath",
 ]
 # The code-mode preset, for use with `default-features = false`: the modules
 # the 2,841 recorded code-mode cells import (conformance/codemode/real), with
@@ -192,7 +191,6 @@ mod-base64 = ["mm-stdlib/mod-base64"]
 mod-binascii = ["mm-stdlib/mod-binascii"]
 mod-bisect = ["mm-stdlib/mod-bisect"]
 mod-calendar = ["mm-stdlib/mod-calendar"]
-mod-cmath = ["mm-stdlib/mod-cmath"]
 mod-codecs = ["mm-stdlib/mod-codecs"]
 mod-collections = ["mm-stdlib/mod-collections"]
 mod-collections-abc = ["mm-stdlib/mod-collections-abc"]

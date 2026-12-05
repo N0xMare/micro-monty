@@ -653,7 +653,6 @@ impl Build<'_> {
                 }
             }
             Const::Bytes(b) => self.vm.new_bytes(b)?,
-            Const::Complex(im) => self.vm.new_complex(0.0, *im)?,
         })
     }
 

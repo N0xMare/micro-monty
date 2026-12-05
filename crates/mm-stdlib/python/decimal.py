@@ -1644,9 +1644,6 @@ class Decimal(object):
     def conjugate(self):
         return self
 
-    def __complex__(self):
-        return complex(float(self))
-
     def _fix_nan(self, context):
         """Decapitate the payload of a NaN to fit the context"""
         payload = self._int

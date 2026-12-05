@@ -88,25 +88,23 @@ pub mod ty {
     pub const CALLITER: u16 = 51;
     /// `bytes`: value slot 0 the `ByteRef` of the data.
     pub const BYTES: u16 = 52;
-    /// `complex`: raw slots the real and imaginary parts' bits.
-    pub const COMPLEX: u16 = 53;
     /// A native continuation's state (`nstep.rs`); never visible to guests.
-    pub const NSTATE: u16 = 54;
+    pub const NSTATE: u16 = 53;
     /// A traceback object: value slot 0 the exception whose traceback
     /// list it reads; raw slot 1 its entry's index there (see `exc.rs`).
-    pub const TRACEBACK: u16 = 55;
+    pub const TRACEBACK: u16 = 54;
     /// An async generator: the generator layout (see `generator::g`).
-    pub const AGEN: u16 = 56;
+    pub const AGEN: u16 = 55;
     /// The awaitable `asend()`/`athrow()`/`aclose()` returns: the async
     /// generator, the value sent or the exception thrown; raw slots the
     /// mode and whether it was awaited (see `generator::ag`).
-    pub const AGENOP: u16 = 57;
+    pub const AGENOP: u16 = 56;
     /// `bytearray`: value slot 0 the `ByteRef` of its capacity block; raw
     /// slot 1 the length (see `bytearray.rs`).
-    pub const BYTEARRAY: u16 = 58;
+    pub const BYTEARRAY: u16 = 57;
     /// `re.Match`: the pattern, the subject; raw words its spans (see
     /// `re::mt`).
-    pub const MATCH: u16 = 59;
+    pub const MATCH: u16 = 58;
 }
 
 /// Compact encoding for [`ObjSchema::vals`]: `0..=249` means exact count.
@@ -158,9 +156,9 @@ const fn s(vals: u8, raw: u8, extra: ExtraCheck) -> ObjSchema {
     ObjSchema { vals, raw, extra }
 }
 
-/// Complete schema table for all 44 word-space engine tags (`16..=59`),
+/// Complete schema table for all 43 word-space engine tags (`16..=58`),
 /// indexed by `type_id - mm_core::types::FIRST_ENGINE`.
-pub(crate) const SCHEMAS: [ObjSchema; 44] = {
+pub(crate) const SCHEMAS: [ObjSchema; 43] = {
     use ExtraCheck as E;
     const fn entry(expected_ty: u16, idx: usize, schema: ObjSchema) -> ObjSchema {
         assert!(expected_ty == mm_core::types::FIRST_ENGINE + idx as u16);
@@ -204,13 +202,12 @@ pub(crate) const SCHEMAS: [ObjSchema; 44] = {
         entry(ty::SUPER, 34, s(3, 0, E::None)),
         entry(ty::CALLITER, 35, s(2, 0, E::None)),
         entry(ty::BYTES, 36, s(1, 0, E::Bytes)),
-        entry(ty::COMPLEX, 37, s(0, 2, E::None)),
-        entry(ty::NSTATE, 38, s(vs::NSTATE, rw::ANY, E::None)),
-        entry(ty::TRACEBACK, 39, s(1, 1, E::None)),
-        entry(ty::AGEN, 40, s(4, 3, E::None)),
-        entry(ty::AGENOP, 41, s(2, 2, E::None)),
-        entry(ty::BYTEARRAY, 42, s(1, 1, E::ByteArray)),
-        entry(ty::MATCH, 43, s(2, rw::MATCH, E::None)),
+        entry(ty::NSTATE, 37, s(vs::NSTATE, rw::ANY, E::None)),
+        entry(ty::TRACEBACK, 38, s(1, 1, E::None)),
+        entry(ty::AGEN, 39, s(4, 3, E::None)),
+        entry(ty::AGENOP, 40, s(2, 2, E::None)),
+        entry(ty::BYTEARRAY, 41, s(1, 1, E::ByteArray)),
+        entry(ty::MATCH, 42, s(2, rw::MATCH, E::None)),
     ];
     assert!(table.len() == (ty::MATCH - mm_core::types::FIRST_ENGINE + 1) as usize);
     table
@@ -312,7 +309,6 @@ types! {
     int = "int", object;
     bool = "bool", int;
     float = "float", object;
-    complex = "complex", object;
     str = "str", object;
     bytes = "bytes", object;
     bytearray = "bytearray", object;
@@ -465,7 +461,6 @@ impl T {
                 | T::int
                 | T::bool
                 | T::float
-                | T::complex
                 | T::str
                 | T::bytes
                 | T::bytearray

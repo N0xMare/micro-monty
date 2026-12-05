@@ -2618,7 +2618,12 @@ impl<'s, 'a> Parser<'s, 'a> {
                 self.bump();
                 Ok(c(int_const(self.text(t)), self))
             }
-            T::Float | T::Complex => Ok(self.float_atom(t)),
+            T::Float => Ok(self.float_atom(t)),
+            T::Complex => {
+                self.bump();
+                let pos = self.lines.pos(t.s, t.e);
+                Ok(self.unsupported("complex numbers", pos, MARK_ENTER))
+            }
             T::Str | T::FStart => self.strings(),
             T::LPar => self.paren(),
             T::LSqb => self.list(),
@@ -2630,18 +2635,9 @@ impl<'s, 'a> Parser<'s, 'a> {
     #[inline(never)]
     fn float_atom(&mut self, t: Tok) -> Expr {
         self.bump();
-        let text: String = self
-            .text(t)
-            .chars()
-            .filter(|&ch| !matches!(ch, '_' | 'j' | 'J'))
-            .collect();
+        let text: String = self.text(t).chars().filter(|&ch| ch != '_').collect();
         let v = text.parse::<f64>().unwrap_or(f64::INFINITY);
-        let k = if t.k == T::Float {
-            Const::Float(v)
-        } else {
-            Const::Complex(v)
-        };
-        Expr::new(ExprKind::Const(k), self.lines.pos(t.s, t.e))
+        Expr::new(ExprKind::Const(Const::Float(v)), self.lines.pos(t.s, t.e))
     }
 
     #[inline(never)]

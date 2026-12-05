@@ -75,7 +75,7 @@ def show(f, v):
 
 vals = [SI(3), SN(3), SB(3), X(), Y(), B(3), C(3), Late(3), True, 3]
 sites = [
-    ('int', int), ('index', operator.index), ('float', float), ('complex', complex),
+    ('int', int), ('index', operator.index), ('float', float),
     ('trunc', lambda v: math.trunc(v) if isinstance(v, int) else 'skip'),
     ('range', lambda v: list(range(v))), ('range3', lambda v: list(range(0, 10, v))),
     ('getitem', lambda v: 'abcdefghij'[v]), ('slice', lambda v: 'abcdefghij'[v:]),

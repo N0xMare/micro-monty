@@ -63,10 +63,6 @@ const ORACLE_DIFFERS: &[(&str, &str)] = &[
         "Apple libm differs from glibc in the last bit",
     ),
     (
-        "202_complex_cmath.py",
-        "Apple libm differs from glibc in the last bit",
-    ),
-    (
         "308_time_struct.py",
         "macOS gmtime names the zone UTC, glibc GMT",
     ),
@@ -104,13 +100,11 @@ const ORACLE_DIFFERS: &[(&str, &str)] = &[];
 /// only where CPython agrees with mm on [`LIBM_PROBE`].
 const LIBM_CASES: &[&str] = &[
     "107_math.py",
-    "202_complex_cmath.py",
     "442_float_special_values.py",
     "456_numeric_edges_and_attribute_hints.py",
     "458_number_specials_and_reordering.py",
 ];
-const LIBM_PROBE: &str =
-    "import math, cmath\nprint(math.asinh(0.1), math.atanh(-0.5), cmath.acosh(1e300))\n";
+const LIBM_PROBE: &str = "import math\nprint(math.asinh(0.1), math.atanh(-0.5))\n";
 
 /// Why this host's libm is not the oracle for [`LIBM_CASES`], if it is not.
 fn libm_differs(py: &Path) -> Option<String> {

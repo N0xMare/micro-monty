@@ -101,7 +101,6 @@ data = {
     "nested": {"a": [1, {"b": (2, 3)}], (1, 2): frozenset({4, 5})},
     "bytes": b"\x00\xffmm",
     "ba": bytearray(b"hello"),
-    "c": complex(1.5, -2),
     "r": range(3, 30, 4),
     "s": slice(1, None, 2),
     "set": {1, "two", (3,)},
@@ -123,7 +122,7 @@ words = ["pear", "fig", "banana", "kiwi"]
 ranked = sorted(words, key=lookup)
 rest = [next(gen), next(it), next(en), list(zp), next(rv)]
 print(first, rest, bump(), ranked)
-print(sorted(data), data["ints"][2] % 1000, data["c"], data["r"][2], data["s"])
+print(sorted(data), data["ints"][2] % 1000, data["r"][2], data["s"])
 print(od, dict(dd), ctr.most_common(2), dq, pt, pt._replace(x=9))
 print([repr(s) for s in shapes], [s.area() for s in shapes], shapes[1].side, Square.named(), Shape.count)
 print(repr(caught), sorted(view, key=str), text, data["ba"].upper(), data["bytes"].hex())

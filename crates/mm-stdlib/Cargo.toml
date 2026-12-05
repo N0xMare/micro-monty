@@ -95,8 +95,6 @@ mod-html-entities = ["mod-html"]
 mod-unicodedata = ["mm-natives/unicodedata"]
 mod-random = ["mm-natives/random", "mod-hashlib", "mod-bisect", "mod-itertools"]
 mod-asyncio = ["mm-engine/asyncio"]
-# Its natives only: `complex` is core.
-mod-cmath = ["mm-natives/cmath"]
 mod-typing = ["mod-collections", "mod-functools"]
 mod-base64 = ["mod-binascii"]
 mod-binascii = ["mm-natives/binascii"]

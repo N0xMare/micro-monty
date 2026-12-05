@@ -113,9 +113,9 @@
 {"file":"class__init_return.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"class__method_raises.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"class__name_error.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"class__numeric.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"class__numeric.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
 {"file":"class__numeric_traceback.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"class__operators.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"class__operators.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
 {"file":"class__protocol_traceback.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"class__protocols.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"class__repr.py","tags":["cpython"],"status":"pass","reason":""}
@@ -132,10 +132,10 @@
 {"file":"collections__deque.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError: a NaN element makes the ordering false","category":"unexpected AssertionError"}
 {"file":"collections__namedtuple.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError: a NaN element leaves the pair unordered","category":"unexpected AssertionError"}
 {"file":"compare__mixed_types.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"complex__all.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"complex__error_ordering.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"complex__error_zero_power.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"complex__format.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"complex__all.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
+{"file":"complex__error_ordering.py","tags":["cpython"],"status":"fail","reason":"traceback line 2: expected …complex__error_ordering.py\", line 5, in <module>, got …complex__error_ordering.py\", line 5","category":"does not support complex numbers"}
+{"file":"complex__error_zero_power.py","tags":["cpython"],"status":"fail","reason":"traceback line 2: expected …mplex__error_zero_power.py\", line 5, in <module>, got …mplex__error_zero_power.py\", line 5","category":"does not support complex numbers"}
+{"file":"complex__format.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
 {"file":"comprehension__all.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"comprehension__scope.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"comprehension__unbound_local.py","tags":["cpython"],"status":"pass","reason":""}
@@ -144,7 +144,7 @@
 {"file":"csv__files.py","tags":["host"],"status":"skip","reason":"needs the mount-fs host filesystem"}
 {"file":"csv__module.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"csv__reader.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"csv__writer.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"csv__writer.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
 {"file":"dataclass__basic.py","tags":["host"],"status":"pass","reason":""}
 {"file":"dataclass__call_field_error.py","tags":["host"],"status":"pass","reason":""}
 {"file":"dataclass__field.py","tags":["cpython"],"status":"pass","reason":""}
@@ -162,10 +162,10 @@
 {"file":"datetime__zone_new_york.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"datetime__zone_sydney.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"decimal__arithmetic.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"decimal__context.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"decimal__context.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
 {"file":"decimal__format.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"decimal__math.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"decimal__methods.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"decimal__methods.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
 {"file":"decorator__class.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"decorator__class_body_traceback.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"decorator__class_traceback.py","tags":["cpython"],"status":"pass","reason":""}
@@ -248,7 +248,7 @@
 {"file":"fnmatch__module.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"fnmatch__posix.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"frozenset__ops.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"fstring__all.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError: expected precision too big for 0.0001 with '.2147482624g'","category":"unexpected AssertionError"}
+{"file":"fstring__all.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
 {"file":"fstring__error_eq_align_on_str.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"fstring__error_float_f_on_str.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"fstring__error_int_d_on_float.py","tags":["cpython"],"status":"pass","reason":""}
@@ -350,7 +350,7 @@
 {"file":"import__typing_type_ignore.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"inline__string_operations.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: NameError: name 'eval' is not defined. micro-monty does not support eval()","category":"missing builtin"}
 {"file":"int__base.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"int__bigint.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"int__bigint.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
 {"file":"int__bigint_errors.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"int__max_str_digits.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"int__ops.py","tags":["cpython"],"status":"pass","reason":""}
@@ -596,7 +596,7 @@
 {"file":"repr__cycle_detection.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"repr__mutation.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"sequence__getitem_type_error.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"sequence__repeat.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"sequence__repeat.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: SyntaxError: micro-monty does not support complex numbers","category":"does not support complex numbers"}
 {"file":"sequence__search_bounds.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"set__ops.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"set__ordering.py","tags":["cpython"],"status":"pass","reason":""}
@@ -692,11 +692,11 @@
 {"file":"type_error__unary_neg_str.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"type_error__unary_plus_str.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"typing__get_type_hints.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
-{"file":"typing__get_type_hints_classes.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
+{"file":"typing__get_type_hints_classes.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: NameError: name 'complex' is not defined","category":"missing builtin"}
 {"file":"typing__get_type_hints_dataclasses.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
 {"file":"typing__get_type_hints_external.py","tags":["host"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
 {"file":"typing__get_type_hints_external_async.py","tags":["host"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
-{"file":"typing__get_type_hints_functions.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
+{"file":"typing__get_type_hints_functions.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: NameError: name 'complex' is not defined","category":"missing builtin"}
 {"file":"typing__types.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"typing__union.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"unary__ops.py","tags":["cpython"],"status":"pass","reason":""}

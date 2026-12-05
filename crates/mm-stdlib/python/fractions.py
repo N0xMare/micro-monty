@@ -182,10 +182,7 @@ _FLOAT_FORMAT_SPECIFICATION_MATCHER = re.compile(r"""
 """, re.DOTALL | re.VERBOSE).fullmatch
 
 
-try:
-    _COMPLEX = (complex,)
-except NameError:
-    _COMPLEX = ()
+_COMPLEX = ()
 
 
 def _isrational(x):

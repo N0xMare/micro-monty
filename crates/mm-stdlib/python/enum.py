@@ -14,7 +14,7 @@ __all__ = [
 
 _builtin_property = property
 _bltin_bin = bin
-_BUILTIN_MIX = (int, str, float, tuple, bytes, complex)
+_BUILTIN_MIX = (int, str, float, tuple, bytes)
 
 
 class nonmember:

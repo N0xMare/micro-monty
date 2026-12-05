@@ -604,7 +604,7 @@ class PrettyPrinter:
         return rep, (rep and not rep.startswith('<')), False
 
 
-_builtin_scalars = frozenset({str, bytes, float, complex,
+_builtin_scalars = frozenset({str, bytes, float,
                               bool, type(None)})
 
 

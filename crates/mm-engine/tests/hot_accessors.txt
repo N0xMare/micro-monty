@@ -72,7 +72,6 @@ class.rs::uflags
 class.rs::user_class
 class.rs::user_getattr
 class.rs::user_lookup
-complex.rs::complex_of
 cont.rs::calliter_stop
 cont.rs::check_result
 cont.rs::finish

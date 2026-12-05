@@ -13,7 +13,7 @@ print('{:.3} {:.2}'.format(100.0, 12.0), str(1e16), repr(1e-5))
 print(round(2.5), f'{2.5:.1}', f'{0.25:.1}', f'{0.35:.1}')
 print([f'{65:5c}', f'{65:<5c}', f'{65:^5c}', f'{0x263a:3c}', f'{97:c}', '{:>3c}|{:3c}'.format(98, 99)])
 for spec in ['.6_n', '.6,n', '.3_f', '.3_', '._6f', '.2_e']:
-    for v in (1.5, 3, 2 + 1j):
+    for v in (1.5, 3):
         try:
             r = format(v, spec)
         except ValueError as e:

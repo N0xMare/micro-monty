@@ -141,8 +141,6 @@ pub enum Const {
     BigInt(String),
     /// A bytes literal (implicit concatenation already applied).
     Bytes(Vec<u8>),
-    /// An imaginary literal (`2j`): its imaginary part.
-    Complex(f64),
 }
 
 /// Binary operators.

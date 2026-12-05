@@ -45,17 +45,11 @@ class Truth:
         return False
 
 
-class Complex:
-    def __complex__(self):
-        events.append('complex')
-        return 1-4j
-
-
-fmt = '>2sI3sd?D'
-wire = struct.pack(fmt, b, Index(), b, Float(), Truth(), Complex())
-assert events == ['index', 'float', 'bool', 'complex']
+fmt = '>2sI3sd?'
+wire = struct.pack(fmt, b, Index(), b, Float(), Truth())
+assert events == ['index', 'float', 'bool']
 values = struct.unpack(fmt, wire)
-assert values == (b'ab', 17, b'XYZ', 2.5, False, 1-4j)
+assert values == (b'ab', 17, b'XYZ', 2.5, False)
 print(events, values)
 
 events.clear()

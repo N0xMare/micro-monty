@@ -35,7 +35,7 @@ class _M:
 _MethodType = type(_M().m)
 del _M
 
-_copy_atomic_types = {_NoneType, int, float, bool, complex, str, tuple, bytes,
+_copy_atomic_types = {_NoneType, int, float, bool, str, tuple, bytes,
                       frozenset, type,
                       range, slice, property, _BuiltinType,
                       type(...), type(NotImplemented), _FunctionType}
@@ -66,7 +66,6 @@ def copy(x):
 
 
 _atomic_types = {_NoneType, type(...), type(NotImplemented), int, float, bool,
-                 complex,
                  bytes, str, type, range, _BuiltinType, _FunctionType,
                  property}
 

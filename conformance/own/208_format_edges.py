@@ -10,7 +10,7 @@ for spec in ('#', ',', '_', '+', ' ', '=', '#x', '.2f', '=#', ',x', 'z', 'z#', '
         print(repr(format('x', spec)))
     except ValueError as e:
         print(spec, 'ValueError', e)
-for v, spec in ((5, 'z'), (True, 'z'), (5, 'z.2'), (1.5, f'.{2**31}g'), (1 + 2j, f'.{2**31}g'), (1.5, f'.{2**31 - 1024}g')):
+for v, spec in ((5, 'z'), (True, 'z'), (5, 'z.2'), (1.5, f'.{2**31}g'), (1.5, f'.{2**31 - 1024}g')):
     try:
         print(format(v, spec))
     except ValueError as e:

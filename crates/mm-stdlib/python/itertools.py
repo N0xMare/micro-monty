@@ -91,7 +91,7 @@ def _ssize(x):
 
 
 def _is_number(x):
-    return isinstance(x, (int, float, complex)) or hasattr(type(x), '__index__') or hasattr(type(x), '__float__')
+    return isinstance(x, (int, float)) or hasattr(type(x), '__index__') or hasattr(type(x), '__float__')
 
 
 class count:

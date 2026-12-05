@@ -3432,7 +3432,7 @@ def gen(): yield 1
 async def coro(): return 1
 async def agen(): yield 1
 a = [1, 2]
-t = (1, b'ab', bytearray(b'cd'), 1+2j, 1 << 80, range(1, 5, 2), slice(1, 3, 1))
+t = (1, b'ab', bytearray(b'cd'), 1 << 80, range(1, 5, 2), slice(1, 3, 1))
 d = {f'k{i}': i for i in range(20)}
 v = (d.keys(), enumerate(a), zip(a, a), reversed(a), iter(a), iter(lambda: 0, 1))
 s = {1, 2, 3}
@@ -3519,10 +3519,9 @@ fn newly_validated_object_layouts_refuse_corrupt_slots_and_words() {
         },
     );
 
-    // Truncated ty::FUNC / ty::COMPLEX / empty ty::NSTATE
+    // Truncated ty::FUNC / empty ty::NSTATE
     for (tag, nvals, nraw) in [
         (ty::FUNC, 2usize, 1usize),
-        (ty::COMPLEX, 0, 1),
         (ty::NSTATE, 2, 0),
         (ty::EXC, 3, 1),
     ] {

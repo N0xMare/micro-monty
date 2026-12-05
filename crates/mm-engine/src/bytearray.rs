@@ -318,7 +318,7 @@ impl Vm {
         if Vm::is_bytes_like(src) {
             return Ok(src);
         }
-        if Vm::is_intlike(src) || src.is_float() || Vm::is_str(src) || Vm::is_complex(src) {
+        if Vm::is_intlike(src) || src.is_float() || Vm::is_str(src) {
             return Err(self.err(
                 T::TypeError,
                 "can assign only bytes, buffers, or iterables of ints in range(0, 256)",

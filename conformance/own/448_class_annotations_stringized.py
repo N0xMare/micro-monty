@@ -36,7 +36,6 @@ class A:
     ah: x[:]
     ai: x[::]
     aj: {}
-    ak: 1j
     al: -1
     am: (-1) ** 2
     an: a[b](c).d

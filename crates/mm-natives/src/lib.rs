@@ -41,8 +41,6 @@ pub const LAYOUT_HASH: u64 = include!(concat!(env!("OUT_DIR"), "/layout_hash.rs"
 mod astmod;
 #[cfg(feature = "binascii")]
 mod binascii;
-#[cfg(feature = "cmath")]
-mod cmath;
 #[cfg(feature = "datetime")]
 mod datetimemod;
 #[cfg(feature = "hashlib")]
@@ -85,167 +83,6 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
 
     let mut funcs = HOT_FUNCS;
     let mut seen = [false; NATIVE_COUNT];
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "acos"),
-        cmath::c_acos_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "acosh"),
-        cmath::c_acosh_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "asin"),
-        cmath::c_asin_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "asinh"),
-        cmath::c_asinh_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "atan"),
-        cmath::c_atan_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "atanh"),
-        cmath::c_atanh_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "cos"),
-        cmath::c_cos_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "cosh"),
-        cmath::c_cosh_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "exp"),
-        cmath::c_exp_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "log10"),
-        cmath::c_log10_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "sin"),
-        cmath::c_sin_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "sinh"),
-        cmath::c_sinh_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "sqrt"),
-        cmath::c_sqrt_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "tan"),
-        cmath::c_tan_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "tanh"),
-        cmath::c_tanh_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "phase"),
-        cmath::c_phase,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "polar"),
-        cmath::c_polar,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "isfinite"),
-        cmath::c_isfinite,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "isinf"),
-        cmath::c_isinf,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "isnan"),
-        cmath::c_isnan,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "log"),
-        cmath::c_log_,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "rect"),
-        cmath::c_rect,
-    );
-    #[cfg(feature = "cmath")]
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("cmath"), "isclose"),
-        cmath::c_isclose,
-    );
     patch(
         &mut funcs,
         &mut seen,
@@ -970,8 +807,6 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
 /// Cold reverse-edge hooks invoked from `mm-engine`.
 static HOOKS: ColdHooks = ColdHooks {
     powf: libm::pow,
-    hypot2: libm::hypot,
-    c_pow: libm::c_pow,
     math_hypot_of: math::hypot_of_hook,
     math_fold_step: math::fold_step_hook,
     #[cfg(feature = "re")]

@@ -18,7 +18,6 @@ assert math.fsum([o, o]) == 2.5 and math.isclose(o, 1.25)
 assert math.fmod(o, 1) == 0.25 and math.modf(o) == (0.25, 1.0)
 assert math.copysign(o, -1) == -1.25 and math.ldexp(o, 1) == 2.5
 assert math.frexp(o) == (0.625, 1) and math.dist([o], [0]) == 1.25
-assert complex(o) == 1.25 and complex(o, o) == 2.5 + 2.5j
 assert float(o) == 2.5 and o + 1 == 2.25 and round(o, 1) == 1.2
 
 
@@ -29,4 +28,4 @@ class H(int):
 
 h = H(3)
 assert math.sqrt(h) == math.sqrt(9.5) and math.fsum([h]) == 9.5
-assert complex(h) == 9.5 and divmod(h, 2) == (1, 1)
+assert divmod(h, 2) == (1, 1)

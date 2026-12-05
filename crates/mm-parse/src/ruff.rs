@@ -853,7 +853,7 @@ impl Lower<'_> {
                     None => ExprKind::Const(Const::BigInt(i.to_string())),
                 },
                 ra::Number::Float(f) => ExprKind::Const(Const::Float(*f)),
-                ra::Number::Complex { imag, .. } => ExprKind::Const(Const::Complex(*imag)),
+                ra::Number::Complex { .. } => return Err(unsupported("complex numbers", pos)),
             },
             ra::Expr::BooleanLiteral(b) => ExprKind::Const(Const::Bool(b.value)),
             ra::Expr::NoneLiteral(_) => ExprKind::Const(Const::None),

@@ -293,7 +293,7 @@ def literal_eval(node_or_string):
         raise ValueError(msg + f': {node!r}')
 
     def _convert_num(node):
-        if not isinstance(node, Constant) or type(node.value) not in (int, float, complex):
+        if not isinstance(node, Constant) or type(node.value) not in (int, float):
             _raise_malformed_node(node)
         return node.value
 
@@ -323,14 +323,6 @@ def literal_eval(node_or_string):
                 _raise_malformed_node(node)
             return dict(zip(map(_convert, node.keys),
                             map(_convert, node.values)))
-        elif isinstance(node, BinOp) and isinstance(node.op, (Add, Sub)):
-            left = _convert_signed_num(node.left)
-            right = _convert_num(node.right)
-            if isinstance(left, (int, float)) and isinstance(right, complex):
-                if isinstance(node.op, Add):
-                    return left + right
-                else:
-                    return left - right
         return _convert_signed_num(node)
     return _convert(node_or_string)
 

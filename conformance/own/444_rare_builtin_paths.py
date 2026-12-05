@@ -94,14 +94,14 @@ class I:
 print([1] * I(), I() * (0,), 'ab' * I(), b'x' * I())
 
 print('-- attr_suggest')
-for v, n in (({}, 'iterms'), ((), 'cont'), (b'', 'decod'), (set(), 'ad'), (frozenset(), 'unon'), (1.5, 'is_integr'), (1j, 'conjugat'), (ValueError(), 'add_not'), (range(1), 'strat')):
+for v, n in (({}, 'iterms'), ((), 'cont'), (b'', 'decod'), (set(), 'ad'), (frozenset(), 'unon'), (1.5, 'is_integr'), (ValueError(), 'add_not'), (range(1), 'strat')):
     try:
         getattr(v, n)
     except AttributeError as e:
         print(e)
 
 print('-- dir_methods')
-for v in ({}, (), b'', set(), frozenset(), 1j, ValueError(), range(1), [], 1, True):
+for v in ({}, (), b'', set(), frozenset(), ValueError(), range(1), [], 1, True):
     print(type(v).__name__, [n for n in dir(v) if not n.startswith('_')])
 
 print('-- native_kw_missing')

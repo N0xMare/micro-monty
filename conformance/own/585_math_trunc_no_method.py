@@ -26,7 +26,7 @@ class N:
 for tag, v in [('instance attr', m), ('none', M()), ('float/index only', F()), ('class', T()),
                ('int sub', I(7)), ('float sub', Fl(7.9)), ('int sub trunc', IT(7)),
                ('str sub', S('1')), ('None attr', N()),
-               ('str', 'a'), ('None', None), ('complex', 1j), ('list', []), ('bool', True),
+               ('str', 'a'), ('None', None), ('list', []), ('bool', True),
                ('nan', float('nan')), ('inf', float('inf')), ('neg', -2.7), ('big', 1e30),
                ('type', M)]:
     t(tag, lambda: math.trunc(v))

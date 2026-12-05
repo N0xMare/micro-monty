@@ -333,8 +333,6 @@ pub enum Konst {
     BigInt(String),
     /// A bytes literal.
     Bytes(Vec<u8>),
-    /// A complex number (real, imaginary).
-    Complex(f64, f64),
     /// An immediate function, indexed within the private native range.
     /// Only trusted bundled source can produce one.
     Native(u8),

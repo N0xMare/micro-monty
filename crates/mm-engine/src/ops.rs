@@ -255,9 +255,6 @@ impl Vm {
             T::set | T::frozenset => self.set_len(v) > 0,
             T::int => Vm::is_heap_int(v) || self.int_of(v).is_some_and(|i| i != 0),
             T::range => self.range_len(v) > 0,
-            T::complex => self
-                .complex_of(v)
-                .is_some_and(|(re, im)| re != 0.0 || im != 0.0),
             T::dict_keys | T::dict_values | T::dict_items => {
                 self.dict_len(self.vslot_hot(v, 0)) > 0
             }
@@ -466,13 +463,6 @@ impl Vm {
         }
         if let (Some(x), Some(y)) = (self.num_f64(a), self.num_f64(b)) {
             return self.float_op(op, x, y, a, b);
-        }
-        if (Vm::is_complex(a) || Vm::is_complex(b))
-            && (Vm::is_complex(a) || Vm::is_number(a))
-            && (Vm::is_complex(b) || Vm::is_number(b))
-            && let Some(r) = self.complex_binop(op, a, b)?
-        {
-            return Ok(r);
         }
         let (ta, tb) = (self.type_of(a), self.type_of(b));
         match (op, ta, tb) {
@@ -1080,7 +1070,10 @@ impl Vm {
                     return Err(self.err(T::ZeroDivisionError, "zero to a negative power"));
                 }
                 if x < 0.0 && x.is_finite() && y.is_finite() && fract(y) != 0.0 {
-                    return self.real_pow_complex(x, y);
+                    return Err(self.err(
+                        T::ValueError,
+                        "negative number cannot be raised to a fractional power",
+                    ));
                 }
                 let r = self.powf(x, y);
                 if r.is_infinite() && x.is_finite() && y.is_finite() {
@@ -1133,20 +1126,11 @@ impl Vm {
             };
             return self.new_big(&r);
         }
-        if let Some((re, im)) = self.complex_of(v)
-            && op != o::INVERT
-        {
-            return if op == o::NEG {
-                self.new_complex(-re, -im)
-            } else {
-                self.new_complex(re, im)
-            };
-        }
         if self.uflags(v) & f::UNARY != 0 {
             return Err(self.need_py());
         }
         if let Some(b) = self.backing_hot(v)
-            && (Vm::is_number(b) || Vm::is_complex(b))
+            && (Vm::is_intlike(b) || b.is_float())
         {
             return self.unary(op, b);
         }
@@ -3826,10 +3810,6 @@ impl Vm {
             (T::int | T::bool, "denominator") => Value::int(1),
             (T::float, "real") => Some(obj),
             (T::float, "imag") => Some(Value::float(0.0)),
-            (T::complex, "real" | "imag") => {
-                let (re, im) = self.complex_of(obj).unwrap_or((0.0, 0.0));
-                Some(Value::float(if n == "real" { re } else { im }))
-            }
             _ if obj.is_obj_kind(ty::EXC as u8) => self.exc_attr(obj, name)?,
             (T::traceback, _) => self.traceback_attr(obj, n)?,
             #[cfg(feature = "re")]
@@ -4138,8 +4118,6 @@ impl Vm {
             return self.func_setattr(obj, &n, name, v);
         } else if self.type_of(obj) == T::function {
             format!("micro-monty does not support setting function attributes ('{n}')")
-        } else if Vm::is_complex(obj) && matches!(n.as_str(), "real" | "imag") {
-            String::from("readonly attribute")
         } else if let (T::int | T::bool | T::float, "real" | "imag")
         | (T::int | T::bool, "numerator" | "denominator") =
             (self.type_of(obj), n.as_str())

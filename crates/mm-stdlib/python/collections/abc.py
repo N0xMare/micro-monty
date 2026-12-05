@@ -49,7 +49,7 @@ _SEQ = '__iter__ __len__ __contains__ __getitem__ '
 _ITER = '__iter__ __next__'
 _BUILTIN = {}
 for _t, _m in ((object, '__hash__'), (int, '__hash__'), (float, '__hash__'),
-               (complex, '__hash__'), (type(None), '__hash__'),
+               (type(None), '__hash__'),
                (str, _SEQ + '__hash__'), (bytes, _SEQ + '__hash__ __buffer__'),
                (tuple, _SEQ + '__hash__'), (list, _SEQ + '__reversed__ -'),
                (range, _SEQ + '__reversed__ __hash__'),

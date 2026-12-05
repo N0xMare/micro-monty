@@ -535,7 +535,7 @@ def _op_setitem(o, k, v):
         v = list(it)
     elif type(o) is bytearray:
         if type(k) is slice:
-            if type(v) is not bytes and type(v) is not bytearray and type(v) not in (int, bool, float, str, complex):
+            if type(v) is not bytes and type(v) is not bytearray and type(v) not in (int, bool, float, str):
                 v = _ba_items(v)
         elif _has_index(v):
             v = _index(v)
@@ -1300,43 +1300,6 @@ def _print(a, sep, end, file, flush):
             print(*parts, **kw)
         raise
     print(*parts, **kw)
-
-
-def _complex_part(x):
-    t = type(x)
-    if hasattr(t, '__complex__'):
-        c = t.__complex__(x)
-        if not isinstance(c, complex):
-            raise TypeError('__complex__ returned non-complex (type ' + type(c).__name__ + ')')
-        return c
-    return _mreal(x)
-
-
-def _complex_real(x):
-    t = type(x)
-    return (isinstance(x, (int, float, complex)) or hasattr(t, '__float__')
-            or hasattr(t, '__index__'))
-
-
-def _complex(a):
-    if len(a) == 1:
-        return complex(_complex_part(a[0]))
-    # CPython's order: `real`'s `__complex__`, the type checks of both,
-    # then `__float__` (else `__index__`) of each that is not complex.
-    # `imag`'s `__complex__` is not used.
-    r = a[0]
-    i = a[1]
-    if hasattr(type(r), '__complex__'):
-        r = _complex_part(r)
-    if not _complex_real(r):
-        raise TypeError(f"complex() argument 'real' must be a real number, not {_type_name(r)}")
-    if not _complex_real(i):
-        raise TypeError(f"complex() argument 'imag' must be a real number, not {_type_name(i)}")
-    if not isinstance(r, complex):
-        r = float(r)
-    if not isinstance(i, complex):
-        i = float(i)
-    return complex(r, i)
 
 
 def _hash(a):
@@ -2157,10 +2120,6 @@ _DIR_EXTRA = {
     '__int__ __mod__ __mul__ __neg__ __pos__ __pow__ __radd__ __rdivmod__ '
     '__rfloordiv__ __rmod__ __rmul__ __round__ __rpow__ __rsub__ '
     '__rtruediv__ __sub__ __truediv__ __trunc__ imag real',
-    'complex': '__abs__ __add__ __bool__ __eq__ __format__ __getattribute__ '
-    '__getnewargs__ __hash__ __mul__ __ne__ __neg__ __pos__ __pow__ __radd__ '
-    '__repr__ __rmul__ __rpow__ __rsub__ __rtruediv__ __sub__ __truediv__ '
-    'imag real',
     'str': '__add__ __format__ __getattribute__ __getnewargs__ __mod__ __mul__ '
     '__rmod__ __rmul__ __sizeof__',
     'bytes': '__add__ __buffer__ __bytes__ __getattribute__ __getnewargs__ '
@@ -2325,7 +2284,7 @@ def _sum_rest(total, x, it, stage, lo):
     if x is not _MISSING:
         total = total + x
         stage += 1
-        lo = 0j if stage == 2 else 0.0
+        lo = 0.0
     if stage == 0:
         stage = 1
         if type(total) is int and -9223372036854775808 <= total <= 9223372036854775807:
@@ -2379,39 +2338,6 @@ def _sum_rest(total, x, it, stage, lo):
                 hi = t
             else:
                 return hi + lo if lo != 0.0 and lo - lo == 0.0 else hi
-        lo = 0j
-    if stage == 2 and type(total) is complex:
-        stage = 3
-        re, im = total.real, total.imag
-        rlo, ilo = lo.real, lo.imag
-        for x in it:
-            t = type(x)
-            if t is complex:
-                f = x.real
-                g = x.imag
-                t = im + g
-                if abs(im) >= abs(g):
-                    ilo += (im - t) + g
-                else:
-                    ilo += (g - t) + im
-                im = t
-            elif t is int or t is bool:
-                f = float(x)
-            elif t is float:
-                f = x
-            else:
-                total = complex(re + rlo if rlo != 0.0 and rlo - rlo == 0.0 else re,
-                                im + ilo if ilo != 0.0 and ilo - ilo == 0.0 else im) + x
-                break
-            t = re + f
-            if abs(re) >= abs(f):
-                rlo += (re - t) + f
-            else:
-                rlo += (f - t) + re
-            re = t
-        else:
-            return complex(re + rlo if rlo != 0.0 and rlo - rlo == 0.0 else re,
-                           im + ilo if ilo != 0.0 and ilo - ilo == 0.0 else im)
     for x in it:
         total = total + x
     return total
@@ -3106,8 +3032,6 @@ def _pow_slot(t):
             return 'i'
         if k is float:
             return 'f'
-        if k is complex:
-            return 'c'
         d = getattr(k, '__dict__', None)
         if d is not None and ('__pow__' in d or '__rpow__' in d):
             return 'u'
@@ -3121,10 +3045,6 @@ def _pow_call(slot, v, w, z):
         return NotImplemented
     if slot == 'f':
         raise TypeError('pow() 3rd argument not allowed unless all arguments are integers')
-    if slot == 'c':
-        if isinstance(v, (int, float, complex)) and isinstance(w, (int, float, complex)):
-            raise ValueError('complex modulo')
-        return NotImplemented
     # `slot_nb_power` with a modulus (3.14 tries `__rpow__` too).
     return _slot_full(v, w, '__pow__', '__rpow__', _pow_slot, z)
 

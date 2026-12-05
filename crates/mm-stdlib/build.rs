@@ -245,7 +245,6 @@ fn check_feature_graph(found: &[(String, PathBuf)]) -> Result<(), String> {
             let needed = match import.split('.').next().unwrap_or(&import) {
                 "sys" | "math" | "_mm" | "__future__" => continue,
                 "asyncio" => String::from("mod-asyncio"),
-                "cmath" => String::from("mod-cmath"),
                 "json" => String::from("mod-json"),
                 top => {
                     let provider = found
