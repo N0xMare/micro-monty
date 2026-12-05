@@ -387,12 +387,6 @@ print(r[0], r[-1], len(r), isinstance(r, tuple), r == (3, 1, 7))
 c, i, t = r
 print(c, i, t, tuple.count(r, 7), tuple.index(r, 7))
 print(r._replace(count=9).count, R._make([4, 5, 6]).index, R.count.__doc__)
-match r:
-    case R(c, i, t):
-        print('positional', c, i, t)
-match r:
-    case R(count=c, index=i):
-        print('keywords', c, i)
 try:
     r.count = 5
 except AttributeError:
@@ -416,8 +410,6 @@ print(r)";
 3 7 3 True True
 3 1 7 1 2
 9 5 Alias for field number 0
-positional 3 1 7
-keywords 3 1
 read-only 3
 R(count=3, index=1, total=7)
 "

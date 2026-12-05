@@ -11,7 +11,7 @@ use mm_compile::{
     CompileError,
     ast::{
         BinOp, BoolOp, ClassDef, CmpOp, Comprehension, Const, Expr, ExprKind, FPart, FuncDef,
-        Keyword, Param, Params, Pattern, PatternKind, Pos, Stmt, StmtKind, UnaryOp,
+        Keyword, Param, Params, Pos, Stmt, StmtKind, UnaryOp,
     },
 };
 use mm_core::Value;
@@ -499,22 +499,6 @@ impl Build<'_> {
                     &[("items", items), ("body", b), ("type_comment", no)],
                     p,
                 )
-            }
-            StmtKind::Match(subject, cases) => {
-                let sub = self.expr(subject, Ctx::Load)?;
-                let mut v = Vec::with_capacity(cases.len());
-                for c in cases {
-                    let pat = self.pattern(&c.pattern)?;
-                    let g = self.opt(c.guard.as_ref(), Ctx::Load)?;
-                    let b = self.stmts(&c.body)?;
-                    v.push(self.node(
-                        "match_case",
-                        &[("pattern", pat), ("guard", g), ("body", b)],
-                        None,
-                    )?);
-                }
-                let cases = self.list(&v)?;
-                self.node("Match", &[("subject", sub), ("cases", cases)], p)
             }
         }
     }
@@ -1050,83 +1034,6 @@ impl Build<'_> {
     /// A chain operand: the node `expr` built already, else `e`'s.
     fn chained(&mut self, chained: Option<Value>, e: &Expr) -> R {
         chained.map_or_else(|| self.expr(e, Ctx::Load), Ok)
-    }
-
-    fn patterns(&mut self, ps: &[Pattern]) -> R {
-        let v = ps
-            .iter()
-            .map(|p| self.pattern(p))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.list(&v)
-    }
-
-    fn pattern(&mut self, pat: &Pattern) -> R {
-        let p = Some(pat.pos);
-        match &pat.kind {
-            PatternKind::Value(e) => {
-                let v = self.expr(e, Ctx::Load)?;
-                self.node("MatchValue", &[("value", v)], p)
-            }
-            PatternKind::Singleton(c) => {
-                let v = self.constant(c)?;
-                self.node("MatchSingleton", &[("value", v)], p)
-            }
-            PatternKind::Sequence(ps) => {
-                let ps = self.patterns(ps)?;
-                self.node("MatchSequence", &[("patterns", ps)], p)
-            }
-            PatternKind::Star(n) => {
-                let n = self.opt_str(n.as_ref())?;
-                self.node("MatchStar", &[("name", n)], p)
-            }
-            PatternKind::Mapping {
-                keys,
-                patterns,
-                rest,
-            } => {
-                let ks = self.exprs(keys, Ctx::Load)?;
-                let ps = self.patterns(patterns)?;
-                let r = self.opt_str(rest.as_ref())?;
-                self.node(
-                    "MatchMapping",
-                    &[("keys", ks), ("patterns", ps), ("rest", r)],
-                    p,
-                )
-            }
-            PatternKind::Class {
-                cls,
-                patterns,
-                kwd_attrs,
-                kwd_patterns,
-            } => {
-                let c = self.expr(cls, Ctx::Load)?;
-                let ps = self.patterns(patterns)?;
-                let ka = self.strs(kwd_attrs)?;
-                let kp = self.patterns(kwd_patterns)?;
-                self.node(
-                    "MatchClass",
-                    &[
-                        ("cls", c),
-                        ("patterns", ps),
-                        ("kwd_attrs", ka),
-                        ("kwd_patterns", kp),
-                    ],
-                    p,
-                )
-            }
-            PatternKind::As(inner, n) => {
-                let i = match inner {
-                    Some(i) => self.pattern(i)?,
-                    None => Value::NONE,
-                };
-                let n = self.opt_str(n.as_ref())?;
-                self.node("MatchAs", &[("pattern", i), ("name", n)], p)
-            }
-            PatternKind::Or(ps) => {
-                let ps = self.patterns(ps)?;
-                self.node("MatchOr", &[("patterns", ps)], p)
-            }
-        }
     }
 }
 

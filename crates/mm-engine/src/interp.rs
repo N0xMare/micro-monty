@@ -5545,19 +5545,6 @@ impl Vm {
                     ("_op_fmt", &[v, smi(conv as usize), spec_v])
                 );
             }
-            op::MATCH => {
-                let k = u8::try_from(opd!(0)).unwrap_or(u8::MAX);
-                let r = opd!(1);
-                let n = opd!(2);
-                let a = if k >= 3 { reg!(r) } else { Value::NONE };
-                let b = if k == 5 { reg!(r + 1) } else { Value::NONE };
-                op_result!(
-                    self.match_step(k, acc, a, b, n),
-                    5,
-                    Cont::None,
-                    ("_op_match", &[smi(k as usize), acc, a, b, smi(n)])
-                );
-            }
             op::DEL_ATTR => {
                 let name = code.names[opd!(0)];
                 let del = if Vm::writes_shared(code) {

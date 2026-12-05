@@ -11,8 +11,7 @@
 //! paths) and still find the right scope.
 
 use crate::ast::{
-    ClassDef, Comprehension, Expr, ExprKind, FPart, FuncDef, Module, Params, Pattern, PatternKind,
-    Pos, Stmt, StmtKind,
+    ClassDef, Comprehension, Expr, ExprKind, FPart, FuncDef, Module, Params, Pos, Stmt, StmtKind,
 };
 use crate::error::CompileError;
 use alloc::{
@@ -544,68 +543,6 @@ impl Builder {
                     }
                 }
                 self.body(body)?;
-            }
-            StmtKind::Match(subject, cases) => {
-                self.expr(subject)?;
-                for c in cases {
-                    self.pattern(&c.pattern)?;
-                    if let Some(g) = &c.guard {
-                        self.expr(g)?;
-                    }
-                    self.body(&c.body)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The names a pattern binds and the expressions it evaluates.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn pattern(&mut self, p: &Pattern) -> Result<(), CompileError> {
-        match &p.kind {
-            PatternKind::Value(e) => self.expr(e)?,
-            PatternKind::Singleton(_) => {}
-            PatternKind::Sequence(items) | PatternKind::Or(items) => {
-                for x in items {
-                    self.pattern(x)?;
-                }
-            }
-            PatternKind::Star(name) => {
-                if let Some(n) = name {
-                    self.def_name(n, p.pos)?;
-                }
-            }
-            PatternKind::Mapping {
-                keys,
-                patterns,
-                rest,
-            } => {
-                for (k, x) in keys.iter().zip(patterns) {
-                    self.expr(k)?;
-                    self.pattern(x)?;
-                }
-                if let Some(n) = rest {
-                    self.def_name(n, p.pos)?;
-                }
-            }
-            PatternKind::Class {
-                cls,
-                patterns,
-                kwd_patterns,
-                ..
-            } => {
-                self.expr(cls)?;
-                for x in patterns.iter().chain(kwd_patterns) {
-                    self.pattern(x)?;
-                }
-            }
-            PatternKind::As(inner, name) => {
-                if let Some(x) = inner {
-                    self.pattern(x)?;
-                }
-                if let Some(n) = name {
-                    self.def_name(n, p.pos)?;
-                }
             }
         }
         Ok(())

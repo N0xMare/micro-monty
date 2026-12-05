@@ -92,6 +92,3 @@ class R(metaclass=OnlyInit):
 
 
 print(R.registry, type(R).__name__)
-match 5:
-    case Intish():
-        print('matched Intish')

@@ -55,7 +55,7 @@ pub mod symtable;
 
 #[cfg(feature = "bundled")]
 pub use compiler::compile_bundled;
-pub use compiler::{MAX_NESTING, Options, compile, match_kind};
+pub use compiler::{MAX_NESTING, Options, compile};
 pub use encode::{DecodeError, SharedStrings, section};
 pub use error::{CompileError, ErrorData};
 

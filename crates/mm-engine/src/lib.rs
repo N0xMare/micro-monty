@@ -116,7 +116,6 @@ pub mod intops;
 #[cfg(feature = "json")]
 mod json;
 mod lifecycle;
-mod matching;
 mod mmmod;
 #[doc(hidden)]
 #[allow(

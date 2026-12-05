@@ -338,11 +338,6 @@ fn import_time_imports(body: &[Stmt], out: &mut Vec<String>) {
                 import_time_imports(b, out);
             }
             StmtKind::With(_, a, _) => import_time_imports(a, out),
-            StmtKind::Match(_, cases) => {
-                for c in cases {
-                    import_time_imports(&c.body, out);
-                }
-            }
             StmtKind::Try {
                 body,
                 handlers,

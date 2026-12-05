@@ -11,8 +11,7 @@
 
 use mm_compile::ast::{
     Alias, Anchor, BinOp, BoolOp, ClassDef, CmpOp, Comprehension, Const, Expr, ExprKind, FPart,
-    FuncDef, Handler, Keyword, MatchCase, Module, Param, Params, Pattern, PatternKind, Pos, Stmt,
-    StmtKind, UnaryOp, WithItem,
+    FuncDef, Handler, Keyword, Module, Param, Params, Pos, Stmt, StmtKind, UnaryOp, WithItem,
 };
 use mm_compile::{CompileError, MAX_NESTING};
 use ruff_python_ast as ra;
@@ -569,21 +568,8 @@ impl Lower<'_> {
                 StmtKind::With(items, self.body(&w.body)?, w.is_async)
             }
             ra::Stmt::Match(m) => {
-                let subject = self.expr(&m.subject)?;
-                let mut cases = Vec::with_capacity(m.cases.len());
-                for c in &m.cases {
-                    let pattern = self.pattern(&c.pattern)?;
-                    let guard = match &c.guard {
-                        Some(g) => Some(self.expr(g)?),
-                        None => None,
-                    };
-                    cases.push(MatchCase {
-                        pattern,
-                        guard,
-                        body: self.body(&c.body)?,
-                    });
-                }
-                StmtKind::Match(subject, cases)
+                let s = m.start().to_usize();
+                return Err(unsupported("match statements", self.lines.pos(s, s + 5)));
             }
             ra::Stmt::TypeAlias(_) => return Err(unsupported("type aliases", pos)),
             ra::Stmt::IpyEscapeCommand(_) => {
@@ -592,76 +578,6 @@ impl Lower<'_> {
         };
         self.depth -= 1;
         Ok(Stmt { kind, pos })
-    }
-
-    fn pattern(&mut self, p: &ra::Pattern) -> R<Pattern> {
-        let pos = self.pos(p);
-        self.enter(pos)?;
-        let name = |n: &ra::Identifier| n.id.as_str().to_string();
-        let kind = match p {
-            ra::Pattern::MatchValue(v) => PatternKind::Value(self.expr(&v.value)?),
-            ra::Pattern::MatchSingleton(v) => PatternKind::Singleton(match v.value {
-                ra::Singleton::None => Const::None,
-                ra::Singleton::True => Const::Bool(true),
-                ra::Singleton::False => Const::Bool(false),
-            }),
-            ra::Pattern::MatchSequence(v) => {
-                let mut items = Vec::with_capacity(v.patterns.len());
-                for x in &v.patterns {
-                    items.push(self.pattern(x)?);
-                }
-                PatternKind::Sequence(items)
-            }
-            ra::Pattern::MatchStar(v) => PatternKind::Star(v.name.as_ref().map(name)),
-            ra::Pattern::MatchMapping(v) => {
-                let mut keys = Vec::with_capacity(v.keys.len());
-                let mut patterns = Vec::with_capacity(v.patterns.len());
-                for (k, x) in v.keys.iter().zip(&v.patterns) {
-                    keys.push(self.expr(k)?);
-                    patterns.push(self.pattern(x)?);
-                }
-                PatternKind::Mapping {
-                    keys,
-                    patterns,
-                    rest: v.rest.as_ref().map(name),
-                }
-            }
-            ra::Pattern::MatchClass(v) => {
-                let cls = self.expr(&v.cls)?;
-                let mut patterns = Vec::new();
-                for x in &v.arguments.patterns {
-                    patterns.push(self.pattern(x)?);
-                }
-                let mut kwd_attrs = Vec::new();
-                let mut kwd_patterns = Vec::new();
-                for k in &v.arguments.keywords {
-                    kwd_attrs.push(name(&k.attr));
-                    kwd_patterns.push(self.pattern(&k.pattern)?);
-                }
-                PatternKind::Class {
-                    cls,
-                    patterns,
-                    kwd_attrs,
-                    kwd_patterns,
-                }
-            }
-            ra::Pattern::MatchAs(v) => {
-                let inner = match &v.pattern {
-                    Some(x) => Some(Box::new(self.pattern(x)?)),
-                    None => None,
-                };
-                PatternKind::As(inner, v.name.as_ref().map(name))
-            }
-            ra::Pattern::MatchOr(v) => {
-                let mut items = Vec::with_capacity(v.patterns.len());
-                for x in &v.patterns {
-                    items.push(self.pattern(x)?);
-                }
-                PatternKind::Or(items)
-            }
-        };
-        self.depth -= 1;
-        Ok(Pattern { kind, pos })
     }
 
     fn params(&mut self, p: &ra::Parameters) -> R<Box<Params>> {

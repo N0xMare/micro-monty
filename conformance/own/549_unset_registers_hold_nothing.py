@@ -140,20 +140,10 @@ def spent_argument(range=first):
     return t
 
 
-def alternative():
-    # A capture's register while a later alternative of an or-pattern
-    # runs: the one before it stored to it, or failed first.
-    box = Box()
-    (0, load())
-    match box:
-        case [a] | Box(size=a):
-            return a
-
-
 SHAPES = [
     argument, fourth_argument, loop, display, method, reserved, above,
     range_arguments, descriptor, operand, unpacking, subscript,
-    spent_argument, alternative,
+    spent_argument,
 ]
 for shape in SHAPES:
     try:

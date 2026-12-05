@@ -91,13 +91,6 @@ def with_target(items):
     return x
 
 
-def match_case(subject):
-    match subject:
-        case [item] if (x := item) > 0:
-            pass
-    return x
-
-
 def comprehension(items):
     result = [(x := item) for item in items if item > 0]
     return x
@@ -129,7 +122,6 @@ for fn, bound, unbound, expected in (
     (for_else, [41], [], 41),
     (try_except_finally, True, False, 'ValueError'),
     (with_target, ((1, 2), 47), ((1,), 47), 47),
-    (match_case, [53], [], 53),
     (comprehension, [-1, 59], [-1], 59),
     (assert_message, True, False, 67),
     (deleted, False, True, 43),

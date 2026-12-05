@@ -155,13 +155,6 @@ const CPYTHON: &[(&str, &str, &str, u32, u32)] = &[
         3,
     ),
     (
-        "match x:\npass",
-        "IndentationError",
-        "expected an indented block after 'match' statement on line 1",
-        2,
-        1,
-    ),
-    (
         "f(**{}, *a)",
         "SyntaxError",
         "iterable argument unpacking follows keyword argument unpacking",

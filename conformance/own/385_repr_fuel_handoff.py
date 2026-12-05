@@ -16,9 +16,6 @@ try:
     {}[tuple(range(500))]
 except KeyError as e:
     print(len(str(e)))
-x = {'k': [1]*1000}
-match x:
-    case {'k': [1, *rest]}: print(len(rest))
 print(len(str([b]*20)))
 a=[0]
 for _ in range(10): a=[a,a]

@@ -189,9 +189,6 @@ class MyMap(Mapping):
 m = MyMap(a=1, b=2)
 print(isinstance(m, Mapping), isinstance(m, MutableMapping), 'a' in m, m.get('z', 0), list(m.keys()), list(m.items()), list(m.values()))
 print(m == {'a': 1, 'b': 2}, m.keys() & {'a'}, len(m), dict(m), isinstance(m.keys(), Set), m.keys() == {'a', 'b'})
-match m:
-    case {'a': x, **rest}:
-        print('matched', x, rest)
 
 
 class MySeq(Sequence):
@@ -207,9 +204,6 @@ class MySeq(Sequence):
 
 s = MySeq(1, 2, 3, 2)
 print(list(s), 2 in s, s.index(2), s.count(2), list(reversed(s)), isinstance(s, Reversible))
-match s:
-    case [a, *rest]:
-        print('seq', a, rest)
 try:
     s.index(9)
 except ValueError as e:

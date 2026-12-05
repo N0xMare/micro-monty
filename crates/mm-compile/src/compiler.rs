@@ -28,10 +28,6 @@ use alloc::{
     vec::Vec,
 };
 
-mod matching;
-
-pub use matching::kind as match_kind;
-
 /// Deepest expression or statement nesting the compiler accepts; deeper source
 /// is a `RecursionError` at compile time. Keeps every recursive pass (lowering,
 /// symbol table, code generation, `Drop`) well inside a 2 MiB stack.
@@ -181,11 +177,6 @@ fn finally_warnings(
             StmtKind::FunctionDef(f) => finally_warnings(&f.body, false, false, d, out),
             StmtKind::ClassDef(c) => finally_warnings(&c.body, false, false, d, out),
             StmtKind::With(_, b, _) => finally_warnings(b, in_fin, loop_in_fin, d, out),
-            StmtKind::Match(_, cases) => {
-                for c in cases {
-                    finally_warnings(&c.body, in_fin, loop_in_fin, d, out);
-                }
-            }
             _ => {}
         }
     }
@@ -1427,7 +1418,6 @@ impl<'a> Compiler<'a> {
                 }
                 self.with_stmt(items, body, s.pos, *is_async)
             }
-            StmtKind::Match(subject, cases) => self.match_stmt(subject, cases),
             StmtKind::ImportFrom(module, names) => {
                 #[cfg(feature = "bundled")]
                 if let Some(natives) = self.natives

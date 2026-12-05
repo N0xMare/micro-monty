@@ -6,28 +6,47 @@ Tags are those of `summary.md`. `call-external` cases use mm's CLI fixture emula
 
 | Tag | Cases | Pass | Fail | Skip | Crash | Timeout | Error |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `cpython` | 568 | 550 | 18 | 0 | 0 | 0 | 0 |
+| `cpython` | 568 | 532 | 36 | 0 | 0 | 0 | 0 |
 | `host` | 81 | 66 | 3 | 12 | 0 | 0 | 0 |
 | `monty-specific` | 8 | 2 | 6 | 0 | 0 | 0 | 0 |
 | `excluded` | 69 | 0 | 0 | 69 | 0 | 0 | 0 |
-| total | 726 | 618 | 27 | 81 | 0 | 0 | 0 |
+| total | 726 | 600 | 45 | 81 | 0 | 0 | 0 |
 
-## Failures by first cause (27)
+## Failures by first cause (45)
 
 The first thing that stops each case: a feature `mm` reports it does not support, a 64-bit int limit (`bigint`), one int operation's work past about 50 ms (`int work cap`, docs/spec.md §11), a builtin it lacks, else how the result differs (`wrong output`, `wrong exception`, `wrong traceback`, `no exception raised`, `unexpected <Type>`), or `crash`/`timeout`. Largest first, to order the milestones.
 
 | Cause | Cases | Examples |
 |---|---:|---|
+| does not support match statements | 18 | `match__all.py`, `match__async.py`, `match__body_traceback.py` |
 | unexpected AssertionError | 16 | `bytes__percent_format.py`, `collections__deque.py`, `collections__namedtuple.py` |
 | missing builtin | 7 | `builtin__eval_exec.py`, `builtin__exec_import_traceback.py`, `builtin__exec_namespaces.py` |
 | wrong exception | 2 | `fstring__error_invalid_spec.py`, `fstring__error_invalid_spec_str.py` |
 | int work cap | 1 | `builtin__math_funcs.py` |
 | no exception raised | 1 | `import__star_error.py` |
 
-## Failing cases (27)
+## Failing cases (45)
 
 | Case | Tag | Status | Cause | Reason |
 |---|---|---|---|---|
+| `match__all.py` | cpython | fail | does not support match statements | unexpected exception: SyntaxError: micro-monty does not support match statements |
+| `match__async.py` | cpython | fail | does not support match statements | unexpected exception: SyntaxError: micro-monty does not support match statements |
+| `match__body_traceback.py` | cpython | fail | does not support match statements | traceback line 2: expected …e "match__body_traceback.py", line 11, in &lt;module>, got …e "match__body_traceback.py", line 2 |
+| `match__class_error_traceback.py` | cpython | fail | does not support match statements | traceback line 2: expected …__class_error_traceback.py", line 17, in &lt;module>, got …__class_error_traceback.py", line 11 |
+| `match__error_as_duplicate.py` | cpython | fail | does not support match statements | traceback line 2: expected …atch__error_as_duplicate.py", line 2, got …atch__error_as_duplicate.py", line 1 |
+| `match__error_capture_unreachable.py` | cpython | fail | does not support match statements | traceback line 2: expected …rror_capture_unreachable.py", line 2, got …rror_capture_unreachable.py", line 1 |
+| `match__error_different_names.py` | cpython | fail | does not support match statements | traceback line 2: expected …h__error_different_names.py", line 2, got …h__error_different_names.py", line 1 |
+| `match__error_duplicate_bigint_key.py` | cpython | fail | does not support match statements | traceback line 2: expected …ror_duplicate_bigint_key.py", line 2, got …ror_duplicate_bigint_key.py", line 1 |
+| `match__error_duplicate_binary_complex_key.py` | cpython | fail | does not support match statements | traceback line 2: expected …icate_binary_complex_key.py", line 2, got …icate_binary_complex_key.py", line 1 |
+| `match__error_duplicate_complex_key.py` | cpython | fail | does not support match statements | traceback line 2: expected …or_duplicate_complex_key.py", line 2, got …or_duplicate_complex_key.py", line 1 |
+| `match__error_duplicate_int_key.py` | cpython | fail | does not support match statements | traceback line 2: expected …_error_duplicate_int_key.py", line 2, got …_error_duplicate_int_key.py", line 1 |
+| `match__error_duplicate_key.py` | cpython | fail | does not support match statements | traceback line 2: expected …tch__error_duplicate_key.py", line 2, got …tch__error_duplicate_key.py", line 1 |
+| `match__error_duplicate_name.py` | cpython | fail | does not support match statements | traceback line 2: expected …ch__error_duplicate_name.py", line 2, got …ch__error_duplicate_name.py", line 1 |
+| `match__error_duplicate_zero_key.py` | cpython | fail | does not support match statements | traceback line 2: expected …error_duplicate_zero_key.py", line 2, got …error_duplicate_zero_key.py", line 1 |
+| `match__error_multiple_stars.py` | cpython | fail | does not support match statements | traceback line 2: expected …ch__error_multiple_stars.py", line 2, got …ch__error_multiple_stars.py", line 1 |
+| `match__error_or_wildcard_unreachable.py` | cpython | fail | does not support match statements | traceback line 2: expected …_or_wildcard_unreachable.py", line 2, got …_or_wildcard_unreachable.py", line 1 |
+| `match__error_repeated_attr.py` | cpython | fail | does not support match statements | traceback line 2: expected …tch__error_repeated_attr.py", line 6, got …tch__error_repeated_attr.py", line 5 |
+| `match__error_wildcard_unreachable.py` | cpython | fail | does not support match statements | traceback line 2: expected …ror_wildcard_unreachable.py", line 2, got …ror_wildcard_unreachable.py", line 1 |
 | `bytes__percent_format.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
 | `collections__deque.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError: a NaN element makes the ordering false |
 | `collections__namedtuple.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError: a NaN element leaves the pair unordered |

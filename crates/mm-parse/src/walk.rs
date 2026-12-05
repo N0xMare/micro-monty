@@ -14,10 +14,7 @@
 use alloc::{string::String, vec::Vec};
 use mm_compile::{
     CompileError, MAX_NESTING,
-    ast::{
-        Comprehension, Const, Expr, ExprKind, FPart, Params, Pattern, PatternKind, Pos, Stmt,
-        StmtKind,
-    },
+    ast::{Comprehension, Const, Expr, ExprKind, FPart, Params, Pos, Stmt, StmtKind},
 };
 
 use crate::parser::{MARK, MARK_CLASS, MARK_ENTER};
@@ -199,49 +196,6 @@ impl Walk<'_> {
                 }
                 self.body(body)?;
             }
-            StmtKind::Match(subject, cases) => {
-                self.expr(subject)?;
-                for c in cases {
-                    self.pattern(&c.pattern)?;
-                    if let Some(g) = &c.guard {
-                        self.expr(g)?;
-                    }
-                    self.body(&c.body)?;
-                }
-            }
-        }
-        self.depth -= 1;
-        Ok(())
-    }
-
-    fn pattern(&mut self, p: &Pattern) -> R {
-        self.enter(p.pos)?;
-        match &p.kind {
-            PatternKind::Value(e) => self.expr(e)?,
-            PatternKind::Singleton(_) | PatternKind::Star(_) | PatternKind::As(None, _) => {}
-            PatternKind::Sequence(items) | PatternKind::Or(items) => {
-                for x in items {
-                    self.pattern(x)?;
-                }
-            }
-            PatternKind::Mapping { keys, patterns, .. } => {
-                for (k, x) in keys.iter().zip(patterns) {
-                    self.expr(k)?;
-                    self.pattern(x)?;
-                }
-            }
-            PatternKind::Class {
-                cls,
-                patterns,
-                kwd_patterns,
-                ..
-            } => {
-                self.expr(cls)?;
-                for x in patterns.iter().chain(kwd_patterns) {
-                    self.pattern(x)?;
-                }
-            }
-            PatternKind::As(Some(x), _) => self.pattern(x)?,
         }
         self.depth -= 1;
         Ok(())

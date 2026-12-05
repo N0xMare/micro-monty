@@ -66,17 +66,6 @@ print(re.match(r'(a)?(?(1)b|c)', 'ab'), re.match(r'(a)?(?(1)b|c)', 'c'), re.matc
 print(re.findall(r'(<)?\w+(?(1)>)', '<a> b <c'))
 print(re.search('é', 'café'), re.search('€x', 'a€x'), re.findall('ü', 'üü'))
 
-print('-- match_keys')
-for v in ({-1: 'a'}, {1.5: 'b'}, {b'k': 'c'}, {-2.5: 'd'}, {1j: 'e'}, {-1-1j: 'f'}, {2+3j: 'g'}):
-    match v:
-        case {-1: x}: print('neg', x)
-        case {1.5: x}: print('float', x)
-        case {b'k': x}: print('bytes', x)
-        case {-2.5: x}: print('negf', x)
-        case {1j: x}: print('cplx', x)
-        case {-1-1j: x}: print('ncplx', x)
-        case {2+3j: x}: print('sum', x)
-
 print('-- gen_repr')
 def g():
     yield 1

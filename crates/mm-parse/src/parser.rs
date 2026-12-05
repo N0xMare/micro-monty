@@ -22,8 +22,7 @@ use mm_compile::{
     CompileError, MAX_NESTING,
     ast::{
         Alias, Anchor, BinOp, BoolOp, ClassDef, CmpOp, Comprehension, Const, Expr, ExprKind, FPart,
-        FuncDef, Handler, Keyword, MatchCase, Param, Params, Pattern, PatternKind, Pos, Stmt,
-        StmtKind, UnaryOp, WithItem,
+        FuncDef, Handler, Keyword, Param, Params, Pos, Stmt, StmtKind, UnaryOp, WithItem,
     },
 };
 
@@ -1833,313 +1832,36 @@ impl<'s, 'a> Parser<'s, 'a> {
     }
 
     fn match_stmt(&mut self, out: &mut Vec<Stmt>) -> R<()> {
-        let start = self.bump().s;
-        let line = self.line_of(start);
-        // Subject: star_named_expression ',' ... | named_expression.
-        let ss = self.start();
-        let first = if self.cur() == T::Star {
-            self.starred(false)?
-        } else {
-            self.named_expression()?
-        };
-        let subject = if self.cur() == T::Comma {
-            let mut elts = vec![first];
-            while self.eat(T::Comma) {
-                if self.cur() == T::Colon {
-                    break;
-                }
-                elts.push(self.star_named_expression()?);
-            }
-            Expr::new(ExprKind::Tuple(elts), self.span(ss))
-        } else {
-            first
-        };
-        self.expect_colon(false)?;
-        if !self.eat(T::Newline) {
+        let t = self.bump();
+        let pos = self.lines.pos(t.s, t.e);
+        // Skip the header line and its indented suite so later syntax errors
+        // still win over the unsupported-construct error (matching ruff).
+        while !matches!(self.cur(), T::Newline | T::End | T::Error) {
+            self.bump();
+        }
+        if self.cur() == T::Error {
             return Err(self.fail());
         }
-        if self.cur() != T::Indent {
-            let t = self.tok();
-            if t.k == T::Error {
+        if self.eat(T::Newline) && self.eat(T::Indent) {
+            let mut depth = 1usize;
+            while depth > 0 && !matches!(self.cur(), T::End | T::Error) {
+                match self.cur() {
+                    T::Indent => depth += 1,
+                    T::Dedent => depth -= 1,
+                    _ => {}
+                }
+                self.bump();
+            }
+            if self.cur() == T::Error {
                 return Err(self.fail());
             }
-            return Err(CompileError::from(mm_compile::ErrorData {
-                kind: "IndentationError",
-                msg: format!("expected an indented block after 'match' statement on line {line}"),
-                pos: self.lines.pos(t.s, t.e),
-            }));
         }
-        self.bump();
-        let mut cases = Vec::new();
-        loop {
-            let t = self.tok();
-            if !self.is_name(t, "case") {
-                return Err(self.fail());
-            }
-            self.bump();
-            let cline = self.line_of(t.s);
-            let pattern = self.patterns()?;
-            let guard = if self.eat(T::If) {
-                Some(self.named_expression()?)
-            } else {
-                None
-            };
-            self.expect_colon(false)?;
-            let body = self.block("'case' statement", cline)?;
-            cases.push(MatchCase {
-                pattern,
-                guard,
-                body,
-            });
-            if self.eat(T::Dedent) || self.cur() == T::End {
-                break;
-            }
-        }
-        let pos = self.span(start);
+        let m = self.unsupported("match statements", pos, MARK);
         out.push(Stmt {
-            kind: StmtKind::Match(subject, cases),
+            kind: StmtKind::Expr(m),
             pos,
         });
         Ok(())
-    }
-
-    /// `patterns`: an open sequence or one pattern.
-    fn patterns(&mut self) -> R<Pattern> {
-        let s = self.start();
-        let first = self.maybe_star_pattern()?;
-        if self.cur() != T::Comma {
-            if matches!(first.kind, PatternKind::Star(_)) {
-                return Err(self.fail());
-            }
-            return Ok(first);
-        }
-        let mut items = vec![first];
-        while self.eat(T::Comma) {
-            if matches!(self.cur(), T::Colon | T::If) {
-                break;
-            }
-            items.push(self.maybe_star_pattern()?);
-        }
-        Ok(Pattern {
-            kind: PatternKind::Sequence(items),
-            pos: self.span(s),
-        })
-    }
-
-    fn maybe_star_pattern(&mut self) -> R<Pattern> {
-        if self.cur() == T::Star {
-            let s = self.bump().s;
-            let name = self.name()?;
-            let name = (name != "_").then_some(name);
-            return Ok(Pattern {
-                kind: PatternKind::Star(name),
-                pos: self.span(s),
-            });
-        }
-        self.pattern()
-    }
-
-    /// `or_pattern ['as' NAME]`. (Nesting needs brackets, which the
-    /// pre-scan bounds; the final walk counts the depth.)
-    fn pattern(&mut self) -> R<Pattern> {
-        let s = self.start();
-        let mut alts = vec![self.closed_pattern()?];
-        while self.eat(T::Vbar) {
-            alts.push(self.closed_pattern()?);
-        }
-        let mut p = if alts.len() == 1 {
-            alts.pop().ok_or_else(|| self.fail())?
-        } else {
-            Pattern {
-                kind: PatternKind::Or(alts),
-                pos: self.span(s),
-            }
-        };
-        if self.eat(T::As) {
-            let t = self.tok();
-            let name = self.name()?;
-            if name == "_" {
-                return Err(self.err_at("cannot use '_' as a target", t.s, t.e));
-            }
-            p = Pattern {
-                kind: PatternKind::As(Some(Box::new(p)), Some(name)),
-                pos: self.span(s),
-            };
-        }
-        Ok(p)
-    }
-
-    /// A literal pattern's value: `[-]number [(+|-) imaginary]`, built the
-    /// way an expression would be (folding a negated literal).
-    fn number_pattern(&mut self) -> R<Expr> {
-        let s = self.start();
-        let neg = self.cur() == T::Minus;
-        let at = usize::from(neg);
-        if !matches!(self.peek(at).k, T::Int | T::Float | T::Complex)
-            || matches!(
-                self.peek(at + 1).k,
-                T::LPar | T::LSqb | T::Dot | T::DoubleStar
-            )
-        {
-            return Err(self.fail());
-        }
-        let left = if neg { self.unary()? } else { self.atom()? };
-        let op = match self.cur() {
-            T::Plus => BinOp::Add,
-            T::Minus => BinOp::Sub,
-            _ => return Ok(left),
-        };
-        self.bump();
-        if self.cur() != T::Complex {
-            return Err(self.fail());
-        }
-        let right = self.atom()?;
-        Ok(self.binop(s, left, op, right))
-    }
-
-    /// A name or dotted name.
-    fn name_or_attr(&mut self) -> R<Expr> {
-        let t = self.tok();
-        let name = self.name()?;
-        let mut e = Expr::new(ExprKind::Name(name), self.lines.pos(t.s, t.e));
-        while self.eat(T::Dot) {
-            let attr = self.name()?;
-            e = Expr::new(ExprKind::Attribute(Box::new(e), attr), self.span(t.s));
-        }
-        Ok(e)
-    }
-
-    #[allow(clippy::too_many_lines, reason = "one arm per pattern kind")]
-    fn closed_pattern(&mut self) -> R<Pattern> {
-        let t = self.tok();
-        let kind = match t.k {
-            T::Minus | T::Int | T::Float | T::Complex => PatternKind::Value(self.number_pattern()?),
-            T::Str | T::FStart => PatternKind::Value(self.strings()?),
-            T::None | T::True | T::False => {
-                self.bump();
-                PatternKind::Singleton(match t.k {
-                    T::None => Const::None,
-                    k => Const::Bool(k == T::True),
-                })
-            }
-            T::Name => {
-                let e = self.name_or_attr()?;
-                if self.eat(T::LPar) {
-                    let mut patterns = Vec::new();
-                    let mut kwd_attrs = Vec::new();
-                    let mut kwd_patterns = Vec::new();
-                    while self.cur() != T::RPar {
-                        if self.cur() == T::Name && self.peek(1).k == T::Equal {
-                            kwd_attrs.push(self.name()?);
-                            self.bump();
-                            kwd_patterns.push(self.pattern()?);
-                        } else {
-                            let p = self.pattern()?;
-                            if !kwd_attrs.is_empty() {
-                                return Err(Self::err_pos(
-                                    "positional patterns follow keyword patterns",
-                                    p.pos,
-                                ));
-                            }
-                            patterns.push(p);
-                        }
-                        if !self.eat(T::Comma) {
-                            break;
-                        }
-                    }
-                    self.expect(T::RPar)?;
-                    PatternKind::Class {
-                        cls: e,
-                        patterns,
-                        kwd_attrs,
-                        kwd_patterns,
-                    }
-                } else {
-                    match &e.kind {
-                        ExprKind::Name(n) if n == "_" => PatternKind::As(None, None),
-                        ExprKind::Name(n) => PatternKind::As(None, Some(n.clone())),
-                        _ => PatternKind::Value(e),
-                    }
-                }
-            }
-            T::LPar | T::LSqb => {
-                let close = if t.k == T::LPar { T::RPar } else { T::RSqb };
-                self.bump();
-                let mut items = Vec::new();
-                let mut comma = false;
-                while self.cur() != close {
-                    items.push(self.maybe_star_pattern()?);
-                    if !self.eat(T::Comma) {
-                        break;
-                    }
-                    comma = true;
-                }
-                self.expect(close)?;
-                if close == T::RPar && items.len() == 1 && !comma {
-                    // A group pattern: the pattern itself.
-                    let p = items.pop().ok_or_else(|| self.fail())?;
-                    if matches!(p.kind, PatternKind::Star(_)) {
-                        return Err(self.fail());
-                    }
-                    return Ok(p);
-                }
-                PatternKind::Sequence(items)
-            }
-            T::LBrace => {
-                self.bump();
-                let mut keys = Vec::new();
-                let mut patterns = Vec::new();
-                let mut rest = None;
-                while self.cur() != T::RBrace {
-                    if rest.is_some() {
-                        return Err(self.fail());
-                    }
-                    if self.eat(T::DoubleStar) {
-                        rest = Some(self.name()?);
-                    } else {
-                        // Key: a literal or a dotted value.
-                        let k = self.tok();
-                        let key = match k.k {
-                            T::Minus | T::Int | T::Float | T::Complex => self.number_pattern()?,
-                            T::Str | T::FStart => self.strings()?,
-                            T::None | T::True | T::False => {
-                                self.bump();
-                                let c = match k.k {
-                                    T::None => Const::None,
-                                    kk => Const::Bool(kk == T::True),
-                                };
-                                Expr::new(ExprKind::Const(c), self.lines.pos(k.s, k.e))
-                            }
-                            T::Name => {
-                                let e = self.name_or_attr()?;
-                                if !matches!(e.kind, ExprKind::Attribute(..)) {
-                                    return Err(self.fail());
-                                }
-                                e
-                            }
-                            _ => return Err(self.fail()),
-                        };
-                        self.expect(T::Colon)?;
-                        keys.push(key);
-                        patterns.push(self.pattern()?);
-                    }
-                    if !self.eat(T::Comma) {
-                        break;
-                    }
-                }
-                self.expect(T::RBrace)?;
-                PatternKind::Mapping {
-                    keys,
-                    patterns,
-                    rest,
-                }
-            }
-            _ => return Err(self.fail()),
-        };
-        Ok(Pattern {
-            kind,
-            pos: self.span(t.s),
-        })
     }
 
     // -------------------------------------------------------- expressions

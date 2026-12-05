@@ -125,11 +125,6 @@ class Missing(Enum):
 
 
 print(Missing('A'), [c.name for c in reversed(Color)])
-match Color.GREEN:
-    case Color.RED:
-        print('red')
-    case Color.GREEN:
-        print('green!')
 
 
 class Color(Enum):
@@ -219,9 +214,3 @@ try:
     Status(5)
 except ValueError as e:
     print('ValueError', e)
-for m in Color:
-    match m:
-        case Color.RED:
-            print('r')
-        case _:
-            print('other', m)

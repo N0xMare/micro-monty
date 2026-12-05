@@ -517,66 +517,6 @@ pub enum StmtKind {
     ClassDef(Box<ClassDef>),
     /// `[async] with a as x, b: body`.
     With(Vec<WithItem>, Vec<Stmt>, bool),
-    /// `match subject: case ...`.
-    Match(Expr, Vec<MatchCase>),
-}
-
-/// One `case pattern [if guard]: body` of a `match` statement.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MatchCase {
-    /// The pattern.
-    pub pattern: Pattern,
-    /// The guard.
-    pub guard: Option<Expr>,
-    /// The body.
-    pub body: Vec<Stmt>,
-}
-
-/// A pattern with its position (PEP 634).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pattern {
-    /// What it is.
-    pub kind: PatternKind,
-    /// Where it is.
-    pub pos: Pos,
-}
-
-/// Pattern kinds, as CPython's `ast.pattern`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PatternKind {
-    /// A literal or dotted name, compared with `==`.
-    Value(Expr),
-    /// `None`, `True` or `False`, compared with `is`.
-    Singleton(Const),
-    /// `[p, *rest, q]` or `(p, q)` or `p, q`.
-    Sequence(Vec<Pattern>),
-    /// `*name` inside a sequence pattern (`None` for `*_`).
-    Star(Option<String>),
-    /// `{key: p, **rest}`.
-    Mapping {
-        /// Literal or dotted-name keys.
-        keys: Vec<Expr>,
-        /// One pattern per key.
-        patterns: Vec<Pattern>,
-        /// The `**rest` name.
-        rest: Option<String>,
-    },
-    /// `Cls(p, name=p)`.
-    Class {
-        /// The class (a name or dotted name).
-        cls: Expr,
-        /// Positional sub-patterns.
-        patterns: Vec<Pattern>,
-        /// Keyword names.
-        kwd_attrs: Vec<String>,
-        /// Keyword sub-patterns.
-        kwd_patterns: Vec<Pattern>,
-    },
-    /// `p as name`, a capture `name` (no pattern) or the wildcard `_`
-    /// (neither).
-    As(Option<Box<Pattern>>, Option<String>),
-    /// `p | q | ...`.
-    Or(Vec<Pattern>),
 }
 
 /// One `ctx [as target]` of a `with` statement.

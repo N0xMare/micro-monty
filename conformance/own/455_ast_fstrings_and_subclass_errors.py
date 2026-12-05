@@ -32,9 +32,3 @@ async def main():
     await t
 asyncio.run(main())
 print(ast.dump(ast.parse('a > b >= c in d not in e is f is not g')))
-match (1, 2):
-    case 1, 2:
-        print('open sequence pattern')
-match (1, 2, 3):
-    case 1, *rest:
-        print(rest)

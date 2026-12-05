@@ -54,15 +54,6 @@ while x < 10 <= y and not z or w:
         del x[1:2, ::3]
 lam = lambda q, *r: {q: r, **{}}
 s = {1, 2}; t = (1,); u = -1; v = ~x; w = b"bytes"
-match cmd:
-    case [1, *rest]:
-        pass
-    case {"k": v, **others}:
-        pass
-    case Point(x=0) | None:
-        pass
-    case str() as name if name:
-        pass
 global_ = (yield_ := 5)
 '''
 

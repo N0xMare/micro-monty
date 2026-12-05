@@ -3365,47 +3365,16 @@ fn garbage_is_collected_during_long_runs() {
 }
 
 #[test]
-fn match_pattern_errors_are_cpythons_compile_errors() {
+fn match_statements_are_rejected_and_soft_keyword_still_works() {
     let engine = Engine::new(EngineConfig::default());
-    for (case, msg) in [
-        (
-            "case [x, ('a' | 'b') as y, ([x] | (0, x))]:",
-            "multiple assignments to name 'x' in pattern",
-        ),
-        (
-            "case x:\n        pass\n    case 1:",
-            "name capture 'x' makes remaining patterns unreachable",
-        ),
-        (
-            "case {1: a, 1.0: b}:",
-            "mapping pattern checks duplicate key (1.0)",
-        ),
-        (
-            "case {b'a': 1, b'a': 2}:",
-            "mapping pattern checks duplicate key (b'a')",
-        ),
-        (
-            r"case {b'\xa7': 1, b'\xa7': 2}:",
-            r"mapping pattern checks duplicate key (b'\xa7')",
-        ),
-        (
-            "case {1e999: 1, 1e999: 2}:",
-            "mapping pattern checks duplicate key (inf)",
-        ),
-        (
-            "case [a] | [b]:",
-            "alternative patterns bind different names",
-        ),
-        (
-            "case C(x=1, x=2):",
-            "attribute name repeated in class pattern: x",
-        ),
-    ] {
-        let src = format!("match v:\n    {case}\n        pass\n");
-        let err = engine.compile(&src, "m.py").expect_err(&src);
-        assert_eq!(err.type_name, "SyntaxError");
-        assert_eq!(err.message, msg);
-    }
+    let err = engine
+        .compile("match v:\n    case 1:\n        pass\n", "m.py")
+        .expect_err("match unsupported");
+    assert_eq!(err.type_name, "SyntaxError");
+    assert_eq!(err.message, "micro-monty does not support match statements");
+    let (p, out) = run("match = 10\ndef f(match):\n    return match + 5\nprint(match, f(match))\n");
+    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
+    assert_eq!(out, "10 15\n");
 }
 
 #[test]

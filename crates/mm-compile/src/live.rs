@@ -230,11 +230,6 @@ fn uses(bc: &[u32], pc: usize) -> Uses {
             u.read(a(0) + 2, 1 + a(1));
         }
         op::MAKE_FUNCTION => u.read(a(2), (a(1) & 7).count_ones() as usize),
-        op::MATCH => match a(0) {
-            3 | 4 => u.read(a(1), 1),
-            5 => u.read(a(1), 2),
-            _ => {}
-        },
         _ => {}
     }
     u

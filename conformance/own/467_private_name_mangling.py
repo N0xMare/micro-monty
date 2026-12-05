@@ -142,16 +142,5 @@ show('module private from a class', lambda: outer()().m())
 class M:
     __v = 1
 
-    def match(self, o):
-        match o:
-            case M(__v=1):
-                return 'keyword pattern'
-            case {'a': __a, **__rest}:
-                return __a, __rest
-            case [__s, *__t]:
-                return __s, __t
-        return 'none'
 
-
-print(M().match(M()), M().match({'a': 1, 'b': 2}), M().match([1, 2, 3]))
 print(M._M__v, '_M__v' in dir(M))

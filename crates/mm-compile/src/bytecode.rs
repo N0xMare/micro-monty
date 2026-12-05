@@ -168,7 +168,6 @@ opcodes! {
     GET_YIELD_FROM_ITER = 90, "", "`acc = iter(acc)` for `yield from` (generators stay as they are).";
     WITH_ENTER = 91, "rb", "`R[r]` = bound `__exit__` of `acc`; `acc = acc.__enter__()`. b = 1 (`async with`): `__aexit__` and the awaitable `acc.__aenter__()`.";
     WITH_EXIT = 92, "rb", "b = 0: `R[r](None, None, None)`; b = 1: `R[r](type(acc), acc, tb)`, re-raising `acc` unless the result is true. b = 2 and 3 (`async with`): the same calls, `acc` = the awaitable they return.";
-    MATCH = 93, "bru", "Pattern matching step `b` (see `compiler::match_kind`) on `acc` and `R[r]`.";
     // Fused pairs (`fuse`): the first instruction's opcode byte rewritten,
     // the second left in place. The fused handler runs both when it can,
     // otherwise exactly the first, so the second stays reachable as is.
@@ -765,12 +764,6 @@ impl Code {
                 op::CALL_METHOD_KW => span(a(0), 3 + a(1)) && kwnames(a(2), a(1)),
                 op::MAKE_FUNCTION => span(a(2), (a(1) & 7).count_ones() as usize),
                 op::RAISE => a(0) < 2 || reg(a(1)),
-                op::MATCH => match a(0) {
-                    0..=2 => true,
-                    3 | 4 => reg(a(1)),
-                    5 => span(a(1), 2),
-                    _ => false,
-                },
                 _ => true,
             };
             if !ok {

@@ -305,9 +305,6 @@ try:
     e.size = 4
 except AttributeError as x:
     print('AttributeError', x)
-match e:
-    case Entry(path, size):
-        print('matched', path, size)
 first = listdir('/')[0]
 print(type(first) is Entry, first.size, first)
 nxt = first.read()
@@ -356,7 +353,6 @@ e
 Entry(path='a.txt', size=3) a.txt 3 True True
 Entry files A directory entry. True
 AttributeError cannot assign to field 'size'
-matched a.txt 3
 True 5 Entry(path='b.txt', size=5)
 next.txt 2
 TypeError size_of() argument 'e' must be Entry, not str
@@ -1143,9 +1139,6 @@ for op in (
         op()
     except AttributeError as err:
         print(type(err).__name__, err)
-match c:
-    case edge.WithCls(a, b):
-        print('matched', a, b)
 help(edge.Empty)
 pass
 ";
@@ -1160,8 +1153,7 @@ pass
              k 10 Sub(_cls='k', count=10)\n\
              AttributeError cannot assign to field 'count'\n\
              AttributeError cannot delete field 'count'\n\
-             AttributeError property of 'WithCls' object has no setter\n\
-             matched hi 9\n"
+             AttributeError property of 'WithCls' object has no setter\n"
         ),
         "{text}"
     );
