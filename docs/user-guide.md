@@ -1544,8 +1544,9 @@ Four guests are built:
 - **`mm_wasm_guest_codemode_bundle.wasm`**, the code-mode bundle guest: the
   `codemode` module preset combined with `host-bundle` custom sections
   (`mm.prelude` and `mm.stdlib`), giving both the smaller code-mode module
-  set and the bundle guest's lower per-instance RSS on V8/Workers. Built by
-  `cargo xtask wasm-codemode-bundle` (tested by `cargo xtask wasm-host`);
+  set and the bundle guest's lower per-instance RSS on V8/Workers. Built and
+  size-gated by `cargo xtask size` (and individually via
+  `cargo xtask wasm-codemode-bundle`; tested by `cargo xtask wasm-host`);
   snapshots cross freely with `mm_wasm_guest_codemode.wasm`.
 
 Releases attach the guests (`mm_wasm_guest-wasm32-unknown-unknown.wasm`,
@@ -1553,11 +1554,10 @@ Releases attach the guests (`mm_wasm_guest-wasm32-unknown-unknown.wasm`,
 `mm_wasm_guest_codemode-wasm32-unknown-unknown.wasm` and
 `mm_wasm_guest_codemode_bundle-wasm32-unknown-unknown.wasm`); restore
 snapshots on the guests of the release that wrote them. `cargo xtask size`
-builds the first three as shipped (release, `panic=immediate-abort`,
+builds all four as shipped (release, `panic=immediate-abort`,
 binaryen's `wasm-opt -Oz --converge`) under `target/wasm32-unknown-unknown/shipped/`,
-`target/mm-wasm-bundle/wasm32-unknown-unknown/shipped/` and
+`target/mm-wasm-bundle/wasm32-unknown-unknown/shipped/`,
 `target/mm-wasm-codemode/wasm32-unknown-unknown/shipped/`, and
-`cargo xtask wasm-codemode-bundle` builds the fourth under
 `target/mm-wasm-codemode-bundle/wasm32-unknown-unknown/shipped/`.
 
 **wasmtime: `crates/mm-wasm-host`.** A synchronous reference host with an

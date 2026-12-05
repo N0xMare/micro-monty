@@ -230,7 +230,13 @@ pub(crate) fn host(size_head_built: bool) -> Result<(), String> {
     } else {
         crate::shipped::shipped_codemode_guest_in(&root, &root.join("target"))?
     };
-    let codemode_bundle = shipped_codemode_bundle_guest("wasm32-unknown-unknown")?;
+    let codemode_bundle = if size_head_built {
+        sizes
+            .remove("mm_wasm_guest_codemode_bundle.wasm")
+            .ok_or("no code-mode bundle guest from size-head")?
+    } else {
+        shipped_codemode_bundle_guest("wasm32-unknown-unknown")?
+    };
     println!(
         "wasm-host: wasm32-unknown-unknown mm_wasm_guest_codemode_bundle.wasm {} bytes",
         file_size(&codemode_bundle)?

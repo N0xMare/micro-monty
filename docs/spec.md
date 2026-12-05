@@ -1331,6 +1331,7 @@ opt 3 (`cargo rustc -- -Copt-level=3`), as an embedder's binary is.
 | Guest | `wasm32-unknown-unknown` `mm_wasm_guest.wasm` (the mm-wasm guest, no `test-hooks`), after `wasm-opt -Oz --converge` | `mm_wasm_guest.wasm` |
 | Bundle guest | `wasm32-unknown-unknown` `mm_wasm_guest_bundle.wasm` (the guest built with `host-bundle`: its stdlib and prelude bytecode in the custom sections `mm.prelude` and `mm.stdlib`, served by the host through `mm_host.bundle_read`), after `wasm-opt -Oz --converge`, sections included | `mm_wasm_guest_bundle.wasm` |
 | Code-mode guest | `wasm32-unknown-unknown` `mm_wasm_guest_codemode.wasm` (the guest built with the facade's `codemode` preset instead of its default modules), after `wasm-opt -Oz --converge` | `mm_wasm_guest_codemode.wasm` |
+| Code-mode bundle guest | `wasm32-unknown-unknown` `mm_wasm_guest_codemode_bundle.wasm` (the `codemode` preset with `host-bundle` custom sections `mm.prelude` and `mm.stdlib`), after `wasm-opt -Oz --converge`, sections included | `mm_wasm_guest_codemode_bundle.wasm` |
 
 `cargo xtask size [--base REV]` builds each artifact as shipped, and the
 same for two more revisions built on the same host, each in a worktree

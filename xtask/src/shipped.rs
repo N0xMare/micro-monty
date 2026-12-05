@@ -17,8 +17,8 @@ use crate::{host_target, micro_monty_binary, wasm, workspace_root};
 
 /// The shipped artifacts' sizes, built from the tree at `src` into the
 /// target directory `dir`: `hello` for `wasm32-unknown-unknown` and, on
-/// [`SIZE_TARGET_NATIVE`], natively, both mm-wasm guests, and the
-/// code-mode guest.
+/// [`SIZE_TARGET_NATIVE`], natively, both default mm-wasm guests, and both
+/// code-mode guests (plain and bundle).
 pub(crate) fn shipped_sizes(src: &Path, dir: &Path) -> Result<Vec<(&'static str, u64)>, String> {
     shipped_artifacts(src, dir)?
         .into_iter()
@@ -48,6 +48,10 @@ pub(crate) fn shipped_artifacts(
         "mm_wasm_guest_codemode.wasm",
         shipped_codemode_guest_in(src, dir)?,
     ));
+    measured.push((
+        "mm_wasm_guest_codemode_bundle.wasm",
+        shipped_codemode_bundle_guest_in(src, dir)?,
+    ));
     Ok(measured)
 }
 
@@ -69,6 +73,28 @@ pub(crate) fn shipped_codemode_guest_in(src: &Path, dir: &Path) -> Result<PathBu
     std::fs::rename(&shipped, &out)
         .map_err(|error| format!("cannot rename {}: {error}", shipped.display()))?;
     Ok(out)
+}
+
+/// The code-mode bundle guest: `codemode` preset combined with `host-bundle`
+/// custom sections (`mm.prelude` and `mm.stdlib`), in its own target
+/// directory so the plain code-mode build stays cached. Returns
+/// `shipped/mm_wasm_guest_codemode_bundle.wasm` beside the optimized module.
+pub(crate) fn shipped_codemode_bundle_guest_in(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+    if src == workspace_root() {
+        wasm::shipped_codemode_bundle_guest(SIZE_TARGET_WASM)
+    } else {
+        wasm::bundle_guest_in(
+            src,
+            &dir.join("mm-wasm-codemode-bundle"),
+            SIZE_TARGET_WASM,
+            &[
+                "--no-default-features",
+                "--features",
+                "codemode,host-bundle",
+            ],
+            "mm_wasm_guest_codemode_bundle.wasm",
+        )
+    }
 }
 
 /// The two mm-wasm guests of [`shipped_artifacts`], built from the tree at

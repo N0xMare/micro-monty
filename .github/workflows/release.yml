@@ -22,9 +22,10 @@ name: Release
 #   `cargo xtask size --head` (shipped build, `wasm-opt` as above):
 #   `mm_wasm_guest`, the bundle guest `mm_wasm_guest_bundle`, which
 #   carries the prelude and stdlib bytecode as custom sections for the host
-#   to serve through `mm_host.bundle_read`, and the code-mode guest
+#   to serve through `mm_host.bundle_read`, the code-mode guest
 #   `mm_wasm_guest_codemode`, the default guest with the facade's
-#   `codemode` module preset (its own build id).
+#   `codemode` module preset (its own build id), and the code-mode bundle
+#   guest `mm_wasm_guest_codemode_bundle` (`codemode` + `host-bundle`).
 # - SHA256SUMS, and release notes listing each binary's snapshot build_id
 #   (`mm version`, `mm-cell-worker --version`, the wasip1 round trip).
 on:
@@ -154,7 +155,6 @@ jobs:
         run: |
           set -o pipefail
           cargo xtask size --head | tee size.log
-          cargo xtask wasm-codemode-bundle | tee -a size.log
           cat target/size/head.tsv | tee -a size.log
       - name: Collect modules and build ids
         run: |

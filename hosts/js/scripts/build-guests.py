@@ -79,7 +79,6 @@ def main():
     out = (Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'hosts/js/guests').resolve()
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run(['cargo', 'xtask', 'size'], cwd=ROOT, check=True)
-    subprocess.run(['cargo', 'xtask', 'wasm-codemode-bundle'], cwd=ROOT, check=True)
     shutil.copy(ROOT / 'target' / UU / 'shipped/mm_wasm_guest.wasm',
                 out / 'default.wasm')
     shutil.copy(ROOT / 'target/mm-wasm-bundle' / UU / 'shipped/mm_wasm_guest_bundle.wasm',
