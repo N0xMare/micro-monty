@@ -228,7 +228,7 @@ impl Vm {
     /// that importing a disabled one says so ([`HintGroup::NotEnabled`]).
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn set_known_modules(&mut self, names: &'static [&'static str]) {
-        self.known_modules = names;
+        self.modules.known_modules = names;
     }
 
     /// Replaces group `group`'s sentence (`Some("")` blanks it, `None`
@@ -260,7 +260,7 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn hint_dict(&mut self) -> Result<Value, Raised> {
         let k = self.intern("_hints")?;
-        let pg = self.prelude_globals;
+        let pg = self.code.prelude_globals;
         if let Some(d) = self.dict_get_str(pg, k) {
             return Ok(d);
         }
@@ -273,7 +273,7 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn hint_override(&self, group: HintGroup) -> Option<String> {
         self.find_interned("_hints")
-            .and_then(|k| self.dict_get_str(self.prelude_globals, k))
+            .and_then(|k| self.dict_get_str(self.code.prelude_globals, k))
             .zip(self.find_interned(group.key()))
             .and_then(|(d, k)| self.dict_get_str(d, k))
             .filter(|v| Vm::is_str(*v))
@@ -339,7 +339,7 @@ impl Vm {
         // are reported as a disabled bundled module is.
         let engine_off =
             matches!(name, "asyncio" | "cmath" | "json") && !crate::BUNDLED.contains(&name);
-        if self.known_modules.contains(&name) || engine_off {
+        if self.modules.known_modules.contains(&name) || engine_off {
             self.add_hint(HintGroup::NotEnabled, name);
             return;
         }
@@ -380,11 +380,11 @@ impl Vm {
                 let note = if text.is_empty() {
                     Value::NONE
                 } else {
-                    let e = self.exc;
+                    let e = self.exec.exc;
                     let v = self
                         .new_str(&alloc::format!(". {text}"))
                         .unwrap_or(Value::NONE);
-                    self.exc = e;
+                    self.exec.exc = e;
                     v
                 };
                 self.set_module_hint_pending(m, name, import, note);
@@ -529,8 +529,8 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn forgot_await(&self, e: Value) -> bool {
         let class = self.vslot(e, crate::vm::exc_slot::TYPE);
-        if class != self.types[T::AttributeError as usize]
-            && class != self.types[T::TypeError as usize]
+        if class != self.code.types[T::AttributeError as usize]
+            && class != self.code.types[T::TypeError as usize]
         {
             return false;
         }

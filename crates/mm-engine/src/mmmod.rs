@@ -76,8 +76,8 @@ pub(crate) fn mm_signature(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         let msg = format!("micro-monty does not support more than {MAX_PARAMS} parameters here");
         return Err(vm.err(T::ValueError, &msg));
     }
-    let found = vm.synth.binary_search_by(|&ci| {
-        let c = &vm.codes[ci as usize].code;
+    let found = vm.code.synth.binary_search_by(|&ci| {
+        let c = &vm.code.codes[ci as usize].code;
         (c.params.argcount as usize).cmp(&argc).then_with(|| {
             c.varnames[..c.varnames.len() - 1]
                 .iter()
@@ -86,20 +86,20 @@ pub(crate) fn mm_signature(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         })
     });
     let ci = match found {
-        Ok(i) => vm.synth[i],
+        Ok(i) => vm.code.synth[i],
         Err(i) => {
-            if vm.synth.len() >= MAX_SYNTH {
+            if vm.code.synth.len() >= MAX_SYNTH {
                 return Err(vm.err(T::MemoryError, ""));
             }
-            if vm.synth.len() == vm.synth.capacity() {
-                let extra = vm.synth.len().max(4);
+            if vm.code.synth.len() == vm.code.synth.capacity() {
+                let extra = vm.code.synth.len().max(4);
                 vm.reserve_code(extra as u64 * size_of::<u32>() as u64)?;
-                let result = vm.synth.try_reserve_exact(extra);
+                let result = vm.code.synth.try_reserve_exact(extra);
                 vm.reserve_code(0)?;
                 result.map_err(|_| vm.err(T::MemoryError, ""))?;
             }
             let ci = vm.add_code(signature_code(&names, argc))?;
-            vm.synth.insert(i, ci);
+            vm.code.synth.insert(i, ci);
             ci
         }
     };
@@ -173,24 +173,30 @@ impl Vm {
     /// the code table; returns its index.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn add_code(&mut self, code: Code) -> Result<u32, Raised> {
-        let Ok(ci) = u32::try_from(self.codes.len()) else {
+        let Ok(ci) = u32::try_from(self.code.codes.len()) else {
             return Err(self.err(T::MemoryError, ""));
         };
         self.reserve_code(CodeObj::load_bytes(&code))?;
         let name = self.intern(&code.name)?;
         let qualname = self.intern(&code.qualname)?;
-        if Arc::make_mut(&mut self.codes).try_reserve_exact(1).is_err()
-            || self.ics.try_reserve_exact(code.n_ics as usize).is_err()
+        if Arc::make_mut(&mut self.code.codes)
+            .try_reserve_exact(1)
+            .is_err()
+            || self
+                .code
+                .ics
+                .try_reserve_exact(code.n_ics as usize)
+                .is_err()
         {
             self.reserve_code(0)?;
             return Err(self.err(T::MemoryError, ""));
         }
-        let ic_base = u32::try_from(self.ics.len()).unwrap_or(u32::MAX);
-        self.ics.extend(core::iter::repeat_n(
+        let ic_base = u32::try_from(self.code.ics.len()).unwrap_or(u32::MAX);
+        self.code.ics.extend(core::iter::repeat_n(
             crate::vm::Ic::Empty,
             code.n_ics as usize,
         ));
-        Arc::make_mut(&mut self.codes).push(Arc::new(CodeObj {
+        Arc::make_mut(&mut self.code.codes).push(Arc::new(CodeObj {
             code: code.into(),
             consts: Vec::new(),
             names: Vec::new(),
@@ -290,13 +296,19 @@ pub(crate) fn mm_caller(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             }
         }
     }
-    let frames =
-        crate::interp::walk_frames(&vm.stack, &vm.specials, &vm.codes, vm.frame_base, vm.depth)
-            .unwrap_or_default();
+    let frames = crate::interp::walk_frames(
+        &vm.exec.stack,
+        &vm.exec.specials,
+        &vm.code.codes,
+        vm.exec.frame_base,
+        vm.exec.depth,
+    )
+    .unwrap_or_default();
     vm.burn(frames.len() as u64);
     let file = |ci: u32| vm.source_of(ci).map_or("", |s| s.name.as_str());
     let mut user = frames.iter().filter(|f| {
-        vm.codes
+        vm.code
+            .codes
             .get(f.code as usize)
             .is_some_and(|c| c.gslot != GSLOT_PRELUDE)
     });
@@ -314,7 +326,7 @@ pub(crate) fn mm_caller(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let Some(f) = found.copied() else {
         return Ok(Value::NONE);
     };
-    let Some(c) = vm.codes.get(f.code as usize).cloned() else {
+    let Some(c) = vm.code.codes.get(f.code as usize).cloned() else {
         return Ok(Value::NONE);
     };
     if only_globals {
@@ -338,16 +350,20 @@ pub(crate) fn mm_caller(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mm_locals(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let function = a.n > 0;
-    let mut base = vm.frame_base;
-    let mut sp = vm.specials.len();
-    for _ in 0..vm.depth {
-        let Some(f) =
-            crate::interp::caller_frame(&vm.stack, &vm.specials, &vm.codes, &mut base, &mut sp)
-        else {
+    let mut base = vm.exec.frame_base;
+    let mut sp = vm.exec.specials.len();
+    for _ in 0..vm.exec.depth {
+        let Some(f) = crate::interp::caller_frame(
+            &vm.exec.stack,
+            &vm.exec.specials,
+            &vm.code.codes,
+            &mut base,
+            &mut sp,
+        ) else {
             break;
         };
         vm.burn(1);
-        let c = vm.codes[f.code as usize].clone();
+        let c = vm.code.codes[f.code as usize].clone();
         if c.prelude {
             continue;
         }
@@ -364,7 +380,7 @@ pub(crate) fn mm_locals(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         }
         if !comp && (code.is_module || class) {
             let ns = if class {
-                vm.stack[base]
+                vm.exec.stack[base]
             } else {
                 vm.globals_of(&c)
             };
@@ -390,7 +406,7 @@ pub(crate) fn mm_locals(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             .map(|n| (n.reg as usize, n.name.as_str()));
         for (i, n) in vars.chain(regs) {
             if dead[i / 64] >> (i % 64) & 1 == 0
-                && let Some(&v) = vm.stack.get(base + i)
+                && let Some(&v) = vm.exec.stack.get(base + i)
             {
                 let v = if v.is_obj_kind(ty::CELL as u8) {
                     vm.vslot(v, 0)
@@ -418,7 +434,7 @@ pub(crate) fn mm_code_kind(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let mut kind = 0;
     if f.is_obj_kind(ty::FUNC as u8) {
         let ci = vm.vslot_raw_of(f, crate::vm::fn_slot::CODE);
-        if let Some(c) = usize::try_from(ci).ok().and_then(|i| vm.codes.get(i)) {
+        if let Some(c) = usize::try_from(ci).ok().and_then(|i| vm.code.codes.get(i)) {
             kind = match (c.code.is_generator, c.code.is_coroutine) {
                 (true, true) => 4,
                 (true, false) => 2,
@@ -433,8 +449,8 @@ pub(crate) fn mm_code_kind(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// `_mm.clock()`: the host's wall clock, seconds since the epoch.
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mm_clock(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    vm.outside_reads = vm.outside_reads.wrapping_add(1);
-    match &vm.wall_clock {
+    vm.host.outside_reads = vm.host.outside_reads.wrapping_add(1);
+    match &vm.host.wall_clock {
         Some(f) => {
             let t = f();
             Ok(Value::float(t))
@@ -450,10 +466,10 @@ pub(crate) fn mm_clock(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
 /// (UTC).
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mm_local_zone(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    match vm.local_zone.take() {
+    match vm.host.local_zone.take() {
         Some(z) => {
             let r = vm.new_bytes(&z);
-            vm.local_zone = Some(z);
+            vm.host.local_zone = Some(z);
             r
         }
         None => Ok(Value::NONE),
@@ -469,7 +485,7 @@ pub(crate) fn mm_tzif(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return Err(vm.err(T::TypeError, "zone key must be str"));
     }
     let key = String::from(vm.str_ref(key));
-    let Some(source) = vm.zone_source.as_mut() else {
+    let Some(source) = vm.host.zone_source.as_mut() else {
         return Ok(Value::FALSE);
     };
     // Enforce the host's relative, normalized keys at the host boundary
@@ -494,8 +510,8 @@ pub(crate) fn mm_urandom(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return Err(vm.err(T::MemoryError, ""));
     }
     let mut buf = alloc::vec![0u8; n];
-    vm.outside_reads = vm.outside_reads.wrapping_add(1);
-    match &mut vm.entropy {
+    vm.host.outside_reads = vm.host.outside_reads.wrapping_add(1);
+    match &mut vm.host.entropy {
         Some(f) => f(&mut buf),
         None => {
             return Err(vm.err(
@@ -525,7 +541,7 @@ pub(crate) fn mm_os_function(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> 
     }
     let k = vm.intern(&name)?;
     Ok(vm
-        .dict_get_str(vm.builtins, k)
+        .dict_get_str(vm.code.builtins, k)
         .filter(|f| f.is_obj_kind(ty::HOSTFN as u8))
         .unwrap_or(Value::NONE))
 }
@@ -554,7 +570,7 @@ pub(crate) fn mm_raise_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     use crate::vm::exc_slot;
     let mut e = vm.arg_o(&a, 0);
     if e == Value::UNDEFINED {
-        e = vm.handled;
+        e = vm.exec.handled;
     }
     if let Some(r) = e.as_obj().filter(|_| e.is_obj_kind(ty::EXC as u8)) {
         let fl = vm.raw(r, exc_slot::FLAGS) | exc_slot::RAISE_NEXT;
@@ -597,12 +613,18 @@ pub(crate) fn mm_exc_same_meta(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mm_exc_tb_here(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let e = vm.arg_o(&a, 0);
-    let frames =
-        crate::interp::walk_frames(&vm.stack, &vm.specials, &vm.codes, vm.frame_base, vm.depth)
-            .unwrap_or_default();
+    let frames = crate::interp::walk_frames(
+        &vm.exec.stack,
+        &vm.exec.specials,
+        &vm.code.codes,
+        vm.exec.frame_base,
+        vm.exec.depth,
+    )
+    .unwrap_or_default();
     vm.burn(frames.len() as u64);
     let found = frames.iter().find(|f| {
-        vm.codes
+        vm.code
+            .codes
             .get(f.code as usize)
             .is_some_and(|c| c.gslot != GSLOT_PRELUDE)
     });
@@ -637,14 +659,14 @@ mod tests {
         f: fn(&mut Vm, CallArgs) -> Result<Value, Raised>,
         args: &[Value],
     ) -> Result<Value, (String, String)> {
-        let base = vm.stack.len();
-        vm.stack.extend_from_slice(args);
+        let base = vm.exec.stack.len();
+        vm.exec.stack.extend_from_slice(args);
         let a = CallArgs {
             base: u32::try_from(base).expect("small"),
             n: u32::try_from(args.len()).expect("small"),
             kw: u32::MAX,
         };
-        f(vm, a).map_err(|Raised| vm.exception_parts(vm.exc))
+        f(vm, a).map_err(|Raised| vm.exception_parts(vm.exec.exc))
     }
 
     fn call(
@@ -675,7 +697,7 @@ mod tests {
             assert_eq!(try_call(&mut vm, aio_set, &[x, five]), Err(set.clone()));
             let first = vm
                 .first_of(&[x])
-                .map_err(|Raised| vm.exception_parts(vm.exc));
+                .map_err(|Raised| vm.exception_parts(vm.exec.exc));
             assert_eq!(
                 first,
                 Err((
@@ -716,7 +738,7 @@ mod tests {
             Value::NONE,
         ];
         call(&mut vm, mm_signature, &args);
-        let code = &vm.codes[vm.synth[0] as usize].code;
+        let code = &vm.code.codes[vm.code.synth[0] as usize].code;
         assert_eq!(code.params.argcount, 1);
         assert_eq!(&*code.varnames[1], "b");
     }

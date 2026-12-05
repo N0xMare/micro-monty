@@ -2620,7 +2620,7 @@ pub fn method_names(owner: T) -> Vec<&'static str> {
 
 /// Installs builtin names and type constructors.
 pub(crate) fn install(vm: &mut Vm) -> Result<(), Raised> {
-    let b = vm.builtins;
+    let b = vm.code.builtins;
     for &i in &BUILTIN_FNS {
         let k = vm.intern_hot(NATIVES[usize::from(i)].name())?;
         vm.dict_set(b, k, Value::native(u32::from(i)))?;
@@ -2673,7 +2673,8 @@ impl Vm {
     #[inline]
     pub(crate) fn arg(&self, a: &CallArgs, i: u32) -> Value {
         if i < a.n {
-            self.stack
+            self.exec
+                .stack
                 .get((a.base + i) as usize)
                 .copied()
                 .unwrap_or(Value::UNDEFINED)
@@ -2699,7 +2700,8 @@ impl Vm {
         if a.kw == u32::MAX {
             return Value::UNDEFINED;
         }
-        self.stack
+        self.exec
+            .stack
             .get((a.kw + j) as usize)
             .copied()
             .unwrap_or(Value::UNDEFINED)
@@ -2767,17 +2769,17 @@ impl Vm {
             && let Some(o) = n.owner
             && Vm::is_bx_type(o)
             && npos > 0
-            && let Some(b) = self.backing_hot(self.stack[base as usize])
+            && let Some(b) = self.backing_hot(self.exec.stack[base as usize])
             && !keeps_instance(n)
         {
-            self.stack[base as usize] = b;
+            self.exec.stack[base as usize] = b;
         }
         let nkw = if kwnames == Value::NONE {
             0
         } else {
             u32::try_from(self.tuple_len(kwnames)).unwrap_or(0)
         };
-        let direct = core::mem::take(&mut self.direct_call);
+        let direct = core::mem::take(&mut self.exec.direct_call);
         if nkw == 0 {
             self.check_arity(n, npos)?;
             let args = CallArgs {
@@ -2786,12 +2788,12 @@ impl Vm {
                 kw: u32::MAX,
             };
             // Only the dispatch loop's own call re-runs the instruction.
-            if direct && self.fuel.is_some() && self.native_short(n, &args) {
+            if direct && self.limits.fuel.is_some() && self.native_short(n, &args) {
                 return Err(Raised);
             }
             let r = (n.f)(self, args);
-            if r.is_err() && self.slow {
-                self.slow = false;
+            if r.is_err() && self.exec.slow {
+                self.exec.slow = false;
                 return self.hand_off(idx, n, args, direct);
             }
             if r.is_err() && direct && self.oom_retry(n, &args) {
@@ -2806,7 +2808,7 @@ impl Vm {
             // bytearray shares bytes' methods.
             let q = if n.owner == Some(T::bytes)
                 && npos > 0
-                && Vm::is_bytearray(self.stack[base as usize])
+                && Vm::is_bytearray(self.exec.stack[base as usize])
             {
                 format!("bytearray.{}", n.name())
             } else {
@@ -2867,25 +2869,25 @@ impl Vm {
         let need = (top + max_pos + nk) as usize + 1;
         self.ensure_stack(need)?;
         for i in 0..max_pos + nk {
-            self.stack[(top + i) as usize] = Value::UNDEFINED;
+            self.exec.stack[(top + i) as usize] = Value::UNDEFINED;
         }
         for i in 0..npos {
-            self.stack[(top + i) as usize] = self.stack[(base + i) as usize];
+            self.exec.stack[(top + i) as usize] = self.exec.stack[(base + i) as usize];
         }
         let mut npos_out = npos;
         let mut extra: Option<Value> = None;
         for (k, name) in names.iter().enumerate() {
-            let val = self.stack[(base + npos + u32::try_from(k).unwrap_or(0)) as usize];
+            let val = self.exec.stack[(base + npos + u32::try_from(k).unwrap_or(0)) as usize];
             let key = String::from(self.str_ref_hot(*name));
             if let Some(i) = n.params().iter().position(|p| !p.is_empty() && p == key) {
                 let i = u32::try_from(i).unwrap_or(0);
                 if i < npos {
                     return Err(self.rejected_keyword(n, npos, npos_out, top, &names[k..]));
                 }
-                self.stack[(top + i) as usize] = val;
+                self.exec.stack[(top + i) as usize] = val;
                 npos_out = npos_out.max(i + 1);
             } else if let Some(j) = n.kwonly().iter().position(|p| p == key) {
-                self.stack[(top + max_pos + u32::try_from(j).unwrap_or(0)) as usize] = val;
+                self.exec.stack[(top + max_pos + u32::try_from(j).unwrap_or(0)) as usize] = val;
             } else if n.kwonly().contains("**") {
                 let d = if let Some(d) = extra {
                     d
@@ -2902,7 +2904,7 @@ impl Vm {
         if let Some(d) = extra
             && let Some(j) = n.kwonly().iter().position(|p| p == "**")
         {
-            self.stack[(top + max_pos + u32::try_from(j).unwrap_or(0)) as usize] = d;
+            self.exec.stack[(top + max_pos + u32::try_from(j).unwrap_or(0)) as usize] = d;
         }
         self.check_bound(n, top, npos_out)?;
         let args = CallArgs {
@@ -2910,15 +2912,15 @@ impl Vm {
             n: npos_out,
             kw: top + max_pos,
         };
-        if !self.consumed.is_empty() {
-            self.consumed.clear();
+        if !self.exec.consumed.is_empty() {
+            self.exec.consumed.clear();
         }
-        if direct && self.fuel.is_some() && self.native_short(n, &args) {
+        if direct && self.limits.fuel.is_some() && self.native_short(n, &args) {
             return Err(Raised);
         }
         let r = (n.f)(self, args);
-        if r.is_err() && self.slow {
-            self.slow = false;
+        if r.is_err() && self.exec.slow {
+            self.exec.slow = false;
             return self.hand_off(idx, n, args, direct);
         }
         // Out of memory that garbage may hold: called straight from `CALL`,
@@ -2938,7 +2940,7 @@ impl Vm {
     #[inline(always)]
     fn check_bound(&mut self, n: &Native, top: u32, npos_out: u32) -> Result<(), Raised> {
         for i in 0..npos_out {
-            if self.stack[(top + i) as usize] == Value::UNDEFINED && i < u32::from(n.min) {
+            if self.exec.stack[(top + i) as usize] == Value::UNDEFINED && i < u32::from(n.min) {
                 return Err(self.missing_arg(n, i));
             }
         }
@@ -2973,7 +2975,7 @@ impl Vm {
                     && i >= npos
                 {
                     // Only whether a slot is bound is read now.
-                    self.stack[(top + i) as usize] = Value::NONE;
+                    self.exec.stack[(top + i) as usize] = Value::NONE;
                     npos_out = npos_out.max(i + 1);
                 }
             }
@@ -3081,7 +3083,7 @@ impl Vm {
         a: CallArgs,
         direct: bool,
     ) -> Result<Value, Raised> {
-        let kept = self.consumed.is_empty() && self.partial.is_none();
+        let kept = self.exec.consumed.is_empty() && self.exec.partial.is_none();
         let r = self.hand_to_twin(idx, n, a);
         if r.is_err() && kept {
             if direct {
@@ -3091,7 +3093,7 @@ impl Vm {
             } else {
                 // A builtin type's call: the fault exit decides
                 // (`Vm::oom_retry_fault`).
-                self.hand_off_refused = self.op_stamp();
+                self.gc.hand_off_refused = self.op_stamp();
             }
         }
         r
@@ -3110,10 +3112,10 @@ impl Vm {
             None => format!("_{}", n.name()),
         };
         let mut pos = self.args_vec(&a);
-        if self.partial.is_some() {
+        if self.exec.partial.is_some() {
             // `collect` stopped part way through an argument: the native
             // itself runs again once the prelude has gathered the rest.
-            self.consumed.clear();
+            self.exec.consumed.clear();
             let kw = self.native_kwargs(n, &a)?;
             let (f, args, _) = self.slow_call(Value::native(idx), pos.clone(), kw)?;
             if f != Value::native(idx) {
@@ -3123,13 +3125,13 @@ impl Vm {
         for p in &mut pos {
             *p = self.unconsume(*p)?;
         }
-        self.consumed.clear();
+        self.exec.consumed.clear();
         let t = self.alloc_tuple(&pos)?;
         let mut args = alloc::vec![t];
         for j in 0..u32::try_from(n.kwonly().len()).unwrap_or(0) {
             let v = self.kwarg(&a, j);
             args.push(if v == Value::UNDEFINED {
-                self.missing
+                self.render.missing
             } else {
                 v
             });
@@ -3154,7 +3156,7 @@ impl Vm {
             None => self.prelude_get(k)?,
         };
         if let Some(f) = twin {
-            self.request = Some(Request::Call {
+            self.exec.request = Some(Request::Call {
                 func: f,
                 args: args.into(),
                 kw: Value::NONE,
@@ -3178,10 +3180,11 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn std_global(&mut self, module: &str, name: &str) -> Result<Option<Value>, Raised> {
         let g = self
+            .modules
             .stdlib
             .iter()
             .position(|s| s.name == module)
-            .and_then(|i| self.std_globals.get(i).copied())
+            .and_then(|i| self.modules.std_globals.get(i).copied())
             .filter(|g| *g != Value::NONE);
         match g {
             Some(g) => {
@@ -3438,7 +3441,7 @@ fn bi_print(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return Err(vm.need_py());
     };
     let mut s = NativeText::default();
-    let begun = vm.work.get();
+    let begun = vm.limits.work.get();
     for i in 0..a.n {
         if i > 0 {
             if Vm::is_str(sep) {
@@ -3458,7 +3461,9 @@ fn bi_print(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         } else {
             // Past a step's work (big ints' conversions): the twin, which
             // converts each argument in a call of its own.
-            if i > 0 && vm.work.get().wrapping_sub(begun) + vm.decimal_units(v) > nstep::STEP_WORK {
+            if i > 0
+                && vm.limits.work.get().wrapping_sub(begun) + vm.decimal_units(v) > nstep::STEP_WORK
+            {
                 return Err(vm.need_py());
             }
             // CPython has written the earlier arguments when `str()` raises
@@ -3467,7 +3472,7 @@ fn bi_print(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             let text = match vm.stringify(v) {
                 Ok(text) => text,
                 Err(e) => {
-                    if !vm.slow && !s.text.is_empty() {
+                    if !vm.exec.slow && !s.text.is_empty() {
                         vm.write_out(stream, &s.text);
                     }
                     return Err(e);
@@ -3493,7 +3498,7 @@ fn stream_write(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return Err(write_type_error(vm, s));
     }
     let stream = vm.stream_of(me).unwrap_or(Stream::Stdout);
-    if let Some(out) = vm.output.as_mut() {
+    if let Some(out) = vm.host.output.as_mut() {
         let text = s
             .as_str_ref()
             .and_then(|r| vm.heap.as_str(r).ok())
@@ -3536,7 +3541,7 @@ fn stream_writelines(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         if !Vm::is_str(x) {
             return Err(write_type_error(vm, x));
         }
-        if let Some(out) = vm.output.as_mut() {
+        if let Some(out) = vm.host.output.as_mut() {
             let text = x
                 .as_str_ref()
                 .and_then(|r| vm.heap.as_str(r).ok())
@@ -3581,7 +3586,7 @@ fn aio_run(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         vm.mark_run_open(root, open != Value::TRUE);
     }
     // The dispatch loop runs the coroutine in place (no nested loop).
-    vm.request = Some(Request::Run(root));
+    vm.exec.request = Some(Request::Run(root));
     Ok(Value::UNDEFINED)
 }
 
@@ -3642,7 +3647,7 @@ fn mm_ctx_swap(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if d != Value::NONE && !d.is_obj_kind(ty::DICT as u8) {
         return Err(vm.err(T::TypeError, "a context dict is required"));
     }
-    Ok(core::mem::replace(&mut vm.context, d))
+    Ok(core::mem::replace(&mut vm.sched.context, d))
 }
 
 /// `_mm.ctx_copy()`: a copy of the running context, `None` when empty.
@@ -3666,12 +3671,12 @@ fn aio_unretrieved(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
 #[cfg(feature = "asyncio")]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn aio_escape(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    let e = core::mem::replace(&mut vm.escape, Value::NONE);
+    let e = core::mem::replace(&mut vm.sched.escape, Value::NONE);
     if e == Value::NONE {
         return Ok(Value::NONE);
     }
-    vm.handled = Value::NONE;
-    vm.exc = e;
+    vm.exec.handled = Value::NONE;
+    vm.exec.exc = e;
     Err(Raised)
 }
 
@@ -3884,12 +3889,12 @@ fn aio_result(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         0 => Err(vm.err(T::InvalidStateError, "Result is not set.")),
         1 => Ok(vm.aw_result(f)),
         _ if aio_is_cancelled(vm, f) => {
-            vm.exc = vm.cancelled_error(f)?;
+            vm.exec.exc = vm.cancelled_error(f)?;
             Err(Raised)
         }
         _ => {
             vm.retrieved(f);
-            vm.exc = vm.aw_result(f);
+            vm.exec.exc = vm.aw_result(f);
             Err(Raised)
         }
     }
@@ -3902,7 +3907,7 @@ fn aio_exception(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         0 => Err(vm.err(T::InvalidStateError, "Exception is not set.")),
         1 => Ok(Value::NONE),
         _ if aio_is_cancelled(vm, f) => {
-            vm.exc = vm.cancelled_error(f)?;
+            vm.exec.exc = vm.cancelled_error(f)?;
             Err(Raised)
         }
         _ => {
@@ -4016,7 +4021,7 @@ fn aio_sleep(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     // sleep (it answers with a future, or raises to refuse sleeping).
     if let Some(f) = vm
         .find_interned("asyncio.sleep")
-        .and_then(|k| vm.dict_get_str(vm.builtins, k))
+        .and_then(|k| vm.dict_get_str(vm.code.builtins, k))
     {
         let mut args = alloc::vec![d];
         if r != Value::UNDEFINED {
@@ -4572,11 +4577,11 @@ fn fold_run(
     raw: &mut [u64; 6],
     priced: bool,
 ) -> Result<Option<Value>, Raised> {
-    let start = vm.work.get();
+    let start = vm.limits.work.get();
     let kind = raw[0];
     let mut n = 0u64;
     loop {
-        if n + vm.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
+        if n + vm.limits.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
             vm.burn(n);
             return Ok(None);
         }
@@ -4585,7 +4590,9 @@ fn fold_run(
             Ok(None) => break,
             Err(e) => {
                 vm.burn(n);
-                if !vm.slow || matches!(kind, fold::MIN | fold::MAX) && st[0] == Value::UNDEFINED {
+                if !vm.exec.slow
+                    || matches!(kind, fold::MIN | fold::MAX) && st[0] == Value::UNDEFINED
+                {
                     // Before an item `min`/`max` starts over in its twin.
                     return Err(e);
                 }
@@ -4596,15 +4603,21 @@ fn fold_run(
                     fold::ALL => ("_all_rest", alloc::vec![Value::TRUE, it]),
                     fold::MIN | fold::MAX => {
                         let gt = Value::from_bool(kind == fold::MAX);
-                        ("_minmax_rest", alloc::vec![st[0], vm.missing, it, gt])
+                        (
+                            "_minmax_rest",
+                            alloc::vec![st[0], vm.render.missing, it, gt],
+                        )
                     }
                     _ => {
                         let (total, lo) = sum_total(vm, st[0], raw)?;
                         let stg = Value::int(raw[1].cast_signed()).unwrap_or(Value::NONE);
-                        ("_sum_rest", alloc::vec![total, vm.missing, it, stg, lo])
+                        (
+                            "_sum_rest",
+                            alloc::vec![total, vm.render.missing, it, stg, lo],
+                        )
                     }
                 };
-                vm.slow = false;
+                vm.exec.slow = false;
                 let f = vm.prelude_fn(rest)?;
                 return Ok(Some(vm.request_call(f, args, Cont::None)));
             }
@@ -4642,7 +4655,7 @@ fn fold_run(
                         }
                         continue;
                     }
-                    Err(Raised) if vm.slow => {
+                    Err(Raised) if vm.exec.slow => {
                         let gt = Value::from_bool(kind == fold::MAX);
                         ("_minmax_rest", alloc::vec![st[0], x, it, gt])
                     }
@@ -4699,7 +4712,7 @@ fn fold_run(
                 // priced at its `_more` call (`Vm::costly`): the item goes
                 // back into its list's or tuple's iterator.
                 if n > u64::from(priced)
-                    && vm.fuel.is_some()
+                    && vm.limits.fuel.is_some()
                     && vm.costly(mm_compile::ast::BinOp::Add, acc, x)
                     && vm.iter_unpull(it)
                 {
@@ -4714,7 +4727,7 @@ fn fold_run(
                         }
                         continue;
                     }
-                    Err(Raised) if vm.slow => {
+                    Err(Raised) if vm.exec.slow => {
                         let s = Value::int(stg.cast_signed()).unwrap_or(Value::NONE);
                         ("_sum_rest", alloc::vec![acc, x, it, s, Value::float(0.0)])
                     }
@@ -4725,7 +4738,7 @@ fn fold_run(
                 }
             }
         };
-        vm.slow = false;
+        vm.exec.slow = false;
         vm.burn(n);
         let f = vm.prelude_fn(rest)?;
         return Ok(Some(vm.request_call(f, args, Cont::None)));
@@ -4936,7 +4949,7 @@ pub(crate) fn sort_values(
         };
         merge_sort(items, &mut buf, reverse, &mut lt);
     }
-    vm.burn(visits + vm.text_over.take());
+    vm.burn(visits + vm.limits.text_over.take());
     if let Some(e) = failure {
         return Err(vm.order_error(e, "<"));
     }
@@ -5156,7 +5169,7 @@ impl Vm {
                     };
                     merge_sort(&mut items, &mut buf, false, &mut lt);
                 }
-                visits += self.text_over.take();
+                visits += self.limits.text_over.take();
                 if let Some(e) = failure {
                     self.burn(visits);
                     return Ok(Sorted::Fail(e));
@@ -5263,7 +5276,7 @@ impl Vm {
                 }
             };
             // Long texts compared past a walk's budget (`spend_text`).
-            visits += self.text_over.take();
+            visits += self.limits.text_over.take();
             if let Merge::Oom = stop {
                 // The slice again from where it started, after the wait.
                 let res: Result<(), _> = Err(mm_core::Error::OutOfMemory);
@@ -5752,7 +5765,7 @@ fn bi_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         }
         let r = vm.calliter_next(it, u32::MAX)?;
         if d != Value::UNDEFINED
-            && let Some(Request::Call { outer, .. }) = vm.request.as_mut()
+            && let Some(Request::Call { outer, .. }) = vm.exec.request.as_mut()
         {
             *outer = Cont::Next(d);
         }
@@ -5762,7 +5775,7 @@ fn bi_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return vm.op_user_next(it, Cont::Next(d));
     }
     let next = match vm.iter_next(it) {
-        Err(Raised) if vm.slow => return vm.nest_next(it, Cont::Next(d)),
+        Err(Raised) if vm.exec.slow => return vm.nest_next(it, Cont::Next(d)),
         next => next?,
     };
     if let Some(v) = next {
@@ -5773,7 +5786,7 @@ fn bi_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             return Ok(d);
         }
         let e = vm.new_exception(T::StopIteration, &[])?;
-        vm.exc = e;
+        vm.exec.exc = e;
         Err(Raised)
     }
 }
@@ -6486,7 +6499,9 @@ fn bi_getattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             Ok(v)
         }
         Ok(v) => Ok(v),
-        Err(Raised) if d != Value::UNDEFINED && vm.exc_type(vm.exc) == T::AttributeError => Ok(d),
+        Err(Raised) if d != Value::UNDEFINED && vm.exc_type(vm.exec.exc) == T::AttributeError => {
+            Ok(d)
+        }
         Err(e) => Err(e),
     }
 }
@@ -6500,7 +6515,7 @@ fn bi_setattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     // Attribute names compare by identity: intern computed ones.
     let n = vm.intern_value(n)?;
     vm.guest_setattr(o, n, v)?;
-    Ok(if vm.request.is_some() {
+    Ok(if vm.exec.request.is_some() {
         Value::UNDEFINED
     } else {
         Value::NONE
@@ -6516,7 +6531,7 @@ fn bi_delattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     // Attribute names compare by identity: intern computed ones.
     let n = vm.intern_value(n)?;
     vm.guest_delattr(o, n)?;
-    Ok(if vm.request.is_some() {
+    Ok(if vm.exec.request.is_some() {
         Value::UNDEFINED
     } else {
         Value::NONE
@@ -6698,7 +6713,7 @@ fn slot_delitem(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// it goes on in steps (`Vm::setitem` on a long list).
 #[cfg_attr(mm_shipped, optimize(size))]
 fn stored(vm: &Vm) -> Value {
-    if vm.request.is_some() {
+    if vm.exec.request.is_some() {
         Value::UNDEFINED
     } else {
         Value::NONE
@@ -6876,7 +6891,7 @@ fn bx_type_new(vm: &mut Vm, a: CallArgs, t: T) -> Result<Value, Raised> {
     } else {
         Cont::BxWrap(cls)
     };
-    vm.request = Some(Request::Call {
+    vm.exec.request = Some(Request::Call {
         func: tobj,
         args: rest.into(),
         kw,
@@ -7163,7 +7178,7 @@ fn object_setattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     } else {
         vm.guest_setattr(o, n, v)?;
     }
-    Ok(if vm.request.is_some() {
+    Ok(if vm.exec.request.is_some() {
         Value::UNDEFINED
     } else {
         Value::NONE
@@ -7189,7 +7204,7 @@ fn object_delattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     } else {
         vm.guest_delattr(o, n)?;
     }
-    Ok(if vm.request.is_some() {
+    Ok(if vm.exec.request.is_some() {
         Value::UNDEFINED
     } else {
         Value::NONE
@@ -7211,7 +7226,7 @@ fn bi_vars(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let o = vm.arg_o(&a, 0);
     let k = vm.intern("__dict__")?;
     match vm.getattr(o, k) {
-        Err(Raised) if vm.exc_type(vm.exc) == T::AttributeError => {
+        Err(Raised) if vm.exc_type(vm.exec.exc) == T::AttributeError => {
             Err(vm.err(T::TypeError, "vars() argument must have __dict__ attribute"))
         }
         r => r,
@@ -7238,13 +7253,18 @@ fn bi_dir(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let names = if scope.is_obj_kind(ty::TUPLE as u8) {
         // Registers at or above the argument window (the caller's
         // temporaries, or past its frame) are never read.
-        let base = vm.frame_base;
+        let base = vm.exec.frame_base;
         let mut bound = Vec::new();
         for (i, n) in vm.tuple_items(scope).into_iter().enumerate() {
             if base + i + crate::vm::HDR >= a.base as usize {
                 break;
             }
-            let v = vm.stack.get(base + i).copied().unwrap_or(Value::UNDEFINED);
+            let v = vm
+                .exec
+                .stack
+                .get(base + i)
+                .copied()
+                .unwrap_or(Value::UNDEFINED);
             let v = if v.is_obj_kind(ty::CELL as u8) {
                 vm.vslot(v, 0)
             } else {
@@ -7259,7 +7279,7 @@ fn bi_dir(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     } else if scope.is_obj_kind(ty::DICT as u8) {
         scope
     } else {
-        vm.globals
+        vm.code.globals
     };
     vm.prelude_request("_dir_sort", alloc::vec![names], Cont::None)
 }
@@ -7584,7 +7604,7 @@ fn gen_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return match vm.iter_next(g) {
             Ok(Some(v)) => Ok(v),
             Ok(None) => Err(vm.raise_stop(Value::NONE)),
-            Err(Raised) if vm.slow => vm.nest_next(g, Cont::None),
+            Err(Raised) if vm.exec.slow => vm.nest_next(g, Cont::None),
             Err(e) => Err(e),
         };
     }
@@ -7631,7 +7651,7 @@ fn gen_throw(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if e == Value::UNDEFINED {
         return throw_class(vm, &a, "throw");
     }
-    vm.request = Some(Request::Throw {
+    vm.exec.request = Some(Request::Throw {
         gn: g,
         exc: e,
         cont: Cont::GenSend,
@@ -7674,7 +7694,7 @@ fn thrown(vm: &mut Vm, a: &CallArgs) -> Result<Value, Raised> {
     }
     let Ok(ex) = vm.raisable(t) else {
         // A builtin class that takes arguments (`UnicodeDecodeError`).
-        return Ok(vm.exc);
+        return Ok(vm.exec.exc);
     };
     if class
         && (vm.user_method(ex, Dn::Init).is_some()
@@ -7736,7 +7756,7 @@ fn coro_throw(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return vm.call_request(c, alloc::vec![Value::NONE], Cont::CoroSend);
     }
     vm.coro_close(c);
-    vm.exc = e;
+    vm.exec.exc = e;
     Err(Raised)
 }
 
@@ -7833,7 +7853,7 @@ fn gen_close(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return Ok(Value::NONE);
     }
     let e = vm.new_exception(T::GeneratorExit, &[])?;
-    vm.request = Some(Request::Throw {
+    vm.exec.request = Some(Request::Throw {
         gn: g,
         exc: e,
         cont: Cont::Close,
@@ -7861,36 +7881,36 @@ fn sys_setrecursionlimit(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             "recursion limit must be greater or equal than 1",
         ));
     }
-    let depth = vm.user_frames(vm.frame_base) as i64 + 1;
+    let depth = vm.user_frames(vm.exec.frame_base) as i64 + 1;
     if n <= depth {
         let msg = format!(
             "cannot set the recursion limit to {n} at the recursion depth {depth}: the limit is too low"
         );
         return Err(vm.err(T::RecursionError, &msg));
     }
-    vm.recursion_limit = u32::try_from(n)
+    vm.limits.recursion_limit = u32::try_from(n)
         .unwrap_or(u32::MAX)
-        .min(vm.recursion_ceiling);
+        .min(vm.limits.recursion_ceiling);
     Ok(Value::NONE)
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
 fn sys_getrecursionlimit(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    vm.new_int(i64::from(vm.recursion_limit))
+    vm.new_int(i64::from(vm.limits.recursion_limit))
 }
 
 /// `sys.exception()`: the exception being handled, or `None`.
 #[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn sys_exception(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    Ok(vm.handled)
+    Ok(vm.exec.handled)
 }
 
 /// `sys.exc_info()`: `(type, value, traceback)` of the exception being
 /// handled, or three `None`s.
 #[cfg_attr(mm_shipped, optimize(size))]
 fn sys_exc_info(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    let e = vm.handled;
+    let e = vm.exec.handled;
     if e == Value::NONE {
         return vm.alloc_tuple(&[Value::NONE; 3]);
     }
@@ -8197,16 +8217,16 @@ fn pl_walk_repr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let depth = pl_depth(vm, vm.arg_o(&a, 1)) as usize;
     let limit = usize::try_from(vm.heap.memory_limit()).unwrap_or(usize::MAX);
     let mut out = NativeText::default();
-    let saved = vm.exc;
+    let saved = vm.exec.exc;
     let budget = crate::text::REPR_SLICE;
     match vm.repr_walk(x, &mut out, limit, depth, outer, Some(budget)) {
         Ok(Some(true)) => vm.new_str(&out),
         Ok(Some(false)) => Err(vm.err(T::MemoryError, "")),
         Ok(None) => Ok(Value::NONE),
-        Err(e) if vm.slow => {
+        Err(e) if vm.exec.slow => {
             let _ = e;
-            vm.slow = false;
-            vm.exc = saved;
+            vm.exec.slow = false;
+            vm.exec.exc = saved;
             Ok(Value::NONE)
         }
         Err(e) => Err(e),
@@ -8349,18 +8369,18 @@ fn pl_hash_tuple(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         i += 1;
     }
     let n = vm.tuple_len(t);
-    let start = vm.work.get();
+    let start = vm.limits.work.get();
     let mut k = 0u64;
     while i < n {
-        if k + vm.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
+        if k + vm.limits.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
             break;
         }
         let x = vm.vslot(t, u32::try_from(i).unwrap_or(0));
         k += 1;
         match vm.hash(x) {
             Ok(h) => acc = xx_lane(acc, h),
-            Err(Raised) if vm.slow => {
-                vm.slow = false;
+            Err(Raised) if vm.exec.slow => {
+                vm.exec.slow = false;
                 break;
             }
             Err(e) => {
@@ -8551,7 +8571,7 @@ fn bi_import(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 #[cfg_attr(mm_shipped, optimize(size))]
 fn mm_module_dict(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if a.n == 0 {
-        return Ok(vm.modules);
+        return Ok(vm.modules.modules);
     }
     let m = vm.arg_o(&a, 0);
     if !m.is_obj_kind(ty::MODULE as u8) {
@@ -8575,7 +8595,7 @@ fn bi_hasattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             Ok(Value::UNDEFINED)
         }
         Ok(_) => Ok(Value::TRUE),
-        Err(Raised) if vm.exc_type(vm.exc) == T::AttributeError => Ok(Value::FALSE),
+        Err(Raised) if vm.exc_type(vm.exec.exc) == T::AttributeError => Ok(Value::FALSE),
         Err(e) => Err(e),
     }
 }
@@ -8939,7 +8959,7 @@ fn bi_type(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
                     .into_iter()
                     .find_map(|b| vm.meta_of(b))
             {
-                vm.request = Some(Request::Call {
+                vm.exec.request = Some(Request::Call {
                     func: m,
                     args: alloc::vec![name, bases, ns].into(),
                     kw,
@@ -8996,7 +9016,7 @@ fn bi_zip(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         // through `args_vec`: a size-optimized caller of `arg_o` that is not
         // inlined loses its promoted arguments on wasm (`Vm::arg_o`).
         let base = a.base as usize;
-        let args = vm.stack[base..base + a.n as usize].to_vec();
+        let args = vm.exec.stack[base..base + a.n as usize].to_vec();
         let l = vm.new_list(&args)?;
         return vm.prelude_request("_zip_long", alloc::vec![l], Cont::None);
     }
@@ -9422,7 +9442,7 @@ fn dict_setdefault(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     // Python code.
     let h = vm.key_hash(k)?;
     vm.dict_setdefault_new(d, k, h, v)?;
-    Ok(if vm.request.is_some() {
+    Ok(if vm.exec.request.is_some() {
         Value::UNDEFINED
     } else {
         v
@@ -9447,7 +9467,7 @@ fn dict_copy(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     }
     if vm.uflags(s) & crate::class::f::ITER != 0 {
         let t = vm.alloc_tuple(&[s])?;
-        return vm.prelude_request("_dict", alloc::vec![t, vm.missing], Cont::None);
+        return vm.prelude_request("_dict", alloc::vec![t, vm.render.missing], Cont::None);
     }
     let out = vm.new_dict()?;
     vm.bulk(&[out, d], phase(act::DICT, 0, 1, 0), 0, true)
@@ -9794,9 +9814,9 @@ fn view_isdisjoint(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     }
     // Lookups of keys with equal hashes are charged by the slots they
     // pass: past a step's work the twin goes on, a safepoint per item.
-    let start = vm.work.get();
+    let start = vm.limits.work.get();
     for &x in &vm.collect(o)? {
-        if vm.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
+        if vm.limits.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
             return Err(vm.need_py());
         }
         if vm.contains(v, x)? {

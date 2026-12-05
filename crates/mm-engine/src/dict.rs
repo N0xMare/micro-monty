@@ -788,13 +788,13 @@ impl Vm {
     /// globals, the global inline caches are stale.
     #[inline]
     fn globals_changed(&mut self, d: Value, r: Ref) {
-        if d == self.globals
+        if d == self.code.globals
             || self
                 .heap
                 .header(r)
                 .is_ok_and(|h| h.flags() & crate::vm::GLOBALS_FLAG != 0)
         {
-            self.gver = self.gver.wrapping_add(1);
+            self.code.gver = self.code.gver.wrapping_add(1);
         }
     }
 
@@ -1025,7 +1025,7 @@ impl Vm {
 
     /// [`Vm::walked`] for a walk that started with `budget` visits.
     pub(crate) fn walked_of(&mut self, budget: u32, left: u32) {
-        let used = u64::from(budget.saturating_sub(left)) + self.text_over.take();
+        let used = u64::from(budget.saturating_sub(left)) + self.limits.text_over.take();
         if used > 1 {
             self.burn(used - 1);
         }
@@ -1141,7 +1141,7 @@ impl Vm {
         if let Ok(h) = self.hash(k) {
             Ok(h.cast_unsigned())
         } else {
-            let exc = self.exc;
+            let exc = self.exec.exc;
             if self.exc_type(exc) != T::TypeError {
                 return Err(Raised);
             }
@@ -1179,7 +1179,7 @@ impl Vm {
         let r = self.probe_with(d, k, h, 0, &mut left, &mut |_, _| {});
         // Uncharged: no visits past `left` are left for a later walk.
         if left == 0 {
-            self.text_over.set(0);
+            self.limits.text_over.set(0);
         }
         r
     }
@@ -1347,8 +1347,9 @@ impl Vm {
             // `left`, a native loop of long lookups was one step.
             let (slots, l) = ((n / 8).saturating_sub(FREE_SLOTS / 8), u64::from(*left));
             if slots > l {
-                self.text_over
-                    .set(self.text_over.get().saturating_add(slots - l));
+                self.limits
+                    .text_over
+                    .set(self.limits.text_over.get().saturating_add(slots - l));
             }
             *left = u32::try_from(l.saturating_sub(slots)).unwrap_or(0);
         }
@@ -1666,9 +1667,9 @@ impl Vm {
         }
         let _ = self.heap.set_values(dv.entries, 2 * e, &[k, v]);
         self.set_counts(r, dv.len.saturating_add(1), e + 1);
-        if dv.globals || d == self.globals {
+        if dv.globals || d == self.code.globals {
             // A new global may shadow a builtin; the entries table stays.
-            self.bver = self.bver.wrapping_add(1);
+            self.code.bver = self.code.bver.wrapping_add(1);
         }
         true
     }
@@ -2116,7 +2117,7 @@ impl Vm {
             }
             let items = match self.collect(x) {
                 Ok(p) => p,
-                Err(_) if !self.slow && self.exc_type(self.exc) == T::TypeError => {
+                Err(_) if !self.exec.slow && self.exc_type(self.exec.exc) == T::TypeError => {
                     return Err(self.err(
                         T::TypeError,
                         // CPython 3.14's `PySequence_Fast(item, "object is not
@@ -2210,7 +2211,7 @@ impl Vm {
             &mut stop,
         );
         // As `walked`: the first visit of the whole walk is free.
-        let used = u64::from(WALK - left) + self.text_over.take();
+        let used = u64::from(WALK - left) + self.limits.text_over.take();
         let units = if first { used.saturating_sub(1) } else { used };
         if units > 0 {
             self.burn(units);

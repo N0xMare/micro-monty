@@ -229,9 +229,9 @@ impl NativeText {
     }
 
     pub(crate) fn push(&mut self, vm: &mut Vm, s: &str) -> Result<(), Raised> {
-        let n = report_len(vm.report_cap, self.text.len(), s);
+        let n = report_len(vm.render.report_cap, self.text.len(), s);
         if n < s.len() {
-            vm.report_cut = true;
+            vm.render.report_cut = true;
         }
         self.reserve(vm, n)?;
         self.text.push_str(&s[..n]);
@@ -240,9 +240,9 @@ impl NativeText {
 
     pub(crate) fn push_value(&mut self, vm: &mut Vm, v: Value) -> Result<(), Raised> {
         // Size raw storage first so growing does not validate all of UTF-8 twice.
-        let n = report_len(vm.report_cap, self.text.len(), vm.str_ref(v));
+        let n = report_len(vm.render.report_cap, self.text.len(), vm.str_ref(v));
         if n < vm.str_bytes(v).len() {
-            vm.report_cut = true;
+            vm.render.report_cut = true;
         }
         self.reserve(vm, n)?;
         self.text.push_str(&vm.str_ref(v)[..n]);

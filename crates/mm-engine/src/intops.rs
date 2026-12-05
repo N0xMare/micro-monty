@@ -444,10 +444,15 @@ impl Vm {
     /// exhausted budget parks at the next safepoint.
     #[inline(never)]
     pub(crate) fn burn(&mut self, units: u64) {
-        self.work.set(self.work.get().wrapping_add(units));
-        if let Some(f) = self.fuel {
-            self.fuel = Some(f.saturating_sub(units));
-            self.fuel_overdraft = self.fuel_overdraft.saturating_add(units.saturating_sub(f));
+        self.limits
+            .work
+            .set(self.limits.work.get().wrapping_add(units));
+        if let Some(f) = self.limits.fuel {
+            self.limits.fuel = Some(f.saturating_sub(units));
+            self.limits.fuel_overdraft = self
+                .limits
+                .fuel_overdraft
+                .saturating_add(units.saturating_sub(f));
         }
         // Requests, deadlines and the collection trigger also need a check
         // after native work when the embedder has left fuel unlimited,
@@ -457,9 +462,9 @@ impl Vm {
         // checks after the instruction. The ticks this skips did not run,
         // so the period shrinks with them: the check charges only the
         // safepoints that did.
-        self.burned = self.burned.saturating_add(units);
-        if self.burned > 64 || self.fuel == Some(0) {
-            self.long_work |= units > 64;
+        self.limits.burned = self.limits.burned.saturating_add(units);
+        if self.limits.burned > 64 || self.limits.fuel == Some(0) {
+            self.limits.long_work |= units > 64;
             self.force_check();
         }
     }
@@ -473,10 +478,10 @@ impl Vm {
     /// shorter than the tick period leaves it at 1 after every safepoint.)
     #[inline]
     pub(crate) fn stop_before(&mut self) -> bool {
-        if !self.long_work {
+        if !self.limits.long_work {
             return false;
         }
-        self.check_before = true;
+        self.limits.check_before = true;
         true
     }
 
@@ -489,7 +494,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     pub(crate) fn fuel_short(&mut self, op: BinOp, a: Value, b: Value) -> bool {
-        if self.fuel.is_none() {
+        if self.limits.fuel.is_none() {
             return false;
         }
         let cost = self.op_cost(op, a, b);
@@ -521,7 +526,7 @@ impl Vm {
             None => 0,
         };
         let ints = |vm: &Vm, vs: &[Value]| {
-            vs.iter().all(|&v| Vm::is_intlike(v)) && !vs.is_empty() && vm.fuel.is_some()
+            vs.iter().all(|&v| Vm::is_intlike(v)) && !vs.is_empty() && vm.limits.fuel.is_some()
         };
         let cost = match (n.module(), n.name()) {
             (None, "pow") if z != Value::UNDEFINED && z != Value::NONE => {
@@ -637,18 +642,18 @@ impl Vm {
 
     /// Parks before an operation costing `cost` (see [`Vm::fuel_short`]).
     fn cost_short(&mut self, cost: u64) -> bool {
-        let Some(fuel) = self.fuel else {
+        let Some(fuel) = self.limits.fuel else {
             return false;
         };
-        if cost < STOP_MIN || core::mem::take(&mut self.afford) {
+        if cost < STOP_MIN || core::mem::take(&mut self.limits.afford) {
             return false;
         }
-        let left = (self.ticks + self.tick_spare).max(0);
-        let used = u64::from((self.tick_period - left).unsigned_abs());
+        let left = (self.limits.ticks + self.limits.tick_spare).max(0);
+        let used = u64::from((self.limits.tick_period - left).unsigned_abs());
         if cost <= fuel.saturating_sub(used) {
             return false;
         }
-        self.fuel_wanted = cost;
+        self.limits.fuel_wanted = cost;
         true
     }
 
@@ -1057,7 +1062,7 @@ impl Vm {
     pub(crate) fn str_digits_limit(&self) -> usize {
         let n = self
             .find_interned("_int_max_str_digits")
-            .and_then(|k| self.dict_lookup_str(self.prelude_globals, k))
+            .and_then(|k| self.dict_lookup_str(self.code.prelude_globals, k))
             .and_then(|v| self.int_of(v))
             .map_or(MAX_STR_DIGITS, |n| {
                 usize::try_from(n).unwrap_or(MAX_STR_DIGITS)

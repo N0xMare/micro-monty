@@ -207,13 +207,13 @@ impl Vm {
         from_: bool,
     ) -> Result<Option<Value>, Raised> {
         let k = self.intern(dotted)?;
-        if let Some(m) = self.dict_get(self.modules, k)? {
+        if let Some(m) = self.dict_get(self.modules.modules, k)? {
             return Ok(Some(m));
         }
-        if let Some(i) = self.stdlib.iter().position(|m| m.name == dotted) {
+        if let Some(i) = self.modules.stdlib.iter().position(|m| m.name == dotted) {
             return self.start_std(i, whole, top, from_).map(Some);
         }
-        let mods = self.modules;
+        let mods = self.modules.modules;
         if let Some(s) = spec::find(dotted) {
             // A dotted import visits the parent first; a bundled child
             // can only be found in the registry, never built here.
@@ -240,7 +240,7 @@ impl Vm {
             }
             return Ok(Some(m));
         }
-        let Some(i) = self.host_modules.iter().position(|m| m.name == dotted) else {
+        let Some(i) = self.host.host_modules.iter().position(|m| m.name == dotted) else {
             return Ok(None);
         };
         let m = self.build_host(i)?;
@@ -286,7 +286,7 @@ impl Vm {
                             self.err(T::SystemError, "micro-monty: the prelude is corrupt")
                         })?
                     }
-                    Binding::Type(t) => self.types[t as usize],
+                    Binding::Type(t) => self.code.types[t as usize],
                     Binding::Float(i) => Value::float(crate::math::CONSTANTS[usize::from(i)].1),
                     Binding::Imaginary(i) => {
                         self.new_complex(0.0, crate::math::CONSTANTS[usize::from(i)].1)?
@@ -339,7 +339,7 @@ impl Vm {
 
     #[cfg_attr(mm_shipped, optimize(size))]
     fn build_host(&mut self, i: usize) -> Result<Value, Raised> {
-        let module = Arc::clone(&self.host_modules[i]);
+        let module = Arc::clone(&self.host.host_modules[i]);
         let m = self.new_module(&module.name)?;
         for f in &module.functions {
             let v = self.new_hostfn(f, &format!("{}.{f}", module.name))?;
@@ -350,8 +350,8 @@ impl Vm {
             self.module_set(m, k, v)?;
         }
         // Submodules are attributes of their parent.
-        for i in 0..self.host_modules.len() {
-            let child = Arc::clone(&self.host_modules[i]);
+        for i in 0..self.host.host_modules.len() {
+            let child = Arc::clone(&self.host.host_modules[i]);
             let Some(attr) = child
                 .name
                 .strip_prefix(&module.name)
@@ -372,7 +372,7 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn is_package(&self, name: &str) -> bool {
         matches!(name, "collections" | "json" | "asyncio" | "urllib" | "html")
-            || self.host_modules.iter().any(|h| h.name == name)
+            || self.host.host_modules.iter().any(|h| h.name == name)
     }
 
     /// `import dotted`: the leaf module, or the top-level one if `top`.
@@ -495,20 +495,23 @@ impl Vm {
         top: bool,
         from_: bool,
     ) -> Result<Value, Raised> {
-        let m = self.stdlib[i];
+        let m = self.modules.stdlib[i];
         let gslot = GSLOT_STD + u32::try_from(i).unwrap_or(0);
-        let entry = if let Some((_, _, entry)) = self.std_codes[i] {
+        let entry = if let Some((_, _, entry)) = self.modules.std_codes[i] {
             entry
         } else {
             // Previously reserved workspace can be reused. No arena or other
             // VM allocation occurs while these bounded decoders run.
-            let allowance = self.heap.available_bytes().saturating_add(self.std_scratch);
+            let allowance = self
+                .heap
+                .available_bytes()
+                .saturating_add(self.modules.std_scratch);
             let mut remaining = allowance;
             let prog = m
                 .decode(
                     i,
-                    self.module_cache.as_deref(),
-                    &mut self.unpackers,
+                    self.host.module_cache.as_deref(),
+                    &mut self.modules.unpackers,
                     &mut remaining,
                     false,
                 )
@@ -521,17 +524,17 @@ impl Vm {
                         self.err(T::SystemError, "micro-monty: a bundled module is corrupt")
                     }
                 })?;
-            let old_scratch = self.std_scratch;
-            self.std_scratch = old_scratch.max(allowance - remaining);
-            let first = u32::try_from(self.codes.len()).unwrap_or(u32::MAX);
+            let old_scratch = self.modules.std_scratch;
+            self.modules.std_scratch = old_scratch.max(allowance - remaining);
+            let first = u32::try_from(self.code.codes.len()).unwrap_or(u32::MAX);
             let loaded = self.load_in(&prog.program, &format!("<{}>", m.name), "", gslot);
             if loaded.is_err() {
-                self.std_scratch = old_scratch;
+                self.modules.std_scratch = old_scratch;
                 self.reserve_code(0)?;
             }
             let entry = loaded?;
-            let end = u32::try_from(self.codes.len()).unwrap_or(u32::MAX);
-            self.std_codes[i] = Some((first, end, entry));
+            let end = u32::try_from(self.code.codes.len()).unwrap_or(u32::MAX);
+            self.modules.std_codes[i] = Some((first, end, entry));
             entry
         };
         let g = self.new_globals_dict(8)?;
@@ -550,13 +553,13 @@ impl Vm {
         // And its builtin type.
         #[cfg(feature = "re")]
         if m.name == "re" {
-            let v = self.types[T::Match as usize];
+            let v = self.code.types[T::Match as usize];
             self.module_set(module, "Match", v)?;
         }
-        self.std_globals[i] = g;
+        self.modules.std_globals[i] = g;
         // In `sys.modules` while its body runs, so a circular import (a
         // package's submodule importing the package) finds it.
-        let mods = self.modules;
+        let mods = self.modules.modules;
         self.dict_set(mods, n, module)?;
         let name = self.intern("<module>")?;
         let f = {
@@ -577,7 +580,7 @@ impl Vm {
             self.hx(res)
         }?;
         let dotted = if whole == Value::NONE { n } else { whole };
-        self.request = Some(Request::Call {
+        self.exec.request = Some(Request::Call {
             func: Value::from_ref(f, ty::FUNC as u8),
             args: crate::cont::Args::of(&[]),
             kw: Value::NONE,
@@ -598,11 +601,11 @@ impl Vm {
     pub(crate) fn imported(&mut self, module: Value) -> Result<(), Raised> {
         let name = self.module_name(module);
         let k = self.vslot_hot(module, module_slot::NAME);
-        let mods = self.modules;
+        let mods = self.modules.modules;
         self.dict_set(mods, k, module)?;
         if let Some((parent, leaf)) = name.rsplit_once('.') {
             let pk = self.intern_hot(parent)?;
-            if let Some(p) = self.dict_get(self.modules, pk)? {
+            if let Some(p) = self.dict_get(self.modules.modules, pk)? {
                 self.module_set(p, leaf, module)?;
             }
         }
@@ -615,7 +618,7 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn replaced_stream(&mut self, name: &str) -> Result<Option<Value>, Raised> {
         let k = self.intern_hot("sys")?;
-        let Some(sys) = self.dict_get_str(self.modules, k) else {
+        let Some(sys) = self.dict_get_str(self.modules.modules, k) else {
             return Ok(None);
         };
         let k = self.intern_hot(name)?;

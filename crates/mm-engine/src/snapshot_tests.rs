@@ -94,7 +94,7 @@ fn restore(vm: &mut Vm) -> Res<Vm> {
         };
     Vm::read_snapshot(
         &mut Reader::new(&image),
-        vm.stdlib,
+        vm.modules.stdlib,
         None,
         &mut no_host_code,
         1 << 40,
@@ -128,11 +128,12 @@ a, *b = It()
 ";
 
 fn holds_cont(vm: &Vm) -> bool {
-    vm.conts.iter().any(Option::is_some)
+    vm.exec.conts.iter().any(Option::is_some)
 }
 
 fn set_cont(vm: &mut Vm, c: Cont) {
     let slot = vm
+        .exec
         .conts
         .iter_mut()
         .find(|c| c.is_some())
@@ -184,20 +185,20 @@ fn a_continuation_must_land_inside_its_frame() {
 #[test]
 fn the_stopped_frame_must_fit_its_stack() {
     refuses(UNPACKING, holds_cont, "state", |vm| {
-        let base = vm.saved.as_ref().expect("stopped").base;
-        vm.stack.truncate(base + 1);
+        let base = vm.exec.saved.as_ref().expect("stopped").base;
+        vm.exec.stack.truncate(base + 1);
     });
     // A base whose frame would end past `usize` on a 32-bit target, where
     // the sum wrapped to a window inside the stack.
     refuses(UNPACKING, holds_cont, "state", |vm| {
-        vm.saved.as_mut().expect("stopped").base = u32::MAX as usize - 1;
+        vm.exec.saved.as_mut().expect("stopped").base = u32::MAX as usize - 1;
     });
     // A pc inside an instruction, and one past the code: the restore
     // answers both from the starts it took in one walk of the code.
     for past in [false, true] {
         refuses(UNPACKING, holds_cont, "state", |vm| {
-            let st = vm.saved.as_ref().expect("stopped");
-            let code = &vm.codes[st.ci as usize].code;
+            let st = vm.exec.saved.as_ref().expect("stopped");
+            let code = &vm.code.codes[st.ci as usize].code;
             let pc = if past {
                 code.bytecode.len()
             } else {
@@ -205,7 +206,7 @@ fn the_stopped_frame_must_fit_its_stack() {
                     .find(|&p| !code.is_instr_start(p))
                     .expect("an operand word")
             };
-            vm.saved.as_mut().expect("stopped").pc = pc;
+            vm.exec.saved.as_mut().expect("stopped").pc = pc;
         });
     }
 }
@@ -334,15 +335,15 @@ a = [g() for _ in range(25)]
 while True:
     pass
 ";
-    let mut vm = session(src, |vm| vm.gens.len() == 25);
-    vm.gens.reverse();
-    let held = vm.gens.clone();
-    let cap = vm.gens.capacity();
+    let mut vm = session(src, |vm| vm.gc.gens.len() == 25);
+    vm.gc.gens.reverse();
+    let held = vm.gc.gens.clone();
+    let cap = vm.gc.gens.capacity();
     let restored = restore(&mut vm).expect("restores");
-    assert_eq!(vm.gens, held);
-    assert_eq!(vm.gens.capacity(), cap);
-    assert_eq!(restored.gens, held);
-    assert_eq!(restored.gens.capacity(), cap);
+    assert_eq!(vm.gc.gens, held);
+    assert_eq!(vm.gc.gens.capacity(), cap);
+    assert_eq!(restored.gc.gens, held);
+    assert_eq!(restored.gc.gens.capacity(), cap);
 }
 
 #[test]
@@ -493,6 +494,7 @@ fn a_shape_transition_leads_to_a_later_shape() {
         "shapes",
         |vm| {
             let (i, s) = vm
+                .code
                 .shapes
                 .iter_mut()
                 .enumerate()
@@ -510,8 +512,8 @@ fn the_tick_registers_stay_in_range() {
         |_| false,
         "registers",
         |vm| {
-            vm.tick_period = 0;
-            vm.ticks = 0;
+            vm.limits.tick_period = 0;
+            vm.limits.ticks = 0;
         },
     );
     for spare in [-1, 2] {
@@ -520,8 +522,8 @@ fn the_tick_registers_stay_in_range() {
             |_| false,
             "collector",
             |vm| {
-                vm.ticks = vm.tick_period - 1;
-                vm.tick_spare = spare;
+                vm.limits.ticks = vm.limits.tick_period - 1;
+                vm.limits.tick_spare = spare;
             },
         );
     }
@@ -531,14 +533,14 @@ fn the_tick_registers_stay_in_range() {
 #[test]
 fn reset_keeps_the_images_scheduler_phase() {
     let mut old = session("x = 1\n", |_| false);
-    old.sched_turns = crate::aio::SCHED_TURNS - 1;
+    old.sched.sched_turns = crate::aio::SCHED_TURNS - 1;
     let mut image = Vec::new();
     old.write_snapshot(&mut image).expect("idle image");
-    old.sched_turns = 7;
+    old.sched.sched_turns = 7;
     for check in [true, false] {
         let mut restored = Vm::read_snapshot_as(
             &mut Reader::new(&image),
-            old.stdlib,
+            old.modules.stdlib,
             None,
             &mut |_, _, _, _| None,
             1 << 40,
@@ -547,7 +549,7 @@ fn reset_keeps_the_images_scheduler_phase() {
         .expect("reset image");
         let counters = old.counters();
         restored.adopt(&mut old, counters).expect("adopts");
-        assert_eq!(restored.sched_turns, crate::aio::SCHED_TURNS - 1);
+        assert_eq!(restored.sched.sched_turns, crate::aio::SCHED_TURNS - 1);
     }
 }
 
@@ -558,7 +560,7 @@ fn reset_keeps_the_images_scheduler_phase() {
 #[test]
 fn a_restore_charges_at_least_what_it_rebuilt() {
     let mut vm = session("x = [1, 2, 3]\n", |_| false);
-    let floor = vm.code_charge + vm.execution_bytes();
+    let floor = vm.code.code_charge + vm.execution_bytes();
     let stated = vm.heap.external_bytes();
     assert!(stated >= floor, "the writer is charged");
     let mut image = Vec::new();
@@ -575,7 +577,7 @@ fn a_restore_charges_at_least_what_it_rebuilt() {
     ] {
         let restored = Vm::read_snapshot_as(
             &mut Reader::new(image),
-            vm.stdlib,
+            vm.modules.stdlib,
             None,
             &mut |_, _, _, _| None,
             1 << 40,
@@ -589,11 +591,12 @@ fn a_restore_charges_at_least_what_it_rebuilt() {
 /// The user's module code, made uniquely owned to be changed.
 fn user_code(vm: &mut Vm) -> &mut CodeObj {
     let i = vm
+        .code
         .codes
         .iter()
         .rposition(|c| !c.prelude)
         .expect("user code");
-    let codes = Arc::get_mut(&mut vm.codes).expect("uniquely owned");
+    let codes = Arc::get_mut(&mut vm.code.codes).expect("uniquely owned");
     Arc::get_mut(&mut codes[i]).expect("uniquely owned")
 }
 
@@ -628,11 +631,11 @@ fn a_stored_code_is_not_under_a_prelude_units_source() {
     // A colliding key looks its dict up in the prelude.
     let src = "class K:\n    def __hash__(self):\n        return 1\n    def __eq__(self, o):\n        return self is o\nd = {K(): 1, K(): 2}\n";
     let mut vm = session(src, |_| false);
-    let unit = vm.sources.iter().position(|s| s.unit.is_some());
+    let unit = vm.code.sources.iter().position(|s| s.unit.is_some());
     let unit = u32::try_from(unit.expect("a prelude unit's source")).expect("fits");
     // The user code's source field is where moving the code to another
     // plain source changes the image.
-    vm.sources.push(Source {
+    vm.code.sources.push(Source {
         name: "other.py".into(),
         text: String::new(),
         host: None,
@@ -641,7 +644,7 @@ fn a_stored_code_is_not_under_a_prelude_units_source() {
     });
     let mut image = Vec::new();
     vm.write_snapshot(&mut image).expect("image");
-    user_code(&mut vm).source = u32::try_from(vm.sources.len() - 1).expect("fits");
+    user_code(&mut vm).source = u32::try_from(vm.code.sources.len() - 1).expect("fits");
     let mut moved = Vec::new();
     vm.write_snapshot(&mut moved).expect("image");
     let at = (0..image.len())
@@ -654,7 +657,7 @@ fn a_stored_code_is_not_under_a_prelude_units_source() {
         };
     let read = Vm::read_snapshot(
         &mut Reader::new(&image),
-        vm.stdlib,
+        vm.modules.stdlib,
         None,
         &mut no_host_code,
         1 << 40,
@@ -854,7 +857,8 @@ fn a_restored_class_size_hint_cannot_size_an_instance() {
 #[test]
 fn a_bundled_module_enters_inside_its_codes() {
     fn range(vm: &mut Vm) -> &mut (u32, u32, u32) {
-        vm.std_codes
+        vm.modules
+            .std_codes
             .iter_mut()
             .flatten()
             .next()
@@ -905,18 +909,18 @@ fn the_next_call_id_is_above_every_id_handed_out() {
     let entry = vm.load(&prog, "crafted.py", src).expect("loads");
     assert!(matches!(vm.run(entry), Exit::HostCall(_)));
     assert!(restore(&mut vm).is_ok(), "the session itself restores");
-    let next = vm.next_call;
+    let next = vm.host.next_call;
     // The pending call's id handed out again by the next call.
-    vm.next_call = next - 1;
+    vm.host.next_call = next - 1;
     assert_eq!(
         restore(&mut vm).err(),
         Some(SnapError::Corrupt("registers"))
     );
     // The call log's entry for it, once it is answered.
-    vm.host_call = None;
+    vm.host.host_call = None;
     assert_eq!(restore(&mut vm).err(), Some(SnapError::Corrupt("call log")));
     // No id left for the next call.
-    vm.next_call = u64::MAX;
+    vm.host.next_call = u64::MAX;
     assert_eq!(
         restore(&mut vm).err(),
         Some(SnapError::Corrupt("registers"))
@@ -937,10 +941,15 @@ async def main():
     await asyncio.gather(spin(), spin())
 asyncio.run(main())
 ";
-    let running = |vm: &Vm| vm.tasks.iter().flatten().count() >= 2 && !vm.blocked.is_empty();
+    let running =
+        |vm: &Vm| vm.sched.tasks.iter().flatten().count() >= 2 && !vm.sched.blocked.is_empty();
     // The current task, then a blocked one, each the only bad index.
-    refuses(src, running, "tasks", |vm| vm.cur = vm.tasks.len());
-    refuses(src, running, "tasks", |vm| vm.blocked[0] = vm.tasks.len());
+    refuses(src, running, "tasks", |vm| {
+        vm.sched.cur = vm.sched.tasks.len();
+    });
+    refuses(src, running, "tasks", |vm| {
+        vm.sched.blocked[0] = vm.sched.tasks.len();
+    });
 }
 
 /// Parked inside chunked op `op` with its state's word `i` (value slots,
@@ -1192,7 +1201,7 @@ fn other_function(vm: &Vm, coroutine: bool, not: u64) -> Value {
         .into_iter()
         .find(|&f| {
             let ci = raw(vm, f, crate::vm::fn_slot::CODE);
-            let code = &vm.codes[usize::try_from(ci).expect("index")].code;
+            let code = &vm.code.codes[usize::try_from(ci).expect("index")].code;
             ci != not
                 && if coroutine {
                     code.is_coroutine
@@ -1335,28 +1344,35 @@ class It:
         return E() == E()
 a, *b = It()
 ";
-    let two = |vm: &Vm| vm.specials.iter().filter(|f| f.cont != 0).count() == 2;
+    let two = |vm: &Vm| vm.exec.specials.iter().filter(|f| f.cont != 0).count() == 2;
     // A record given the other's `Check`, which is valid in any frame.
     refuses(src, two, "frame", |vm| {
         let check = vm
+            .exec
             .specials
             .iter()
             .map(|f| f.cont)
-            .find(|&c| c != 0 && matches!(vm.conts[c as usize - 1], Some(Cont::Check(_))))
+            .find(|&c| c != 0 && matches!(vm.exec.conts[c as usize - 1], Some(Cont::Check(_))))
             .expect("the result check");
-        for f in vm.specials.iter_mut().filter(|f| f.cont != 0) {
+        for f in vm.exec.specials.iter_mut().filter(|f| f.cont != 0) {
             f.cont = check;
         }
     });
     // The free list naming a held slot, or an empty slot twice.
     refuses(src, two, "continuations", |vm| {
-        let held = vm.specials.iter().find(|f| f.cont != 0).expect("held").cont;
-        vm.cont_free.push(held - 1);
+        let held = vm
+            .exec
+            .specials
+            .iter()
+            .find(|f| f.cont != 0)
+            .expect("held")
+            .cont;
+        vm.exec.cont_free.push(held - 1);
     });
     refuses(src, two, "continuations", |vm| {
-        let n = u32::try_from(vm.conts.len()).expect("few");
-        vm.conts.push(None);
-        vm.cont_free.extend([n, n]);
+        let n = u32::try_from(vm.exec.conts.len()).expect("few");
+        vm.exec.conts.push(None);
+        vm.exec.cont_free.extend([n, n]);
     });
 }
 
@@ -1375,7 +1391,7 @@ while True:
 ";
     let suspended = |vm: &Vm| gen_in(vm, g::SUSPENDED).is_some();
     refuses(src, suspended, "code verification", |vm| {
-        let codes = Arc::get_mut(&mut vm.codes).expect("uniquely owned");
+        let codes = Arc::get_mut(&mut vm.code.codes).expect("uniquely owned");
         let c = codes.iter_mut().filter(|c| !c.prelude).find_map(|c| {
             let bc = &c.code.bytecode;
             let mut pc = 0;
@@ -1514,7 +1530,7 @@ fn every_parked_step_restores() {
                     exit = vm.resume();
                 }
                 Exit::Complete(_) => break,
-                other => panic!("op {op}: {other:?} {:?}", vm.exc),
+                other => panic!("op {op}: {other:?} {:?}", vm.exec.exc),
             }
         }
         assert!(
@@ -1554,7 +1570,7 @@ fn restores_where(src: &str, fuel: u64, at: impl Fn(&Vm, &mut bool) -> bool) -> 
                 exit = vm.resume();
             }
             Exit::Complete(_) => return n,
-            other => panic!("{src:?}: {other:?} {:?}", vm.exc),
+            other => panic!("{src:?}: {other:?} {:?}", vm.exec.exc),
         }
     }
 }
@@ -2143,7 +2159,8 @@ if seen:
 #[cfg(feature = "asyncio")]
 fn cancel_state(vm: &Vm) -> Option<mm_core::Ref> {
     // The scheduler's own, once ended, is garbage with its kind.
-    vm.cancelling
+    vm.sched
+        .cancelling
         .as_obj()
         .or_else(|| step_state(vm, crate::nstep::op::CANCEL).filter(|&r| raw(vm, r, 4 + 5) == 0))
 }
@@ -2423,7 +2440,7 @@ fn a_callback_count_past_any_room_raises_memory_error() {
 fn a_restored_second_pass_reserves_the_room_it_counted() {
     let images = cancel_images(CANCELS[0]);
     let mut vm = restore_image(&images[1]);
-    vm.ready.shrink_to_fit();
+    vm.sched.ready.shrink_to_fit();
     let mut vm = restore(&mut vm).expect("restores");
     let left = |vm: &Vm| {
         let state = cancel_state(vm).expect("a cancel in progress");
@@ -2524,7 +2541,7 @@ asyncio.run(main())
 /// gathers after it.
 #[cfg(feature = "asyncio")]
 fn gathers_with_a_hole() -> Vm {
-    let stop = |vm: &Vm| vm.gathers_holes != 0 && vm.gathers.len() >= 7;
+    let stop = |vm: &Vm| vm.sched.gathers_holes != 0 && vm.sched.gathers.len() >= 7;
     let vm = session(GATHERS, stop);
     assert!(stop(&vm), "never parked with a hole");
     vm
@@ -2536,15 +2553,16 @@ fn gathers_with_a_hole() -> Vm {
 #[test]
 fn an_image_keeps_gather_places_and_holes() {
     let mut vm = gathers_with_a_hole();
-    let entries = vm.gathers.clone();
-    let holes = vm.gathers_holes;
+    let entries = vm.sched.gathers.clone();
+    let holes = vm.sched.gathers_holes;
     assert_ne!(holes, 0);
     let mut image = Vec::new();
     vm.write_snapshot(&mut image).expect("at a safepoint");
     let placed = |vm: &Vm| {
-        vm.gathers_holes == holes
-            && vm.gathers == entries
+        vm.sched.gathers_holes == holes
+            && vm.sched.gathers == entries
             && vm
+                .sched
                 .gathers
                 .iter()
                 .all(|&g| g == Value::UNDEFINED || vm.tracked(g))
@@ -2558,6 +2576,7 @@ fn an_image_keeps_gather_places_and_holes() {
         .into_iter()
         .filter(|&r| {
             !restored
+                .sched
                 .gathers
                 .contains(&Value::from_ref(r, ty::GATHER as u8))
         })
@@ -2589,15 +2608,15 @@ fn gathers_packed_while_a_session_runs_keep_their_places() {
     let holes = core::cell::Cell::new(false);
     let packed = core::cell::Cell::new(false);
     let vm = session(GATHERS, |vm| {
-        if vm.gathers_holes != 0 {
+        if vm.sched.gathers_holes != 0 {
             holes.set(true);
-        } else if holes.get() && vm.gathers.len() >= 7 {
+        } else if holes.get() && vm.sched.gathers.len() >= 7 {
             packed.set(true);
         }
         false
     });
     assert!(packed.get(), "the list was never packed with gathers in it");
-    assert!(vm.gathers.is_empty(), "a gather is still tracked");
+    assert!(vm.sched.gathers.is_empty(), "a gather is still tracked");
 }
 
 /// A gather still pending when its `asyncio.run` ends is tracked no
@@ -2616,7 +2635,7 @@ n = 0
 for i in range(20):
     n += i
 ";
-    let left = |vm: &Vm| vm.gathers.is_empty() && !objects(vm, ty::GATHER).is_empty();
+    let left = |vm: &Vm| vm.sched.gathers.is_empty() && !objects(vm, ty::GATHER).is_empty();
     let vm = session(src, left);
     assert!(left(&vm), "never parked after the run");
     for r in objects(&vm, ty::GATHER) {
@@ -2648,7 +2667,7 @@ async def main():
         pass
 asyncio.run(main())
 ";
-    let holes = |vm: &Vm| vm.gathers_holes >= 3000;
+    let holes = |vm: &Vm| vm.sched.gathers_holes >= 3000;
     let spent = |vm: &mut Vm| {
         const FUEL: u64 = 1 << 40;
         vm.set_fuel(Some(FUEL));
@@ -2660,7 +2679,7 @@ asyncio.run(main())
     assert!(holes(&on), "never parked with the holes");
     let mut parked = session_in(src, 64, holes);
     let mut restored = restore(&mut parked).expect("restores");
-    assert_eq!(restored.gathers_holes, on.gathers_holes);
+    assert_eq!(restored.sched.gathers_holes, on.sched.gathers_holes);
     assert_eq!(spent(&mut on), spent(&mut restored));
 }
 
@@ -2689,11 +2708,15 @@ asyncio.run(main())
 ";
     let seen = core::cell::Cell::new(false);
     session(src, |vm| {
-        if cancel_state(vm).is_some() && vm.blocked_holes != 0 {
+        if cancel_state(vm).is_some() && vm.sched.blocked_holes != 0 {
             seen.set(true);
-            let tasks = vm.blocked.len() - vm.blocked_holes;
+            let tasks = vm.sched.blocked.len() - vm.sched.blocked_holes;
             // One scan's wake past the half it was packed at.
-            assert!(vm.blocked_holes <= tasks + 2, "{} holes", vm.blocked_holes);
+            assert!(
+                vm.sched.blocked_holes <= tasks + 2,
+                "{} holes",
+                vm.sched.blocked_holes
+            );
         }
         false
     });
@@ -2713,13 +2736,13 @@ fn a_forged_gather_place_is_not_trusted() {
         vm.pack_gathers();
         // Unlisted gathers keep the places `prepare_snapshot` no longer
         // takes out of them.
-        vm.gathers.truncate(keep);
-        vm.callback_queue = vm.count_callback_queue();
+        vm.sched.gathers.truncate(keep);
+        vm.sched.callback_queue = vm.count_callback_queue();
         let mut restored = restore(&mut vm).expect("restores");
         let unlisted = objects(&restored, ty::GATHER)
             .into_iter()
             .map(|r| Value::from_ref(r, ty::GATHER as u8))
-            .filter(|g| !restored.gathers.contains(g))
+            .filter(|g| !restored.sched.gathers.contains(g))
             .collect::<Vec<_>>();
         assert!(
             unlisted.iter().any(|&g| raw(
@@ -2805,14 +2828,14 @@ fn a_forged_cancel_word_never_panics() {
 #[cfg(feature = "asyncio")]
 #[test]
 fn the_schedulers_cancel_is_a_step_state() {
-    let cancelling = |vm: &Vm| vm.cancelling != Value::NONE;
+    let cancelling = |vm: &Vm| vm.sched.cancelling != Value::NONE;
     refuses(CANCELS[1], cancelling, "run queue", |vm| {
-        vm.cancelling = Value::TRUE;
+        vm.sched.cancelling = Value::TRUE;
     });
     // An awaitable is no state: the cancel's own root.
     refuses(CANCELS[1], cancelling, "run queue", |vm| {
-        let state = vm.cancelling.as_obj().expect("a state");
-        vm.cancelling = vm.heap.get(state, 0).expect("root");
+        let state = vm.sched.cancelling.as_obj().expect("a state");
+        vm.sched.cancelling = vm.heap.get(state, 0).expect("root");
     });
 }
 
@@ -2842,10 +2865,14 @@ asyncio.run(main())
 /// [`GATHER_NOTIFIED`].
 #[cfg(feature = "asyncio")]
 fn gather_entry(vm: &Vm) -> Option<(usize, Value, Value)> {
-    vm.ready.iter().enumerate().find_map(|(k, e)| match *e {
-        Ready::Gather(g, c) if vm.tracked(g) => Some((k, g, c)),
-        _ => None,
-    })
+    vm.sched
+        .ready
+        .iter()
+        .enumerate()
+        .find_map(|(k, e)| match *e {
+            Ready::Gather(g, c) if vm.tracked(g) => Some((k, g, c)),
+            _ => None,
+        })
 }
 
 /// [`GATHER_NOTIFIED`] parked with its notification queued, changed by
@@ -2902,7 +2929,7 @@ fn a_gather_notified_by_an_awaitable_not_its_child_takes_its_error() {
             .into_iter()
             .find(|&r| raw(vm, r, crate::aio::aw::STATE) == crate::aio::aw::FAILED)
             .expect("the failed future");
-        let Ready::Gather(_, c) = &mut vm.ready[k] else {
+        let Ready::Gather(_, c) = &mut vm.sched.ready[k] else {
             unreachable!()
         };
         *c = Value::from_ref(other, ty::FUTURE as u8);
@@ -2924,7 +2951,7 @@ fn a_gather_notified_by_an_awaitable_not_its_child_takes_its_error() {
 fn a_forged_gather_count_or_notification_is_refused() {
     type Forge = fn(&mut Vm, usize, Value, Value);
     fn child(vm: &mut Vm, k: usize, c: Value) {
-        let Ready::Gather(_, slot) = &mut vm.ready[k] else {
+        let Ready::Gather(_, slot) = &mut vm.sched.ready[k] else {
             unreachable!()
         };
         *slot = c;
@@ -2932,7 +2959,7 @@ fn a_forged_gather_count_or_notification_is_refused() {
     fn left(vm: &mut Vm, g: Value, w: u64) {
         let r = g.as_obj().expect("a gather");
         vm.heap.set_raw(r, crate::aio::aw::LEFT, w).expect("word");
-        vm.callback_queue = vm.count_callback_queue();
+        vm.sched.callback_queue = vm.count_callback_queue();
     }
     let forged: [(&str, &str, Forge); 8] = [
         ("run queue", "the gather itself", |vm, k, g, _| {
@@ -2965,9 +2992,9 @@ fn a_forged_gather_count_or_notification_is_refused() {
             left(vm, g, 0);
         }),
         ("gathers", "an entry too many", |vm, k, _, _| {
-            let e = vm.ready[k];
-            vm.ready.push_back(e);
-            vm.callback_queue += 1;
+            let e = vm.sched.ready[k];
+            vm.sched.ready.push_back(e);
+            vm.sched.callback_queue += 1;
         }),
     ];
     for (what, name, forge) in forged {
@@ -3520,30 +3547,30 @@ fn the_class_versions_and_recursion_registers_stay_in_range() {
     let src = "class C:\n    pass\nclass D(C):\n    pass\n";
     let mut vm = session(src, |_| false);
     assert!(restore(&mut vm).is_ok());
-    let (limit, next) = (vm.recursion_limit, vm.next_version);
-    vm.recursion_limit = vm.recursion_ceiling + 1;
+    let (limit, next) = (vm.limits.recursion_limit, vm.code.next_version);
+    vm.limits.recursion_limit = vm.limits.recursion_ceiling + 1;
     assert_eq!(
         restore(&mut vm).err(),
         Some(SnapError::Corrupt("registers"))
     );
-    vm.recursion_limit = limit;
+    vm.limits.recursion_limit = limit;
     // A class at the next version: a change would not move past it.
     let top = objects(&vm, ty::CLASS)
         .into_iter()
         .map(|c| raw(&vm, c, crate::class::cls::VERSION))
         .max()
         .expect("a class");
-    vm.next_version = top;
+    vm.code.next_version = top;
     assert_eq!(
         restore(&mut vm).err(),
         Some(SnapError::Corrupt("registers"))
     );
-    vm.next_version = (1 << 62) + 1;
+    vm.code.next_version = (1 << 62) + 1;
     assert_eq!(
         restore(&mut vm).err(),
         Some(SnapError::Corrupt("registers"))
     );
-    vm.next_version = next;
+    vm.code.next_version = next;
     assert!(restore(&mut vm).is_ok());
 }
 

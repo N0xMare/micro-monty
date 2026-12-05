@@ -923,7 +923,7 @@ fn norm_go(
     vals: &mut [Value; 3],
     wd: &mut [u64; nw::N],
 ) -> Result<Option<Value>, Raised> {
-    let w0 = vm.work.get();
+    let w0 = vm.limits.work.get();
     let sv = vals[0];
     let flags = wd[nw::FLAGS];
     let (compat, compose) = (flags & COMPAT != 0, flags & COMPOSE != 0);
@@ -932,7 +932,7 @@ fn norm_go(
         let mut out = String::new();
         let mut out_chars = 0u64;
         while (wd[nw::AT] as usize) < len
-            && vm.work.get().wrapping_sub(w0) < crate::nstep::STEP_WORK
+            && vm.limits.work.get().wrapping_sub(w0) < crate::nstep::STEP_WORK
         {
             let at = wd[nw::AT] as usize;
             let (piece, e) = {
@@ -954,7 +954,7 @@ fn norm_go(
                 return Err(long_run(vm));
             }
             // A piece that would take the step past its work starts the next.
-            let spent = vm.work.get().wrapping_sub(w0);
+            let spent = vm.limits.work.get().wrapping_sub(w0);
             if spent != 0 && spent + chars as u64 * CHAR_WORK > crate::nstep::STEP_WORK {
                 break;
             }

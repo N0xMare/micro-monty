@@ -532,8 +532,8 @@ impl Vm {
     }
 
     fn new_version(&mut self) -> u64 {
-        let v = self.next_version;
-        self.next_version += 1;
+        let v = self.code.next_version;
+        self.code.next_version += 1;
         v
     }
 
@@ -596,7 +596,7 @@ impl Vm {
     #[inline]
     pub(crate) fn dn(&mut self, d: Dn) -> Result<Value, Raised> {
         let i = d as usize;
-        match self.dunders.get(i) {
+        match self.code.dunders.get(i) {
             Some(&v) if v != Value::UNDEFINED => Ok(v),
             _ => self.dn_slow(i),
         }
@@ -606,10 +606,10 @@ impl Vm {
     #[inline(never)]
     fn dn_slow(&mut self, i: usize) -> Result<Value, Raised> {
         let v = self.intern_hot(dunder_name(i))?;
-        if self.dunders.len() < NDUNDERS {
-            self.dunders.resize(NDUNDERS, Value::UNDEFINED);
+        if self.code.dunders.len() < NDUNDERS {
+            self.code.dunders.resize(NDUNDERS, Value::UNDEFINED);
         }
-        if let Some(slot) = self.dunders.get_mut(i) {
+        if let Some(slot) = self.code.dunders.get_mut(i) {
             *slot = v;
         }
         Ok(v)
@@ -796,7 +796,7 @@ impl Vm {
         let mut work = vec![c];
         // Versions only grow: one at least `start` was given by this walk
         // (a `seen` list made `B.x = v` quadratic in B's subclasses).
-        let start = self.next_version;
+        let start = self.code.next_version;
         let mut visits = 0u64;
         while let Some(k) = work.pop() {
             let Some(r) = k.as_obj() else {
@@ -1123,7 +1123,7 @@ impl Vm {
         if let Some(ci) = ci {
             self.load_bytecode(ci)?;
         }
-        let Some(code) = ci.and_then(|i| self.codes.get(i as usize)) else {
+        let Some(code) = ci.and_then(|i| self.code.codes.get(i as usize)) else {
             return Ok(0);
         };
         let bc = &code.code.bytecode;
@@ -1427,7 +1427,7 @@ impl Vm {
         let base = self.class_base_t(c);
         if base.is_exception() {
             if matches!(base, T::NameError | T::UnboundLocalError) {
-                self.name_error_built = true;
+                self.render.name_error_built = true;
             }
             let a = self.alloc_tuple_hot(args)?;
             return self.alloc_exc(c, a);
@@ -1446,7 +1446,8 @@ impl Vm {
 
     /// Index of `name` in shape `s`.
     pub(crate) fn shape_index(&self, s: u32, name: Value) -> Option<usize> {
-        self.shapes
+        self.code
+            .shapes
             .get(s as usize)
             .and_then(|sh| sh.names.iter().position(|&n| n == name))
     }
@@ -1494,7 +1495,7 @@ impl Vm {
 
     /// The shape after adding `name` to shape `s`.
     fn shape_add(&mut self, s: u32, name: Value) -> Result<u32, Raised> {
-        let Some(sh) = self.shapes.get(s as usize) else {
+        let Some(sh) = self.code.shapes.get(s as usize) else {
             return Err(self.err(T::SystemError, "bad instance shape"));
         };
         // A shape's transitions and names are scanned and copied: a unit
@@ -1505,7 +1506,7 @@ impl Vm {
         if scanned >= 64 {
             self.burn(scanned as u64 / 8);
         }
-        let Some(sh) = self.shapes.get(s as usize) else {
+        let Some(sh) = self.code.shapes.get(s as usize) else {
             return Err(self.err(T::SystemError, "bad instance shape"));
         };
         if let Some(&(_, to)) = found.and_then(|i| sh.trans.get(i)) {
@@ -1518,8 +1519,8 @@ impl Vm {
         } else {
             0
         };
-        let cap = self.shapes.capacity();
-        let grow = if self.shapes.len() == cap {
+        let cap = self.code.shapes.capacity();
+        let grow = if self.code.shapes.len() == cap {
             cap.max(4)
         } else {
             0
@@ -1530,29 +1531,34 @@ impl Vm {
         self.reserve_execution(extra)?;
         let mut names = Vec::new();
         let result = self
+            .code
             .shapes
             .try_reserve_exact(grow)
-            .and_then(|()| self.shapes[s as usize].trans.try_reserve_exact(grow_trans))
+            .and_then(|()| {
+                self.code.shapes[s as usize]
+                    .trans
+                    .try_reserve_exact(grow_trans)
+            })
             .and_then(|()| names.try_reserve_exact(n));
         // Account partial table growth even when a later allocation failed.
         // Updating the cached total avoids scanning every code/shape per store.
-        self.code_charge += ((self.shapes.capacity() - cap) * size_of::<Shape>()
-            + (self.shapes[s as usize].trans.capacity() - trans_cap) * size_of::<(Value, u32)>())
-            as u64;
+        self.code.code_charge += ((self.code.shapes.capacity() - cap) * size_of::<Shape>()
+            + (self.code.shapes[s as usize].trans.capacity() - trans_cap)
+                * size_of::<(Value, u32)>()) as u64;
         if result.is_err() {
             self.reserve_execution(0)?;
             return Err(self.err(T::MemoryError, ""));
         }
-        names.extend_from_slice(&self.shapes[s as usize].names);
+        names.extend_from_slice(&self.code.shapes[s as usize].names);
         names.push(name);
-        self.code_charge += (names.capacity() * size_of::<Value>()) as u64;
-        let id = u32::try_from(self.shapes.len()).unwrap_or(u32::MAX);
-        self.shapes.push(Shape {
+        self.code.code_charge += (names.capacity() * size_of::<Value>()) as u64;
+        let id = u32::try_from(self.code.shapes.len()).unwrap_or(u32::MAX);
+        self.code.shapes.push(Shape {
             names,
             trans: Vec::new(),
             reclaim_index: 0,
         });
-        self.shapes[s as usize].trans.push((name, id));
+        self.code.shapes[s as usize].trans.push((name, id));
         self.reserve_execution(0)?;
         Ok(id)
     }
@@ -1585,6 +1591,7 @@ impl Vm {
             (s, i)
         } else {
             if self
+                .code
                 .shapes
                 .get(s as usize)
                 .is_some_and(|sh| sh.names.len() >= MAX_SHAPE_ATTRS)
@@ -1594,7 +1601,11 @@ impl Vm {
                 return Ok(None);
             }
             let to = self.shape_add(s, name)?;
-            let n = self.shapes.get(to as usize).map_or(0, |x| x.names.len());
+            let n = self
+                .code
+                .shapes
+                .get(to as usize)
+                .map_or(0, |x| x.names.len());
             (to, n - 1)
         };
         let (inline, k) = self.attr_slot(o, i);
@@ -1656,6 +1667,7 @@ impl Vm {
         };
         let d = self.new_dict()?;
         let names = self
+            .code
             .shapes
             .get(s as usize)
             .map_or_default(|x| x.names.clone());
@@ -1705,7 +1717,8 @@ impl Vm {
         let sh = self.vslot(o, inst::SHAPE);
         match sh.as_int() {
             Some(s) => (
-                self.shapes
+                self.code
+                    .shapes
                     .get(usize::try_from(s).unwrap_or(usize::MAX))
                     .map_or_default(|x| x.names.clone()),
                 Value::NONE,
@@ -1856,7 +1869,7 @@ impl Vm {
             let v = self.bind_attr(d, obj, c)?;
             if v == Value::UNDEFINED && self.uflags(obj) & f::GETATTR != 0 {
                 // A getter's AttributeError falls back to `__getattr__`.
-                if let Some(Request::Call { cont, .. }) = self.request.as_mut() {
+                if let Some(Request::Call { cont, .. }) = self.exec.request.as_mut() {
                     *cont = Cont::GetattrFallback(obj, name);
                 }
             }
@@ -2573,7 +2586,7 @@ impl Vm {
         let mkey = self.intern("__module__")?;
         if self.dict_get_str(ns2, mkey).is_none() {
             let nkey = self.intern("__name__")?;
-            if let Some(m) = self.dict_get_str(self.globals, nkey) {
+            if let Some(m) = self.dict_get_str(self.code.globals, nkey) {
                 self.dict_set(ns2, mkey, m)?;
             }
         }
@@ -2676,10 +2689,10 @@ impl Vm {
             "args" => {
                 let items = match self.collect(v) {
                     Ok(items) => items,
-                    Err(Raised) if self.slow => {
+                    Err(Raised) if self.exec.slow => {
                         // An iterator that runs Python code, or goes on in
                         // chunks (`Vm::partial`): `setattr` in the prelude.
-                        self.slow = false;
+                        self.exec.slow = false;
                         let f = self.prelude_fn("_op_store_attr")?;
                         let (f, args, _) = self.slow_call(f, vec![e, name, v], Value::NONE)?;
                         self.request_call(f, args, Cont::Discard);
@@ -2717,7 +2730,7 @@ impl Vm {
         args: Vec<Value>,
         cont: Cont,
     ) -> Result<Value, Raised> {
-        self.request = Some(Request::Call {
+        self.exec.request = Some(Request::Call {
             func,
             args: args.into(),
             kw: Value::NONE,

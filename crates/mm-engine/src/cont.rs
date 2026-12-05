@@ -189,36 +189,41 @@ impl Vm {
         if matches!(c, Cont::None) {
             return Ok(0);
         }
-        if let Some(i) = self.cont_free.pop() {
-            if let Some(slot) = self.conts.get_mut(i as usize) {
+        if let Some(i) = self.exec.cont_free.pop() {
+            if let Some(slot) = self.exec.conts.get_mut(i as usize) {
                 *slot = Some(c);
             }
             return Ok(i + 1);
         }
-        if self.conts.len() == self.conts.capacity() {
+        if self.exec.conts.len() == self.exec.conts.capacity() {
             self.grow_conts()?;
         }
-        self.conts.push(Some(c));
-        Ok(u32::try_from(self.conts.len()).unwrap_or(0))
+        self.exec.conts.push(Some(c));
+        Ok(u32::try_from(self.exec.conts.len()).unwrap_or(0))
     }
 
     #[cold]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn grow_conts(&mut self) -> Result<(), Raised> {
-        let new = self.conts.len() + self.conts.len().max(4);
+        let new = self.exec.conts.len() + self.exec.conts.len().max(4);
         if new >= ITER_LINK as usize {
             return Err(self.err(T::MemoryError, "continuation table overflow"));
         }
         // Unwinding must never need an allocation to return a continuation.
         self.reserve_execution(
-            ((new - self.conts.capacity()) * size_of::<Option<Cont>>()
-                + new.saturating_sub(self.cont_free.capacity()) * size_of::<u32>())
+            ((new - self.exec.conts.capacity()) * size_of::<Option<Cont>>()
+                + new.saturating_sub(self.exec.cont_free.capacity()) * size_of::<u32>())
                 as u64,
         )?;
         let result = self
+            .exec
             .cont_free
-            .try_reserve_exact(new - self.cont_free.len())
-            .and_then(|()| self.conts.try_reserve_exact(new - self.conts.len()));
+            .try_reserve_exact(new - self.exec.cont_free.len())
+            .and_then(|()| {
+                self.exec
+                    .conts
+                    .try_reserve_exact(new - self.exec.conts.len())
+            });
         self.reserve_execution(0)?;
         result.map_err(|_| self.err(T::MemoryError, "continuation allocation failed"))
     }
@@ -230,11 +235,12 @@ impl Vm {
             return Cont::None;
         }
         let c = self
+            .exec
             .conts
             .get_mut(idx as usize - 1)
             .and_then(Option::take)
             .unwrap_or(Cont::None);
-        self.cont_free.push(idx - 1);
+        self.exec.cont_free.push(idx - 1);
         c
     }
 }
@@ -334,7 +340,7 @@ pub(crate) enum Next {
 impl Vm {
     /// Is the pending exception an instance of `t`?
     pub(crate) fn exc_is(&self, t: T) -> bool {
-        self.instance_of(self.exc, self.type_obj(t))
+        self.instance_of(self.exec.exc, self.type_obj(t))
     }
 
     /// `StopIteration(v)` (no arguments for `None`), raised.
@@ -346,7 +352,7 @@ impl Vm {
         };
         match self.new_exception(T::StopIteration, &args) {
             Ok(e) => {
-                self.exc = e;
+                self.exec.exc = e;
                 Raised
             }
             Err(r) => r,
@@ -444,7 +450,7 @@ impl Vm {
                 } else {
                     let v = self.import(dotted, top)?;
                     if v == Value::UNDEFINED {
-                        match self.request.take() {
+                        match self.exec.request.take() {
                             Some(crate::vm::Request::Call {
                                 func,
                                 args,
@@ -471,7 +477,7 @@ impl Vm {
             }
             (Cont::Raise, Val(v) | Stop(v)) => {
                 let e = self.raisable(v)?;
-                self.exc = e;
+                self.exec.exc = e;
                 return Err(Raised);
             }
             (
@@ -541,9 +547,9 @@ impl Vm {
             ) => {
                 if let Cont::StoreReg(r) = cont {
                     let r = base + r as usize;
-                    if r + 1 < self.stack.len() {
-                        self.stack[r] = v;
-                        self.stack[r + 1] = Value::UNDEFINED;
+                    if r + 1 < self.exec.stack.len() {
+                        self.exec.stack[r] = v;
+                        self.exec.stack[r + 1] = Value::UNDEFINED;
                     }
                 }
                 Next::Acc(v)
@@ -562,7 +568,7 @@ impl Vm {
             }
             (Cont::ASend, Stop(_)) => {
                 let e = self.new_exception(T::StopAsyncIteration, &[])?;
-                self.exc = e;
+                self.exec.exc = e;
                 return Err(Raised);
             }
             (Cont::AClose, Val(_)) => {
@@ -614,7 +620,7 @@ impl Vm {
                 let items = self.seq_items(v).unwrap_or_default();
                 let r = base + r as usize;
                 for (i, x) in items.iter().take(n as usize).enumerate() {
-                    if let Some(slot) = self.stack.get_mut(r + i) {
+                    if let Some(slot) = self.exec.stack.get_mut(r + i) {
                         *slot = *x;
                     }
                 }
@@ -639,11 +645,11 @@ impl Vm {
         Ok(match cont {
             Cont::ForIter(exit) if self.exc_is(stop()) => Next::Jump(exit, Value::NONE),
             Cont::Send(exit) | Cont::Delegate { exit, .. } if self.exc_is(stop()) => {
-                let v = self.stop_value(self.exc);
+                let v = self.stop_value(self.exec.exc);
                 Next::Jump(exit, v)
             }
             Cont::Next(d) if d != Value::UNDEFINED && self.exc_is(stop()) => Next::Acc(d),
-            Cont::AwaitStep(_) if self.exc_is(stop()) => Next::Acc(self.stop_value(self.exc)),
+            Cont::AwaitStep(_) if self.exc_is(stop()) => Next::Acc(self.stop_value(self.exec.exc)),
             Cont::Close if self.exc_is(T::GeneratorExit) || self.exc_is(stop()) => {
                 Next::Acc(Value::NONE)
             }
@@ -665,7 +671,7 @@ impl Vm {
             Cont::Import { module, .. } => {
                 // A module whose body raised leaves `sys.modules`.
                 let k = self.vslot_hot(module, crate::modules::module_slot::NAME);
-                let mods = self.modules;
+                let mods = self.modules.modules;
                 if self.dict_get(mods, k)? == Some(module) {
                     self.dict_del(mods, k)?;
                 }

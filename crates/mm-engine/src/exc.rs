@@ -225,7 +225,7 @@ impl Vm {
     /// Instantiates exception type `t` with `args`.
     pub(crate) fn new_exception(&mut self, t: T, args: &[Value]) -> Result<Value, Raised> {
         if matches!(t, T::NameError | T::UnboundLocalError) {
-            self.name_error_built = true;
+            self.render.name_error_built = true;
         }
         let tv = self.type_obj(t);
         let a = self.alloc_tuple_hot(args)?;
@@ -237,10 +237,10 @@ impl Vm {
     /// is raised at `(ci, pc)`; the heap's shared `MemoryError` is raised
     /// as [`Vm::raise_no_memory`] says.
     pub(crate) fn attach_context(&mut self, exc: Value, ci: u32, pc: u32, refused: u64) {
-        if exc == self.memory_error && self.raise_no_memory(ci, pc, refused) {
+        if exc == self.exec.memory_error && self.raise_no_memory(ci, pc, refused) {
             return;
         }
-        let h = self.handled;
+        let h = self.exec.handled;
         if h == Value::NONE || h == exc || !exc.is_obj_kind(ty::EXC as u8) {
             return;
         }
@@ -272,7 +272,7 @@ impl Vm {
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn fresh_memory_error(&mut self) {
-        if let Some(r) = self.memory_error.as_obj() {
+        if let Some(r) = self.exec.memory_error.as_obj() {
             let _ = self
                 .heap
                 .set_values(r, exc_slot::CONTEXT, &[Value::NONE; 5]);
@@ -298,8 +298,8 @@ impl Vm {
     fn raise_no_memory(&mut self, ci: u32, pc: u32, refused: u64) -> bool {
         let room = refused != 0 && refused <= self.heap.memory_limit();
         self.guest_collection(crate::vm::GuestGc::Refused(room));
-        let by_raise = ci != self.tramp
-            && self.codes.get(ci as usize).is_some_and(|c| {
+        let by_raise = ci != self.exec.tramp
+            && self.code.codes.get(ci as usize).is_some_and(|c| {
                 c.code
                     .bytecode
                     .get(pc as usize)
@@ -311,12 +311,12 @@ impl Vm {
             self.fresh_memory_error();
             return false;
         }
-        let tv = self.types[T::MemoryError as usize];
-        let args = self.empty_tuple;
+        let tv = self.code.types[T::MemoryError as usize];
+        let args = self.render.empty_tuple;
         if let Ok(e) = self.alloc_exc(tv, args) {
-            self.exc = e;
+            self.exec.exc = e;
         } else {
-            self.exc = self.memory_error;
+            self.exec.exc = self.exec.memory_error;
             self.fresh_memory_error();
         }
         // Its own failed request, if it had no room, dies with it.
@@ -328,15 +328,15 @@ impl Vm {
     /// may have failed for room: a refusal that failure left dies, as it
     /// raised nothing (`Vm::unwind` drops only a raised one's).
     fn keep_raising(&mut self, e: Value) {
-        if self.exc != e {
+        if self.exec.exc != e {
             self.heap.take_refused();
         }
-        self.exc = e;
+        self.exec.exc = e;
     }
 
     /// Appends a traceback entry `(ci, pc)`.
     pub(crate) fn add_tb(&mut self, exc: Value, ci: u32, pc: u32) {
-        if self.codes.get(ci as usize).is_some_and(|c| c.prelude) {
+        if self.code.codes.get(ci as usize).is_some_and(|c| c.prelude) {
             return;
         }
         let Some(r) = exc.as_obj() else { return };
@@ -355,11 +355,11 @@ impl Vm {
         }
         let entry = (i64::from(ci) << 28) | i64::from(pc & 0x0FFF_FFFF);
         if let Some(v) = Value::int(entry) {
-            let saved = self.exc;
+            let saved = self.exec.exc;
             if self.list_push(tb, v).is_err() {
                 self.drop_tb_refusal();
             }
-            self.exc = saved;
+            self.exec.exc = saved;
         }
     }
 
@@ -372,8 +372,8 @@ impl Vm {
     }
 
     pub(crate) fn set_hint_suffix(&mut self, hint: &str) {
-        let e = self.exc;
-        if e != self.memory_error
+        let e = self.exec.exc;
+        if e != self.exec.memory_error
             && let Ok(s) = self.new_str(hint)
             && let Some(r) = e.as_obj()
             && e.is_obj_kind(ty::EXC as u8)
@@ -395,12 +395,12 @@ impl Vm {
         locals: Value,
         note: Value,
     ) {
-        let e = self.exc;
+        let e = self.exec.exc;
         // Not on the shared `MemoryError` raised when the error itself had
         // no room: it is a root, and its hint would keep `data` (a frame's
         // globals) alive past `reset`, which then freed nothing.
         if let Some(r) = e.as_obj()
-            && e != self.memory_error
+            && e != self.exec.memory_error
             && e.is_obj_kind(ty::EXC as u8)
             && let Some(k) = Value::int(kind)
             && let Ok(t) = self.alloc_tuple(&[k, name, data, locals, note])
@@ -458,8 +458,8 @@ impl Vm {
     /// instead, as CPython's error would not have been made.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_import_names(&mut self, name: &str, from: Value) {
-        let e = self.exc;
-        if e == self.memory_error {
+        let e = self.exec.exc;
+        if e == self.exec.memory_error {
             return;
         }
         let set = |vm: &mut Vm, k: &str, v: Value| -> Result<(), Raised> {
@@ -930,7 +930,7 @@ impl Vm {
         });
         p[i] = v;
         if kind == PENDING_NAME {
-            self.name_error_built = true;
+            self.render.name_error_built = true;
         }
         let t = self.alloc_tuple(&p)?;
         if let Some(r) = e.as_obj() {
@@ -1044,7 +1044,7 @@ impl Vm {
         if !Vm::is_str(name) {
             return Value::NONE;
         }
-        let saved = self.exc;
+        let saved = self.exec.exc;
         let text = match p[0].as_int() {
             Some(PENDING_NAME) => {
                 // The suggestion needs the raising frame; the stdlib note
@@ -1068,7 +1068,7 @@ impl Vm {
             }
             None => Value::NONE,
         };
-        self.exc = saved;
+        self.exec.exc = saved;
         v
     }
 
@@ -1205,7 +1205,7 @@ impl Vm {
                 Err(_) => return,
             }
         };
-        self.set_hint_pending(PENDING_NAME, name, self.globals, locals, note);
+        self.set_hint_pending(PENDING_NAME, name, self.code.globals, locals, note);
     }
 
     /// A `NameError`'s hint: the suggestion from the raising frame's
@@ -1245,7 +1245,7 @@ impl Vm {
                         add(&mut cands, &mut n, &mut has, l);
                     }
                 }
-                for d in [globals, self.builtins] {
+                for d in [globals, self.code.builtins] {
                     for k in self.dict_keys_in_place(d) {
                         add(&mut cands, &mut n, &mut has, self.str_ref(k));
                     }
@@ -1276,7 +1276,7 @@ impl Vm {
         // sentence its import would add, and any other name nothing.
         let name = self.str_ref(name);
         let importable =
-            crate::BUNDLED.contains(&name) || self.stdlib.iter().any(|m| m.name == name);
+            crate::BUNDLED.contains(&name) || self.modules.stdlib.iter().any(|m| m.name == name);
         if importable {
             if s.is_some() {
                 let _ = write!(hint, " Or did you forget to import '{name}'?");
@@ -1304,16 +1304,16 @@ impl Vm {
     pub fn exception_parts(&mut self, exc: Value) -> (String, String) {
         let c = self.vslot(exc, exc_slot::TYPE);
         let name = self.class_report_name(c);
-        let saved = self.exc;
-        self.host_text = true;
+        let saved = self.exec.exc;
+        self.render.host_text = true;
         let msg = if let Ok(m) = self.exc_str(exc) {
             m.text
         } else {
-            self.slow = false;
+            self.exec.slow = false;
             String::from("<exception str() failed>")
         };
-        self.host_text = false;
-        self.exc = saved;
+        self.render.host_text = false;
+        self.exec.exc = saved;
         (name, msg)
     }
 
@@ -1325,8 +1325,8 @@ impl Vm {
         let with_tb = !self.tb_entries(exc).is_empty();
         let mut cut = false;
         // The message renders no further than the line's room either.
-        let cap = self.report_cap;
-        self.report_cap = cap.min(room);
+        let cap = self.render.report_cap;
+        self.render.report_cap = cap.min(room);
         let mut line = if self.exc_type(exc).is_subclass(T::SyntaxError) {
             let c = self.vslot(exc, exc_slot::TYPE);
             let t = self.class_report_name(c);
@@ -1349,7 +1349,7 @@ impl Vm {
             }
             line
         };
-        self.report_cap = cap;
+        self.render.report_cap = cap;
         line.push('\n');
         // `add_note`'s notes, one line each (CPython's
         // `format_exception_only`), read in place: a list can hold one
@@ -1416,7 +1416,7 @@ impl Vm {
             let rtext = body.chars().count();
             let lstart = rtext - ltext.chars().count();
             // In a host report, only what the host sees is copied.
-            let room = report_len(self.report_cap, out.len(), ltext);
+            let room = report_len(self.render.report_cap, out.len(), ltext);
             cut = room < ltext.len();
             let ltext = &ltext[..room];
             if offset == Value::NONE {
@@ -1453,8 +1453,8 @@ impl Vm {
                     // fallback printer does.
                     if self.heap.would_fit(n as u64) {
                         // In a host report, only what the host sees.
-                        if n > self.report_cap {
-                            n = self.report_cap;
+                        if n > self.render.report_cap {
+                            n = self.render.report_cap;
                             cut = true;
                         }
                         out.push_str("    ");
@@ -1468,7 +1468,7 @@ impl Vm {
                 }
             }
         }
-        self.report_cut |= cut;
+        self.render.report_cut |= cut;
         let msg = self.syntax_attr(exc, "msg");
         let msg = if self.truthy(msg) {
             self.stringify(msg).map_or_default(|s| s.text)
@@ -1695,7 +1695,7 @@ impl Vm {
             }
             false
         };
-        let cap = self.report_cap;
+        let cap = self.render.report_cap;
         // A head-and-tail report walks a quarter of the cap and ends by
         // half of it: the text stays well within the cap, which the
         // message of each line may take while it renders.
@@ -1738,13 +1738,13 @@ impl Vm {
             let last = end && i == 0;
             // The report stops at the walk or, past 64 exceptions, at the
             // deadline: shared groups can draw 15^10 of them.
-            self.report_steps = self.report_steps.saturating_add(1);
-            if out.len() > walk || self.report_stop(0, self.report_steps > 64) {
-                self.report_cut = true;
+            self.render.report_steps = self.render.report_steps.saturating_add(1);
+            if out.len() > walk || self.report_stop(0, self.render.report_steps > 64) {
+                self.render.report_cut = true;
             }
-            if !self.report_cut {
+            if !self.render.report_cut {
                 if let Some(m) = m {
-                    self.report_cut |= emit(out, m, depth, '|', walk);
+                    self.render.report_cut |= emit(out, m, depth, '|', walk);
                 }
                 if let Some(items) = self.group_items(ex) {
                     if depth > MAX_DEPTH {
@@ -1762,10 +1762,10 @@ impl Vm {
                             if top { '+' } else { '|' },
                             walk,
                         );
-                        self.report_cut |= emit(out, rest, d, '|', walk);
+                        self.render.report_cut |= emit(out, rest, d, '|', walk);
                     }
                     let (last, cut) = self.final_line(ex, walk.saturating_sub(out.len()));
-                    self.report_cut |= emit(out, &last, d, '|', walk) || cut;
+                    self.render.report_cut |= emit(out, &last, d, '|', walk) || cut;
                     // The first `MAX_WIDTH` are shown: read without a copy of the
                     // rest.
                     let len = self.tuple_len(items);
@@ -1804,9 +1804,9 @@ impl Vm {
                     continue;
                 }
                 let tb = self.format_tb(ex, walk.saturating_sub(out.len()));
-                self.report_cut |= emit(out, &tb, depth, '|', walk);
+                self.render.report_cut |= emit(out, &tb, depth, '|', walk);
             }
-            if self.report_cut {
+            if self.render.report_cut {
                 if !end {
                     return;
                 }
@@ -1823,7 +1823,7 @@ impl Vm {
             let limit = if last { cap / 2 } else { walk };
             let (line, cut) = self.final_line(ex, limit.saturating_sub(out.len()));
             if emit(out, &line, depth, '|', limit) || cut {
-                self.report_cut = true;
+                self.render.report_cut = true;
                 if last {
                     out.push_str(" ... [more omitted]");
                 }
@@ -1846,12 +1846,12 @@ impl Vm {
         let mut lines = LineCache::new();
         for (ci, pc) in entries {
             if out.len() > room {
-                self.report_cut = true;
+                self.render.report_cut = true;
                 return out;
             }
             let (file, line, name) = self.frame_key(ci, pc);
             let key = (
-                self.codes.get(ci as usize).map_or(0, |c| c.source),
+                self.code.codes.get(ci as usize).map_or(0, |c| c.source),
                 line,
                 name.clone(),
             );
@@ -1890,7 +1890,7 @@ impl Vm {
 
     #[cfg_attr(mm_shipped, optimize(size))]
     fn frame_key(&self, ci: u32, pc: u32) -> (String, u32, String) {
-        let Some(c) = self.codes.get(ci as usize) else {
+        let Some(c) = self.code.codes.get(ci as usize) else {
             return (String::new(), 0, String::new());
         };
         let line = c.code.position(pc).map_or(0, |p| p.pos.line);
@@ -1903,13 +1903,14 @@ impl Vm {
     /// traceback and source (once per frame was O(frames × source)).
     #[cfg_attr(mm_shipped, optimize(size))]
     fn line_ranges<'c>(&self, ci: u32, cache: &'c mut LineCache) -> &'c [(usize, usize)] {
-        let Some(src) = self.codes.get(ci as usize).map(|c| c.source) else {
+        let Some(src) = self.code.codes.get(ci as usize).map(|c| c.source) else {
             return &[];
         };
         let i = if let Some(i) = cache.iter().position(|(k, _)| *k == src) {
             i
         } else {
             let text = self
+                .code
                 .sources
                 .get(src as usize)
                 .map_or("", |s| s.text.as_str());
@@ -1940,7 +1941,7 @@ impl Vm {
     #[allow(clippy::too_many_lines, reason = "a port of format_frame_summary")]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn format_frame(&self, ci: u32, pc: u32, lines: &mut LineCache) -> String {
-        let Some(c) = self.codes.get(ci as usize) else {
+        let Some(c) = self.code.codes.get(ci as usize) else {
             return String::new();
         };
         let Some(src) = self.source_of(ci) else {

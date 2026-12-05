@@ -588,8 +588,8 @@ impl Vm {
     /// of [`Vm::indexed_host_id`] lookups that add at most `more` names.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn host_id_index(&self, more: usize) -> Vec<u32> {
-        let mut index = mm_core::name_index(self.host_ids.len() + more);
-        for (i, name) in self.host_ids.iter().enumerate() {
+        let mut index = mm_core::name_index(self.host.host_ids.len() + more);
+        for (i, name) in self.host.host_ids.iter().enumerate() {
             let slot = mm_core::name_slot(&index, name, &|at| self.host_id_name(at));
             if index[slot] == u32::MAX {
                 index[slot] = u32::try_from(i).unwrap_or(u32::MAX);
@@ -614,28 +614,28 @@ impl Vm {
     /// The next id, for `call_name`, which has none.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn new_host_id(&mut self, call_name: &str) -> Result<u32, Raised> {
-        let grow = if self.host_ids.len() == self.host_ids.capacity() {
-            self.host_ids.len().max(4)
+        let grow = if self.host.host_ids.len() == self.host.host_ids.capacity() {
+            self.host.host_ids.len().max(4)
         } else {
             0
         };
         self.reserve_code((call_name.len() + grow * size_of::<String>()) as u64)?;
-        let pushed = self.host_ids.try_reserve_exact(grow).is_ok();
+        let pushed = self.host.host_ids.try_reserve_exact(grow).is_ok();
         if pushed {
-            self.host_ids.push(call_name.into());
+            self.host.host_ids.push(call_name.into());
         }
         self.reserve_code(0)?;
         if !pushed {
             return Err(self.err(T::MemoryError, ""));
         }
-        Ok(u32::try_from(self.host_ids.len() - 1).unwrap_or(u32::MAX))
+        Ok(u32::try_from(self.host.host_ids.len() - 1).unwrap_or(u32::MAX))
     }
 
     /// The id host function `call_name` has, if it has one.
     #[must_use]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn find_host_id(&self, call_name: &str) -> Option<u32> {
-        let i = self.host_ids.iter().position(|n| **n == *call_name)?;
+        let i = self.host.host_ids.iter().position(|n| **n == *call_name)?;
         u32::try_from(i).ok()
     }
 
@@ -643,7 +643,7 @@ impl Vm {
     #[must_use]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn host_id_name(&self, id: u32) -> Option<&str> {
-        self.host_ids.get(id as usize).map(String::as_str)
+        self.host.host_ids.get(id as usize).map(String::as_str)
     }
 
     /// Defines host module `d.name` (dotted names are submodules, reachable
@@ -674,12 +674,12 @@ impl Vm {
         // to the next start: the bindings below allocate (`Heap::idle`).
         self.prepare_cell();
         self.heap.idle_collected = false;
-        self.host_classes.clear();
+        self.host.host_classes.clear();
         let made = match d.program {
             Some(prog) => self.run_host_program(prog, d.data)?,
             None => Vec::new(),
         };
-        let pg = self.prelude_globals;
+        let pg = self.code.prelude_globals;
         let dk = self.intern("_host_defs")?;
         let live = if let Some(defs) = self.dict_get_str(pg, dk) {
             defs
@@ -802,13 +802,14 @@ impl Vm {
         bytes += spec_bytes;
         let scratch = u64::from(max_depth) * crate::snapshot::HOST_FRAME_BYTES;
         let reserved_scratch = self
+            .host
             .host_modules
             .iter()
             .map(|m| m.scratch)
             .max()
             .unwrap_or(0);
-        let grow = self.host_modules.len() == self.host_modules.capacity()
-            && !self.host_modules.iter().any(|m| m.name == name);
+        let grow = self.host.host_modules.len() == self.host.host_modules.capacity()
+            && !self.host.host_modules.iter().any(|m| m.name == name);
         // The old definition remains live until replacement succeeds. Charge
         // the temporary new clone as well, not just the eventual size difference.
         self.reserve_code(
@@ -833,7 +834,8 @@ impl Vm {
                 self.intern(&name[..end])?;
             }
             if grow {
-                self.host_modules
+                self.host
+                    .host_modules
                     .try_reserve_exact(1)
                     .map_err(|_| self.err(T::MemoryError, "memory limit exceeded"))?;
             }
@@ -851,7 +853,7 @@ impl Vm {
             });
             // The builtins module: its attributes are builtins, made and
             // set before anything else changes.
-            let b = self.builtins;
+            let b = self.code.builtins;
             let mut set = Vec::with_capacity(if name.is_empty() {
                 functions.len() + constants.len()
             } else {
@@ -869,9 +871,9 @@ impl Vm {
                 self.dict_set_all(b, &mut set)?;
             }
             // Nothing below fails.
-            let old = self.host_modules.iter().position(|m| m.name == name);
-            let old = old.map(|i| self.host_modules.remove(i));
-            self.host_modules.push(module);
+            let old = self.host.host_modules.iter().position(|m| m.name == name);
+            let old = old.map(|i| self.host.host_modules.remove(i));
+            self.host.host_modules.push(module);
             if let Some(old) = old
                 && name.is_empty()
             {
@@ -909,10 +911,10 @@ impl Vm {
             }
             for end in prefixes() {
                 if let Some(key) = self.find_interned(&name[..end]) {
-                    let _ = self.dict_del(self.modules, key);
+                    let _ = self.dict_del(self.modules.modules, key);
                 }
             }
-            self.ics.fill(crate::vm::Ic::Empty);
+            self.code.ics.fill(crate::vm::Ic::Empty);
             Ok(())
         })();
         // Release the temporary reservation after either commit or rollback.
@@ -961,7 +963,8 @@ impl Vm {
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn host_def(&self, key: &str) -> Option<Value> {
-        let defs = self.dict_get_str(self.prelude_globals, self.find_interned("_host_defs")?)?;
+        let defs =
+            self.dict_get_str(self.code.prelude_globals, self.find_interned("_host_defs")?)?;
         self.dict_get_str(defs, self.find_interned(key)?)
     }
 
@@ -1103,7 +1106,7 @@ impl Vm {
         // `dict_as_kwargs`: `f(d)` binds as `f(**d)`.
         let skip = usize::from(flags & 2 != 0);
         let dict = if flags & 1 != 0 && npos == skip + 1 && nkw == 0 {
-            let d = self.stack[args + skip];
+            let d = self.exec.stack[args + skip];
             if d.is_obj_kind(ty::DICT as u8) {
                 Some(d)
             } else {
@@ -1121,11 +1124,11 @@ impl Vm {
             // Positional, the rest from the defaults: the binder's result
             // without its bookkeeping, as for a Python function's call.
             for i in 0..npos {
-                self.stack[base + i] = self.stack[args + i];
+                self.exec.stack[base + i] = self.exec.stack[args + i];
             }
             for i in npos..argc {
                 let j = u32::try_from(ndef - (argc - i)).unwrap_or(u32::MAX);
-                self.stack[base + i] = self.vslot(defaults, j);
+                self.exec.stack[base + i] = self.vslot(defaults, j);
             }
         } else {
             let names: Vec<String> = self
@@ -1138,11 +1141,11 @@ impl Vm {
                 kwonly: u32::try_from(total - argc).unwrap_or(0),
                 ..mm_compile::bytecode::ParamSpec::default()
             };
-            let mut pos: Vec<Value> = self.stack[args..args + npos].to_vec();
+            let mut pos: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
             let mut kws: Vec<(Value, Value)> = Vec::new();
             if kwnames != Value::NONE {
                 for (k, n) in self.tuple_items(kwnames).into_iter().enumerate() {
-                    kws.push((n, self.stack[args + npos + k]));
+                    kws.push((n, self.exec.stack[args + npos + k]));
                 }
             }
             if let Some(d) = dict {
@@ -1165,7 +1168,7 @@ impl Vm {
             if c == Value::NONE {
                 continue;
             }
-            let v = self.stack[base + i];
+            let v = self.exec.stack[base + i];
             let n = self.tuple_len(c);
             if (1..n).any(|j| self.host_check(v, self.vslot(c, u32::try_from(j).unwrap_or(0)))) {
                 continue;
@@ -1212,13 +1215,13 @@ impl Vm {
     /// [`Vm::check_class`] through `host_classes`, which keeps the answer
     /// until the next define.
     fn host_class_of(&mut self, a: Value) -> Option<Value> {
-        if let Some(&(_, c)) = self.host_classes.iter().find(|&&(k, _)| k == a) {
+        if let Some(&(_, c)) = self.host.host_classes.iter().find(|&&(k, _)| k == a) {
             return (c != Value::NONE).then_some(c);
         }
         let c = self.check_class(a);
         // Only a cache: without room it is not kept.
-        if self.host_classes.try_reserve(1).is_ok() {
-            self.host_classes.push((a, c.unwrap_or(Value::NONE)));
+        if self.host.host_classes.try_reserve(1).is_ok() {
+            self.host.host_classes.push((a, c.unwrap_or(Value::NONE)));
         }
         c
     }
@@ -1227,7 +1230,8 @@ impl Vm {
     /// the first of its keys' defined as a class.
     fn check_class(&self, a: Value) -> Option<Value> {
         // Interned keys: looked up by value, without hashing a copy.
-        let defs = self.dict_get_str(self.prelude_globals, self.find_interned("_host_defs")?)?;
+        let defs =
+            self.dict_get_str(self.code.prelude_globals, self.find_interned("_host_defs")?)?;
         let class = |k: Value| self.dict_get_str(defs, k).filter(|c| Vm::is_class(*c));
         if Vm::is_str(a) {
             return class(a);
@@ -1254,7 +1258,7 @@ impl Vm {
         let name = String::from(self.str_ref_hot(self.vslot_hot(callee, hostfn_slot::CALL_NAME)));
         let function =
             u32::try_from(self.vslot_raw_of(callee, hostfn_slot::ID)).unwrap_or(u32::MAX);
-        let mut conv = Conversion::new(self.host_args);
+        let mut conv = Conversion::new(self.host.host_args);
         // The argument vectors are charged with the trees: a starred call
         // passes as many arguments as the memory limit holds, and each
         // host value is several times its stack slot.
@@ -1271,7 +1275,7 @@ impl Vm {
         }
         let mut pos = Vec::with_capacity(npos);
         for i in 0..npos {
-            let v = self.stack[args + i];
+            let v = self.exec.stack[args + i];
             pos.push(self.host_arg(v, &name, &mut conv)?);
         }
         let mut kwargs = Vec::with_capacity(nkw);
@@ -1283,13 +1287,13 @@ impl Vm {
             if !self.hold(&mut conv, len) {
                 return Err(self.err(T::MemoryError, ""));
             }
-            let v = self.stack[args + npos + k];
+            let v = self.exec.stack[args + npos + k];
             let hv = self.host_arg(v, &name, &mut conv)?;
             kwargs.push((String::from(self.str_ref_hot(n)), hv));
         }
-        let id = self.next_call;
+        let id = self.host.next_call;
         self.log_call(id, function)?;
-        self.next_call += 1;
+        self.host.next_call += 1;
         Ok(HostCall {
             id,
             function,
@@ -1315,7 +1319,7 @@ impl Vm {
     /// Sets how host-call arguments and completion values convert.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn set_host_args(&mut self, args: HostArgs) {
-        self.host_args = HostArgs {
+        self.host.host_args = HostArgs {
             max_depth: args.max_depth.min(MAX_HOST_DEPTH_CEILING),
             ..args
         };
@@ -1694,13 +1698,13 @@ impl Vm {
     /// and the session's memory (the completion value of a cell).
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn value_to_host(&mut self, v: Value) -> Option<HostValue> {
-        let saved = self.exc;
+        let saved = self.exec.exc;
         let mut conv = Conversion::new(HostArgs {
             lenient: false,
-            ..self.host_args
+            ..self.host.host_args
         });
         let r = self.host_value(v, "result", &mut conv).ok();
-        self.exc = saved;
+        self.exec.exc = saved;
         r
     }
 
@@ -1886,7 +1890,7 @@ impl Vm {
                 // As CPython's compile of `lambda _cls, <fields>: ...`
                 // reports it.
                 let r = self.err(T::SyntaxError, &msg);
-                let e = self.exc;
+                let e = self.exec.exc;
                 let file = self.new_str("<string>")?;
                 let (offset, end) = (self.new_int(offset)?, self.new_int(end)?);
                 let one = self.new_int(1)?;
@@ -1978,7 +1982,7 @@ impl Vm {
         prog: &Arc<HostProgram>,
         data: &HostValue,
     ) -> Result<Vec<(Value, Value)>, Raised> {
-        let pg = self.prelude_globals;
+        let pg = self.code.prelude_globals;
         let dk = self.intern("_host_data")?;
         let v = self.py_value(data)?;
         self.dict_set(pg, dk, v)?;
@@ -1998,9 +2002,10 @@ impl Vm {
         // Shared code: its frames are hidden, so the session keeps no text.
         let entry = self.load_in(&prog.program, "<host>", "", crate::vm::GSLOT_PRELUDE)?;
         if let Some(s) = self
+            .code
             .codes
             .get(entry as usize)
-            .and_then(|c| self.sources.get_mut(c.source as usize))
+            .and_then(|c| self.code.sources.get_mut(c.source as usize))
         {
             s.host = Some(Arc::clone(prog));
         }
@@ -2012,16 +2017,16 @@ impl Vm {
         // definition's (no loop; a few calls per class, exception and
         // field, into the prelude's globals and natives only: no cell can
         // rebind what it names), so nothing a cell did makes it long.
-        let (fuel, overdraft) = (self.fuel, self.fuel_overdraft);
-        let (deadline, clock) = (self.deadline.take(), self.clock.take());
-        let park = core::mem::replace(&mut self.park, Arc::new(AtomicBool::new(false)));
+        let (fuel, overdraft) = (self.limits.fuel, self.limits.fuel_overdraft);
+        let (deadline, clock) = (self.host.deadline.take(), self.host.clock.take());
+        let park = core::mem::replace(&mut self.host.park, Arc::new(AtomicBool::new(false)));
         self.set_fuel(None);
         let exit = self.run(entry);
         self.set_fuel(fuel);
-        self.fuel_overdraft = overdraft;
-        self.deadline = deadline;
-        self.clock = clock;
-        self.park = park;
+        self.limits.fuel_overdraft = overdraft;
+        self.host.deadline = deadline;
+        self.host.clock = clock;
+        self.host.park = park;
         Ok(exit)
     }
 
@@ -2077,17 +2082,18 @@ impl Vm {
         ) -> (&String, &Vec<String>, &Vec<(String, HostValue)>, &HostValue) {
             (&m.name, &m.functions, &m.constants, &m.spec)
         }
-        self.host_modules
+        self.host
+            .host_modules
             .iter()
             .map(key)
-            .eq(other.host_modules.iter().map(key))
+            .eq(other.host.host_modules.iter().map(key))
     }
 
     /// Every host module's name and attribute names (functions, classes,
     /// exception classes, constants).
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn host_module_attrs(&self) -> impl Iterator<Item = (&str, impl Iterator<Item = &str>)> {
-        self.host_modules.iter().map(|m| {
+        self.host.host_modules.iter().map(|m| {
             let attrs = m.functions.iter().chain(m.constants.iter().map(|(k, _)| k));
             (m.name.as_str(), attrs.map(String::as_str))
         })
@@ -2106,7 +2112,7 @@ impl Vm {
     /// Whether host module `name` is defined.
     #[must_use]
     pub fn host_module_defined(&self, name: &str) -> bool {
-        self.host_modules.iter().any(|m| m.name == name)
+        self.host.host_modules.iter().any(|m| m.name == name)
     }
 
     /// Every host module: its name, constants and the embedder's spec.
@@ -2114,7 +2120,8 @@ impl Vm {
     #[allow(clippy::type_complexity, reason = "plain parts for the facade")]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn host_module_specs(&self) -> Vec<(String, Vec<(String, HostValue)>, HostValue)> {
-        self.host_modules
+        self.host
+            .host_modules
             .iter()
             .map(|m| (m.name.clone(), m.constants.clone(), m.spec.clone()))
             .collect()
@@ -2142,7 +2149,7 @@ impl Vm {
         };
         self.set_slot(r, exc_slot::TRACEBACK, Value::NONE);
         if e.class.is_some() || e.data.is_some() {
-            let tool = match function.and_then(|f| self.host_ids.get(f as usize)) {
+            let tool = match function.and_then(|f| self.host.host_ids.get(f as usize)) {
                 Some(n) => {
                     let n = n.clone();
                     self.new_str(&n)?
@@ -2168,6 +2175,7 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn host_bare_name(&self, call: &str) -> String {
         let module = self
+            .host
             .host_modules
             .iter()
             .filter(|m| {
@@ -2195,14 +2203,14 @@ impl Vm {
     /// Records host call `id` of function `function` as pending.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn log_call(&mut self, id: u64, function: u32) -> Result<(), Raised> {
-        if self.call_log.len() == self.call_log.capacity() {
-            let extra = self.call_log.len().max(4);
+        if self.host.call_log.len() == self.host.call_log.capacity() {
+            let extra = self.host.call_log.len().max(4);
             self.reserve_execution((extra * size_of::<CallEntry>()) as u64)?;
-            let grown = self.call_log.try_reserve_exact(extra);
+            let grown = self.host.call_log.try_reserve_exact(extra);
             self.reserve_execution(0)?;
             grown.map_err(|_| self.err(T::MemoryError, "call log allocation failed"))?;
         }
-        self.call_log.push((id, function, CallStatus::Pending));
+        self.host.call_log.push((id, function, CallStatus::Pending));
         Ok(())
     }
 
@@ -2210,8 +2218,8 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn settle_call(&mut self, id: u64, status: CallStatus) -> Option<u32> {
         // Ids increase, so the log is sorted.
-        let i = self.call_log.binary_search_by_key(&id, |e| e.0).ok()?;
-        let entry = &mut self.call_log[i];
+        let i = self.host.call_log.binary_search_by_key(&id, |e| e.0).ok()?;
+        let entry = &mut self.host.call_log[i];
         if entry.2 == CallStatus::Pending {
             entry.2 = status;
         }
@@ -2224,20 +2232,20 @@ impl Vm {
     #[must_use]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn call_log(&self) -> Vec<(u64, u32, CallStatus)> {
-        self.call_log.clone()
+        self.host.call_log.clone()
     }
 
     /// Forgets the logged host calls (before a new cell starts).
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn clear_call_log(&mut self) {
-        self.call_log = Vec::new();
+        self.host.call_log = Vec::new();
         let _ = self.reserve_execution(0);
     }
 
     /// Marks every unanswered host call abandoned (the cell ended).
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn abandon_calls(&mut self) {
-        for e in &mut self.call_log {
+        for e in &mut self.host.call_log {
             if e.2 == CallStatus::Pending {
                 e.2 = CallStatus::Abandoned;
             }
@@ -2379,6 +2387,7 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn host_owner(&self, call: &str) -> Option<(Arc<HostModule>, String)> {
         let m = self
+            .host
             .host_modules
             .iter()
             .filter(|m| {
@@ -2445,7 +2454,8 @@ pub(crate) fn mm_host_help(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         vm.hostfn_help(obj, 0)
     } else if obj.is_obj_kind(ty::MODULE as u8) {
         let name = vm.module_name(obj);
-        vm.host_modules
+        vm.host
+            .host_modules
             .iter()
             .find(|m| m.name == name)
             .and_then(|m| Vm::help_part(m, "", 0))
@@ -2454,7 +2464,7 @@ pub(crate) fn mm_host_help(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         // `_host_defs`.
         let defs = vm
             .find_interned("_host_defs")
-            .and_then(|k| vm.dict_get_str(vm.prelude_globals, k));
+            .and_then(|k| vm.dict_get_str(vm.code.prelude_globals, k));
         let key = defs.and_then(|d| {
             vm.dict_items_vec(d)
                 .into_iter()
@@ -2486,7 +2496,7 @@ pub(crate) fn rec_new(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         Value::UNDEFINED => Value::NONE,
         d => d,
     };
-    vm.request = Some(Request::Call {
+    vm.exec.request = Some(Request::Call {
         func,
         args: args.into(),
         kw,

@@ -223,12 +223,12 @@ impl Session {
             let slice = budget.map_or(ASYNC_SLICE_FUEL, |f| f.min(ASYNC_SLICE_FUEL));
             self.vm.set_fuel(Some(slice));
             // A collection step ends the slice too (`Session::set_gc_yield`).
-            let yielding = core::mem::replace(&mut self.vm.gc_yield, true);
+            let yielding = self.vm.set_gc_yield(true);
             let result = match next {
                 Run::Start(code) => Ok(self.start_cell(code, false)),
                 Run::Resume(resume) => self.resume(resume),
             };
-            self.vm.gc_yield = yielding;
+            self.vm.set_gc_yield(yielding);
             let (left, overdraft) = self.vm.fuel_account();
             let used = slice
                 .saturating_sub(left.unwrap_or(0))

@@ -967,7 +967,7 @@ fn construct(vm: &mut Vm, a: &CallArgs, ba: bool) -> Result<Value, Raised> {
     let items = match vm.collect(src) {
         Ok(items) => items,
         Err(e) => {
-            if vm.exc_type(vm.exc) == T::TypeError && !vm.slow {
+            if vm.exc_type(vm.exec.exc) == T::TypeError && !vm.exec.slow {
                 let msg = format!("cannot convert '{}' object to {name}", vm.type_name(src));
                 return Err(vm.err(T::TypeError, &msg));
             }
@@ -1458,7 +1458,7 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let items = match vm.collect(it) {
         Ok(items) => items,
         Err(e) => {
-            if vm.slow || vm.exc_type(vm.exc) != T::TypeError {
+            if vm.exec.slow || vm.exc_type(vm.exec.exc) != T::TypeError {
                 return Err(e);
             }
             return Err(vm.err(T::TypeError, "can only join an iterable"));
@@ -2618,7 +2618,7 @@ impl Vm {
     /// on in `_steps` (nothing allocated for a job done in one step).
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn job_run(&mut self, mut j: Job) -> Result<Value, Raised> {
-        let start = self.work.get();
+        let start = self.limits.work.get();
         if let Some(v) = self.job_go(&mut j, start)? {
             return Ok(v);
         }
@@ -2644,7 +2644,7 @@ impl Vm {
             return Err(self.bad_step());
         };
         let mut j = Job { kind, v, w };
-        let start = self.work.get();
+        let start = self.limits.work.get();
         if let Some(x) = self.job_go(&mut j, start)? {
             return Ok(Step::Done(x));
         }
@@ -2666,16 +2666,16 @@ impl Vm {
     /// come in small ones).
     #[cfg_attr(mm_shipped, optimize(size))]
     fn job_check(&mut self) {
-        let left = (self.ticks + self.tick_spare).max(0);
-        self.ticks = self.ticks.min(1);
-        self.tick_spare = self.tick_spare.min(1);
-        self.tick_period -= left - (self.ticks + self.tick_spare).max(0);
+        let left = (self.limits.ticks + self.limits.tick_spare).max(0);
+        self.limits.ticks = self.limits.ticks.min(1);
+        self.limits.tick_spare = self.limits.tick_spare.min(1);
+        self.limits.tick_period -= left - (self.limits.ticks + self.limits.tick_spare).max(0);
     }
 
     /// Fuel units left in the step that started at `start`.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn job_left(&self, start: u64) -> u64 {
-        crate::nstep::STEP_WORK.saturating_sub(self.work.get().wrapping_sub(start))
+        crate::nstep::STEP_WORK.saturating_sub(self.limits.work.get().wrapping_sub(start))
     }
 
     /// Runs `j` until it is done (its value) or has done a step's work
@@ -3818,7 +3818,7 @@ impl Vm {
         })();
         // Else the allocation's own `MemoryError` is pending.
         if let Ok(e) = made {
-            self.exc = e;
+            self.exec.exc = e;
         }
         Raised
     }

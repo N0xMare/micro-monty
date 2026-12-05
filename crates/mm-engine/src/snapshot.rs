@@ -481,8 +481,9 @@ impl Vm {
     /// the same session (docs/spec.md §9.3).
     #[cfg_attr(mm_shipped, optimize(size))]
     fn prepare_snapshot(&self) -> Result<(), NotAtSafepoint> {
-        if self.request.is_some()
-            || (self.saved.is_none() && self.codes.get(self.tramp as usize).is_none())
+        if self.exec.request.is_some()
+            || (self.exec.saved.is_none()
+                && self.code.codes.get(self.exec.tramp as usize).is_none())
         {
             return Err(NotAtSafepoint);
         }
@@ -495,8 +496,8 @@ impl Vm {
     fn emit_snapshot(&self, out: &mut Sink<'_>) {
         self.heap.write_snapshot_to(out);
 
-        put_len(out, self.sources.len());
-        for s in &self.sources {
+        put_len(out, self.code.sources.len());
+        for s in &self.code.sources {
             put_str(out, &s.name);
             put_str(out, &s.text);
         }
@@ -504,12 +505,14 @@ impl Vm {
         // shared code of their definitions (`CODE_HOST`): the code the
         // embedder's cache holds, unless the embedder asked for it stored.
         let keyed: Vec<Option<&Arc<crate::HostProgram>>> = self
+            .host
             .host_modules
             .iter()
             .map(|m| {
                 m.program.as_ref().filter(|p| {
-                    !self.host_code_in_snapshots
+                    !self.host.host_code_in_snapshots
                         && self
+                            .host
                             .module_cache
                             .as_ref()
                             .and_then(|c| c.host_program(&p.key))
@@ -517,8 +520,8 @@ impl Vm {
                 })
             })
             .collect();
-        put_len(out, self.host_modules.len());
-        for (m, program) in self.host_modules.iter().zip(&keyed) {
+        put_len(out, self.host.host_modules.len());
+        for (m, program) in self.host.host_modules.iter().zip(&keyed) {
             put_str(out, &m.name);
             put_len(out, m.functions.len());
             for f in &m.functions {
@@ -545,25 +548,33 @@ impl Vm {
                 }
             }
         }
-        put_u32(out, self.tramp);
-        put_u64(out, self.prelude_unpack);
+        put_u32(out, self.exec.tramp);
+        put_u64(out, self.modules.prelude_unpack);
         // Bundled modules: the code range each was loaded into, its body
         // and its globals (its code is referenced, not stored).
-        put_len(out, self.std_codes.len());
-        for (k, r) in self.std_codes.iter().enumerate() {
+        put_len(out, self.modules.std_codes.len());
+        for (k, r) in self.modules.std_codes.iter().enumerate() {
             let (first, end, entry) = r.unwrap_or((u32::MAX, u32::MAX, u32::MAX));
             put_u32(out, first);
             put_u32(out, end);
             put_u32(out, entry);
-            put_value(out, self.std_globals.get(k).copied().unwrap_or(Value::NONE));
+            put_value(
+                out,
+                self.modules
+                    .std_globals
+                    .get(k)
+                    .copied()
+                    .unwrap_or(Value::NONE),
+            );
         }
-        put_len(out, self.codes.len());
+        put_len(out, self.code.codes.len());
         // One buffer for every encoded code: a new one per code grew from
         // empty each time, several allocator calls a code.
         let mut encoded = Vec::new();
-        for (i, c) in self.codes.iter().enumerate() {
+        for (i, c) in self.code.codes.iter().enumerate() {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
             let std = self
+                .modules
                 .std_codes
                 .iter()
                 .enumerate()
@@ -576,6 +587,7 @@ impl Vm {
             // Code of a host module's current definition is the Engine's;
             // an earlier definition's (still referenced) is stored.
             let host = self
+                .code
                 .sources
                 .get(c.source as usize)
                 .and_then(|s| s.host.as_ref())
@@ -584,7 +596,7 @@ impl Vm {
                         .iter()
                         .position(|q| q.is_some_and(|q| Arc::ptr_eq(p, q)))
                 });
-            if i == self.tramp {
+            if i == self.exec.tramp {
                 put_u8(out, CODE_TRAMPOLINE);
             } else if let Some(m) = host {
                 put_u8(out, CODE_HOST);
@@ -594,8 +606,11 @@ impl Vm {
                 put_u8(out, CODE_STDLIB);
                 put_u32(out, u32::try_from(k).unwrap_or(u32::MAX));
                 put_u32(out, at);
-            } else if let Some([chunk, at]) =
-                self.sources.get(c.source as usize).and_then(|s| s.unit)
+            } else if let Some([chunk, at]) = self
+                .code
+                .sources
+                .get(c.source as usize)
+                .and_then(|s| s.unit)
             {
                 // A prelude unit's code, by the unit's place in the
                 // packed prelude the build id covers.
@@ -620,48 +635,48 @@ impl Vm {
         }
         // The signature index (`_mm.signature`): a restore reuses the same
         // codes and counts toward `MAX_SYNTH` from where the session was.
-        put_len(out, self.synth.len());
-        for &ci in &self.synth {
+        put_len(out, self.code.synth.len());
+        for &ci in &self.code.synth {
             put_u32(out, ci);
         }
 
         for v in [
-            self.globals,
-            self.builtins,
-            self.handled,
-            self.exc,
-            self.memory_error,
-            self.modules,
-            self.prelude_globals,
-            self.missing,
-            self.empty_tuple,
+            self.code.globals,
+            self.code.builtins,
+            self.exec.handled,
+            self.exec.exc,
+            self.exec.memory_error,
+            self.modules.modules,
+            self.code.prelude_globals,
+            self.render.missing,
+            self.render.empty_tuple,
         ] {
             put_value(out, v);
         }
-        put_values(out, &self.types);
-        put_u64(out, self.gver);
-        put_u32(out, self.recursion_limit);
-        put_u32(out, self.recursion_ceiling);
-        put_opt_u64(out, self.fuel);
-        put_u32(out, self.ticks.cast_unsigned());
-        put_u32(out, self.tick_period.cast_unsigned());
+        put_values(out, &self.code.types);
+        put_u64(out, self.code.gver);
+        put_u32(out, self.limits.recursion_limit);
+        put_u32(out, self.limits.recursion_ceiling);
+        put_opt_u64(out, self.limits.fuel);
+        put_u32(out, self.limits.ticks.cast_unsigned());
+        put_u32(out, self.limits.tick_period.cast_unsigned());
         // Where the regular checks fall and what forces the next one
         // (`Vm::regular_check`): a restored session checks where the one
         // that went on does.
-        put_u32(out, self.sp_phase.cast_unsigned());
-        put_u64(out, self.burned);
-        put_bool(out, self.long_work);
-        put_bool(out, self.slow);
-        put_u64(out, self.seq);
-        put_u64(out, self.vclock.to_bits());
-        put_u64(out, self.next_call);
-        put_bool(out, self.host_call.is_some());
-        let (hid, hpc) = self.host_call.unwrap_or((0, 0));
+        put_u32(out, self.limits.sp_phase.cast_unsigned());
+        put_u64(out, self.limits.burned);
+        put_bool(out, self.limits.long_work);
+        put_bool(out, self.exec.slow);
+        put_u64(out, self.sched.seq);
+        put_u64(out, self.sched.vclock.to_bits());
+        put_u64(out, self.host.next_call);
+        put_bool(out, self.host.host_call.is_some());
+        let (hid, hpc) = self.host.host_call.unwrap_or((0, 0));
         put_u64(out, hid);
         put_u32(out, hpc);
-        put_u64(out, self.next_version);
-        put_bool(out, self.want_text);
-        match &self.completion_text {
+        put_u64(out, self.code.next_version);
+        put_bool(out, self.render.want_text);
+        match &self.render.completion_text {
             Some((r, s)) => {
                 put_bool(out, true);
                 put_value(out, *r);
@@ -671,9 +686,9 @@ impl Vm {
         }
         // The host's time zone is session state: a restored session keeps
         // its DST rules even when `time` is first imported after restore.
-        put_bool(out, self.local_zone.is_some());
-        put_bytes(out, self.local_zone.as_deref().unwrap_or(&[]));
-        match self.post {
+        put_bool(out, self.host.local_zone.is_some());
+        put_bytes(out, self.host.local_zone.as_deref().unwrap_or(&[]));
+        match self.render.post {
             None => put_u8(out, 0),
             Some(Post::Render(v)) => {
                 put_u8(out, 1);
@@ -686,14 +701,14 @@ impl Vm {
         }
 
         // The running task's stack and frames, and its registers if stopped.
-        put_stack(out, &self.stack);
-        put_u32(out, self.depth);
-        put_frames(out, &self.specials);
-        put_opt_state(out, self.saved.as_ref());
-        put_len(out, self.cur);
+        put_stack(out, &self.exec.stack);
+        put_u32(out, self.exec.depth);
+        put_frames(out, &self.exec.specials);
+        put_opt_state(out, self.exec.saved.as_ref());
+        put_len(out, self.sched.cur);
         self.check_parked_bytes();
-        put_len(out, self.tasks.len());
-        for t in &self.tasks {
+        put_len(out, self.sched.tasks.len());
+        for t in &self.sched.tasks {
             let Some(t) = t else {
                 put_bool(out, false);
                 continue;
@@ -708,8 +723,8 @@ impl Vm {
             put_frames(out, &t.specials);
             put_opt_state(out, t.regs());
         }
-        put_len(out, self.ready.len());
-        for r in &self.ready {
+        put_len(out, self.sched.ready.len());
+        for r in &self.sched.ready {
             match *r {
                 Ready::Task(i) => {
                     put_u8(out, 0);
@@ -731,33 +746,33 @@ impl Vm {
                 }
             }
         }
-        put_len(out, self.blocked.len());
-        for &b in &self.blocked {
+        put_len(out, self.sched.blocked.len());
+        for &b in &self.sched.blocked {
             put_len(out, b);
         }
-        put_values(out, &self.gathers);
-        put_len(out, self.iter_left);
-        put_bool(out, self.iter_open);
-        put_u32(out, self.stop_wait);
-        put_len(out, self.cb_slots);
+        put_values(out, &self.sched.gathers);
+        put_len(out, self.sched.iter_left);
+        put_bool(out, self.sched.iter_open);
+        put_u32(out, self.sched.stop_wait);
+        put_len(out, self.sched.cb_slots);
         put_len(out, self.queue_spare());
-        put_u8(out, self.sched_turns as u8);
-        put_u64(out, self.task_counter);
-        put_value(out, self.task_names);
-        put_value(out, self.context);
-        put_value(out, self.escape);
-        put_value(out, self.cancelling);
-        put_value(out, self.run_handled);
-        put_bool(out, self.asyncgens_listed);
-        put_values(out, &self.unretrieved);
-        put_u8(out, self.loop_flags);
-        put_len(out, self.futures.len());
-        for &(id, f) in &self.futures {
+        put_u8(out, self.sched.sched_turns as u8);
+        put_u64(out, self.sched.task_counter);
+        put_value(out, self.sched.task_names);
+        put_value(out, self.sched.context);
+        put_value(out, self.sched.escape);
+        put_value(out, self.sched.cancelling);
+        put_value(out, self.sched.run_handled);
+        put_bool(out, self.sched.asyncgens_listed);
+        put_values(out, &self.sched.unretrieved);
+        put_u8(out, self.sched.loop_flags);
+        put_len(out, self.sched.futures.len());
+        for &(id, f) in &self.sched.futures {
             put_u64(out, id);
             put_value(out, f);
         }
-        put_len(out, self.conts.len());
-        for c in &self.conts {
+        put_len(out, self.exec.conts.len());
+        for c in &self.exec.conts {
             match c {
                 Some(c) => {
                     put_bool(out, true);
@@ -766,13 +781,13 @@ impl Vm {
                 None => put_bool(out, false),
             }
         }
-        put_len(out, self.cont_free.len());
-        for &i in &self.cont_free {
+        put_len(out, self.exec.cont_free.len());
+        for &i in &self.exec.cont_free {
             put_u32(out, i);
         }
 
-        put_len(out, self.shapes.len());
-        for s in &self.shapes {
+        put_len(out, self.code.shapes.len());
+        for s in &self.code.shapes {
             put_values(out, &s.names);
             put_len(out, s.trans.len());
             for &(k, to) in &s.trans {
@@ -780,50 +795,53 @@ impl Vm {
                 put_u32(out, to);
             }
         }
-        put_len(out, self.host_ids.len());
-        for n in &self.host_ids {
+        put_len(out, self.host.host_ids.len());
+        for n in &self.host.host_ids {
             put_str(out, n);
         }
-        put_u64(out, self.host_args.max_bytes);
-        put_u32(out, self.host_args.max_depth);
-        put_bool(out, self.host_args.lenient);
+        put_u64(out, self.host.host_args.max_bytes);
+        put_u32(out, self.host.host_args.max_depth);
+        put_bool(out, self.host.host_args.lenient);
         // What a parked operator asked for (`Session::fuel_wanted`).
-        put_u64(out, self.fuel_wanted);
+        put_u64(out, self.limits.fuel_wanted);
         // Whether the instruction parked at is the rerun of one that ran
         // out of memory, parked in its wait for the collection
         // (`Vm::oom_retry_if`): it raises if it fails again. Which one it is
         // (`oom_rerun_at`).
-        put_bool(out, self.oom_rerun == self.op_stamp());
-        put_u64(out, self.oom_rerun_at);
-        put_len(out, self.call_log.len());
-        for &(id, function, status) in &self.call_log {
+        put_bool(out, self.gc.oom_rerun == self.op_stamp());
+        put_u64(out, self.gc.oom_rerun_at);
+        put_len(out, self.host.call_log.len());
+        for &(id, function, status) in &self.host.call_log {
             put_u64(out, id);
             put_u32(out, function);
             put_u8(out, status.code());
         }
-        put_values(out, &self.fresh);
+        put_values(out, &self.sched.fresh);
         // The generator registry as it is, in its order, and where the
         // clearing pass goes on: a snapshot neither collects nor rebuilds
         // it, so the restored session runs the passes the one that went on
         // runs.
-        put_values(out, &self.gens);
-        put_len(out, self.gens_at);
+        put_values(out, &self.gc.gens);
+        put_len(out, self.gc.gens_at);
         // The VM's side of the collector's schedule and of the charges:
         // nothing collects before an image, so a restored session goes on
         // with them where the one that went on does.
-        put_bool(out, self.gc_owed);
-        put_bool(out, self.gc_pending);
-        put_u32(out, self.tick_spare.cast_unsigned());
-        put_u64(out, self.gc_wait);
-        put_bool(out, self.gc_release);
-        put_bool(out, self.oom_wait);
-        put_u64(out, self.oom_defer_at);
-        put_values(out, &self.dunders);
+        put_bool(out, self.gc.gc_owed);
+        put_bool(out, self.gc.gc_pending);
+        put_u32(out, self.limits.tick_spare.cast_unsigned());
+        put_u64(out, self.gc.gc_wait);
+        put_bool(out, self.gc.gc_release);
+        put_bool(out, self.gc.oom_wait);
+        put_u64(out, self.gc.oom_defer_at);
+        put_values(out, &self.code.dunders);
         // The code charge is not written: it counts this target's sizes, so
         // a restore computes its own (`Vm::reserve_code`). What the image
         // holds of it is the debt reclamation waits on (`Vm::prepare_cell`),
         // the code loaded since the last reclamation or `Vm::setup_done`.
-        put_u64(out, self.code_charge.saturating_sub(self.code_kept));
+        put_u64(
+            out,
+            self.code.code_charge.saturating_sub(self.code.code_kept),
+        );
         put_u64(out, self.heap.external_bytes());
         // Capacities the charges count (`Vm::code_bytes`,
         // `Vm::execution_bytes`): a restore reserves them again.
@@ -835,37 +853,37 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn write_capacities(&self, out: &mut Sink<'_>) {
         for c in [
-            self.stack.capacity(),
-            self.specials.capacity(),
-            self.conts.capacity(),
-            self.cont_free.capacity(),
-            self.tasks.capacity(),
-            self.ready.capacity(),
-            self.blocked.capacity(),
-            self.gathers.capacity(),
-            self.futures.capacity(),
-            self.call_log.capacity(),
-            self.fresh.capacity(),
-            self.consumed.capacity(),
-            self.unretrieved.capacity(),
-            self.sbuf.capacity(),
-            self.codes.capacity(),
-            self.sources.capacity(),
-            self.ics.capacity(),
-            self.synth.capacity(),
-            self.shapes.capacity(),
-            self.host_modules.capacity(),
-            self.host_ids.capacity(),
-            self.gens.capacity(),
-            self.shared_chars.capacity(),
+            self.exec.stack.capacity(),
+            self.exec.specials.capacity(),
+            self.exec.conts.capacity(),
+            self.exec.cont_free.capacity(),
+            self.sched.tasks.capacity(),
+            self.sched.ready.capacity(),
+            self.sched.blocked.capacity(),
+            self.sched.gathers.capacity(),
+            self.sched.futures.capacity(),
+            self.host.call_log.capacity(),
+            self.sched.fresh.capacity(),
+            self.exec.consumed.capacity(),
+            self.sched.unretrieved.capacity(),
+            self.render.sbuf.capacity(),
+            self.code.codes.capacity(),
+            self.code.sources.capacity(),
+            self.code.ics.capacity(),
+            self.code.synth.capacity(),
+            self.code.shapes.capacity(),
+            self.host.host_modules.capacity(),
+            self.host.host_ids.capacity(),
+            self.gc.gens.capacity(),
+            self.render.shared_chars.capacity(),
         ] {
             put_len(out, c);
         }
-        for t in self.tasks.iter().flatten() {
+        for t in self.sched.tasks.iter().flatten() {
             put_len(out, t.stack.capacity());
             put_len(out, t.specials.capacity());
         }
-        for s in &self.shapes {
+        for s in &self.code.shapes {
             put_len(out, s.names.capacity());
             put_len(out, s.trans.capacity());
         }
@@ -888,47 +906,49 @@ impl Vm {
         }
         let mut caps = caps.iter().map(|c| u32::from_le_bytes(*c) as usize);
         let mut cap = || need(caps.next(), "capacities");
-        grow(&mut self.stack, cap()?, budget)?;
-        grow(&mut self.specials, cap()?, budget)?;
-        grow(&mut self.conts, cap()?, budget)?;
-        grow(&mut self.cont_free, cap()?, budget)?;
-        grow(&mut self.tasks, cap()?, budget)?;
+        grow(&mut self.exec.stack, cap()?, budget)?;
+        grow(&mut self.exec.specials, cap()?, budget)?;
+        grow(&mut self.exec.conts, cap()?, budget)?;
+        grow(&mut self.exec.cont_free, cap()?, budget)?;
+        grow(&mut self.sched.tasks, cap()?, budget)?;
         let ready = cap()?;
         charge(
             budget,
-            ready.saturating_sub(self.ready.capacity()) as u64 * size_of::<Ready>() as u64,
+            ready.saturating_sub(self.sched.ready.capacity()) as u64 * size_of::<Ready>() as u64,
         )?;
-        self.ready
-            .try_reserve_exact(ready - self.ready.len().min(ready))
+        self.sched
+            .ready
+            .try_reserve_exact(ready - self.sched.ready.len().min(ready))
             .map_err(|_| SnapError::TooLarge)?;
-        grow(&mut self.blocked, cap()?, budget)?;
-        grow(&mut self.gathers, cap()?, budget)?;
-        grow(&mut self.futures, cap()?, budget)?;
-        grow(&mut self.call_log, cap()?, budget)?;
-        grow(&mut self.fresh, cap()?, budget)?;
-        grow(&mut self.consumed, cap()?, budget)?;
-        grow(&mut self.unretrieved, cap()?, budget)?;
+        grow(&mut self.sched.blocked, cap()?, budget)?;
+        grow(&mut self.sched.gathers, cap()?, budget)?;
+        grow(&mut self.sched.futures, cap()?, budget)?;
+        grow(&mut self.host.call_log, cap()?, budget)?;
+        grow(&mut self.sched.fresh, cap()?, budget)?;
+        grow(&mut self.exec.consumed, cap()?, budget)?;
+        grow(&mut self.sched.unretrieved, cap()?, budget)?;
         let sbuf = cap()?;
         charge(budget, sbuf as u64)?;
-        self.sbuf
+        self.render
+            .sbuf
             .try_reserve_exact(sbuf)
             .map_err(|_| SnapError::TooLarge)?;
-        grow(Arc::make_mut(&mut self.codes), cap()?, budget)?;
-        grow(&mut self.sources, cap()?, budget)?;
+        grow(Arc::make_mut(&mut self.code.codes), cap()?, budget)?;
+        grow(&mut self.code.sources, cap()?, budget)?;
         let ics_cap = cap()?;
-        grow(&mut self.synth, cap()?, budget)?;
-        grow(&mut self.shapes, cap()?, budget)?;
-        grow(&mut self.host_modules, cap()?, budget)?;
-        grow(&mut self.host_ids, cap()?, budget)?;
-        grow(&mut self.gens, cap()?, budget)?;
+        grow(&mut self.code.synth, cap()?, budget)?;
+        grow(&mut self.code.shapes, cap()?, budget)?;
+        grow(&mut self.host.host_modules, cap()?, budget)?;
+        grow(&mut self.host.host_ids, cap()?, budget)?;
+        grow(&mut self.gc.gens, cap()?, budget)?;
         // Empty or its full room: the cache's slots refill as it is used
         // (`Vm::shared_str`), and only its capacity is charged.
-        grow(&mut self.shared_chars, cap()?, budget)?;
-        for t in self.tasks.iter_mut().flatten() {
+        grow(&mut self.render.shared_chars, cap()?, budget)?;
+        for t in self.sched.tasks.iter_mut().flatten() {
             grow(&mut t.stack, cap()?, budget)?;
             grow(&mut t.specials, cap()?, budget)?;
         }
-        for s in &mut self.shapes {
+        for s in &mut self.code.shapes {
             grow(&mut s.names, cap()?, budget)?;
             grow(&mut s.trans, cap()?, budget)?;
         }
@@ -944,10 +964,11 @@ impl Vm {
             budget,
             ics_cap.saturating_sub(ics_len) as u64 * size_of::<crate::vm::Ic>() as u64,
         )?;
-        self.ics
+        self.code
+            .ics
             .try_reserve_exact(ics_cap.max(ics_len))
             .map_err(|_| SnapError::TooLarge)?;
-        self.ics.resize(ics_len, crate::vm::Ic::Empty);
+        self.code.ics.resize(ics_len, crate::vm::Ic::Empty);
         Ok(())
     }
 }
@@ -1933,8 +1954,11 @@ impl Vm {
     /// and the smaller is kept, as for the memory limit.
     #[doc(hidden)]
     pub fn cap_recursion(&mut self, depth: u32) {
-        self.recursion_ceiling = self.recursion_ceiling.min(depth);
-        self.recursion_limit = self.recursion_limit.min(self.recursion_ceiling);
+        self.limits.recursion_ceiling = self.limits.recursion_ceiling.min(depth);
+        self.limits.recursion_limit = self
+            .limits
+            .recursion_limit
+            .min(self.limits.recursion_ceiling);
     }
 
     /// [`Vm::read_snapshot`] of an image this process already read with it
@@ -2872,169 +2896,191 @@ impl Vm {
         let ics_len = n_ics as usize;
         let mut vm = Vm {
             heap,
-            stack,
-            depth,
-            specials,
-            frame_base: 0,
-            codes: Arc::new(codes),
-            code_charge: 0,
-            code_kept: 0,
-            code_sums: (0, 0, 0),
-            ics: Vec::new(),
-            host_classes: Vec::new(),
-            globals,
-            builtins,
-            gver,
-            dunders,
-            bver: 0,
-            types,
-            handled,
-            exc,
-            memory_error,
-            sources,
-            output: None,
-            recursion_limit,
-            recursion_ceiling,
-            fuel,
-            ticks,
-            tick_period,
-            tick_spare,
-            sp_phase,
-            fuel_overdraft: 0,
-            saved,
-            gc_pending,
-            fuel_wanted,
-            afford: false,
-            long_work,
-            burned,
-            check_before: false,
-            long_build: false,
-            text_over: core::cell::Cell::new(0),
-            work: core::cell::Cell::new(0),
-            direct_call: false,
-            tasks,
-            task_hint: 0,
-            parked_bytes: 0,
-            cur,
-            ready,
-            blocked,
-            blocked_holes,
-            gathers,
-            gathers_holes,
-            iter_left,
-            iter_open,
-            stop_wait,
-            cb_slots,
-            callback_queue: 0,
-            sched_turns,
-            task_counter,
-            task_names,
-            context,
-            escape,
-            cancelling,
-            run_handled,
-            unretrieved,
-            loop_flags,
-            asyncgens_listed,
-            futures,
-            seq,
-            vclock,
-            next_call,
-            host_call,
-            request: None,
-            modules,
-            host_modules,
-            host_ids,
-            park: Arc::new(AtomicBool::new(false)),
-            clock: None,
-            deadline: None,
-            wall_clock: None,
-            entropy: None,
-            local_zone,
-            outside_reads: 0,
-            zone_source: None,
-            host_args,
-            slow,
-            shapes,
-            next_version,
-            prelude_globals,
-            tramp,
-            missing,
-            empty_tuple,
-            shared_chars: Vec::new(),
-            post,
-            completion_text,
-            want_text,
-            int_bits_text: false,
-            host_text: false,
-            report_cap: usize::MAX,
-            report_cut: false,
-            report_steps: 0,
-            name_error_built: true,
-            gc_stress: false,
-            gc_wait,
-            gc_release,
-            gc_owed,
-            gc_off: false,
-            gc_yield: false,
-            oom_wait,
-            oom_rerun: u64::MAX,
-            oom_rerun_at: u64::MAX,
-            hand_off_refused: u64::MAX,
-            oom_defer_at,
-            consumed_at: u64::MAX,
-            tick_epoch: 0,
-            gc_inc_stress: false,
-            consumed: Vec::new(),
-            partial: None,
-            conts,
-            cont_free,
-            ctors: vec![crate::vm::CTOR_UNKNOWN; NTYPES],
-            sbuf: mm_core::StrBuf::new(),
-            stdlib,
-            std_codes,
-            std_globals,
-            prelude_unpack,
-            std_scratch,
-            module_cache,
-            host_code_in_snapshots: false,
-            unpackers,
-            synth,
-            call_log,
-            fresh,
-            gens,
-            gens_at,
-            dead_cache: Vec::new(),
-            known_modules: &[],
+            exec: crate::vm::ExecState {
+                stack,
+                depth,
+                specials,
+                frame_base: 0,
+                saved,
+                handled,
+                exc,
+                memory_error,
+                request: None,
+                slow,
+                direct_call: false,
+                conts,
+                cont_free,
+                tramp,
+                consumed: Vec::new(),
+                consumed_at: u64::MAX,
+                partial: None,
+            },
+            code: crate::vm::CodeState {
+                codes: Arc::new(codes),
+                ics: Vec::new(),
+                gver,
+                bver: 0,
+                types,
+                globals,
+                builtins,
+                prelude_globals,
+                sources,
+                shapes,
+                next_version,
+                dunders,
+                ctors: vec![crate::vm::CTOR_UNKNOWN; NTYPES],
+                synth,
+                code_charge: 0,
+                code_kept: 0,
+                code_sums: (0, 0, 0),
+            },
+            limits: crate::vm::FuelState {
+                recursion_limit,
+                recursion_ceiling,
+                fuel,
+                ticks,
+                tick_period,
+                tick_spare,
+                sp_phase,
+                tick_epoch: 0,
+                fuel_overdraft: 0,
+                fuel_wanted,
+                afford: false,
+                long_work,
+                burned,
+                check_before: false,
+                long_build: false,
+                text_over: core::cell::Cell::new(0),
+                work: core::cell::Cell::new(0),
+            },
+            gc: crate::vm::GcState {
+                gc_pending,
+                gc_wait,
+                gc_release,
+                gc_owed,
+                gc_off: false,
+                gc_yield: false,
+                gc_stress: false,
+                gc_inc_stress: false,
+                oom_wait,
+                oom_rerun: u64::MAX,
+                oom_rerun_at: u64::MAX,
+                hand_off_refused: u64::MAX,
+                oom_defer_at,
+                gens,
+                gens_at,
+                dead_cache: Vec::new(),
+            },
+            sched: crate::vm::Scheduler {
+                tasks,
+                task_hint: 0,
+                parked_bytes: 0,
+                cur,
+                ready,
+                blocked,
+                blocked_holes,
+                gathers,
+                gathers_holes,
+                iter_left,
+                iter_open,
+                stop_wait,
+                cb_slots,
+                callback_queue: 0,
+                sched_turns,
+                task_counter,
+                task_names,
+                context,
+                escape,
+                cancelling,
+                run_handled,
+                unretrieved,
+                loop_flags,
+                asyncgens_listed,
+                futures,
+                seq,
+                vclock,
+                fresh,
+            },
+            host: crate::vm::HostState {
+                next_call,
+                host_call,
+                host_modules,
+                host_ids,
+                host_classes: Vec::new(),
+                host_args,
+                call_log,
+                host_code_in_snapshots: false,
+                output: None,
+                park: Arc::new(AtomicBool::new(false)),
+                clock: None,
+                deadline: None,
+                wall_clock: None,
+                entropy: None,
+                local_zone,
+                outside_reads: 0,
+                zone_source: None,
+                module_cache,
+            },
+            modules: crate::vm::ModuleState {
+                modules,
+                stdlib,
+                std_codes,
+                std_globals,
+                prelude_unpack,
+                std_scratch,
+                unpackers,
+                known_modules: &[],
+            },
+            render: crate::vm::RenderState {
+                missing,
+                empty_tuple,
+                shared_chars: Vec::new(),
+                sbuf: mm_core::StrBuf::new(),
+                post,
+                completion_text,
+                want_text,
+                int_bits_text: false,
+                host_text: false,
+                report_cap: usize::MAX,
+                report_cut: false,
+                report_steps: 0,
+                name_error_built: true,
+            },
         };
         if rerun {
-            vm.oom_rerun = vm.op_stamp();
+            vm.gc.oom_rerun = vm.op_stamp();
         }
-        vm.oom_rerun_at = rerun_at;
+        vm.gc.oom_rerun_at = rerun_at;
         // Both of its terms are in the image (the queue, the gathers' LEFT).
-        vm.callback_queue = vm.count_callback_queue();
+        vm.sched.callback_queue = vm.count_callback_queue();
         vm.reserve_code(u64::from(n_ics) * size_of::<crate::vm::Ic>() as u64)
             .map_err(|_| SnapError::TooLarge)?;
         // The queue's spare room too: a restored queue grows as the running
         // one would (`Vm::queue_spare`).
-        vm.reserve_scheduler(ntasks, vm.gathers.len(), spare)
+        vm.reserve_scheduler(ntasks, vm.sched.gathers.len(), spare)
             .map_err(|_| SnapError::TooLarge)?;
         // The capacities and charges of the session that wrote the image,
         // so the restored one is charged what that one is.
         vm.reserve_capacities(caps, ics_len, &mut budget)?;
-        vm.parked_bytes = vm.tasks.iter().flatten().map(Task::buffer_bytes).sum();
+        vm.sched.parked_bytes = vm
+            .sched
+            .tasks
+            .iter()
+            .flatten()
+            .map(Task::buffer_bytes)
+            .sum();
         // The code charge with the capacities reserved above, as the
         // session that wrote the image counts its own.
-        vm.code_charge = vm.code_bytes();
+        vm.code.code_charge = vm.code_bytes();
         // The debt was counted in the writer's sizes; where this target's
         // charge is smaller, all of it is debt.
-        vm.code_kept = vm.code_charge.saturating_sub(code_debt);
+        vm.code.code_kept = vm.code.code_charge.saturating_sub(code_debt);
         // The charge is at least the code and execution state this restore
         // rebuilt and charged, so an understated one cannot lift the
         // guest's memory cap. A trusted read takes it the same way, so a
         // template made from such bytes (`SessionTemplate::from_image`)
         // instantiates the session the checked read made.
-        let external = external.max(vm.code_charge.saturating_add(vm.execution_bytes()));
+        let external = external.max(vm.code.code_charge.saturating_add(vm.execution_bytes()));
         vm.heap
             .set_external_bytes(external)
             .map_err(|_| SnapError::TooLarge)?;
@@ -3058,8 +3104,8 @@ fn check_gathers(vm: &Vm) -> Res<()> {
     use crate::aio::aw;
     let word = |v: Value, i: u32| v.as_obj().map_or(0, |r| vm.raw(r, i));
     let place = |g: Value| (word(g, aw::FAILS) >> aw::PLACE_SHIFT) as usize - 1;
-    let mut queued = vec![0u64; vm.gathers.len()];
-    for e in &vm.ready {
+    let mut queued = vec![0u64; vm.sched.gathers.len()];
+    for e in &vm.sched.ready {
         let Ready::Gather(g, c) = *e else {
             continue;
         };
@@ -3074,7 +3120,7 @@ fn check_gathers(vm: &Vm) -> Res<()> {
             queued[place(g)] += 1;
         }
     }
-    for (k, &g) in vm.gathers.iter().enumerate() {
+    for (k, &g) in vm.sched.gathers.iter().enumerate() {
         if g == Value::UNDEFINED {
             continue;
         }

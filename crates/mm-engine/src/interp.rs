@@ -436,7 +436,7 @@ impl Vm {
     /// Runs the module body `ci` (from [`Vm::load`]) until it completes,
     /// raises or parks.
     pub fn run(&mut self, ci: u32) -> Exit {
-        let Some(code) = self.codes.get(ci as usize).cloned() else {
+        let Some(code) = self.code.codes.get(ci as usize).cloned() else {
             return Exit::Error;
         };
         let n = code.code.nregs as usize + 16;
@@ -453,12 +453,12 @@ impl Vm {
         while pc < bc.len() {
             let o = op_of(bc[pc]);
             if o == op::AWAIT {
-                self.loop_flags |= crate::vm::LOOP_TOP_AWAIT;
+                self.sched.loop_flags |= crate::vm::LOOP_TOP_AWAIT;
                 break;
             }
             pc += instr_len(o);
         }
-        for v in &mut self.stack[..n] {
+        for v in &mut self.exec.stack[..n] {
             *v = Value::UNDEFINED;
         }
         let st = State {
@@ -474,7 +474,7 @@ impl Vm {
 
     /// The saved registers of a stopped run, or a pending `SystemError`.
     fn take_saved(&mut self) -> Option<State> {
-        let st = self.saved.take();
+        let st = self.exec.saved.take();
         if st.is_none() {
             let _ = self.err(T::SystemError, "micro-monty: nothing to resume");
         }
@@ -484,7 +484,8 @@ impl Vm {
     /// Whether `st` stopped at one of the `CALL` instructions that may park
     /// before their builtin starts (`Vm::native_short`).
     fn at_call(&self, st: &State) -> bool {
-        self.codes
+        self.code
+            .codes
             .get(st.ci as usize)
             .and_then(|c| c.code.bytecode.get(st.pc))
             .is_some_and(|&w| {
@@ -501,8 +502,8 @@ impl Vm {
         self.heap.take_refused();
         // Parked between tasks: the scheduler waited for a collection, or
         // skipped a cancelled handle.
-        if self.loop_flags & (crate::vm::LOOP_START_WAIT | crate::vm::LOOP_SKIP_PARK) != 0
-            && self.saved.take().is_some()
+        if self.sched.loop_flags & (crate::vm::LOOP_START_WAIT | crate::vm::LOOP_SKIP_PARK) != 0
+            && self.exec.saved.take().is_some()
         {
             return self.resume_start_wait();
         }
@@ -519,18 +520,21 @@ impl Vm {
                 // makes no such check unparked, so it makes none here: the
                 // check ran a due collection the unparked run did not, and
                 // the call then fit where it had failed and been retried.
-                if (self.gc_owed || (self.fuel_wanted != 0 && self.long_work && !self.at_call(&st)))
+                if (self.gc.gc_owed
+                    || (self.limits.fuel_wanted != 0
+                        && self.limits.long_work
+                        && !self.at_call(&st)))
                     && let Some(r) = self.safepoint(&st)
                 {
-                    self.saved = Some(st);
+                    self.exec.saved = Some(st);
                     return Exit::Parked(r);
                 }
                 // Only an operator that parked before starting may now
                 // run; after any other park the next one still checks.
-                self.afford = self.fuel_wanted != 0;
+                self.limits.afford = self.limits.fuel_wanted != 0;
                 // A park inside a retry's wait after `MemoryError` goes on
                 // with that wait (`Vm::execute`).
-                let waiting = self.oom_wait;
+                let waiting = self.gc.oom_wait;
                 self.execute(st, waiting)
             }
             None => Exit::Error,
@@ -542,7 +546,7 @@ impl Vm {
         let Some(mut st) = self.take_saved() else {
             return Exit::Error;
         };
-        let call = self.host_call.take();
+        let call = self.host.host_call.take();
         if let Some((id, _)) = call {
             self.settle_call(id, crate::host::CallStatus::Returned);
         }
@@ -561,12 +565,12 @@ impl Vm {
         let Some(mut st) = self.take_saved() else {
             return Exit::Error;
         };
-        let call = self.host_call.take();
+        let call = self.host.host_call.take();
         if let Some((_, pc)) = call {
             st.pc = pc as usize;
         }
         if let Ok(x) = self.host_exception(e, call.map_or(0, |(id, _)| id)) {
-            self.exc = x;
+            self.exec.exc = x;
         }
         self.execute(st, true)
     }
@@ -577,7 +581,7 @@ impl Vm {
         let Some(mut st) = self.take_saved() else {
             return Exit::Error;
         };
-        let call = self.host_call.take();
+        let call = self.host.host_call.take();
         let id = call.map_or(0, |(id, _)| id);
         if let Ok(f) = self.new_future(id) {
             st.acc = f;
@@ -594,7 +598,7 @@ impl Vm {
     /// Returns whether a cell was active. A pending park request stays:
     /// only the park it causes takes it.
     pub fn cancel(&mut self) -> bool {
-        let active = !self.tasks.is_empty();
+        let active = !self.sched.tasks.is_empty();
         self.end_cell();
         if active {
             self.drop_repr_marks();
@@ -626,7 +630,7 @@ impl Vm {
     }
 
     fn execute_steps(&mut self, mut st: State, mut fault: bool) -> Exit {
-        self.fuel_wanted = 0;
+        self.limits.fuel_wanted = 0;
         // Code runs and may drop data, whether the cell starts here or
         // resumes: the next start at the wall must collect again.
         self.heap.idle_collected = false;
@@ -639,25 +643,25 @@ impl Vm {
             };
             match step {
                 Ok(Flow::Return(v)) => {
-                    if self.cur == 0 {
-                        match self.post.take() {
+                    if self.sched.cur == 0 {
+                        match self.render.post.take() {
                             Some(crate::vm::Post::Complete(orig)) => {
                                 let r = self.vslot_hot(v, 0);
                                 let s = self.vslot_hot(v, 1);
                                 if Vm::is_str(r) && Vm::is_str(s) {
-                                    self.completion_text = Some((r, s));
+                                    self.render.completion_text = Some((r, s));
                                 }
                                 self.finish_cell();
                                 return Exit::Complete(orig);
                             }
                             Some(crate::vm::Post::Render(e)) => {
-                                self.exc = e;
+                                self.exec.exc = e;
                                 self.finish_cell();
                                 return Exit::Error;
                             }
                             None => {}
                         }
-                        if self.want_text && self.text_needs_py(v) {
+                        if self.render.want_text && self.text_needs_py(v) {
                             // Refused memory for the prelude's rendering,
                             // the cell raises its `MemoryError`: completed
                             // without the text, the host's native `repr`
@@ -670,7 +674,7 @@ impl Vm {
                                 self.finish_cell();
                                 return Exit::Error;
                             };
-                            self.post = Some(crate::vm::Post::Complete(v));
+                            self.render.post = Some(crate::vm::Post::Complete(v));
                             st = s;
                             continue;
                         }
@@ -680,11 +684,11 @@ impl Vm {
                     self.finish_task(true, v);
                 }
                 Ok(Flow::Park(r)) => {
-                    self.saved = Some(st);
+                    self.exec.saved = Some(st);
                     return Exit::Parked(r);
                 }
                 Ok(Flow::Host(call)) => {
-                    self.saved = Some(st);
+                    self.exec.saved = Some(st);
                     return Exit::HostCall(call);
                 }
                 Ok(Flow::Block(a)) => self.block_current(st, a),
@@ -693,9 +697,9 @@ impl Vm {
                 // `inline(never)`, and every change to it moved the dispatch
                 // loop's code (fib +1.2% on wasm for a cold arm [M]).
                 Err(Fault { reraise })
-                    if core::mem::take(&mut self.oom_wait)
+                    if core::mem::take(&mut self.gc.oom_wait)
                         || (!reraise
-                            && self.exc == self.memory_error
+                            && self.exec.exc == self.exec.memory_error
                             && core::hint::black_box(
                                 Vm::oom_retry_fault as fn(&mut Vm, &State) -> bool,
                             )(self, &st)) =>
@@ -710,22 +714,22 @@ impl Vm {
                     // through the resume and into an image.
                     while self.gc_waiting() {
                         if let Some(r) = self.safepoint(&st) {
-                            self.oom_rerun = self.op_stamp();
+                            self.gc.oom_rerun = self.op_stamp();
                             // The resume comes back into this wait
                             // (`Vm::resume`), whose last `gc_waiting` ends
                             // it as the unparked run's does: left set, an
                             // ended wait made the next request a step
                             // that found nothing due.
-                            self.oom_wait = true;
-                            self.saved = Some(st);
+                            self.gc.oom_wait = true;
+                            self.exec.saved = Some(st);
                             return Exit::Parked(r);
                         }
                     }
-                    self.oom_rerun = self.op_stamp();
+                    self.gc.oom_rerun = self.op_stamp();
                     continue;
                 }
-                Err(Fault { .. }) if core::mem::take(&mut self.check_before) => {
-                    if core::mem::take(&mut self.long_build) {
+                Err(Fault { .. }) if core::mem::take(&mut self.limits.check_before) => {
+                    if core::mem::take(&mut self.limits.long_build) {
                         // `BUILD_STRING`'s parts pass a step's work
                         // (`Vm::reserve_build`): `st.pc` is still the
                         // instruction, which joins them a step at a time.
@@ -735,13 +739,13 @@ impl Vm {
                     // An operator stopped before starting (`stop_before`):
                     // `st.pc` is still the instruction.
                     if let Some(r) = self.safepoint(&st) {
-                        self.saved = Some(st);
+                        self.exec.saved = Some(st);
                         return Exit::Parked(r);
                     }
                     continue;
                 }
                 Err(Fault { reraise }) => {
-                    if self.fuel_wanted != 0 {
+                    if self.limits.fuel_wanted != 0 {
                         // An operator parked before starting (`fuel_short`):
                         // `st.pc` is still the instruction. Charge the
                         // safepoints run since the last check, as one does.
@@ -749,37 +753,37 @@ impl Vm {
                         // inlined, step 2's `reset_ticks` moved the dispatch
                         // loop's wasm code (fib +1.26%, closure +0.99% [M]).
                         core::hint::black_box(Vm::charge_ticks as fn(&mut Vm))(self);
-                        self.saved = Some(st);
+                        self.exec.saved = Some(st);
                         return Exit::Parked(ParkReason::Fuel);
                     }
                     match self.unwind(&mut st, reraise) {
                         Unwound::Handled => continue,
                         Unwound::Host(call) => {
-                            self.saved = Some(st);
+                            self.exec.saved = Some(st);
                             return Exit::HostCall(call);
                         }
                         Unwound::Uncaught => {}
                     }
-                    if self.cur == 0 {
-                        match self.post.take() {
+                    if self.sched.cur == 0 {
+                        match self.render.post.take() {
                             Some(crate::vm::Post::Render(e)) => {
                                 // `str()` failed while reporting: report
                                 // the original exception anyway.
-                                self.exc = e;
+                                self.exec.exc = e;
                             }
                             Some(crate::vm::Post::Complete(_)) => {}
                             None => {
-                                let e = self.exc;
+                                let e = self.exec.exc;
                                 if self.exc_needs_py(e)
                                     && let Ok(f) = self.prelude_fn("_post_render")
                                     && let Ok(s) = self.bottom_call(f, &[e])
                                 {
-                                    self.post = Some(crate::vm::Post::Render(e));
-                                    self.handled = Value::NONE;
+                                    self.render.post = Some(crate::vm::Post::Render(e));
+                                    self.exec.handled = Value::NONE;
                                     st = s;
                                     continue;
                                 }
-                                self.exc = e;
+                                self.exec.exc = e;
                             }
                         }
                         self.finish_cell();
@@ -804,7 +808,7 @@ impl Vm {
                 }
                 crate::aio::Next::Wait(ids) => return self.wait_on(ids),
                 crate::aio::Next::Park(r, s) => {
-                    self.saved = Some(s);
+                    self.exec.saved = Some(s);
                     return Exit::Parked(r);
                 }
             }
@@ -816,7 +820,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn drop_partial(&mut self) {
-        self.partial = None;
+        self.exec.partial = None;
     }
 
     /// Drops the refusal behind a `MemoryError` that no retry took (a
@@ -835,19 +839,19 @@ impl Vm {
     fn unwind(&mut self, st: &mut State, mut reraise: bool) -> Unwound {
         // Through a pointer, as `oom_retry_fault`: inlined, a hook in
         // `execute` moved `pop_frame` out of it (exceptions +0.19% [M]).
-        if core::mem::take(&mut self.slow)
+        if core::mem::take(&mut self.exec.slow)
             && !reraise
             && core::hint::black_box(Vm::iter_fault as fn(&mut Vm, &mut State) -> bool)(self, st)
         {
             return Unwound::Handled;
         }
-        self.request = None;
-        if self.partial.is_some() {
+        self.exec.request = None;
+        if self.exec.partial.is_some() {
             self.drop_partial();
         }
         'raise: loop {
             if !reraise {
-                let exc = self.exc;
+                let exc = self.exec.exc;
                 let pc = u32::try_from(st.pc).unwrap_or(0);
                 // The refusal behind this raise, taken at each raise (a
                 // continuation's `finish` may raise a new one), so it does
@@ -855,17 +859,17 @@ impl Vm {
                 let refused = self.heap.take_refused();
                 self.attach_context(exc, st.ci, pc, refused);
                 // A fresh `MemoryError` may stand in for the shared one.
-                let exc = self.exc;
+                let exc = self.exec.exc;
                 self.add_tb(exc, st.ci, pc);
             }
             reraise = false;
             loop {
-                if let Some(h) = self.codes[st.ci as usize]
+                if let Some(h) = self.code.codes[st.ci as usize]
                     .code
                     .handler(u32::try_from(st.pc).unwrap_or(0))
                 {
                     st.pc = h.handler as usize;
-                    st.acc = self.exc;
+                    st.acc = self.exec.exc;
                     return Unwound::Handled;
                 }
                 let coro = st.coro;
@@ -904,7 +908,7 @@ impl Vm {
                         }
                     }
                 }
-                let exc = self.exc;
+                let exc = self.exec.exc;
                 self.add_tb(exc, f.code, f.call_pc);
             }
         }
@@ -914,12 +918,12 @@ impl Vm {
     /// running task (post-mortem prelude work).
     pub(crate) fn bottom_call(&mut self, func: Value, args: &[Value]) -> Result<State, Raised> {
         let cidx = u32::try_from(self.vslot_raw(func, fn_slot::CODE)).unwrap_or(0);
-        let Some(code) = self.codes.get(cidx as usize).cloned() else {
+        let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
             return Err(self.err(T::SystemError, "bad code index"));
         };
         let nregs = code.code.nregs as usize;
         self.ensure_stack(nregs + 64)?;
-        for v in &mut self.stack[..nregs] {
+        for v in &mut self.exec.stack[..nregs] {
             *v = Value::UNDEFINED;
         }
         self.bind_args(func, &code, args, &[], 0, None)?;
@@ -947,18 +951,18 @@ impl Vm {
         );
         let regular = self.regular_check();
         self.charge_ticks();
-        self.afford = false;
+        self.limits.afford = false;
         // What an earlier instruction's builtin consumed is not kept alive
         // for the GC (`Vm::fresh_consumed`).
-        if !self.consumed.is_empty() {
+        if !self.exec.consumed.is_empty() {
             self.fresh_consumed();
         }
-        let stress = self.gc_stress && self.stress_due();
-        let request = self.gc_pending || stress;
+        let stress = self.gc.gc_stress && self.stress_due();
+        let request = self.gc.gc_pending || stress;
         let due = request
-            || (!self.gc_off
-                && (regular || self.gc_owed)
-                && (self.gc_inc_stress
+            || (!self.gc.gc_off
+                && (regular || self.gc.gc_owed)
+                && (self.gc.gc_inc_stress
                     || self.heap.marking()
                     || self.heap.sweeping()
                     || self.heap.should_collect()));
@@ -969,15 +973,15 @@ impl Vm {
         // fuel slices of at most `TICKS` units every check ends in a fuel
         // park, and a collection that waited for none would never run.
         if due
-            && !self.gc_owed
+            && !self.gc.gc_owed
             && !stress
-            && !self.gc_inc_stress
+            && !self.gc.gc_inc_stress
             && let Some(r) = self.take_park()
         {
-            self.gc_owed = true;
+            self.gc.gc_owed = true;
             return Some(r);
         }
-        let owed = core::mem::take(&mut self.gc_owed);
+        let owed = core::mem::take(&mut self.gc.gc_owed);
         // Collection steps charge no fuel: what they do depends on when
         // collections fall due, which differs between targets and after a
         // restore. With `gc_yield` under a fuel limit, a fuel slice ends
@@ -985,11 +989,11 @@ impl Vm {
         // which collects at every check, aside), so a host that regains
         // control only between slices waits for at most one collection
         // step plus a slice.
-        let yields = self.gc_yield
-            && self.fuel.is_some()
+        let yields = self.gc.gc_yield
+            && self.limits.fuel.is_some()
             && (request || due)
-            && !self.gc_stress
-            && !self.gc_inc_stress;
+            && !self.gc.gc_stress
+            && !self.gc.gc_inc_stress;
         let before = yields.then(|| (self.heap.marking(), self.heap.stats().collections));
         if request {
             // A collection asked for in steps (`gc_wait`) and not ended runs
@@ -998,7 +1002,7 @@ impl Vm {
             // inside a retry's wait goes back into that wait at the resume,
             // whose `gc_waiting` clears it): it must not make this a step,
             // or parks would move collections.
-            let step = self.gc_pending && self.gc_wait > self.heap.stats().collections;
+            let step = self.gc.gc_pending && self.gc.gc_wait > self.heap.stats().collections;
             self.gc_requested_done();
             self.gc(st, if step { Gc::Step } else { Gc::Full });
         } else if due {
@@ -1017,13 +1021,13 @@ impl Vm {
         // that yielded behind it would keep its copy), go on a step at a
         // time with no guest code between steps, a park check between
         // them; a park leaves its next step owed.
-        while self.heap.holding() || self.gc_held() || self.gens_at != 0 {
+        while self.heap.holding() || self.gc_held() || self.gc.gens_at != 0 {
             if let Some(r) = self.take_park() {
-                self.gc_owed = true;
+                self.gc.gc_owed = true;
                 return Some(r);
             }
             if marked {
-                self.gc_owed = true;
+                self.gc.gc_owed = true;
                 return Some(ParkReason::Fuel);
             }
             self.gc(st, Gc::Step);
@@ -1040,16 +1044,15 @@ impl Vm {
     fn take_park(&mut self) -> Option<ParkReason> {
         // The clock is read first: a host may request the park from it
         // (the mm-wasm guest polls its host there), and a request wins.
-        let late =
-            matches!((self.deadline, self.clock.as_ref()), (Some(d), Some(clock)) if clock() >= d);
-        if self.park.swap(false, Ordering::SeqCst) {
+        let late = matches!((self.host.deadline, self.host.clock.as_ref()), (Some(d), Some(clock)) if clock() >= d);
+        if self.host.park.swap(false, Ordering::SeqCst) {
             return Some(ParkReason::Requested);
         }
         if late {
-            self.deadline = None;
+            self.host.deadline = None;
             return Some(ParkReason::Deadline);
         }
-        if self.fuel == Some(0) {
+        if self.limits.fuel == Some(0) {
             return Some(ParkReason::Fuel);
         }
         None
@@ -1063,7 +1066,7 @@ impl Vm {
     fn gc(&mut self, st: &State, kind: Gc) {
         // What a mark here finds dead may be freed from now on; an entry
         // made after it names only live objects (`Vm::host_class_of`).
-        self.host_classes.clear();
+        self.host.host_classes.clear();
         // A step that can take roots from an idle heap: a full collection,
         // or a step with one due or no sweep left (`Heap::collect_step`).
         let idle = !self.heap.marking() && (self.heap.should_collect() || !self.heap.sweeping());
@@ -1089,59 +1092,60 @@ impl Vm {
             }
             self.clear_running(st);
         }
-        let top = (st.base + self.codes[st.ci as usize].code.nregs as usize).min(self.stack.len());
+        let top = (st.base + self.code.codes[st.ci as usize].code.nregs as usize)
+            .min(self.exec.stack.len());
         self.prune_fresh();
-        let fresh = &mut self.fresh;
-        let depth = self.depth;
+        let fresh = &mut self.sched.fresh;
+        let depth = self.exec.depth;
         let mut roots = |t: &mut mm_core::Tracer<'_>| {
             // Only a step that takes roots clears: a lazy-sweep slice and a
             // mark step between root scans read no register.
             clear_dead(
-                &mut self.stack,
-                &self.specials,
-                &self.codes,
+                &mut self.exec.stack,
+                &self.exec.specials,
+                &self.code.codes,
                 st,
                 depth,
                 #[cfg(debug_assertions)]
-                &mut self.dead_cache,
+                &mut self.gc.dead_cache,
             );
             // A task that has not run since it was last cleared has
             // nothing new to clear: its walk is skipped (most tasks of a
             // program with many are blocked at any collection).
-            for task in self.tasks.iter_mut().flatten() {
+            for task in self.sched.tasks.iter_mut().flatten() {
                 if task.saved && !task.cleared {
                     let s = &task.st;
                     clear_dead(
                         &mut task.stack,
                         &task.specials,
-                        &self.codes,
+                        &self.code.codes,
                         s,
                         task.depth,
                         #[cfg(debug_assertions)]
-                        &mut self.dead_cache,
+                        &mut self.gc.dead_cache,
                     );
                     task.cleared = true;
                 }
             }
-            t.values(&self.stack[..top]);
+            t.values(&self.exec.stack[..top]);
             t.values(&[
                 st.acc,
                 st.func,
                 st.coro,
-                self.globals,
-                self.builtins,
-                self.handled,
-                self.exc,
-                self.memory_error,
-                self.prelude_globals,
-                self.missing,
-                self.modules,
-                self.empty_tuple,
+                self.code.globals,
+                self.code.builtins,
+                self.exec.handled,
+                self.exec.exc,
+                self.exec.memory_error,
+                self.code.prelude_globals,
+                self.render.missing,
+                self.modules.modules,
+                self.render.empty_tuple,
             ]);
-            if let Some(s) = &self.saved {
+            if let Some(s) = &self.exec.saved {
                 t.values(&[s.acc, s.func, s.coro]);
             }
-            match &self.request {
+            match &self.exec.request {
                 #[cfg(feature = "asyncio")]
                 Some(Request::Run(c)) => t.value(*c),
                 Some(Request::Call {
@@ -1162,46 +1166,51 @@ impl Vm {
                 }
                 _ => {}
             }
-            t.values(&self.std_globals);
-            t.values(&self.dunders);
-            for c in self.conts.iter().flatten() {
+            t.values(&self.modules.std_globals);
+            t.values(&self.code.dunders);
+            for c in self.exec.conts.iter().flatten() {
                 c.trace(t);
             }
-            for (k, items) in &self.consumed {
+            for (k, items) in &self.exec.consumed {
                 t.value(*k);
                 t.values(items);
             }
-            if let Some((k, it, items)) = &self.partial {
+            if let Some((k, it, items)) = &self.exec.partial {
                 t.values(&[*k, *it]);
                 t.values(items);
             }
-            match self.post {
+            match self.render.post {
                 Some(crate::vm::Post::Complete(v) | crate::vm::Post::Render(v)) => t.value(v),
                 None => {}
             }
-            if let Some((r, s)) = self.completion_text {
+            if let Some((r, s)) = self.render.completion_text {
                 t.values(&[r, s]);
             }
-            t.values(&self.gathers);
-            t.value(self.task_names);
-            t.values(&[self.context, self.escape, self.cancelling, self.run_handled]);
-            t.values(&self.unretrieved);
-            for r in &self.ready {
+            t.values(&self.sched.gathers);
+            t.value(self.sched.task_names);
+            t.values(&[
+                self.sched.context,
+                self.sched.escape,
+                self.sched.cancelling,
+                self.sched.run_handled,
+            ]);
+            t.values(&self.sched.unretrieved);
+            for r in &self.sched.ready {
                 match *r {
                     Ready::Handle(g) => t.value(g),
                     Ready::Gather(f, a) | Ready::Call(f, a) => t.values(&[f, a]),
                     Ready::Task(_) => {}
                 }
             }
-            for &(_, f) in &self.futures {
+            for &(_, f) in &self.sched.futures {
                 t.value(f);
             }
             // Suspended tasks: their live registers and frames.
-            for task in self.tasks.iter().flatten() {
+            for task in self.sched.tasks.iter().flatten() {
                 t.values(&[task.handle, task.handled, task.awaiting, task.context]);
                 if let Some(s) = task.regs() {
                     t.values(&[s.acc, s.func, s.coro]);
-                    let top = (s.base + self.codes[s.ci as usize].code.nregs as usize)
+                    let top = (s.base + self.code.codes[s.ci as usize].code.nregs as usize)
                         .min(task.stack.len());
                     t.values(&task.stack[..top]);
                 }
@@ -1209,26 +1218,26 @@ impl Vm {
                     t.values(&[f.func, f.coro]);
                 }
             }
-            t.values(&self.types);
-            for f in &self.specials {
+            t.values(&self.code.types);
+            for f in &self.exec.specials {
                 t.value(f.func);
                 t.value(f.coro);
             }
-            for c in self.codes.iter() {
+            for c in self.code.codes.iter() {
                 t.values(&c.consts);
                 t.values(&c.names);
                 t.value(c.name);
                 t.value(c.qualname);
             }
-            for shape in &self.shapes {
+            for shape in &self.code.shapes {
                 t.values(&shape.names);
                 for &(name, _) in &shape.trans {
                     t.value(name);
                 }
             }
         };
-        let gens = &mut self.gens;
-        let shared_chars = &mut self.shared_chars;
+        let gens = &mut self.gc.gens;
+        let shared_chars = &mut self.render.shared_chars;
         let mut weak = |t: &mut mm_core::Tracer<'_>| {
             Vm::sweep_fresh(fresh, t);
             gens.retain(|&g| t.marked(g));
@@ -1242,9 +1251,9 @@ impl Vm {
         let complete = collect(&mut self.heap, kind, &mut roots, &mut weak);
         // A request can wait past an older mark, or through a lazy sweep
         // when a retry superseded a mark. Release at the end of the wait.
-        if self.gc_release && !self.gc_held() {
+        if self.gc.gc_release && !self.gc_held() {
             self.heap.release_empty_bumps();
-            self.gc_release = false;
+            self.gc.gc_release = false;
         }
         if !complete {
             return;
@@ -1255,30 +1264,30 @@ impl Vm {
         // one that went on after a snapshot and one restored from it hold
         // the same capacity for the same generators. A smaller charge
         // always fits.
-        let room = crate::generator::gens_room(self.gens.len());
-        if room < self.gens.capacity() {
-            self.gens.shrink_to(room);
+        let room = crate::generator::gens_room(self.gc.gens.len());
+        if room < self.gc.gens.capacity() {
+            self.gc.gens.shrink_to(room);
             let _ = self
                 .heap
-                .set_external_bytes(self.code_charge.saturating_add(self.execution_bytes()));
+                .set_external_bytes(self.code.code_charge.saturating_add(self.execution_bytes()));
         }
         // Registers above a frame's top are dead (a callee's frame starts
         // at its caller's argument window, below the caller's dead
         // temporaries) and were not traced: clear them, or a later frame
         // whose registers cover them would trace and save freed objects.
-        self.stack[top..].fill(Value::UNDEFINED);
-        for task in self.tasks.iter_mut().flatten() {
+        self.exec.stack[top..].fill(Value::UNDEFINED);
+        for task in self.sched.tasks.iter_mut().flatten() {
             let top = task.regs().map_or(0, |s| {
-                (s.base + self.codes[s.ci as usize].code.nregs as usize).min(task.stack.len())
+                (s.base + self.code.codes[s.ci as usize].code.nregs as usize).min(task.stack.len())
             });
             task.stack[top..].fill(Value::UNDEFINED);
         }
-        self.ics.fill(Ic::Empty);
+        self.code.ics.fill(Ic::Empty);
     }
 
     /// Forces a collection now (tests and the facade's explicit GC).
     pub fn collect_now(&mut self) {
-        if self.codes.is_empty() {
+        if self.code.codes.is_empty() {
             return;
         }
         let st = State {
@@ -1292,8 +1301,8 @@ impl Vm {
         self.end_cell();
         // What the ended cell left for the host was reported: dropped here,
         // so the next start does not drop it after the collection.
-        self.exc = Value::NONE;
-        self.post = None;
+        self.exec.exc = Value::NONE;
+        self.render.post = None;
         // A collection between cells (a compile that did not fit, code
         // reclamation) is not one a cell's operations ran: the retry after
         // `MemoryError` still counts allocations that came before it.
@@ -1305,7 +1314,7 @@ impl Vm {
         self.gc_requested_done();
         // An untaken completion text (a restored image's) is dropped by
         // the next start.
-        self.heap.idle_collected = self.completion_text.is_none();
+        self.heap.idle_collected = self.render.completion_text.is_none();
     }
 
     // ------------------------------------------------------------ calls
@@ -1317,11 +1326,11 @@ impl Vm {
     /// but all frames together stay under ten times the limit.
     #[cold]
     fn too_deep(&self, st: &State, cidx: u32) -> bool {
-        let limit = self.recursion_limit as usize;
-        if self.depth as usize + 1 >= 10 * limit {
+        let limit = self.limits.recursion_limit as usize;
+        if self.exec.depth as usize + 1 >= 10 * limit {
             return true;
         }
-        let user = |ci: u32| self.codes.get(ci as usize).is_some_and(|c| !c.prelude);
+        let user = |ci: u32| self.code.codes.get(ci as usize).is_some_and(|c| !c.prelude);
         // A prelude frame adds no user frame, so only the cap above applies;
         // counting would walk every frame per call of a deep prelude descent.
         if !user(cidx) {
@@ -1334,23 +1343,29 @@ impl Vm {
     /// User (not prelude) frames below the running one, whose base is
     /// `base`.
     pub(crate) fn user_frames(&self, base: usize) -> usize {
-        let frames = walk_frames(&self.stack, &self.specials, &self.codes, base, self.depth);
-        let user = |ci: u32| self.codes.get(ci as usize).is_some_and(|c| !c.prelude);
+        let frames = walk_frames(
+            &self.exec.stack,
+            &self.exec.specials,
+            &self.code.codes,
+            base,
+            self.exec.depth,
+        );
+        let user = |ci: u32| self.code.codes.get(ci as usize).is_some_and(|c| !c.prelude);
         frames.map_or(0, |fs| fs.iter().filter(|f| user(f.code)).count())
     }
 
     /// Pops the frame below the running one into `st` (its pc at the call);
     /// `None` at the bottom frame.
     pub(crate) fn pop_frame(&mut self, st: &mut State) -> Option<Frame> {
-        if self.depth == 0 {
+        if self.exec.depth == 0 {
             return None;
         }
-        let f = match header(&self.stack, &self.codes, st.base)? {
+        let f = match header(&self.exec.stack, &self.code.codes, st.base)? {
             Header::Plain(f) => f,
-            Header::Special => self.specials.pop()?,
+            Header::Special => self.exec.specials.pop()?,
         };
-        self.depth -= 1;
-        self.codes.get(f.code as usize)?;
+        self.exec.depth -= 1;
+        self.code.codes.get(f.code as usize)?;
         st.ci = f.code;
         st.func = f.func;
         st.coro = f.coro;
@@ -1370,16 +1385,18 @@ impl Vm {
         ret_pc: usize,
         cont: Cont,
     ) -> Result<(), Raised> {
-        if self.depth as usize + 1 >= self.recursion_limit as usize && self.too_deep(st, cidx) {
+        if self.exec.depth as usize + 1 >= self.limits.recursion_limit as usize
+            && self.too_deep(st, cidx)
+        {
             return Err(self.err(T::RecursionError, "maximum recursion depth exceeded"));
         }
-        let Some(code) = self.codes.get(cidx as usize).cloned() else {
+        let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
             return Err(self.err(T::SystemError, "bad code index"));
         };
         // The callee's header may overlay the caller's call window.
         if new_base < st.base + HDR
-            || new_base > st.base + self.codes[st.ci as usize].code.nregs as usize + HDR
-            || new_base > self.stack.len()
+            || new_base > st.base + self.code.codes[st.ci as usize].code.nregs as usize + HDR
+            || new_base > self.exec.stack.len()
         {
             return Err(self.err(T::SystemError, "micro-monty: frame overlaps its caller"));
         }
@@ -1387,7 +1404,7 @@ impl Vm {
         let plain = matches!(cont, Cont::None)
             && st.coro == Value::NONE
             && ret_pc == call_pc + CALL_LEN
-            && self.codes[st.ci as usize]
+            && self.code.codes[st.ci as usize]
                 .code
                 .bytecode
                 .get(call_pc)
@@ -1396,11 +1413,11 @@ impl Vm {
         let lk = match link(ret_pc, st.ci, new_base - st.base) {
             Some(lk) if plain => lk,
             _ => {
-                if self.specials.len() == self.specials.capacity() {
+                if self.exec.specials.len() == self.exec.specials.capacity() {
                     self.grow_specials()?;
                 }
                 let cont = self.cont_put(cont)?;
-                self.specials.push(Frame {
+                self.exec.specials.push(Frame {
                     code: st.ci,
                     func: st.func,
                     base: u32::try_from(st.base).unwrap_or(0),
@@ -1412,14 +1429,14 @@ impl Vm {
                 SPECIAL_LINK
             }
         };
-        self.stack[new_base - 2] = st.func;
-        self.stack[new_base - 1] = lk;
-        self.depth += 1;
+        self.exec.stack[new_base - 2] = st.func;
+        self.exec.stack[new_base - 1] = lk;
+        self.exec.depth += 1;
         if !code.code.freevars.is_empty() {
             let closure = self.vslot_hot(func, fn_slot::CLOSURE);
             for (k, &r) in code.code.freevars.iter().enumerate() {
                 let cell = self.vslot_hot(closure, u32::try_from(k).unwrap_or(0));
-                self.stack[new_base + r as usize] = cell;
+                self.exec.stack[new_base + r as usize] = cell;
             }
         }
         st.base = new_base;
@@ -1431,7 +1448,7 @@ impl Vm {
     }
 
     pub(crate) fn ensure_stack(&mut self, n: usize) -> Result<(), Raised> {
-        if self.stack.len() < n {
+        if self.exec.stack.len() < n {
             self.grow_stack(n)?;
         }
         Ok(())
@@ -1440,7 +1457,7 @@ impl Vm {
     #[cold]
     fn grow_stack(&mut self, n: usize) -> Result<(), Raised> {
         let new = self.reserve_stack(n)?;
-        self.stack.resize(new, Value::UNDEFINED);
+        self.exec.stack.resize(new, Value::UNDEFINED);
         Ok(())
     }
 
@@ -1455,11 +1472,14 @@ impl Vm {
         if n > (1 << 24) {
             return Err(self.err(T::MemoryError, "stack overflow"));
         }
-        let new = n.max(self.stack.len() * 2);
+        let new = n.max(self.exec.stack.len() * 2);
         self.reserve_execution(
-            new.saturating_sub(self.stack.capacity()) as u64 * size_of::<Value>() as u64,
+            new.saturating_sub(self.exec.stack.capacity()) as u64 * size_of::<Value>() as u64,
         )?;
-        let result = self.stack.try_reserve_exact(new - self.stack.len());
+        let result = self
+            .exec
+            .stack
+            .try_reserve_exact(new - self.exec.stack.len());
         self.reserve_execution(0)?;
         result.map_err(|_| self.err(T::MemoryError, "stack allocation failed"))?;
         Ok(new)
@@ -1477,13 +1497,13 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn grow_args(&mut self, n: usize) -> Result<(), Raised> {
-        if n > self.stack.capacity() {
+        if n > self.exec.stack.capacity() {
             self.reserve_stack(n)?;
         }
-        let len = n.min(self.stack.len() + ARGS_SLICE);
-        self.stack.resize(len, Value::UNDEFINED);
+        let len = n.min(self.exec.stack.len() + ARGS_SLICE);
+        self.exec.stack.resize(len, Value::UNDEFINED);
         if len < n {
-            self.check_before = true;
+            self.limits.check_before = true;
             return Err(Raised);
         }
         Ok(())
@@ -1491,9 +1511,9 @@ impl Vm {
 
     #[cold]
     fn grow_specials(&mut self) -> Result<(), Raised> {
-        let extra = self.specials.len().max(4);
+        let extra = self.exec.specials.len().max(4);
         self.reserve_execution(extra as u64 * size_of::<Frame>() as u64)?;
-        let result = self.specials.try_reserve_exact(extra);
+        let result = self.exec.specials.try_reserve_exact(extra);
         self.reserve_execution(0)?;
         result.map_err(|_| self.err(T::MemoryError, "frame allocation failed"))
     }
@@ -1514,8 +1534,8 @@ impl Vm {
         ic: Option<usize>,
         cont: Cont,
     ) -> Result<Option<Value>, Raised> {
-        self.frame_base = st.base;
-        let top = st.base + self.codes[st.ci as usize].code.nregs as usize + HDR;
+        self.exec.frame_base = st.base;
+        let top = st.base + self.code.codes[st.ci as usize].code.nregs as usize + HDR;
         let nkw = if kwnames == Value::NONE {
             0
         } else {
@@ -1529,13 +1549,13 @@ impl Vm {
             if idx == const { builtins::sum_off_index() }
                 && npos == 1
                 && kwnames == Value::NONE
-                && self.stack[args].is_int()
+                && self.exec.stack[args].is_int()
             {
                 return Ok(Some(Value::FALSE));
             }
             // Only the dispatch loop's `CALL` instructions reach here: the
             // builtin may park before it starts (`Vm::native_short`).
-            self.direct_call = true;
+            self.exec.direct_call = true;
             let v = self.call_native(
                 idx,
                 u32::try_from(args).unwrap_or(0),
@@ -1547,7 +1567,7 @@ impl Vm {
         }
         if callee.is_obj_kind(ty::FUNC as u8) {
             let cidx = u32::try_from(self.vslot_raw(callee, fn_slot::CODE)).unwrap_or(0);
-            let Some(code) = self.codes.get(cidx as usize).cloned() else {
+            let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
                 return Err(self.err(T::SystemError, "bad code index"));
             };
             let nregs = code.code.nregs as usize;
@@ -1564,13 +1584,13 @@ impl Vm {
             let top = if cached.is_some() { args } else { top };
             self.ensure_stack(top + nregs + 1)?;
             if let Some(slot) = cached {
-                self.ics[slot] = Ic::Call {
+                self.code.ics[slot] = Ic::Call {
                     func: callee,
                     code: cidx,
                 };
             } else if fits {
                 for i in 0..npos {
-                    self.stack[top + i] = self.stack[args + i];
+                    self.exec.stack[top + i] = self.exec.stack[args + i];
                 }
             } else if simple
                 && npos < argc
@@ -1581,14 +1601,14 @@ impl Vm {
                 // Positional arguments only, the rest from the defaults:
                 // the general binder's result without its bookkeeping.
                 for i in 0..npos {
-                    self.stack[top + i] = self.stack[args + i];
+                    self.exec.stack[top + i] = self.exec.stack[args + i];
                 }
                 for i in npos..argc {
                     let j = u32::try_from(k + i - npos).unwrap_or(u32::MAX);
-                    self.stack[top + i] = self.vslot_hot(d, j);
+                    self.exec.stack[top + i] = self.vslot_hot(d, j);
                 }
             } else {
-                let pos: Vec<Value> = self.stack[args..args + npos].to_vec();
+                let pos: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
                 let kws: Vec<(Value, Value)> = if nkw == 0 {
                     Vec::new()
                 } else {
@@ -1596,13 +1616,13 @@ impl Vm {
                     names
                         .into_iter()
                         .enumerate()
-                        .map(|(k, n)| (n, self.stack[args + npos + k]))
+                        .map(|(k, n)| (n, self.exec.stack[args + npos + k]))
                         .collect()
                 };
                 self.bind_args(callee, &code, &pos, &kws, top, None)?;
             }
             let total = code.code.params.total() as usize;
-            for v in &mut self.stack[top + total.min(nregs)..top + nregs] {
+            for v in &mut self.exec.stack[top + total.min(nregs)..top + nregs] {
                 *v = Value::UNDEFINED;
             }
             if code.code.is_generator {
@@ -1617,14 +1637,14 @@ impl Vm {
         if let Some(kind) = callee.obj_kind().map(u16::from)
             && matches!(kind, ty::METHOD | ty::CLASS | ty::INST | ty::STATICMETHOD)
         {
-            let pos: Vec<Value> = self.stack[args..args + npos].to_vec();
+            let pos: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
             let kws: Vec<(Value, Value)> = if nkw == 0 {
                 Vec::new()
             } else {
                 self.tuple_items(kwnames)
                     .into_iter()
                     .enumerate()
-                    .map(|(k, n)| (n, self.stack[args + npos + k]))
+                    .map(|(k, n)| (n, self.exec.stack[args + npos + k]))
                     .collect()
             };
             return match kind {
@@ -1668,7 +1688,7 @@ impl Vm {
         }
         if callee.is_obj_kind(ty::HOSTFN as u8) {
             let call = self.host_call(callee, args, npos, kwnames, top)?;
-            self.request = Some(Request::Host(call));
+            self.exec.request = Some(Request::Host(call));
             return Ok(Some(Value::UNDEFINED));
         }
         if callee.is_obj_kind(ty::BOUND as u8) {
@@ -1678,9 +1698,9 @@ impl Vm {
             self.ensure_stack(top + n + 1 + 64)
                 .map_err(|_| self.oom_retry_expansion(st, call_pc))?;
             for i in (0..n).rev() {
-                self.stack[top + 1 + i] = self.stack[args + i];
+                self.exec.stack[top + 1 + i] = self.exec.stack[args + i];
             }
-            self.stack[top] = recv;
+            self.exec.stack[top] = recv;
             let fi = f.as_native().unwrap_or(0);
             let v = self.call_native(
                 fi,
@@ -1696,7 +1716,7 @@ impl Vm {
                 if nkw > 0 {
                     return self.exc_with_kwargs(t, args, npos, kwnames).map(Some);
                 }
-                let items: Vec<Value> = self.stack[args..args + npos].to_vec();
+                let items: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
                 // `OSError(errno, strerror, ...)` makes the subclass that
                 // stands for `errno`, as CPython's `OSError.__new__`.
                 let t = match (t, items.as_slice()) {
@@ -1788,12 +1808,12 @@ impl Vm {
         if kws.is_empty() && self.push_func(st, f, pos, call_pc, ret_pc, cont)? {
             return Ok(None);
         }
-        let top = st.base + self.codes[st.ci as usize].code.nregs as usize + HDR;
+        let top = st.base + self.code.codes[st.ci as usize].code.nregs as usize + HDR;
         let n = pos.len() + kws.len();
         self.ensure_stack(top + n + 64)?;
-        self.stack[top..top + pos.len()].copy_from_slice(pos);
+        self.exec.stack[top..top + pos.len()].copy_from_slice(pos);
         for (k, (_, v)) in kws.iter().enumerate() {
-            self.stack[top + pos.len() + k] = *v;
+            self.exec.stack[top + pos.len() + k] = *v;
         }
         let kwnames = if kws.is_empty() {
             Value::NONE
@@ -1830,7 +1850,7 @@ impl Vm {
             return Ok(false);
         }
         let cidx = u32::try_from(self.vslot_raw(f, fn_slot::CODE)).unwrap_or(0);
-        let Some(code) = self.codes.get(cidx as usize) else {
+        let Some(code) = self.code.codes.get(cidx as usize) else {
             return Ok(false);
         };
         let c = &code.code;
@@ -1842,10 +1862,10 @@ impl Vm {
             return Ok(false);
         }
         let nregs = c.nregs as usize;
-        let top = st.base + self.codes[st.ci as usize].code.nregs as usize + HDR;
+        let top = st.base + self.code.codes[st.ci as usize].code.nregs as usize + HDR;
         self.ensure_stack(top + nregs + 1)?;
-        self.stack[top..top + pos.len()].copy_from_slice(pos);
-        for v in &mut self.stack[top + pos.len().min(nregs)..top + nregs] {
+        self.exec.stack[top..top + pos.len()].copy_from_slice(pos);
+        for v in &mut self.exec.stack[top + pos.len().min(nregs)..top + nregs] {
             *v = Value::UNDEFINED;
         }
         self.enter_frame(st, f, cidx, top, call_pc, ret_pc, cont)?;
@@ -1876,7 +1896,7 @@ impl Vm {
             return None;
         }
         let code = u32::try_from(self.vslot_raw(init, fn_slot::CODE)).ok()?;
-        let k = &self.codes.get(code as usize)?.code;
+        let k = &self.code.codes.get(code as usize)?.code;
         if !k.params.is_simple()
             || k.params.argcount as usize != argc + 1
             || k.is_generator
@@ -1908,7 +1928,7 @@ impl Vm {
         call_pc: usize,
         ret_pc: usize,
     ) -> Result<bool, Raised> {
-        let hit = match self.ics[slot] {
+        let hit = match self.code.ics[slot] {
             Ic::New {
                 version,
                 init,
@@ -1921,7 +1941,7 @@ impl Vm {
             }
             _ => match self.new_ic(callee, argc) {
                 Some(ic @ Ic::New { init, code, .. }) => {
-                    self.ics[slot] = ic;
+                    self.code.ics[slot] = ic;
                     Some((init, code))
                 }
                 _ => None,
@@ -1931,16 +1951,17 @@ impl Vm {
             return Ok(false);
         };
         let inst = self.alloc_of_class(callee, &[])?;
-        let top = st.base + self.codes[st.ci as usize].code.nregs as usize + HDR;
+        let top = st.base + self.code.codes[st.ci as usize].code.nregs as usize + HDR;
         let nregs = self
+            .code
             .codes
             .get(cidx as usize)
             .map_or(0, |c| c.code.nregs as usize)
             .max(argc + 1);
         self.ensure_stack(top + nregs + 1)?;
-        self.stack.copy_within(args..args + argc, top + 1);
-        self.stack[top] = inst;
-        for v in &mut self.stack[top + argc + 1..top + nregs] {
+        self.exec.stack.copy_within(args..args + argc, top + 1);
+        self.exec.stack[top] = inst;
+        for v in &mut self.exec.stack[top + argc + 1..top + nregs] {
             *v = Value::UNDEFINED;
         }
         self.enter_frame(st, init, cidx, top, call_pc, ret_pc, Cont::Init(inst))?;
@@ -2039,7 +2060,7 @@ impl Vm {
                 // function gets only the arguments).
                 let b = self.bind_attr(init, inst, cls)?;
                 if b == Value::UNDEFINED {
-                    self.request = None;
+                    self.exec.request = None;
                     return Err(self.err(
                         T::TypeError,
                         "micro-monty does not support properties as special methods",
@@ -2048,7 +2069,7 @@ impl Vm {
                 (b, pos.to_vec(), Cont::Init(inst))
             }
         };
-        let depth = self.depth;
+        let depth = self.exec.depth;
         let (cp, rp) = self.push_tramps(st, &[cont], call_pc, ret_pc)?;
         match self.call_vec(st, func, &all, kws, cp, rp, inner) {
             Ok(None) => Ok(None),
@@ -2062,7 +2083,7 @@ impl Vm {
                     // Only a Python function to call with nothing past its
                     // `cont`: a generator to send to, a builtin and an
                     // `outer` continuation are `drive`'s.
-                    match self.request.take() {
+                    match self.exec.request.take() {
                         Some(Request::Call {
                             func,
                             args,
@@ -2101,7 +2122,7 @@ impl Vm {
                     // continuations pushed for it have nothing to finish.
                     Ok(Some(_)) => {
                         self.pop_tramps(st, depth);
-                        self.request = None;
+                        self.exec.request = None;
                         Err(self.err(
                             T::TypeError,
                             "micro-monty does not support builtin __init__ or __new__ here",
@@ -2131,16 +2152,16 @@ impl Vm {
         call_pc: usize,
         ret_pc: usize,
     ) -> Result<(usize, usize), Raised> {
-        let depth = self.depth;
+        let depth = self.exec.depth;
         let mut pcs = (call_pc, ret_pc);
         for &c in conts {
             if c == Cont::None {
                 continue;
             }
-            let top = st.base + self.codes[st.ci as usize].code.nregs as usize + HDR;
-            let entered = self
-                .ensure_stack(top + 1)
-                .and_then(|()| self.enter_frame(st, Value::NONE, self.tramp, top, pcs.0, pcs.1, c));
+            let top = st.base + self.code.codes[st.ci as usize].code.nregs as usize + HDR;
+            let entered = self.ensure_stack(top + 1).and_then(|()| {
+                self.enter_frame(st, Value::NONE, self.exec.tramp, top, pcs.0, pcs.1, c)
+            });
             if let Err(e) = entered {
                 // All or none: `st` is the caller's frame again.
                 self.pop_tramps(st, depth);
@@ -2167,8 +2188,8 @@ impl Vm {
     ) -> Option<Result<Flow, Fault>> {
         match r {
             Ok(Landed::Go) => {
-                self.ticks -= 1;
-                if self.ticks <= 0
+                self.limits.ticks -= 1;
+                if self.limits.ticks <= 0
                     && let Some(p) = self.safepoint(st)
                 {
                     return Some(Ok(Flow::Park(p)));
@@ -2214,7 +2235,7 @@ impl Vm {
             return Ok(Some(i != 0));
         }
         if self.uflags(acc) & (f::BOOL | f::LEN) != 0 || acc == Value::NOT_IMPLEMENTED {
-            let bc = &self.codes[st.ci as usize].code.bytecode;
+            let bc = &self.code.codes[st.ci as usize].code.bytecode;
             let pc = st.pc;
             let target = u32::try_from(operand(bc, pc, 0)).unwrap_or(0);
             self.op_truth(acc, Vm::truth_mode(opcode), target)?;
@@ -2245,10 +2266,10 @@ impl Vm {
     ) -> Option<Result<Flow, Fault>> {
         // Before `land`, so `landing` sees a frame it moved to.
         let (pc, base) = (st.pc, st.base);
-        let r = if failed && !self.slow {
+        let r = if failed && !self.exec.slow {
             Err(Raised)
         } else if failed {
-            self.slow = false;
+            self.exec.slow = false;
             let c = if discard { Cont::Discard } else { Cont::None };
             self.prelude_fn(twin)
                 .and_then(|f| self.slow_call(f, args.to_vec(), Value::NONE))
@@ -2274,7 +2295,7 @@ impl Vm {
     #[inline(never)]
     fn iter_fault(&mut self, st: &mut State) -> bool {
         let pc = st.pc;
-        let bc = &self.codes[st.ci as usize].code.bytecode;
+        let bc = &self.code.codes[st.ci as usize].code.bytecode;
         let (w, x) = (bc[pc], bc.get(pc + 1).copied().unwrap_or(0));
         let cont = match op_of(w) {
             op::FOR_ITER | op::FOR_ITER_STAR | op::FOR_RANGE | op::FOR_RANGE_STAR => {
@@ -2284,7 +2305,7 @@ impl Vm {
             op::SEND => Cont::Send(x & 0xff_ffff),
             _ => return false,
         };
-        let it = self.stack[st.base + ((w >> 8) & 0xff) as usize];
+        let it = self.exec.stack[st.base + ((w >> 8) & 0xff) as usize];
         if !Vm::nests(it) {
             return false;
         }
@@ -2309,10 +2330,10 @@ impl Vm {
     #[inline(never)]
     fn build_string_steps(&mut self, st: &mut State) -> bool {
         let pc = st.pc;
-        let w = self.codes[st.ci as usize].code.bytecode[pc];
+        let w = self.code.codes[st.ci as usize].code.bytecode[pc];
         let r = st.base + ((w >> 8) & 0xff) as usize;
         let n = (w >> 16) as usize;
-        let parts = self.stack[r..r + n].to_vec();
+        let parts = self.exec.stack[r..r + n].to_vec();
         let res = self.alloc_tuple(&parts).and_then(|t| {
             let sep = self.intern("")?;
             crate::strmeth::join_big(self, sep, t)
@@ -2341,7 +2362,7 @@ impl Vm {
     /// Pops frames above `depth` without running them (continuation frames
     /// a call did not need); `st` becomes the frame below them.
     pub(crate) fn pop_tramps(&mut self, st: &mut State, depth: u32) {
-        while self.depth > depth {
+        while self.exec.depth > depth {
             let Some(f) = self.pop_frame(st) else { break };
             if f.cont < crate::vm::ITER_LINK {
                 self.cont_take(f.cont);
@@ -2375,22 +2396,22 @@ impl Vm {
         let fill = if n == 0 {
             DEAD
         } else {
-            dead_fill(&mut self.dead_cache, &self.codes, st.ci)
+            dead_fill(&mut self.gc.dead_cache, &self.code.codes, st.ci)
         };
         #[cfg(not(debug_assertions))]
         let fill = DEAD;
-        if let Some(regs) = self.stack.get_mut(st.base + r..st.base + r + n) {
+        if let Some(regs) = self.exec.stack.get_mut(st.base + r..st.base + r + n) {
             regs.fill(fill);
         }
-        match self.request.take() {
+        match self.exec.request.take() {
             Some(Request::Host(call)) => {
                 if op_cont != Cont::None {
                     let (cp, rp) = self.push_tramps(st, &[op_cont], call_pc, ret_pc)?;
-                    self.host_call = Some((call.id, u32::try_from(cp).unwrap_or(0)));
+                    self.host.host_call = Some((call.id, u32::try_from(cp).unwrap_or(0)));
                     st.pc = rp;
                     return Ok(Landed::Host(call));
                 }
-                self.host_call = Some((call.id, u32::try_from(call_pc).unwrap_or(0)));
+                self.host.host_call = Some((call.id, u32::try_from(call_pc).unwrap_or(0)));
                 st.pc = ret_pc;
                 Ok(Landed::Host(call))
             }
@@ -2465,7 +2486,7 @@ impl Vm {
                     Next::Acc(v)
                 }
                 Next::Reraise(e) => {
-                    self.exc = e;
+                    self.exec.exc = e;
                     st.pc = call_pc;
                     return Ok(Landed::Reraise);
                 }
@@ -2480,7 +2501,7 @@ impl Vm {
                     return self.await_yield(st, y, w, call_pc);
                 }
                 Next::Invoke(..) | Next::Throw(..) => {
-                    let depth = self.depth;
+                    let depth = self.exec.depth;
                     let (cp, rp) = self.push_tramps(st, &pending, call_pc, ret_pc)?;
                     let (r, cont) = match next {
                         Next::Throw(gn, exc, cont) => (
@@ -2506,8 +2527,8 @@ impl Vm {
                         Ok(Invoked::Frame) => return Ok(Landed::Go),
                         Ok(Invoked::Fault) => return Ok(Landed::Fault),
                         Ok(Invoked::Request) if !pending.is_empty() || cont != Cont::None => {
-                            if matches!(self.request, Some(Request::Host(_)))
-                                && let Some(Request::Host(call)) = self.request.take()
+                            if matches!(self.exec.request, Some(Request::Host(_)))
+                                && let Some(Request::Host(call)) = self.exec.request.take()
                             {
                                 // A host function as a dunder: continuation
                                 // frames carry the rest.
@@ -2517,7 +2538,8 @@ impl Vm {
                                     self.pop_tramps(st, depth);
                                     return Err(Raised);
                                 };
-                                self.host_call = Some((call.id, u32::try_from(cp2).unwrap_or(0)));
+                                self.host.host_call =
+                                    Some((call.id, u32::try_from(cp2).unwrap_or(0)));
                                 st.pc = rp2;
                                 return Ok(Landed::Host(call));
                             }
@@ -2526,10 +2548,11 @@ impl Vm {
                             self.request_next(&mut pending, &mut chained)?
                         }
                         Ok(Invoked::Request) => {
-                            if matches!(self.request, Some(Request::Host(_)))
-                                && let Some(Request::Host(call)) = self.request.take()
+                            if matches!(self.exec.request, Some(Request::Host(_)))
+                                && let Some(Request::Host(call)) = self.exec.request.take()
                             {
-                                self.host_call = Some((call.id, u32::try_from(cp).unwrap_or(0)));
+                                self.host.host_call =
+                                    Some((call.id, u32::try_from(cp).unwrap_or(0)));
                                 st.pc = rp;
                                 return Ok(Landed::Host(call));
                             }
@@ -2546,7 +2569,7 @@ impl Vm {
                         }
                         Err(Raised) => {
                             self.pop_tramps(st, depth);
-                            self.request = None;
+                            self.exec.request = None;
                             self.finish(st.base, cont, Outcome::Raise)?
                         }
                     }
@@ -2569,15 +2592,15 @@ impl Vm {
         // Each hop re-pushes the pending continuations as frames, so a
         // longer chain costs quadratic time; CPython counted C recursion
         // against the same limit.
-        if *chained >= self.recursion_limit as usize {
-            self.request = None;
+        if *chained >= self.limits.recursion_limit as usize {
+            self.exec.request = None;
             let _ = self.err(
                 T::RecursionError,
                 "maximum recursion depth exceeded while calling a Python object",
             );
             return Ok(Next::Pass);
         }
-        match self.request.take() {
+        match self.exec.request.take() {
             Some(Request::Call {
                 func,
                 args,
@@ -2744,12 +2767,12 @@ impl Vm {
         let argc = p.argcount as usize;
         let nkwonly = p.kwonly as usize;
         let total = p.total() as usize;
-        for v in &mut self.stack[base..base + total] {
+        for v in &mut self.exec.stack[base..base + total] {
             *v = Value::UNDEFINED;
         }
         // Positional.
         let n = pos.len().min(argc);
-        self.stack[base..base + n].copy_from_slice(&pos[..n]);
+        self.exec.stack[base..base + n].copy_from_slice(&pos[..n]);
         let vararg_slot = argc + nkwonly;
         let kwarg_slot = vararg_slot + usize::from(p.varargs);
         let mut overflow: Option<String> = None;
@@ -2761,7 +2784,7 @@ impl Vm {
                 } else {
                     &[][..]
                 };
-                self.stack[base + vararg_slot] = match rest {
+                self.exec.stack[base + vararg_slot] = match rest {
                     Some(t) => t,
                     None => self.alloc_tuple_hot(extra)?,
                 };
@@ -2806,7 +2829,7 @@ impl Vm {
             }
             let kwdict = if p.varkw {
                 let d = self.new_dict_hot()?;
-                self.stack[base + kwarg_slot] = d;
+                self.exec.stack[base + kwarg_slot] = d;
                 Some(d)
             } else {
                 None
@@ -2817,12 +2840,12 @@ impl Vm {
                 let found = names.iter().position(|n| *n == key);
                 match found {
                     Some(i) if i >= p.posonly as usize => {
-                        if self.stack[base + i] != Value::UNDEFINED {
+                        if self.exec.stack[base + i] != Value::UNDEFINED {
                             break 'fail format!(
                                 "{name}() got multiple values for argument '{key}'"
                             );
                         }
-                        self.stack[base + i] = v;
+                        self.exec.stack[base + i] = v;
                     }
                     _ => {
                         if let Some(d) = kwdict {
@@ -2859,10 +2882,10 @@ impl Vm {
             let first_default = argc - (nd - skip);
             let mut missing: Vec<String> = Vec::new();
             for i in 0..argc {
-                if self.stack[base + i] == Value::UNDEFINED {
+                if self.exec.stack[base + i] == Value::UNDEFINED {
                     if i >= first_default {
                         let k = skip + i - first_default;
-                        self.stack[base + i] = self.vslot_hot(defaults, k as u32);
+                        self.exec.stack[base + i] = self.vslot_hot(defaults, k as u32);
                     } else {
                         missing.push(names[i].clone());
                     }
@@ -2873,12 +2896,12 @@ impl Vm {
             }
             // Keyword-only defaults.
             for (i, pname) in names.iter().enumerate().take(argc + nkwonly).skip(argc) {
-                if self.stack[base + i] == Value::UNDEFINED {
+                if self.exec.stack[base + i] == Value::UNDEFINED {
                     let mut filled = false;
                     if kwdefaults.is_obj_kind(ty::DICT as u8) {
                         let k = self.intern_hot(pname)?;
                         if let Some(v) = self.dict_get(kwdefaults, k)? {
-                            self.stack[base + i] = v;
+                            self.exec.stack[base + i] = v;
                             filled = true;
                         }
                     }
@@ -2953,6 +2976,7 @@ impl Vm {
             let mut full = String::from(name);
             if recv == 0
                 && let Some(c) = self
+                    .code
                     .codes
                     .iter()
                     .find(|c| c.code.params.clinic && *c.code.qualname == *name)
@@ -3067,14 +3091,14 @@ impl Vm {
         flags: u8,
         r: usize,
     ) -> Result<Value, Raised> {
-        let cidx = self.codes[st.ci as usize].module_base + child;
-        let Some(code) = self.codes.get(cidx as usize).cloned() else {
+        let cidx = self.code.codes[st.ci as usize].module_base + child;
+        let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
             return Err(self.err(T::SystemError, "bad code index"));
         };
         let mut k = r;
         let mut take = |bit: u8, vm: &Vm| {
             if flags & bit != 0 {
-                let v = vm.stack[k];
+                let v = vm.exec.stack[k];
                 k += 1;
                 v
             } else {
@@ -3101,7 +3125,7 @@ impl Vm {
         if closure != Value::NONE && !self.is_closure(closure) {
             return Err(self.not_a_cell());
         }
-        let Some(code) = self.codes.get(cidx as usize).cloned() else {
+        let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
             return Err(self.err(T::SystemError, "bad code index"));
         };
         let (name, qual) = if code.name == Value::NONE {
@@ -3129,17 +3153,17 @@ impl Vm {
     // --------------------------------------------------------- helpers
 
     fn load_global_slow(&mut self, st: &State, n: usize, ic: usize) -> Result<Value, Raised> {
-        let name = self.codes[st.ci as usize].names[n];
+        let name = self.code.codes[st.ci as usize].names[n];
         // Engine code has namespaces of its own.
-        let g = self.globals_of(&self.codes[st.ci as usize]);
+        let g = self.globals_of(&self.code.codes[st.ci as usize]);
         if let Some(e) = self.dict_find_entry(g, name)? {
             let entries = self.dict_entries(g);
             let v = self
                 .dict_entry(g, e as usize)
                 .map_or(Value::UNDEFINED, |kv| kv.1);
             if let Some(entries) = entries {
-                self.ics[ic] = Ic::Global {
-                    version: self.gver,
+                self.code.ics[ic] = Ic::Global {
+                    version: self.code.gver,
                     entries,
                     idx: e,
                 };
@@ -3147,14 +3171,14 @@ impl Vm {
             return Ok(v);
         }
         // Prelude code: then the prelude's units, before builtins.
-        if self.codes[st.ci as usize].gslot == crate::vm::GSLOT_PRELUDE
+        if self.code.codes[st.ci as usize].gslot == crate::vm::GSLOT_PRELUDE
             && let Some(v) = self.prelude_unit(name)?
         {
             return Ok(v);
         }
         if let Some(v) = self.builtin_get(name)? {
-            self.ics[ic] = Ic::Builtin {
-                version: self.gver.wrapping_add(self.bver),
+            self.code.ics[ic] = Ic::Builtin {
+                version: self.code.gver.wrapping_add(self.code.bver),
                 value: v,
             };
             return Ok(v);
@@ -3177,13 +3201,13 @@ impl Vm {
         npos: usize,
         kwnames: Value,
     ) -> Result<Value, Raised> {
-        let items: Vec<Value> = self.stack[args..args + npos].to_vec();
+        let items: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
         let e = self.new_exception(t, &items)?;
         let kws: Vec<(Value, Value)> = self
             .tuple_items(kwnames)
             .into_iter()
             .enumerate()
-            .map(|(k, n)| (n, self.stack[args + npos + k]))
+            .map(|(k, n)| (n, self.exec.stack[args + npos + k]))
             .collect();
         self.exc_init_kwargs(e, t.name(), &kws)?;
         Ok(e)
@@ -3195,7 +3219,7 @@ impl Vm {
     /// a `NameError` (the interpreter's own carry their names already).
     #[inline]
     fn note_raise(&mut self, st: &State, e: Value) -> Result<(), Raised> {
-        if self.name_error_built {
+        if self.render.name_error_built {
             self.note_raise_slow(st, e)?;
         }
         Ok(())
@@ -3210,19 +3234,20 @@ impl Vm {
         }
         let name = self.exc_name_attr(e, "name").unwrap_or(Value::NONE);
         let locals = self.hint_locals(st, name);
-        self.note_raised_name_error(e, self.globals, &locals)
+        self.note_raised_name_error(e, self.code.globals, &locals)
     }
 
     /// The frame's bound local names for a `NameError`'s hint, or
     /// [`crate::exc::SELF_HAS_NAME`] when its `self` has attribute `name`
     /// (CPython then suggests `self.name`).
     fn hint_locals(&self, st: &State, name: Value) -> Vec<String> {
-        let code = &self.codes[st.ci as usize].code;
+        let code = &self.code.codes[st.ci as usize].code;
         if !code.is_module
             && Vm::is_str(name)
             && let Some(i) = code.varnames.iter().position(|n| &**n == "self")
         {
             let mut v = self
+                .exec
                 .stack
                 .get(st.base + i)
                 .copied()
@@ -3241,11 +3266,17 @@ impl Vm {
 
     fn bound_locals(&self, st: &State) -> Vec<String> {
         let mut out = Vec::new();
-        if self.codes[st.ci as usize].code.is_module {
+        if self.code.codes[st.ci as usize].code.is_module {
             return out;
         }
-        for (i, n) in self.codes[st.ci as usize].code.varnames.iter().enumerate() {
+        for (i, n) in self.code.codes[st.ci as usize]
+            .code
+            .varnames
+            .iter()
+            .enumerate()
+        {
             let v = self
+                .exec
                 .stack
                 .get(st.base + i)
                 .copied()
@@ -3266,9 +3297,9 @@ impl Vm {
         let pc = u32::try_from(st.pc).unwrap_or(0);
         let name = u8::try_from(r)
             .ok()
-            .and_then(|r8| self.codes[st.ci as usize].code.reg_name(r8, pc))
+            .and_then(|r8| self.code.codes[st.ci as usize].code.reg_name(r8, pc))
             .map_or_default(String::from);
-        let is_free = self.codes[st.ci as usize]
+        let is_free = self.code.codes[st.ci as usize]
             .code
             .freevars
             .iter()
@@ -3421,7 +3452,7 @@ impl Vm {
     ) -> Result<(), Raised> {
         if mode == 2 {
             if self.dict_get(d, key)?.is_some() {
-                let f = self.callee_name(self.stack[callee_reg]);
+                let f = self.callee_name(self.exec.stack[callee_reg]);
                 let k = String::from(self.str_ref_hot(key));
                 return Err(self.err(
                     T::TypeError,
@@ -3432,7 +3463,7 @@ impl Vm {
         }
         if !src.is_obj_kind(ty::DICT as u8) {
             let msg = if mode == 1 {
-                let f = self.callee_name(self.stack[callee_reg]);
+                let f = self.callee_name(self.exec.stack[callee_reg]);
                 format!(
                     "{f} argument after ** must be a mapping, not {}",
                     self.type_name(src)
@@ -3456,7 +3487,7 @@ impl Vm {
                 Ok(())
             };
             if let Err(e) = r.and_then(|()| self.dict_set(d, k, v)) {
-                if mode == 1 && self.exc == self.memory_error {
+                if mode == 1 && self.exec.exc == self.exec.memory_error {
                     // A call's `**` spread runs again after a collection
                     // (`Vm::oom_retry_fault`) from the keyword dict it
                     // found: its own keys are the last `added` entries.
@@ -3476,7 +3507,7 @@ impl Vm {
             return Err(self.err(T::TypeError, "keywords must be strings"));
         }
         if self.dict_get(d, k)?.is_some() {
-            let f = self.callee_name(self.stack[callee_reg]);
+            let f = self.callee_name(self.exec.stack[callee_reg]);
             let ks = String::from(self.str_ref(k));
             return Err(self.err(
                 T::TypeError,
@@ -3526,7 +3557,7 @@ impl Vm {
     /// A class-body name that is not in the namespace: the global or the
     /// builtin.
     fn load_name_slow(&mut self, st: &State, name: Value, _slot: usize) -> Result<Value, Raised> {
-        let g = self.globals_of(&self.codes[st.ci as usize]);
+        let g = self.globals_of(&self.code.codes[st.ci as usize]);
         if let Some(v) = self.dict_get(g, name)? {
             return Ok(v);
         }
@@ -3578,7 +3609,7 @@ impl Vm {
         if let Some((s, k)) = self.inst_inline_slot(o, name)
             && let Some(cr) = c.as_obj()
         {
-            self.ics[slot] = Ic::Attr {
+            self.code.ics[slot] = Ic::Attr {
                 version: self.raw_hot(cr, cls::VERSION),
                 shape: s,
                 idx: k,
@@ -3637,7 +3668,7 @@ impl Vm {
             && o.is_obj_kind(ty::INST as u8)
             && let Some(cr) = c.as_obj()
         {
-            self.ics[slot] = Ic::UMethod {
+            self.code.ics[slot] = Ic::UMethod {
                 version: self.raw_hot(cr, cls::VERSION),
                 shape: s,
                 func: d,
@@ -3694,11 +3725,11 @@ impl Vm {
             };
         }
 
-        let mut codes = self.codes.clone();
+        let mut codes = self.code.codes.clone();
         'frames: loop {
             if st.ci as usize >= codes.len() {
                 // Code loaded during this run (exec, eval, import).
-                codes = self.codes.clone();
+                codes = self.code.codes.clone();
             }
             let Some(mut code) = codes.get(st.ci as usize) else {
                 fail!(false);
@@ -3722,7 +3753,7 @@ impl Vm {
             }
             macro_rules! reg {
                 ($r:expr) => {
-                    self.stack[base + $r]
+                    self.exec.stack[base + $r]
                 };
             }
             // A register an instruction reads as its operand: never one a
@@ -3798,8 +3829,8 @@ impl Vm {
             }
             macro_rules! tick {
                 () => {
-                    self.ticks -= 1;
-                    if self.ticks <= 0 {
+                    self.limits.ticks -= 1;
+                    if self.limits.ticks <= 0 {
                         sync!();
                         if let Some(r) = self.safepoint(st) {
                             return Ok(Flow::Park(r));
@@ -3812,10 +3843,10 @@ impl Vm {
             // check, no frame-table growth, no continuation).
             macro_rules! push_frame {
                 ($callee:expr, $cidx:expr, $new_base:expr, $ret_pc:expr) => {{
-                    let depth = self.depth + 1;
+                    let depth = self.exec.depth + 1;
                     debug_assert_eq!($ret_pc, pc + CALL_LEN);
                     debug_assert_eq!(instr_len(op_of(bc[pc])), CALL_LEN);
-                    if (depth as usize) < self.recursion_limit as usize
+                    if (depth as usize) < self.limits.recursion_limit as usize
                         && st.coro == Value::NONE
                         && let Some(lk) = link($ret_pc, st.ci, $new_base - base)
                         && let Some(callee_code) = codes.get($cidx as usize)
@@ -3829,16 +3860,16 @@ impl Vm {
                             });
                             if let Some(c) = closure.as_obj() {
                                 for (k, &r) in callee_code.code.freevars.iter().enumerate() {
-                                    self.stack[$new_base + r as usize] =
+                                    self.exec.stack[$new_base + r as usize] =
                                         self.heap.get_guarded(c, k as u32);
                                 }
                             }
                         }
-                        if let Some(h) = self.stack.get_mut($new_base - HDR..$new_base) {
+                        if let Some(h) = self.exec.stack.get_mut($new_base - HDR..$new_base) {
                             h[0] = st.func;
                             h[1] = lk;
                         }
-                        self.depth = depth;
+                        self.exec.depth = depth;
                         st.ci = $cidx;
                         st.func = $callee;
                         st.coro = Value::NONE;
@@ -3868,7 +3899,7 @@ impl Vm {
                     let r = ((fw >> 8) & 0xff) as usize;
                     let mut stepped = false;
                     if (fop == op::FOR_RANGE || fop == op::FOR_RANGE_STAR)
-                        && let Some([c, e, d]) = self.stack.get_mut(base + r..base + r + 3)
+                        && let Some([c, e, d]) = self.exec.stack.get_mut(base + r..base + r + 3)
                         && let (Some(cur), Some(stop), Some(step)) =
                             (c.as_int(), e.as_int(), d.as_int())
                     {
@@ -3930,7 +3961,7 @@ impl Vm {
             macro_rules! op_unit {
                 ($e:expr, $len:expr, $twin:expr) => {{
                     match $e {
-                        Ok(()) if self.request.is_none() => pc += words!($len),
+                        Ok(()) if self.exec.request.is_none() => pc += words!($len),
                         r => {
                             sync!();
                             let (name, args): (&str, &[Value]) = $twin;
@@ -4045,16 +4076,16 @@ impl Vm {
                     op::LDA_GLOBAL | op::LDA_GLOBAL_STAR => {
                         let slot = icb + (wx!() & 0xffff);
                         // A deleted global's entry reads `UNDEFINED`.
-                        let hit = match self.ics[slot] {
+                        let hit = match self.code.ics[slot] {
                             Ic::Global {
                                 version,
                                 entries,
                                 idx,
-                            } if version == self.gver => {
+                            } if version == self.code.gver => {
                                 self.heap.get_guarded(entries, 2 * idx + 1)
                             }
                             Ic::Builtin { version, value }
-                                if version == self.gver.wrapping_add(self.bver) =>
+                                if version == self.code.gver.wrapping_add(self.code.bver) =>
                             {
                                 value
                             }
@@ -4075,12 +4106,12 @@ impl Vm {
                     op::STA_GLOBAL => {
                         let slot = icb + (wx!() & 0xffff);
                         // A deleted global's entry has an `UNDEFINED` key.
-                        let hit = match self.ics[slot] {
+                        let hit = match self.code.ics[slot] {
                             Ic::Global {
                                 version,
                                 entries,
                                 idx,
-                            } if version == self.gver => {
+                            } if version == self.code.gver => {
                                 self.heap.set_guarded_live(entries, 2 * idx, acc)
                             }
                             _ => false,
@@ -4092,8 +4123,8 @@ impl Vm {
                             if let Some(e) = tri!(self.dict_find_entry(g, name))
                                 && let Some(entries) = self.dict_entries(g)
                             {
-                                self.ics[slot] = Ic::Global {
-                                    version: self.gver,
+                                self.code.ics[slot] = Ic::Global {
+                                    version: self.code.gver,
                                     entries,
                                     idx: e,
                                 };
@@ -4393,14 +4424,14 @@ impl Vm {
                     op::FOR_PREP => {
                         let r = wa!();
                         let n = wb!();
-                        let arg = |k: usize| self.stack[base + r + 1 + k.min(n - 1)].as_int();
+                        let arg = |k: usize| self.exec.stack[base + r + 1 + k.min(n - 1)].as_int();
                         let counters = match (arg(0), arg(1), arg(2)) {
                             (Some(a), _, _) if n == 1 => Some((0, a, 1)),
                             (Some(a), Some(b), _) if n == 2 => Some((a, b, 1)),
                             (Some(a), Some(b), Some(c)) if c != 0 => Some((a, b, c)),
                             _ => None,
                         };
-                        let is_range = reg!(r) == self.types[T::range as usize];
+                        let is_range = reg!(r) == self.code.types[T::range as usize];
                         if is_range
                             && let Some((a, b, c)) = counters
                             && let (Some(a), Some(b), Some(c)) =
@@ -4496,7 +4527,7 @@ impl Vm {
                             if let Err(Raised) = r {
                                 fail!(false);
                             }
-                            if self.request.is_none() {
+                            if self.exec.request.is_none() {
                                 pc = exit as usize;
                                 continue;
                             }
@@ -4510,10 +4541,10 @@ impl Vm {
                         let mut small = [Value::NONE; 16];
                         let heap_items;
                         let items: &[Value] = if let Some(s) = small.get_mut(..n) {
-                            s.copy_from_slice(&self.stack[r..r + n]);
+                            s.copy_from_slice(&self.exec.stack[r..r + n]);
                             s
                         } else {
-                            heap_items = self.stack[r..r + n].to_vec();
+                            heap_items = self.exec.stack[r..r + n].to_vec();
                             &heap_items
                         };
                         match opcode {
@@ -4521,7 +4552,7 @@ impl Vm {
                             op::BUILD_TUPLE => acc = tri!(self.alloc_tuple_hot(items)),
                             _ => {
                                 let r = self.set_from(items);
-                                if r.is_err() && self.slow {
+                                if r.is_err() && self.exec.slow {
                                     let l = tri!(self.new_list(items));
                                     op_result!(r, 4, Cont::None, ("_op_build_set", &[l]));
                                     continue;
@@ -4541,14 +4572,15 @@ impl Vm {
                         });
                         let mut res = Ok(d);
                         for k in 0..n {
-                            let (key, v) = (self.stack[r + 2 * k], self.stack[r + 2 * k + 1]);
+                            let (key, v) =
+                                (self.exec.stack[r + 2 * k], self.exec.stack[r + 2 * k + 1]);
                             if let Err(e) = self.dict_set(d, key, v) {
                                 res = Err(e);
                                 break;
                             }
                         }
-                        if res.is_err() && self.slow {
-                            let items: Vec<Value> = self.stack[r..r + 2 * n].to_vec();
+                        if res.is_err() && self.exec.slow {
+                            let items: Vec<Value> = self.exec.stack[r..r + 2 * n].to_vec();
                             let l = tri!(self.new_list(&items));
                             op_result!(res, 4, Cont::None, ("_op_build_dict", &[l]));
                             continue;
@@ -4559,12 +4591,12 @@ impl Vm {
                     op::BUILD_STRING => {
                         let r = base + wa!();
                         let n = wu2!();
-                        let bytes = self.stack[r..r + n].iter().fold(0usize, |len, &v| {
+                        let bytes = self.exec.stack[r..r + n].iter().fold(0usize, |len, &v| {
                             len.saturating_add(self.str_bytes_hot(v).len())
                         });
                         acc = tri!(self.build_str(bytes, |vm, buf| {
                             for k in 0..n {
-                                vm.sbuf_push(buf, vm.stack[r + k]);
+                                vm.sbuf_push(buf, vm.exec.stack[r + k]);
                             }
                             Ok(())
                         }));
@@ -4589,7 +4621,7 @@ impl Vm {
                         let n = wu2!();
                         match self.unpack(acc, n) {
                             Ok(items) => {
-                                self.stack[r..r + n].copy_from_slice(&items);
+                                self.exec.stack[r..r + n].copy_from_slice(&items);
                                 pc += 1;
                             }
                             Err(e) => {
@@ -4632,7 +4664,7 @@ impl Vm {
                             version,
                             shape,
                             idx,
-                        } = self.ics[slot]
+                        } = self.code.ics[slot]
                             && let Some(v) = self.attr_ic_get(acc, version, shape, idx)
                         {
                             acc = v;
@@ -4658,7 +4690,7 @@ impl Vm {
                             shape,
                             to,
                             idx,
-                        } = self.ics[slot]
+                        } = self.code.ics[slot]
                             && self.attr_ic_set(o, version, shape, to, idx, acc)
                         {
                             pc += 2;
@@ -4670,7 +4702,7 @@ impl Vm {
                                 Ok(Some((s0, s1, k))) => {
                                     let c = self.vslot_hot(o, inst::CLASS);
                                     if let Some(cr) = c.as_obj() {
-                                        self.ics[slot] = Ic::SetAttr {
+                                        self.code.ics[slot] = Ic::SetAttr {
                                             version: self.raw_hot(cr, cls::VERSION),
                                             shape: s0,
                                             to: s1,
@@ -4697,26 +4729,26 @@ impl Vm {
                             version,
                             shape,
                             func,
-                        } = self.ics[slot]
+                        } = self.code.ics[slot]
                             && self.method_ic_ok(acc, version, shape)
                         {
-                            self.stack[r] = func;
-                            self.stack[r + 2] = acc;
+                            self.exec.stack[r] = func;
+                            self.exec.stack[r + 2] = acc;
                             pc += 2;
                             continue;
                         }
                         if self.user_class(acc).is_some() {
                             let name = code.names[wu2!()];
                             if let Some(func) = self.plain_method(acc, name, slot) {
-                                self.stack[r] = func;
-                                self.stack[r + 2] = acc;
+                                self.exec.stack[r] = func;
+                                self.exec.stack[r + 2] = acc;
                                 pc += 2;
                                 continue;
                             }
-                            self.stack[r + 2] = Value::UNDEFINED;
+                            self.exec.stack[r + 2] = Value::UNDEFINED;
                             match self.getattr(acc, name) {
                                 Ok(v) if v != Value::UNDEFINED => {
-                                    self.stack[r] = v;
+                                    self.exec.stack[r] = v;
                                     pc += 2;
                                 }
                                 Ok(_) => {
@@ -4729,11 +4761,11 @@ impl Vm {
                             continue;
                         }
                         let tid = self.type_of(acc) as u8;
-                        if let Ic::Method { tid: t, value } = self.ics[slot]
+                        if let Ic::Method { tid: t, value } = self.code.ics[slot]
                             && t == tid
                         {
-                            self.stack[r] = value;
-                            self.stack[r + 2] = acc;
+                            self.exec.stack[r] = value;
+                            self.exec.stack[r + 2] = acc;
                         } else {
                             let name = code.names[wu2!()];
                             let owner = self.method_owner(acc);
@@ -4744,18 +4776,18 @@ impl Vm {
                             };
                             if let Some(f) = found {
                                 let value = Value::native(f);
-                                self.ics[slot] = Ic::Method { tid, value };
-                                self.stack[r] = value;
-                                self.stack[r + 2] = acc;
+                                self.code.ics[slot] = Ic::Method { tid, value };
+                                self.exec.stack[r] = value;
+                                self.exec.stack[r + 2] = acc;
                             } else {
-                                self.stack[r + 2] = Value::UNDEFINED;
+                                self.exec.stack[r + 2] = Value::UNDEFINED;
                                 let v = tri!(self.getattr(acc, name));
                                 if v == Value::UNDEFINED {
                                     sync!();
                                     let cont = Cont::StoreReg(u8::try_from(wa!()).unwrap_or(0));
                                     landed!(self.land(st, pc, pc + 2, cont));
                                 }
-                                self.stack[r] = v;
+                                self.exec.stack[r] = v;
                             }
                         }
                         pc += 2;
@@ -4791,7 +4823,7 @@ impl Vm {
                         let slot = icb + (wx!() & 0xffff);
                         let callee = reg!(f);
                         let ret_pc = pc + 2;
-                        if let Ic::Call { func, code: cidx } = self.ics[slot]
+                        if let Ic::Call { func, code: cidx } = self.code.ics[slot]
                             && func == callee
                             && let Some(callee_code) = codes.get(cidx as usize)
                         {
@@ -4801,10 +4833,10 @@ impl Vm {
                             // registers; `R[f]` and `R[f+1]` its header.
                             let new_base = base + f + HDR;
                             let nregs = callee_code.code.nregs as usize;
-                            if self.stack.len() < new_base + nregs + 1 {
+                            if self.exec.stack.len() < new_base + nregs + 1 {
                                 tri!(self.ensure_stack(new_base + nregs + 1));
                             }
-                            for v in &mut self.stack[new_base + argc..new_base + nregs] {
+                            for v in &mut self.exec.stack[new_base + argc..new_base + nregs] {
                                 *v = Value::UNDEFINED;
                             }
                             push_frame!(callee, cidx, new_base, ret_pc);
@@ -4883,7 +4915,7 @@ impl Vm {
                             (base + f + 2, argc - nkw + 1)
                         };
                         if opcode == op::CALL_METHOD
-                            && let Ic::Call { func, code: cidx } = self.ics[icb + k]
+                            && let Ic::Call { func, code: cidx } = self.code.ics[icb + k]
                             && func == callee
                             && let Some(callee_code) = codes.get(cidx as usize)
                             && callee_code.code.params.argcount as usize == npos
@@ -4893,10 +4925,10 @@ impl Vm {
                             // (`self` first) in place.
                             let new_base = args;
                             let nregs = callee_code.code.nregs as usize;
-                            if self.stack.len() < new_base + nregs + 1 {
+                            if self.exec.stack.len() < new_base + nregs + 1 {
                                 tri!(self.ensure_stack(new_base + nregs + 1));
                             }
-                            for v in &mut self.stack[new_base + npos..new_base + nregs] {
+                            for v in &mut self.exec.stack[new_base + npos..new_base + nregs] {
                                 *v = Value::UNDEFINED;
                             }
                             push_frame!(callee, cidx, new_base, ret_pc);
@@ -4909,11 +4941,11 @@ impl Vm {
                             && let Some(idx) = callee.as_native()
                         {
                             let top = base + code.code.nregs as usize;
-                            if self.stack.len() < top + 64 {
+                            if self.exec.stack.len() < top + 64 {
                                 tri!(self.ensure_stack(top + 64));
                             }
-                            self.frame_base = base;
-                            self.direct_call = true;
+                            self.exec.frame_base = base;
+                            self.exec.direct_call = true;
                             acc = tri!(self.call_native(
                                 idx,
                                 u32::try_from(args).unwrap_or(0),
@@ -4973,7 +5005,7 @@ impl Vm {
                     op::RETURN
                         if st.coro == Value::NONE
                             && let Some(&[func, lk]) =
-                                self.stack.get(base.wrapping_sub(HDR)..base)
+                                self.exec.stack.get(base.wrapping_sub(HDR)..base)
                             && let (ret_pc, ci, off) = unlink(lk)
                             && off != 0
                             && (ci as usize) < codes.len() =>
@@ -4982,7 +5014,7 @@ impl Vm {
                         st.func = func;
                         base -= off;
                         pc = ret_pc;
-                        self.depth -= 1;
+                        self.exec.depth -= 1;
                         goto_frame!();
                     }
                     _ => {
@@ -4999,7 +5031,7 @@ impl Vm {
                                 // changes in place.
                                 drop(core::mem::take(&mut codes));
                                 tri!(self.load_frame_code(st.ci, pc));
-                                codes = self.codes.clone();
+                                codes = self.code.codes.clone();
                                 continue 'frames;
                             }
                             Ok(Rare::Exit(f)) => return Ok(f),
@@ -5054,7 +5086,7 @@ impl Vm {
         }
         macro_rules! reg {
             ($r:expr) => {
-                self.stack[base + $r]
+                self.exec.stack[base + $r]
             };
         }
         // Writes the loop registers back, for helpers that inspect `st`.
@@ -5067,8 +5099,8 @@ impl Vm {
         }
         macro_rules! tick {
             () => {
-                self.ticks -= 1;
-                if self.ticks <= 0 {
+                self.limits.ticks -= 1;
+                if self.limits.ticks <= 0 {
                     sync!();
                     if let Some(r) = self.safepoint(st) {
                         return Ok(Rare::Exit(Flow::Park(r)));
@@ -5120,7 +5152,7 @@ impl Vm {
         macro_rules! op_unit {
             ($e:expr, $len:expr, $twin:expr) => {{
                 match $e {
-                    Ok(()) if self.request.is_none() => pc += words!($len),
+                    Ok(()) if self.exec.request.is_none() => pc += words!($len),
                     r => {
                         sync!();
                         let (name, args): (&str, &[Value]) = $twin;
@@ -5175,7 +5207,7 @@ impl Vm {
                         self.coro_finished(st.coro);
                     }
                 }
-                if self.depth == 0 {
+                if self.exec.depth == 0 {
                     st.pc = pc;
                     st.acc = acc;
                     return Ok(Rare::Exit(Flow::Return(acc)));
@@ -5247,7 +5279,11 @@ impl Vm {
             }
             op::BUILD_SLICE => {
                 let r = base + opd!(0);
-                let parts = [self.stack[r], self.stack[r + 1], self.stack[r + 2]];
+                let parts = [
+                    self.exec.stack[r],
+                    self.exec.stack[r + 1],
+                    self.exec.stack[r + 2],
+                ];
                 let s = tri!({
                     let res = self.heap.alloc_init(ty::SLICE, 0, &parts, &[]);
                     self.hx_hot(res)
@@ -5258,20 +5294,20 @@ impl Vm {
             op::LIST_EXTEND | op::SET_UPDATE => {
                 let target = reg!(opd!(0));
                 let in_call = opcode == op::LIST_EXTEND && opd!(1) == 1;
-                self.consumed.clear();
+                self.exec.consumed.clear();
                 let collected = if opcode == op::SET_UPDATE {
                     self.set_update(target, acc)
                         .map(|()| NativeValues::default())
                 } else {
                     self.extend_items(target, acc)
                 };
-                if collected.is_ok() && self.request.is_some() {
+                if collected.is_ok() && self.exec.request.is_some() {
                     // A long `{*x}` or `[*xs]` goes on in steps
                     // (`nstep::op::BULK`, `SEQ_BUILD`).
-                    self.consumed.clear();
+                    self.exec.consumed.clear();
                     landed!(@exit self.op_slow(st, false, words!(0), Cont::None, "", &[], true));
                 }
-                if collected.is_err() && self.slow {
+                if collected.is_err() && self.exec.slow {
                     let twin = if opcode == op::SET_UPDATE {
                         "_op_set_update"
                     } else {
@@ -5279,7 +5315,7 @@ impl Vm {
                     };
                     let r = collected.map(|_| ());
                     let src = tri!(self.unconsume(acc));
-                    self.consumed.clear();
+                    self.exec.consumed.clear();
                     op_unit!(r, 0, (twin, &[target, src, Value::from_bool(in_call)]));
                     {
                         sync!();
@@ -5288,7 +5324,7 @@ impl Vm {
                 }
                 let Ok(items) = collected else {
                     // `{*x}` keeps the plain "not iterable" message.
-                    if opcode == op::LIST_EXTEND && self.exc_type(self.exc) == T::TypeError {
+                    if opcode == op::LIST_EXTEND && self.exc_type(self.exec.exc) == T::TypeError {
                         let what = if in_call {
                             let f = reg!(opd!(0).saturating_sub(1));
                             format!("{} argument", self.callee_name(f))
@@ -5314,12 +5350,12 @@ impl Vm {
                 let dr = base + opd!(0);
                 let mode = u8::try_from(opd!(1)).unwrap_or(u8::MAX);
                 let key = reg!(opd!(2));
-                let d = self.stack[dr];
+                let d = self.exec.stack[dr];
                 if mode != 2 && !acc.is_obj_kind(ty::DICT as u8) {
                     // Any other mapping (`keys()` and `__getitem__`) runs
                     // through the twin, as in CPython.
                     let f = if mode == 1 {
-                        self.callee_name(self.stack[dr.saturating_sub(2)])
+                        self.callee_name(self.exec.stack[dr.saturating_sub(2)])
                     } else {
                         String::new()
                     };
@@ -5337,7 +5373,7 @@ impl Vm {
                 }
                 sync!();
                 let r = self.dict_update_op(st, d, mode, key, acc, dr.saturating_sub(2));
-                if r.is_ok() && self.request.is_some() {
+                if r.is_ok() && self.exec.request.is_some() {
                     // A long `{**m}` goes on in steps (`nstep::op::BULK`).
                     landed!(@exit self.op_slow(st, false, words!(3), Cont::None, "", &[], true));
                 }
@@ -5346,7 +5382,7 @@ impl Vm {
             }
             op::LIST_TO_TUPLE => {
                 acc = tri!(self.list_to_tuple(acc));
-                if self.request.is_some() {
+                if self.exec.request.is_some() {
                     // A long list goes on in steps (`nstep::op::SEQ_BUILD`).
                     landed!(@exit self.op_slow(st, false, words!(0), Cont::None, "", &[], true));
                 }
@@ -5361,7 +5397,7 @@ impl Vm {
                 } else {
                     let items = {
                         let c = self.collect(acc);
-                        if c.is_err() && self.slow {
+                        if c.is_err() && self.exec.slow {
                             let cont = Cont::Unpack {
                                 r: u8::try_from(opd!(0)).unwrap_or(0),
                                 n: u16::try_from(before + after + 1).unwrap_or(0),
@@ -5380,7 +5416,7 @@ impl Vm {
                         if let Ok(i) = c {
                             i
                         } else {
-                            if self.exc_type(self.exc) == T::TypeError {
+                            if self.exc_type(self.exec.exc) == T::TypeError {
                                 let msg = format!(
                                     "cannot unpack non-iterable {} object",
                                     self.type_name(acc)
@@ -5400,9 +5436,9 @@ impl Vm {
                         fail!(false);
                     }
                     let mid = tri!(self.new_list(&items[before..items.len() - after]));
-                    self.stack[r..r + before].copy_from_slice(&items[..before]);
-                    self.stack[r + before] = mid;
-                    self.stack[r + before + 1..r + before + 1 + after]
+                    self.exec.stack[r..r + before].copy_from_slice(&items[..before]);
+                    self.exec.stack[r + before] = mid;
+                    self.exec.stack[r + before + 1..r + before + 1 + after]
                         .copy_from_slice(&items[items.len() - after..]);
                     pc += ilen!();
                 }
@@ -5486,19 +5522,20 @@ impl Vm {
                         // passes `acc` on as a raise at this yield would,
                         // with no `try` of its own around it, while
                         // `gen_raised` leaves it suspended.
-                        self.exc = acc;
+                        self.exec.exc = acc;
                         fail!(true);
                     }
                     // An inline iterator link has no continuation slot to
                     // return, and a yield only needs the caller's success pc.
-                    if self.depth != 0
-                        && base.checked_sub(1).and_then(|i| self.stack.get(i))
+                    if self.exec.depth != 0
+                        && base.checked_sub(1).and_then(|i| self.exec.stack.get(i))
                             == Some(&SPECIAL_LINK)
-                        && let Some(fr) = self.specials.pop_if(|f| {
-                            f.cont >= crate::vm::ITER_LINK && (f.code as usize) < self.codes.len()
+                        && let Some(fr) = self.exec.specials.pop_if(|f| {
+                            f.cont >= crate::vm::ITER_LINK
+                                && (f.code as usize) < self.code.codes.len()
                         })
                     {
-                        self.depth -= 1;
+                        self.exec.depth -= 1;
                         st.ci = fr.code;
                         st.func = fr.func;
                         st.coro = fr.coro;
@@ -5578,7 +5615,7 @@ impl Vm {
                     let k = tri!(self.intern_hot("send"));
                     self.getattr(it, k).and_then(|m| {
                         if m == Value::UNDEFINED {
-                            self.request = None;
+                            self.exec.request = None;
                             return Err(self.err(T::TypeError, "micro-monty: unsupported send"));
                         }
                         self.next_request(Next::Invoke(m, Args::of(&[acc]), Value::NONE, cont))
@@ -5587,7 +5624,7 @@ impl Vm {
                 if let Err(Raised) = r {
                     fail!(false);
                 }
-                if self.request.is_none() {
+                if self.exec.request.is_none() {
                     acc = Value::NONE;
                     pc = exit as usize;
                     {
@@ -5651,10 +5688,10 @@ impl Vm {
             op::BUILD_CLASS => {
                 let r = base + opd!(0);
                 let (name, bases, ns, kw) = (
-                    self.stack[r],
-                    self.stack[r + 1],
-                    self.stack[r + 2],
-                    self.stack[r + 3],
+                    self.exec.stack[r],
+                    self.exec.stack[r + 1],
+                    self.exec.stack[r + 2],
+                    self.exec.stack[r + 3],
                 );
                 op_result!(
                     self.build_class(name, bases, ns, kw, acc, Value::NONE),
@@ -5691,11 +5728,11 @@ impl Vm {
                 let kind = opd!(0);
                 match kind {
                     0 => {
-                        if self.handled == Value::NONE {
+                        if self.exec.handled == Value::NONE {
                             let _ = self.err(T::RuntimeError, "No active exception to reraise");
                             fail!(false);
                         }
-                        self.exc = self.handled;
+                        self.exec.exc = self.exec.handled;
                         fail!(true);
                     }
                     1 => {
@@ -5708,7 +5745,7 @@ impl Vm {
                         }
                         let e = tri!(self.raisable(acc));
                         tri!(self.note_raise(st, e));
-                        self.exc = e;
+                        self.exec.exc = e;
                         fail!(false);
                     }
                     _ => {
@@ -5732,18 +5769,18 @@ impl Vm {
                             let fl = self.raw_hot(r, exc_slot::FLAGS) | 1;
                             self.set_raw_hot(r, exc_slot::FLAGS, fl);
                         }
-                        self.exc = e;
+                        self.exec.exc = e;
                         fail!(false);
                     }
                 }
             }
             op::RERAISE => {
-                self.exc = acc;
+                self.exec.exc = acc;
                 fail!(true);
             }
             op::PUSH_EXC => {
-                let prev = self.handled;
-                self.handled = acc;
+                let prev = self.exec.handled;
+                self.exec.handled = acc;
                 reg!(opd!(0)) = if st.coro == Value::NONE {
                     prev
                 } else {
@@ -5756,7 +5793,7 @@ impl Vm {
                 if prev == Value::UNDEFINED {
                     self.own_handler_leave(st.coro);
                 } else {
-                    self.handled = prev;
+                    self.exec.handled = prev;
                 }
                 pc += ilen!();
             }
@@ -5817,7 +5854,7 @@ impl Vm {
             // work `Vm::burn` left `ticks` at most 1. Charges no tick.
             op::CHECK => {
                 pc += ilen!();
-                if self.ticks <= 1 {
+                if self.limits.ticks <= 1 {
                     sync!();
                     if let Some(r) = self.safepoint(st) {
                         return Ok(Rare::Exit(Flow::Park(r)));
@@ -5826,7 +5863,7 @@ impl Vm {
             }
             op::END_ASYNC_FOR => {
                 if !self.instance_of(acc, self.type_obj(T::StopAsyncIteration)) {
-                    self.exc = acc;
+                    self.exec.exc = acc;
                     fail!(true);
                 }
                 acc = Value::NONE;
@@ -5849,7 +5886,7 @@ impl Vm {
                     Vec::new()
                 };
                 let e = tri!(self.new_exception(T::AssertionError, &args));
-                self.exc = e;
+                self.exec.exc = e;
                 fail!(false);
             }
 
@@ -5887,7 +5924,11 @@ impl Vm {
         call_pc: usize,
         ret_pc: usize,
     ) -> Result<Option<Value>, Raised> {
-        let [callee, args, kw] = [self.stack[f], self.stack[f + 1], self.stack[f + 2]];
+        let [callee, args, kw] = [
+            self.exec.stack[f],
+            self.exec.stack[f + 1],
+            self.exec.stack[f + 2],
+        ];
         let Some((sr, npos)) = self.seq_slots(args) else {
             return Err(self.err(T::SystemError, "CALL_EX arguments are not a sequence"));
         };
@@ -5896,10 +5937,10 @@ impl Vm {
         } else {
             (Vec::new(), Vec::new())
         };
-        let nregs_here = self.codes[st.ci as usize].code.nregs as usize;
+        let nregs_here = self.code.codes[st.ci as usize].code.nregs as usize;
         if callee.is_obj_kind(ty::FUNC as u8) {
             let cidx = u32::try_from(self.vslot_raw(callee, fn_slot::CODE)).unwrap_or(0);
-            let Some(code) = self.codes.get(cidx as usize).cloned() else {
+            let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
                 return Err(self.err(T::SystemError, "bad code index"));
             };
             let top = st.base + nregs_here + HDR;
@@ -5915,7 +5956,7 @@ impl Vm {
             let kws: Vec<(Value, Value)> = names.into_iter().zip(vals).collect();
             self.bind_args(callee, &code, &pos, &kws, top, rest)?;
             let total = code.code.params.total() as usize;
-            for v in &mut self.stack[top + total.min(nregs)..top + nregs] {
+            for v in &mut self.exec.stack[top + total.min(nregs)..top + nregs] {
                 *v = Value::UNDEFINED;
             }
             if code.code.is_generator {
@@ -5933,9 +5974,9 @@ impl Vm {
         let scratch = st.base + nregs_here;
         let n = npos + vals.len();
         let need = scratch + 2 * n + 65;
-        if need > self.stack.len() {
+        if need > self.exec.stack.len() {
             self.grow_args(need).map_err(|e| {
-                if self.check_before {
+                if self.limits.check_before {
                     e
                 } else {
                     self.oom_retry_expansion(st, call_pc)
@@ -5950,8 +5991,13 @@ impl Vm {
         };
         // A copy's unit per 8 items, as the tuple a function gets.
         self.burn(npos as u64 / 8);
-        Self::read_slots(&self.heap, sr, 0, &mut self.stack[scratch..scratch + npos]);
-        self.stack[scratch + npos..scratch + n].copy_from_slice(&vals);
+        Self::read_slots(
+            &self.heap,
+            sr,
+            0,
+            &mut self.exec.stack[scratch..scratch + npos],
+        );
+        self.exec.stack[scratch + npos..scratch + n].copy_from_slice(&vals);
         self.call_value_at(
             st,
             callee,
@@ -5978,7 +6024,7 @@ impl Vm {
         free: usize,
         cont: Cont,
     ) -> Result<Option<Value>, Raised> {
-        self.frame_base = st.base;
+        self.exec.frame_base = st.base;
         let nkw = if kwnames == Value::NONE {
             0
         } else {
@@ -6011,9 +6057,9 @@ impl Vm {
                 let recv = self.vslot(callee, 0);
                 let total = npos + nkw;
                 for i in (0..total).rev() {
-                    self.stack[free + 1 + i] = self.stack[args + i];
+                    self.exec.stack[free + 1 + i] = self.exec.stack[args + i];
                 }
-                self.stack[free] = recv;
+                self.exec.stack[free] = recv;
                 let v = self.call_native(
                     idx,
                     u32::try_from(free).unwrap_or(0),

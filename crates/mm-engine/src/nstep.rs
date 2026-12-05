@@ -372,7 +372,7 @@ impl Vm {
                     let x = Value::from_bits(x).unwrap_or(Value::NONE);
                     let cont = Cont::Native { op, state };
                     let chunk = i % KEY_CHUNK == KEY_CHUNK - 1;
-                    if chunk || self.long_work {
+                    if chunk || self.limits.long_work {
                         // A builtin key returns without a safepoint: a chunk
                         // of keys is charged, and its last call goes through
                         // a prelude frame, whose call checks; so does the
@@ -522,14 +522,14 @@ impl Vm {
     fn steps_finish(&mut self) -> Result<Value, Raised> {
         let v = Value::UNDEFINED;
         let steps = self.prelude_fn("_steps")?;
-        let state = match &self.request {
+        let state = match &self.exec.request {
             Some(crate::vm::Request::Call { func, args, .. }) if *func == steps => {
                 args.first().copied()
             }
             _ => None,
         };
         let Some(state) = state else { return Ok(v) };
-        self.request = None;
+        self.exec.request = None;
         loop {
             let r = self.chunk_step(state)?;
             if r != state {

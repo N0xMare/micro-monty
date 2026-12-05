@@ -859,7 +859,7 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn is_star_fold(&self, f: usize) -> bool {
         use crate::builtins::{HYPOT, MAX, MIN};
-        let [callee, t, kw] = [f, f + 1, f + 2].map(|i| self.stack[i]);
+        let [callee, t, kw] = [f, f + 1, f + 2].map(|i| self.exec.stack[i]);
         (t.is_obj_kind(ty::TUPLE as u8) || t.is_obj_kind(ty::LIST as u8))
             && self.seq_words(t).len() >= crate::ops::SEQ_LONG
             && (kw == Value::NONE || self.dict_len(kw) == 0)
@@ -873,7 +873,7 @@ impl Vm {
     /// call laid them out [M]).
     #[inline(never)]
     pub(crate) fn star_fold(&mut self, f: usize) -> Result<Value, Raised> {
-        let [callee, t] = [self.stack[f], self.stack[f + 1]];
+        let [callee, t] = [self.exec.stack[f], self.exec.stack[f + 1]];
         match callee.as_native().and_then(crate::builtins::native) {
             Some(n) if callee.as_native() != Some(crate::builtins::HYPOT) => {
                 let base = u32::try_from(f + 1).unwrap_or(u32::MAX);
@@ -1101,9 +1101,9 @@ impl Vm {
         n: &mut u64,
         priced: bool,
     ) -> Result<Option<Value>, Raised> {
-        let start = self.work.get();
+        let start = self.limits.work.get();
         let r = loop {
-            if *n + self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
+            if *n + self.limits.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                 return Ok(None);
             }
             let item = |vm: &Vm, s: Value, i: usize| {
@@ -1121,7 +1121,7 @@ impl Vm {
                     // own, priced at its `_more` call (`Vm::costly`).
                     Some(x)
                         if *n > u64::from(priced)
-                            && self.fuel.is_some()
+                            && self.limits.fuel.is_some()
                             && self.costly(mm_compile::ast::BinOp::Mul, vals[1], x) =>
                     {
                         *n -= 1;
@@ -1154,10 +1154,10 @@ impl Vm {
                 },
             };
             if let Err(e) = r {
-                if !self.slow {
+                if !self.exec.slow {
                     return Err(e);
                 }
-                self.slow = false;
+                self.exec.slow = false;
                 return self.fold_restart(kind, vals).map(Some);
             }
             *i += 1;

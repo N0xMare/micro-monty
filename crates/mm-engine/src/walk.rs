@@ -77,8 +77,9 @@ impl Vm {
             let units = n as u64 / 64;
             let over = units.saturating_sub(u64::from(*left));
             if over > 0 {
-                self.text_over
-                    .set(self.text_over.get().saturating_add(over));
+                self.limits
+                    .text_over
+                    .set(self.limits.text_over.get().saturating_add(over));
             }
             *left = left.saturating_sub(u32::try_from(units).unwrap_or(u32::MAX));
         }
@@ -750,7 +751,7 @@ impl Vm {
             // `Vm::binop_in`), charging no fuel. A `min` or `max` fold of
             // 2^17 65-bit ints spread over 3M was one 37 to 52 ms step,
             // shuffled 56 to 69 ms [M].
-            self.work.set(self.work.get().wrapping_add(8));
+            self.limits.work.set(self.limits.work.get().wrapping_add(8));
             return ord(o);
         }
         if let (Some(x), Some(y)) = (self.num_f64(a), self.num_f64(b)) {

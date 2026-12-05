@@ -911,13 +911,8 @@ pub(crate) enum Post {
 }
 
 /// A session: heap, frames, globals, code table and limits.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent mode flags, not a state machine"
-)]
-pub struct Vm {
-    /// The arena.
-    pub heap: Heap,
+/// Execution stack, frames, exceptions, continuations, and slow-path handoff state.
+pub(crate) struct ExecState {
     pub(crate) stack: Vec<Value>,
     /// Frames below the running one (each called frame has a header).
     pub(crate) depth: u32,
@@ -925,11 +920,67 @@ pub struct Vm {
     pub(crate) specials: Vec<Frame>,
     /// The base of the frame that called the running builtin.
     pub(crate) frame_base: usize,
+    pub(crate) saved: Option<State>,
+    pub(crate) handled: Value,
+    pub(crate) exc: Value,
+    pub(crate) memory_error: Value,
+    pub(crate) request: Option<Request>,
+    /// A helper failed because the operation needs Python code (a dunder,
+    /// a generator): the caller hands off to the slow path.
+    pub(crate) slow: bool,
+    /// Set by the dispatch loop's `CALL` just before it calls a builtin,
+    /// taken by [`Vm::call_native`]: only such a call may park before it
+    /// starts (re-running the instruction), not a builtin a native calls.
+    pub(crate) direct_call: bool,
+    /// The continuations of live frames (see [`Frame::cont`]) and the free
+    /// slots among them.
+    pub(crate) conts: Vec<Option<crate::cont::Cont>>,
+    pub(crate) cont_free: Vec<u32>,
+    /// The one-instruction (`RETURN`) code that composes continuations.
+    pub(crate) tramp: u32,
+    /// Iterators the running builtin consumed (`collect`) and their items:
+    /// its prelude twin gets the items instead of the spent iterator.
+    pub(crate) consumed: Vec<(Value, crate::scratch::NativeValues)>,
+    /// The [`Vm::op_stamp`] `consumed` belongs to: entries from an earlier
+    /// instruction are dropped, not read. Not in the image.
+    pub(crate) consumed_at: u64,
+    /// The iterable `collect` stopped gathering after a chunk or at an
+    /// item that needs Python code, its iterator and the items it took:
+    /// the prelude goes on from there (`Vm::slow_call`, `_collect_rest`).
+    pub(crate) partial: Option<(Value, Value, crate::scratch::NativeValues)>,
+}
+
+/// Compiled code objects, inline caches, globals, types, shapes, and dunders.
+pub(crate) struct CodeState {
     /// The code table. Shared so that the dispatch loop can borrow it for a
     /// whole run: entries are only appended while code runs (a running
     /// loop's clone stays valid for every index it knows) and compacted
     /// between cells.
     pub(crate) codes: Arc<Vec<Arc<CodeObj>>>,
+    pub(crate) ics: Vec<Ic>,
+    pub(crate) gver: u64,
+    /// Bumped when a globals dict gains a key; builtin global caches check
+    /// `gver + bver`.
+    pub(crate) bver: u64,
+    pub(crate) types: Vec<Value>,
+    pub(crate) globals: Value,
+    pub(crate) builtins: Value,
+    /// The prelude's globals.
+    pub(crate) prelude_globals: Value,
+    pub(crate) sources: Vec<Source>,
+    /// Instance shapes (hidden classes), by id.
+    pub(crate) shapes: Vec<crate::class::Shape>,
+    /// The next class version tag.
+    pub(crate) next_version: u64,
+    /// The interned [`crate::class::Dn`] names, filled on first use; a GC
+    /// root, in the image.
+    pub(crate) dunders: Vec<Value>,
+    /// The constructor native of each builtin type, filled lazily
+    /// (`CTOR_UNKNOWN`: not looked up yet, `CTOR_NONE`: none).
+    pub(crate) ctors: Vec<u32>,
+    /// Signature-code indices sorted by positional count and parameter names.
+    /// Keys live in the code itself (see `_mm.signature`).
+    pub(crate) synth: Vec<u32>,
     pub(crate) code_charge: u64,
     /// `code_charge` after the last reclamation between cells, the last
     /// reset or [`Vm::setup_done`], whichever came last (0 in a new
@@ -940,29 +991,14 @@ pub struct Vm {
     /// number of codes counted, their summed bytes and the largest verify
     /// workspace. Reset wherever codes are removed.
     pub(crate) code_sums: (usize, u64, u64),
-    pub(crate) ics: Vec<Ic>,
-    /// Each host-class alternative of a binding's check met since the last
-    /// define, with the class it names now (`NONE`: none), so
-    /// [`Vm::host_class_of`] resolves it once per define instead of at
-    /// every call. Emptied by every define and every collection step (so
-    /// no entry outlives what it names) and in no image: a restored or
-    /// reset VM starts empty.
-    pub(crate) host_classes: Vec<(Value, Value)>,
-    pub(crate) globals: Value,
-    pub(crate) builtins: Value,
-    pub(crate) gver: u64,
-    /// The interned [`crate::class::Dn`] names, filled on first use; a GC
-    /// root, in the image.
-    pub(crate) dunders: Vec<Value>,
-    /// Bumped when a globals dict gains a key; builtin global caches check
-    /// `gver + bver`.
-    pub(crate) bver: u64,
-    pub(crate) types: Vec<Value>,
-    pub(crate) handled: Value,
-    pub(crate) exc: Value,
-    pub(crate) memory_error: Value,
-    pub(crate) sources: Vec<Source>,
-    pub(crate) output: Option<Output>,
+}
+
+/// Recursion limits, fuel accounting, safepoint tick cadence, and native work counters.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent mode flags, not a state machine"
+)]
+pub(crate) struct FuelState {
     pub(crate) recursion_limit: u32,
     /// The configured recursion limit: `sys.setrecursionlimit` may lower
     /// the limit but not raise it past this.
@@ -982,13 +1018,13 @@ pub struct Vm {
     /// regular checks fall at the same safepoints however a host slices the
     /// run: a fuel, deadline or requested park adds a check, never moves one.
     pub(crate) sp_phase: i32,
+    /// Bumped whenever ticks reset (every safepoint check): with
+    /// `ticks_used`, it tells instructions apart ([`Vm::op_stamp`]). Not
+    /// in the image.
+    pub(crate) tick_epoch: u32,
     /// Native fuel charges beyond the fuel left since the last
     /// [`Vm::set_fuel`] (`burn` saturates the budget at zero).
     pub(crate) fuel_overdraft: u64,
-    pub(crate) saved: Option<State>,
-    /// A collection is due at the next safepoint (set by
-    /// [`Vm::request_gc`]).
-    pub(crate) gc_pending: bool,
     /// The fuel an int operator wanted when it parked before starting
     /// (`Vm::fuel_short`); 0 otherwise. Cleared when a run continues.
     pub(crate) fuel_wanted: u64,
@@ -1021,10 +1057,99 @@ pub struct Vm {
     /// comparison walk runs with `&self`, hence the cell), wrapping: a
     /// chunked native's step stops after [`crate::nstep::STEP_WORK`] of it.
     pub(crate) work: core::cell::Cell<u64>,
-    /// Set by the dispatch loop's `CALL` just before it calls a builtin,
-    /// taken by [`Vm::call_native`]: only such a call may park before it
-    /// starts (re-running the instruction), not a builtin a native calls.
-    pub(crate) direct_call: bool,
+}
+
+/// Garbage collection scheduling, OOM retry guards, and weak generator tracking.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent mode flags, not a state machine"
+)]
+pub(crate) struct GcState {
+    /// A collection is due at the next safepoint (set by
+    /// [`Vm::request_gc`]).
+    pub(crate) gc_pending: bool,
+    /// The collection count that ends the collection `gc.collect` or a
+    /// retry after `MemoryError` waits for ([`Vm::oom_retry`]); 0: none. In
+    /// the image.
+    pub(crate) gc_wait: u64,
+    /// Return empty bump backing once an explicit collection or retry's
+    /// collection ends. This intent must survive a park or restore.
+    pub(crate) gc_release: bool,
+    /// A safepoint parked ahead of a collection step, which runs when the
+    /// session resumes (`Vm::safepoint`). In the image.
+    pub(crate) gc_owed: bool,
+    /// No collection starts by itself (`SessionSettings::gc_off`,
+    /// measuring). Not in the image.
+    pub(crate) gc_off: bool,
+    /// Under a fuel limit, a safepoint that ran a collection step parks
+    /// with `ParkReason::Fuel` and fuel left (`Session::set_gc_yield`).
+    /// Not in the image.
+    pub(crate) gc_yield: bool,
+    /// Collect at every safepoint (see [`Vm::set_gc_stress`]).
+    pub(crate) gc_stress: bool,
+    /// An incremental collection step at every safepoint, in tiny slices
+    /// (see [`Vm::set_gc_inc_stress`]).
+    pub(crate) gc_inc_stress: bool,
+    /// The faulting `CALL` runs again once that collection ends; also set
+    /// by a park inside that wait, which `Vm::resume` goes on with. In the
+    /// image.
+    pub(crate) oom_wait: bool,
+    /// The instruction that may not run again after `MemoryError`
+    /// ([`Vm::op_stamp`] when it was marked; `u64::MAX`: none): the rerun
+    /// itself, so a native that allocates before failing does not retry
+    /// for ever, or one that drew items from a one-shot iterator. A mark
+    /// lasts until the next safepoint, which a host's fuel slice cannot
+    /// move.
+    pub(crate) oom_rerun: u64,
+    /// The instruction `oom_rerun` marks, as [`Vm::op_at`]; `u64::MAX`:
+    /// whichever runs (a native's mark). A retried instruction whose rerun
+    /// succeeded is followed by others in the same tick (`f(**d)`: the
+    /// spread, then `CALL_EX`), which retry as their own.
+    pub(crate) oom_rerun_at: u64,
+    /// The instruction tick ([`Vm::op_stamp`]) in which a builtin's
+    /// hand-off to its twin was refused room before the twin ran, with
+    /// nothing taken from its arguments (`Vm::hand_off`); `u64::MAX`:
+    /// none. A `CALL` of a builtin type that failed in that tick ran no
+    /// user code, so it runs again after a collection. Not in the image:
+    /// the fault exit of the same instruction reads it.
+    pub(crate) hand_off_refused: u64,
+    /// The collection count a chunked step's deferred allocation waits for
+    /// ([`Vm::oom_defer`]); 0: none. In the image. Whether the step has
+    /// waited is in its own state (`set::WAITED`).
+    pub(crate) oom_defer_at: u64,
+    /// Every generator and async generator not yet found unreachable
+    /// (weak: a collection's weak pass drops the unmarked ones), charged
+    /// to the memory budget by its capacity (`Vm::execution_bytes`), which
+    /// is `crate::generator::gens_room` of its length at every point the
+    /// charge is read. Before a collection takes roots from an idle heap, the suspended ones not cleared since
+    /// they last yielded have their dead saved registers cleared
+    /// (`Vm::clear_suspended`). Not in an image: a restore rebuilds it in
+    /// address order, and a snapshot's collection sorts it so, so the
+    /// session that went on and the restored one walk it alike.
+    pub(crate) gens: Vec<Value>,
+    /// Where the clearing pass before an incremental mark goes on, a
+    /// slice per step (`Vm::clear_suspended`); 0 between passes and
+    /// between cells (`Vm::end_cell`). Within a cell the guest waits while
+    /// it is not 0 (`Vm::safepoint`), so no generator yields behind it and
+    /// the guest allocates nothing before the mark starts; a cell ended
+    /// while parked between two slices leaves the next cell a pass to
+    /// start over.
+    pub(crate) gens_at: usize,
+    /// Dead sets of suspended pcs, by code index and pc, direct-mapped
+    /// (`crate::generator::DEAD_CACHE`): a function of the code alone,
+    /// emptied once `reclaim_code` has renumbered the codes (after its own
+    /// collection, whose pass fills it under the old numbers); no other
+    /// change gives an index to another code. Not in an image;
+    /// nothing a guest sees depends on it. In a debug build, the entries
+    /// past the first `DEAD_CACHE` hold each code's `check_live` verdict,
+    /// by code index (`crate::interp::dead_fill`). Made at its first use:
+    /// inline, its 1,280 bytes were copied at each move of a `Vm` (+2,625
+    /// instructions in `Session::new_with`, native startup +3,104 [M]).
+    pub(crate) dead_cache: Vec<crate::generator::DeadMemo>,
+}
+
+/// Async task table, run/blocked queues, gathers, callbacks, and virtual clock.
+pub(crate) struct Scheduler {
     /// Tasks of the running cell; slot 0 is the main task.
     pub(crate) tasks: Vec<Option<Task>>,
     /// Every task slot below this index is taken (a search start, not state:
@@ -1112,15 +1237,34 @@ pub struct Vm {
     pub(crate) seq: u64,
     /// Virtual time for `asyncio.sleep` (the engine has no clock).
     pub(crate) vclock: f64,
+    /// Coroutines the cell created, until they start (pruned as they
+    /// grow): the end of the cell warns about those never awaited.
+    pub(crate) fresh: Vec<Value>,
+}
+
+/// Host calls, registered modules/classes, output/clock/entropy callbacks, and caches.
+pub(crate) struct HostState {
     pub(crate) next_call: u64,
     /// The pending host call: its id and the pc of the calling instruction.
     pub(crate) host_call: Option<(u64, u32)>,
-    pub(crate) request: Option<Request>,
-    /// Imported modules by name (cleared by `reset`).
-    pub(crate) modules: Value,
     pub(crate) host_modules: Vec<Arc<HostModule>>,
     /// Host function call names by id (`Vm::host_id`); never shrinks.
     pub(crate) host_ids: Vec<String>,
+    /// Each host-class alternative of a binding's check met since the last
+    /// define, with the class it names now (`NONE`: none), so
+    /// [`Vm::host_class_of`] resolves it once per define instead of at
+    /// every call. Emptied by every define and every collection step (so
+    /// no entry outlives what it names) and in no image: a restored or
+    /// reset VM starts empty.
+    pub(crate) host_classes: Vec<(Value, Value)>,
+    pub(crate) host_args: crate::host::HostArgs,
+    /// The host calls of the current (or last) cell, by id
+    /// ([`Vm::call_log`]).
+    pub(crate) call_log: Vec<crate::host::CallEntry>,
+    /// Snapshots store host-module code instead of referring to it by key
+    /// ([`Vm::set_host_code_in_snapshots`]); not saved.
+    pub(crate) host_code_in_snapshots: bool,
+    pub(crate) output: Option<Output>,
     pub(crate) park: Arc<AtomicBool>,
     pub(crate) clock: Option<Clock>,
     pub(crate) deadline: Option<u64>,
@@ -1135,18 +1279,45 @@ pub struct Vm {
     pub(crate) outside_reads: u64,
     /// Where `zoneinfo` gets a zone's TZif data (not session state).
     pub(crate) zone_source: Option<ZoneSource>,
-    pub(crate) host_args: crate::host::HostArgs,
-    /// A helper failed because the operation needs Python code (a dunder,
-    /// a generator): the caller hands off to the slow path.
-    pub(crate) slow: bool,
-    /// Instance shapes (hidden classes), by id.
-    pub(crate) shapes: Vec<crate::class::Shape>,
-    /// The next class version tag.
-    pub(crate) next_version: u64,
-    /// The prelude's globals.
-    pub(crate) prelude_globals: Value,
-    /// The one-instruction (`RETURN`) code that composes continuations.
-    pub(crate) tramp: u32,
+    /// Where decoded bundled modules are shared, if anywhere. Not in the
+    /// image.
+    pub(crate) module_cache: Option<Arc<dyn ModuleCache>>,
+}
+
+/// Imported module registry and bundled stdlib loading state.
+pub(crate) struct ModuleState {
+    /// Imported modules by name (cleared by `reset`).
+    pub(crate) modules: Value,
+    /// The importable bundled Python modules.
+    pub(crate) stdlib: &'static [StdModule],
+    /// Per bundled module: the code-table range its program was loaded
+    /// into (once per session, on first import) and its body's index.
+    pub(crate) std_codes: Vec<Option<(u32, u32, u32)>>,
+    /// Per bundled module: its globals, or `None` while not imported
+    /// (since the last reset).
+    pub(crate) std_globals: Vec<Value>,
+    /// Maximum prelude unpacking workspace, including earlier copies in a
+    /// batch. It is width-independent and cannot be recovered from the code
+    /// references in an image, which do not say how units were batched.
+    pub(crate) prelude_unpack: u64,
+    /// Maximum of `prelude_unpack`, bundled program decode workspace on
+    /// this target and `prelude::unpack_bound`, reserved from the
+    /// session's start and for restore.
+    pub(crate) std_scratch: u64,
+    /// The bundled modules' section decoders, built by the cell's first
+    /// decode and dropped when the cell ends. Not in the image.
+    pub(crate) unpackers: Unpackers,
+    /// Every bundled module name, enabled in this build or not
+    /// ([`Vm::set_known_modules`]).
+    pub(crate) known_modules: &'static [&'static str],
+}
+
+/// Shared singletons, string scratch buffer, post-mortem text, and report rendering.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent mode flags, not a state machine"
+)]
+pub(crate) struct RenderState {
     /// The sentinel prelude twins receive for absent optional arguments.
     pub(crate) missing: Value,
     /// The `()` singleton (`() is ()`, as in CPython).
@@ -1160,6 +1331,8 @@ pub struct Vm {
     /// Empty until the first one is found: a session that makes none
     /// pays nothing for it.
     pub(crate) shared_chars: Vec<Value>,
+    /// A reusable buffer for building strings (see [`Vm::build_str`]).
+    pub(crate) sbuf: StrBuf,
     /// Post-mortem work of the main task (see [`Post`]).
     pub(crate) post: Option<Post>,
     /// Arena-owned `(repr, str)` of the completion value; traced until taken.
@@ -1183,144 +1356,20 @@ pub struct Vm {
     /// `raise` look for one to note (see `note_raise`). Not in the image;
     /// a restored session starts with it set.
     pub(crate) name_error_built: bool,
-    /// Collect at every safepoint (see [`Vm::set_gc_stress`]).
-    pub(crate) gc_stress: bool,
-    /// The collection count that ends the collection `gc.collect` or a
-    /// retry after `MemoryError` waits for ([`Vm::oom_retry`]); 0: none. In
-    /// the image.
-    pub(crate) gc_wait: u64,
-    /// Return empty bump backing once an explicit collection or retry's
-    /// collection ends. This intent must survive a park or restore.
-    pub(crate) gc_release: bool,
-    /// A safepoint parked ahead of a collection step, which runs when the
-    /// session resumes (`Vm::safepoint`). In the image.
-    pub(crate) gc_owed: bool,
-    /// No collection starts by itself (`SessionSettings::gc_off`,
-    /// measuring). Not in the image.
-    pub gc_off: bool,
-    /// Under a fuel limit, a safepoint that ran a collection step parks
-    /// with `ParkReason::Fuel` and fuel left (`Session::set_gc_yield`).
-    /// Not in the image.
-    pub gc_yield: bool,
-    /// The faulting `CALL` runs again once that collection ends; also set
-    /// by a park inside that wait, which `Vm::resume` goes on with. In the
-    /// image.
-    pub(crate) oom_wait: bool,
-    /// The instruction that may not run again after `MemoryError`
-    /// ([`Vm::op_stamp`] when it was marked; `u64::MAX`: none): the rerun
-    /// itself, so a native that allocates before failing does not retry
-    /// for ever, or one that drew items from a one-shot iterator. A mark
-    /// lasts until the next safepoint, which a host's fuel slice cannot
-    /// move.
-    pub(crate) oom_rerun: u64,
-    /// The instruction `oom_rerun` marks, as [`Vm::op_at`]; `u64::MAX`:
-    /// whichever runs (a native's mark). A retried instruction whose rerun
-    /// succeeded is followed by others in the same tick (`f(**d)`: the
-    /// spread, then `CALL_EX`), which retry as their own.
-    pub(crate) oom_rerun_at: u64,
-    /// The instruction tick ([`Vm::op_stamp`]) in which a builtin's
-    /// hand-off to its twin was refused room before the twin ran, with
-    /// nothing taken from its arguments (`Vm::hand_off`); `u64::MAX`:
-    /// none. A `CALL` of a builtin type that failed in that tick ran no
-    /// user code, so it runs again after a collection. Not in the image:
-    /// the fault exit of the same instruction reads it.
-    pub(crate) hand_off_refused: u64,
-    /// The collection count a chunked step's deferred allocation waits for
-    /// ([`Vm::oom_defer`]); 0: none. In the image. Whether the step has
-    /// waited is in its own state (`set::WAITED`).
-    pub(crate) oom_defer_at: u64,
-    /// The [`Vm::op_stamp`] `consumed` belongs to: entries from an earlier
-    /// instruction are dropped, not read. Not in the image.
-    pub(crate) consumed_at: u64,
-    /// Bumped whenever ticks reset (every safepoint check): with
-    /// `ticks_used`, it tells instructions apart ([`Vm::op_stamp`]). Not
-    /// in the image.
-    pub(crate) tick_epoch: u32,
-    /// An incremental collection step at every safepoint, in tiny slices
-    /// (see [`Vm::set_gc_inc_stress`]).
-    pub(crate) gc_inc_stress: bool,
-    /// Iterators the running builtin consumed (`collect`) and their items:
-    /// its prelude twin gets the items instead of the spent iterator.
-    pub(crate) consumed: Vec<(Value, crate::scratch::NativeValues)>,
-    /// The iterable `collect` stopped gathering after a chunk or at an
-    /// item that needs Python code, its iterator and the items it took:
-    /// the prelude goes on from there (`Vm::slow_call`, `_collect_rest`).
-    pub(crate) partial: Option<(Value, Value, crate::scratch::NativeValues)>,
-    /// The continuations of live frames (see [`Frame::cont`]) and the free
-    /// slots among them.
-    pub(crate) conts: Vec<Option<crate::cont::Cont>>,
-    pub(crate) cont_free: Vec<u32>,
-    /// The constructor native of each builtin type, filled lazily
-    /// (`CTOR_UNKNOWN`: not looked up yet, `CTOR_NONE`: none).
-    pub(crate) ctors: Vec<u32>,
-    /// A reusable buffer for building strings (see [`Vm::build_str`]).
-    pub(crate) sbuf: StrBuf,
-    /// The importable bundled Python modules.
-    pub(crate) stdlib: &'static [StdModule],
-    /// Per bundled module: the code-table range its program was loaded
-    /// into (once per session, on first import) and its body's index.
-    pub(crate) std_codes: Vec<Option<(u32, u32, u32)>>,
-    /// Per bundled module: its globals, or `None` while not imported
-    /// (since the last reset).
-    pub(crate) std_globals: Vec<Value>,
-    /// Maximum prelude unpacking workspace, including earlier copies in a
-    /// batch. It is width-independent and cannot be recovered from the code
-    /// references in an image, which do not say how units were batched.
-    pub(crate) prelude_unpack: u64,
-    /// Maximum of `prelude_unpack`, bundled program decode workspace on
-    /// this target and `prelude::unpack_bound`, reserved from the
-    /// session's start and for restore.
-    pub(crate) std_scratch: u64,
-    /// Where decoded bundled modules are shared, if anywhere. Not in the
-    /// image.
-    pub(crate) module_cache: Option<Arc<dyn ModuleCache>>,
-    /// Snapshots store host-module code instead of referring to it by key
-    /// ([`Vm::set_host_code_in_snapshots`]); not saved.
-    pub(crate) host_code_in_snapshots: bool,
-    /// The bundled modules' section decoders, built by the cell's first
-    /// decode and dropped when the cell ends. Not in the image.
-    pub(crate) unpackers: Unpackers,
-    /// Signature-code indices sorted by positional count and parameter names.
-    /// Keys live in the code itself (see `_mm.signature`).
-    pub(crate) synth: Vec<u32>,
-    /// The host calls of the current (or last) cell, by id
-    /// ([`Vm::call_log`]).
-    pub(crate) call_log: Vec<crate::host::CallEntry>,
-    /// Coroutines the cell created, until they start (pruned as they
-    /// grow): the end of the cell warns about those never awaited.
-    pub(crate) fresh: Vec<Value>,
-    /// Every generator and async generator not yet found unreachable
-    /// (weak: a collection's weak pass drops the unmarked ones), charged
-    /// to the memory budget by its capacity (`Vm::execution_bytes`), which
-    /// is `crate::generator::gens_room` of its length at every point the
-    /// charge is read. Before a collection takes roots from an idle heap, the suspended ones not cleared since
-    /// they last yielded have their dead saved registers cleared
-    /// (`Vm::clear_suspended`). Not in an image: a restore rebuilds it in
-    /// address order, and a snapshot's collection sorts it so, so the
-    /// session that went on and the restored one walk it alike.
-    pub(crate) gens: Vec<Value>,
-    /// Where the clearing pass before an incremental mark goes on, a
-    /// slice per step (`Vm::clear_suspended`); 0 between passes and
-    /// between cells (`Vm::end_cell`). Within a cell the guest waits while
-    /// it is not 0 (`Vm::safepoint`), so no generator yields behind it and
-    /// the guest allocates nothing before the mark starts; a cell ended
-    /// while parked between two slices leaves the next cell a pass to
-    /// start over.
-    pub(crate) gens_at: usize,
-    /// Dead sets of suspended pcs, by code index and pc, direct-mapped
-    /// (`crate::generator::DEAD_CACHE`): a function of the code alone,
-    /// emptied once `reclaim_code` has renumbered the codes (after its own
-    /// collection, whose pass fills it under the old numbers); no other
-    /// change gives an index to another code. Not in an image;
-    /// nothing a guest sees depends on it. In a debug build, the entries
-    /// past the first `DEAD_CACHE` hold each code's `check_live` verdict,
-    /// by code index (`crate::interp::dead_fill`). Made at its first use:
-    /// inline, its 1,280 bytes were copied at each move of a `Vm` (+2,625
-    /// instructions in `Session::new_with`, native startup +3,104 [M]).
-    pub(crate) dead_cache: Vec<crate::generator::DeadMemo>,
-    /// Every bundled module name, enabled in this build or not
-    /// ([`Vm::set_known_modules`]).
-    pub(crate) known_modules: &'static [&'static str],
+}
+
+/// The virtual machine.
+pub struct Vm {
+    /// The arena.
+    pub heap: Heap,
+    pub(crate) exec: ExecState,
+    pub(crate) code: CodeState,
+    pub(crate) limits: FuelState,
+    pub(crate) gc: GcState,
+    pub(crate) sched: Scheduler,
+    pub(crate) host: HostState,
+    pub(crate) modules: ModuleState,
+    pub(crate) render: RenderState,
 }
 
 /// The output callback: every `print` and stream write, in order.
@@ -1412,140 +1461,156 @@ impl Vm {
             .map_err(|_| Raised)?;
         let mut vm = Vm {
             heap,
-            stack: vec![Value::UNDEFINED; 256],
-            depth: 0,
-            specials: Vec::new(),
-            frame_base: 0,
-            codes: Arc::new(Vec::new()),
-            code_charge: Self::fixed_bytes(config.stdlib.len()),
-            code_kept: 0,
-            code_sums: (0, 0, 0),
-            ics: Vec::new(),
-            host_classes: Vec::new(),
-            globals: Value::NONE,
-            builtins: Value::NONE,
-            gver: 0,
-            dunders: Vec::new(),
-            bver: 0,
-            types: Vec::with_capacity(NTYPES),
-            handled: Value::NONE,
-            exc: Value::NONE,
-            memory_error: Value::NONE,
-            sources: Vec::new(),
-            output: None,
-            recursion_limit: config.recursion_limit,
-            recursion_ceiling: config.recursion_limit,
-            fuel: config.fuel,
-            ticks: TICKS,
-            tick_period: TICKS,
-            tick_spare: 0,
-            sp_phase: 0,
-            fuel_overdraft: 0,
-            saved: None,
-            gc_pending: false,
-            fuel_wanted: 0,
-            afford: false,
-            long_work: false,
-            burned: 0,
-            check_before: false,
-            long_build: false,
-            text_over: core::cell::Cell::new(0),
-            work: core::cell::Cell::new(0),
-            direct_call: false,
-            tasks: Vec::new(),
-            task_hint: 0,
-            parked_bytes: 0,
-            cur: 0,
-            ready: VecDeque::new(),
-            blocked: Vec::new(),
-            blocked_holes: 0,
-            gathers: Vec::new(),
-            gathers_holes: 0,
-            iter_left: 0,
-            iter_open: false,
-            stop_wait: 0,
-            cb_slots: 0,
-            callback_queue: 0,
-            sched_turns: 0,
-            task_counter: 0,
-            task_names: Value::NONE,
-            context: Value::NONE,
-            escape: Value::NONE,
-            cancelling: Value::NONE,
-            run_handled: Value::NONE,
-            unretrieved: Vec::new(),
-            loop_flags: 0,
-            asyncgens_listed: false,
-            futures: Vec::new(),
-            seq: 0,
-            vclock: 0.0,
-            next_call: 1,
-            host_call: None,
-            request: None,
-            modules: Value::NONE,
-            host_modules: Vec::new(),
-            host_ids: Vec::new(),
-            park: Arc::new(AtomicBool::new(false)),
-            clock: None,
-            deadline: None,
-            wall_clock: None,
-            entropy: None,
-            local_zone: None,
-            outside_reads: 0,
-            zone_source: None,
-            host_args: crate::host::HostArgs::default(),
-            slow: false,
-            shapes: Vec::new(),
-            next_version: 1,
-            prelude_globals: Value::NONE,
-            tramp: 0,
-            missing: Value::NONE,
-            empty_tuple: Value::NONE,
-            shared_chars: Vec::new(),
-            post: None,
-            completion_text: None,
-            want_text: false,
-            int_bits_text: false,
-            host_text: false,
-            report_cap: usize::MAX,
-            report_cut: false,
-            report_steps: 0,
-            name_error_built: false,
-            gc_stress: false,
-            gc_wait: 0,
-            gc_release: false,
-            gc_owed: false,
-            gc_off: false,
-            gc_yield: false,
-            oom_wait: false,
-            oom_rerun: u64::MAX,
-            oom_rerun_at: u64::MAX,
-            hand_off_refused: u64::MAX,
-            oom_defer_at: 0,
-            consumed_at: u64::MAX,
-            tick_epoch: 0,
-            gc_inc_stress: false,
-            consumed: Vec::new(),
-            partial: None,
-            conts: Vec::new(),
-            cont_free: Vec::new(),
-            ctors: vec![CTOR_UNKNOWN; NTYPES],
-            sbuf: StrBuf::new(),
-            stdlib: config.stdlib,
-            std_codes: vec![None; config.stdlib.len()],
-            std_globals: vec![Value::NONE; config.stdlib.len()],
-            prelude_unpack: 0,
-            std_scratch: crate::prelude::unpack_bound(),
-            module_cache: None,
-            host_code_in_snapshots: false,
-            unpackers: None,
-            synth: Vec::new(),
-            call_log: Vec::new(),
-            fresh: Vec::new(),
-            gens: Vec::new(),
-            gens_at: 0,
-            dead_cache: Vec::new(),
-            known_modules: &[],
+            exec: ExecState {
+                stack: vec![Value::UNDEFINED; 256],
+                depth: 0,
+                specials: Vec::new(),
+                frame_base: 0,
+                saved: None,
+                handled: Value::NONE,
+                exc: Value::NONE,
+                memory_error: Value::NONE,
+                request: None,
+                slow: false,
+                direct_call: false,
+                conts: Vec::new(),
+                cont_free: Vec::new(),
+                tramp: 0,
+                consumed: Vec::new(),
+                consumed_at: u64::MAX,
+                partial: None,
+            },
+            code: CodeState {
+                codes: Arc::new(Vec::new()),
+                ics: Vec::new(),
+                gver: 0,
+                bver: 0,
+                types: Vec::with_capacity(NTYPES),
+                globals: Value::NONE,
+                builtins: Value::NONE,
+                prelude_globals: Value::NONE,
+                sources: Vec::new(),
+                shapes: Vec::new(),
+                next_version: 1,
+                dunders: Vec::new(),
+                ctors: vec![CTOR_UNKNOWN; NTYPES],
+                synth: Vec::new(),
+                code_charge: Self::fixed_bytes(config.stdlib.len()),
+                code_kept: 0,
+                code_sums: (0, 0, 0),
+            },
+            limits: FuelState {
+                recursion_limit: config.recursion_limit,
+                recursion_ceiling: config.recursion_limit,
+                fuel: config.fuel,
+                ticks: TICKS,
+                tick_period: TICKS,
+                tick_spare: 0,
+                sp_phase: 0,
+                tick_epoch: 0,
+                fuel_overdraft: 0,
+                fuel_wanted: 0,
+                afford: false,
+                long_work: false,
+                burned: 0,
+                check_before: false,
+                long_build: false,
+                text_over: core::cell::Cell::new(0),
+                work: core::cell::Cell::new(0),
+            },
+            gc: GcState {
+                gc_pending: false,
+                gc_wait: 0,
+                gc_release: false,
+                gc_owed: false,
+                gc_off: false,
+                gc_yield: false,
+                gc_stress: false,
+                gc_inc_stress: false,
+                oom_wait: false,
+                oom_rerun: u64::MAX,
+                oom_rerun_at: u64::MAX,
+                hand_off_refused: u64::MAX,
+                oom_defer_at: 0,
+                gens: Vec::new(),
+                gens_at: 0,
+                dead_cache: Vec::new(),
+            },
+            sched: Scheduler {
+                tasks: Vec::new(),
+                task_hint: 0,
+                parked_bytes: 0,
+                cur: 0,
+                ready: VecDeque::new(),
+                blocked: Vec::new(),
+                blocked_holes: 0,
+                gathers: Vec::new(),
+                gathers_holes: 0,
+                iter_left: 0,
+                iter_open: false,
+                stop_wait: 0,
+                cb_slots: 0,
+                callback_queue: 0,
+                sched_turns: 0,
+                task_counter: 0,
+                task_names: Value::NONE,
+                context: Value::NONE,
+                escape: Value::NONE,
+                cancelling: Value::NONE,
+                run_handled: Value::NONE,
+                unretrieved: Vec::new(),
+                loop_flags: 0,
+                asyncgens_listed: false,
+                futures: Vec::new(),
+                seq: 0,
+                vclock: 0.0,
+                fresh: Vec::new(),
+            },
+            host: HostState {
+                next_call: 1,
+                host_call: None,
+                host_modules: Vec::new(),
+                host_ids: Vec::new(),
+                host_classes: Vec::new(),
+                host_args: crate::host::HostArgs::default(),
+                call_log: Vec::new(),
+                host_code_in_snapshots: false,
+                output: None,
+                park: Arc::new(AtomicBool::new(false)),
+                clock: None,
+                deadline: None,
+                wall_clock: None,
+                entropy: None,
+                local_zone: None,
+                outside_reads: 0,
+                zone_source: None,
+                module_cache: None,
+            },
+            modules: ModuleState {
+                modules: Value::NONE,
+                stdlib: config.stdlib,
+                std_codes: vec![None; config.stdlib.len()],
+                std_globals: vec![Value::NONE; config.stdlib.len()],
+                prelude_unpack: 0,
+                std_scratch: crate::prelude::unpack_bound(),
+                unpackers: None,
+                known_modules: &[],
+            },
+            render: RenderState {
+                missing: Value::NONE,
+                empty_tuple: Value::NONE,
+                shared_chars: Vec::new(),
+                sbuf: StrBuf::new(),
+                post: None,
+                completion_text: None,
+                want_text: false,
+                int_bits_text: false,
+                host_text: false,
+                report_cap: usize::MAX,
+                report_cut: false,
+                report_steps: 0,
+                name_error_built: false,
+            },
         };
         vm.init()?;
         vm.reserve_code(0)?;
@@ -1569,327 +1634,367 @@ impl Vm {
         use mm_core::copy_vec;
         let Vm {
             heap,
-            stack,
-            depth,
-            specials,
-            frame_base,
-            codes,
-            code_charge,
-            code_kept,
-            code_sums,
-            ics,
-            host_classes: _,
-            globals,
-            builtins,
-            gver,
-            dunders,
-            bver,
-            types,
-            handled,
-            exc,
-            memory_error,
-            sources,
-            output,
-            recursion_limit,
-            recursion_ceiling,
-            fuel,
-            ticks,
-            tick_period,
-            tick_spare,
-            sp_phase,
-            fuel_overdraft,
-            saved,
-            gc_pending,
-            fuel_wanted,
-            afford,
-            long_work,
-            burned,
-            check_before,
-            long_build,
-            text_over,
-            work,
-            direct_call,
-            tasks,
-            task_hint,
-            parked_bytes,
-            cur,
-            ready,
-            blocked,
-            blocked_holes,
-            gathers,
-            gathers_holes,
-            iter_left,
-            iter_open,
-            stop_wait,
-            cb_slots,
-            callback_queue,
-            sched_turns,
-            task_counter,
-            task_names,
-            context,
-            escape,
-            cancelling,
-            run_handled,
-            unretrieved,
-            loop_flags,
-            asyncgens_listed,
-            futures,
-            seq,
-            vclock,
-            next_call,
-            host_call,
-            request,
-            modules,
-            host_modules,
-            host_ids,
-            park: _,
-            clock,
-            deadline,
-            wall_clock,
-            entropy,
-            local_zone,
-            outside_reads,
-            zone_source,
-            host_args,
-            slow,
-            shapes,
-            next_version,
-            prelude_globals,
-            tramp,
-            missing,
-            empty_tuple,
-            shared_chars,
-            post,
-            completion_text,
-            want_text,
-            int_bits_text,
-            host_text,
-            report_cap,
-            report_cut,
-            report_steps,
-            name_error_built,
-            gc_stress,
-            gc_wait,
-            gc_release,
-            gc_owed,
-            gc_off,
-            gc_yield,
-            oom_wait,
-            oom_rerun,
-            oom_rerun_at,
-            oom_defer_at,
-            hand_off_refused,
-            consumed_at,
-            tick_epoch,
-            gc_inc_stress,
-            consumed,
-            partial,
-            conts,
-            cont_free,
-            ctors,
-            sbuf,
-            stdlib,
-            std_codes,
-            std_globals,
-            prelude_unpack,
-            std_scratch,
-            module_cache: _,
-            host_code_in_snapshots,
-            unpackers,
-            synth,
-            call_log,
-            fresh,
-            gens,
-            gens_at,
-            dead_cache,
-            known_modules,
+            exec:
+                ExecState {
+                    stack,
+                    depth,
+                    specials,
+                    frame_base,
+                    saved,
+                    handled,
+                    exc,
+                    memory_error,
+                    request,
+                    slow,
+                    direct_call,
+                    conts,
+                    cont_free,
+                    tramp,
+                    consumed,
+                    consumed_at,
+                    partial,
+                },
+            code:
+                CodeState {
+                    codes,
+                    ics,
+                    gver,
+                    bver,
+                    types,
+                    globals,
+                    builtins,
+                    prelude_globals,
+                    sources,
+                    shapes,
+                    next_version,
+                    dunders,
+                    ctors,
+                    synth,
+                    code_charge,
+                    code_kept,
+                    code_sums,
+                },
+            limits:
+                FuelState {
+                    recursion_limit,
+                    recursion_ceiling,
+                    fuel,
+                    ticks,
+                    tick_period,
+                    tick_spare,
+                    sp_phase,
+                    tick_epoch,
+                    fuel_overdraft,
+                    fuel_wanted,
+                    afford,
+                    long_work,
+                    burned,
+                    check_before,
+                    long_build,
+                    text_over,
+                    work,
+                },
+            gc:
+                GcState {
+                    gc_pending,
+                    gc_wait,
+                    gc_release,
+                    gc_owed,
+                    gc_off,
+                    gc_yield,
+                    gc_stress,
+                    gc_inc_stress,
+                    oom_wait,
+                    oom_rerun,
+                    oom_rerun_at,
+                    hand_off_refused,
+                    oom_defer_at,
+                    gens,
+                    gens_at,
+                    dead_cache,
+                },
+            sched:
+                Scheduler {
+                    tasks,
+                    task_hint,
+                    parked_bytes,
+                    cur,
+                    ready,
+                    blocked,
+                    blocked_holes,
+                    gathers,
+                    gathers_holes,
+                    iter_left,
+                    iter_open,
+                    stop_wait,
+                    cb_slots,
+                    callback_queue,
+                    sched_turns,
+                    task_counter,
+                    task_names,
+                    context,
+                    escape,
+                    cancelling,
+                    run_handled,
+                    unretrieved,
+                    loop_flags,
+                    asyncgens_listed,
+                    futures,
+                    seq,
+                    vclock,
+                    fresh,
+                },
+            host:
+                HostState {
+                    next_call,
+                    host_call,
+                    host_modules,
+                    host_ids,
+                    host_classes: _,
+                    host_args,
+                    call_log,
+                    host_code_in_snapshots,
+                    output,
+                    park: _,
+                    clock,
+                    deadline,
+                    wall_clock,
+                    entropy,
+                    local_zone,
+                    outside_reads,
+                    zone_source,
+                    module_cache: _,
+                },
+            modules:
+                ModuleState {
+                    modules,
+                    stdlib,
+                    std_codes,
+                    std_globals,
+                    prelude_unpack,
+                    std_scratch,
+                    unpackers,
+                    known_modules,
+                },
+            render:
+                RenderState {
+                    missing,
+                    empty_tuple,
+                    shared_chars,
+                    sbuf,
+                    post,
+                    completion_text,
+                    want_text,
+                    int_bits_text,
+                    host_text,
+                    report_cap,
+                    report_cut,
+                    report_steps,
+                    name_error_built,
+                },
         } = self;
         Vm {
             heap: heap.fork(),
-            stack: copy_vec(stack),
-            depth: *depth,
-            specials: copy_vec(specials),
-            frame_base: *frame_base,
-            // Each code object is copied, not shared: code reclamation
-            // marks and renumbers only codes it owns alone (`Arc::get_mut`),
-            // so a shared one would be left out of a copy's compaction and
-            // its image (a corrupt `code values` on restore [M]). A new
-            // session holds only the trampoline.
-            codes: {
-                let mut copy = Vec::with_capacity(codes.capacity());
-                copy.extend(codes.iter().map(|c| Arc::new(CodeObj::clone(c))));
-                Arc::new(copy)
+            exec: ExecState {
+                stack: copy_vec(stack),
+                depth: *depth,
+                specials: copy_vec(specials),
+                frame_base: *frame_base,
+                saved: saved.clone(),
+                handled: *handled,
+                exc: *exc,
+                memory_error: *memory_error,
+                request: {
+                    debug_assert!(request.is_none());
+                    None
+                },
+                slow: *slow,
+                direct_call: *direct_call,
+                conts: copy_vec(conts),
+                cont_free: copy_vec(cont_free),
+                tramp: *tramp,
+                consumed: {
+                    debug_assert!(consumed.is_empty());
+                    Vec::with_capacity(consumed.capacity())
+                },
+                consumed_at: *consumed_at,
+                partial: {
+                    debug_assert!(partial.is_none());
+                    None
+                },
             },
-            code_charge: *code_charge,
-            code_kept: *code_kept,
-            code_sums: *code_sums,
-            ics: copy_vec(ics),
-            host_classes: Vec::new(),
-            globals: *globals,
-            builtins: *builtins,
-            gver: *gver,
-            dunders: copy_vec(dunders),
-            bver: *bver,
-            types: copy_vec(types),
-            handled: *handled,
-            exc: *exc,
-            memory_error: *memory_error,
-            sources: {
-                debug_assert!(sources.is_empty());
-                Vec::with_capacity(sources.capacity())
+            code: CodeState {
+                // Each code object is copied, not shared: code reclamation
+                // marks and renumbers only codes it owns alone (`Arc::get_mut`),
+                // so a shared one would be left out of a copy's compaction and
+                // its image (a corrupt `code values` on restore [M]). A new
+                // session holds only the trampoline.
+                codes: {
+                    let mut copy = Vec::with_capacity(codes.capacity());
+                    copy.extend(codes.iter().map(|c| Arc::new(CodeObj::clone(c))));
+                    Arc::new(copy)
+                },
+                ics: copy_vec(ics),
+                gver: *gver,
+                bver: *bver,
+                types: copy_vec(types),
+                globals: *globals,
+                builtins: *builtins,
+                prelude_globals: *prelude_globals,
+                sources: {
+                    debug_assert!(sources.is_empty());
+                    Vec::with_capacity(sources.capacity())
+                },
+                shapes: {
+                    let mut copy = Vec::with_capacity(shapes.capacity());
+                    copy.extend(shapes.iter().map(|s| crate::class::Shape {
+                        names: copy_vec(&s.names),
+                        trans: copy_vec(&s.trans),
+                        reclaim_index: s.reclaim_index,
+                    }));
+                    copy
+                },
+                next_version: *next_version,
+                dunders: copy_vec(dunders),
+                ctors: copy_vec(ctors),
+                synth: copy_vec(synth),
+                code_charge: *code_charge,
+                code_kept: *code_kept,
+                code_sums: *code_sums,
             },
-            output: {
-                debug_assert!(output.is_none());
-                None
+            limits: FuelState {
+                recursion_limit: *recursion_limit,
+                recursion_ceiling: *recursion_ceiling,
+                fuel: *fuel,
+                ticks: *ticks,
+                tick_period: *tick_period,
+                tick_spare: *tick_spare,
+                sp_phase: *sp_phase,
+                tick_epoch: *tick_epoch,
+                fuel_overdraft: *fuel_overdraft,
+                fuel_wanted: *fuel_wanted,
+                afford: *afford,
+                long_work: *long_work,
+                burned: *burned,
+                check_before: *check_before,
+                long_build: *long_build,
+                text_over: core::cell::Cell::new(text_over.get()),
+                work: core::cell::Cell::new(work.get()),
             },
-            recursion_limit: *recursion_limit,
-            recursion_ceiling: *recursion_ceiling,
-            fuel: *fuel,
-            ticks: *ticks,
-            tick_period: *tick_period,
-            tick_spare: *tick_spare,
-            sp_phase: *sp_phase,
-            fuel_overdraft: *fuel_overdraft,
-            saved: saved.clone(),
-            gc_pending: *gc_pending,
-            fuel_wanted: *fuel_wanted,
-            afford: *afford,
-            long_work: *long_work,
-            burned: *burned,
-            check_before: *check_before,
-            long_build: *long_build,
-            text_over: core::cell::Cell::new(text_over.get()),
-            work: core::cell::Cell::new(work.get()),
-            direct_call: *direct_call,
-            tasks: {
-                debug_assert!(tasks.is_empty());
-                Vec::with_capacity(tasks.capacity())
+            gc: GcState {
+                gc_pending: *gc_pending,
+                gc_wait: *gc_wait,
+                gc_release: *gc_release,
+                gc_owed: *gc_owed,
+                gc_off: *gc_off,
+                gc_yield: *gc_yield,
+                gc_stress: *gc_stress,
+                gc_inc_stress: *gc_inc_stress,
+                oom_wait: *oom_wait,
+                oom_rerun: *oom_rerun,
+                oom_rerun_at: *oom_rerun_at,
+                hand_off_refused: *hand_off_refused,
+                oom_defer_at: *oom_defer_at,
+                gens: copy_vec(gens),
+                gens_at: *gens_at,
+                dead_cache: copy_vec(dead_cache),
             },
-            task_hint: *task_hint,
-            parked_bytes: *parked_bytes,
-            cur: *cur,
-            ready: {
-                debug_assert!(ready.is_empty());
-                VecDeque::with_capacity(ready.capacity())
+            sched: Scheduler {
+                tasks: {
+                    debug_assert!(tasks.is_empty());
+                    Vec::with_capacity(tasks.capacity())
+                },
+                task_hint: *task_hint,
+                parked_bytes: *parked_bytes,
+                cur: *cur,
+                ready: {
+                    debug_assert!(ready.is_empty());
+                    VecDeque::with_capacity(ready.capacity())
+                },
+                blocked: copy_vec(blocked),
+                blocked_holes: *blocked_holes,
+                gathers: copy_vec(gathers),
+                gathers_holes: *gathers_holes,
+                iter_left: *iter_left,
+                iter_open: *iter_open,
+                stop_wait: *stop_wait,
+                cb_slots: *cb_slots,
+                callback_queue: *callback_queue,
+                sched_turns: *sched_turns,
+                task_counter: *task_counter,
+                task_names: *task_names,
+                context: *context,
+                escape: *escape,
+                cancelling: *cancelling,
+                run_handled: *run_handled,
+                unretrieved: copy_vec(unretrieved),
+                loop_flags: *loop_flags,
+                asyncgens_listed: *asyncgens_listed,
+                futures: copy_vec(futures),
+                seq: *seq,
+                vclock: *vclock,
+                fresh: copy_vec(fresh),
             },
-            blocked: copy_vec(blocked),
-            blocked_holes: *blocked_holes,
-            gathers: copy_vec(gathers),
-            gathers_holes: *gathers_holes,
-            iter_left: *iter_left,
-            iter_open: *iter_open,
-            stop_wait: *stop_wait,
-            cb_slots: *cb_slots,
-            callback_queue: *callback_queue,
-            sched_turns: *sched_turns,
-            task_counter: *task_counter,
-            task_names: *task_names,
-            context: *context,
-            escape: *escape,
-            cancelling: *cancelling,
-            run_handled: *run_handled,
-            unretrieved: copy_vec(unretrieved),
-            loop_flags: *loop_flags,
-            asyncgens_listed: *asyncgens_listed,
-            futures: copy_vec(futures),
-            seq: *seq,
-            vclock: *vclock,
-            next_call: *next_call,
-            host_call: *host_call,
-            request: {
-                debug_assert!(request.is_none());
-                None
+            host: HostState {
+                next_call: *next_call,
+                host_call: *host_call,
+                host_modules: copy_vec(host_modules),
+                host_ids: copy_vec(host_ids),
+                host_classes: Vec::new(),
+                host_args: *host_args,
+                call_log: copy_vec(call_log),
+                host_code_in_snapshots: *host_code_in_snapshots,
+                output: {
+                    debug_assert!(output.is_none());
+                    None
+                },
+                park: Arc::new(AtomicBool::new(false)),
+                clock: {
+                    debug_assert!(clock.is_none());
+                    None
+                },
+                deadline: *deadline,
+                wall_clock: {
+                    debug_assert!(wall_clock.is_none());
+                    None
+                },
+                entropy: {
+                    debug_assert!(entropy.is_none());
+                    None
+                },
+                local_zone: local_zone.clone(),
+                outside_reads: *outside_reads,
+                zone_source: {
+                    debug_assert!(zone_source.is_none());
+                    None
+                },
+                module_cache,
             },
-            modules: *modules,
-            host_modules: copy_vec(host_modules),
-            host_ids: copy_vec(host_ids),
-            park: Arc::new(AtomicBool::new(false)),
-            clock: {
-                debug_assert!(clock.is_none());
-                None
+            modules: ModuleState {
+                modules: *modules,
+                stdlib,
+                std_codes: copy_vec(std_codes),
+                std_globals: copy_vec(std_globals),
+                prelude_unpack: *prelude_unpack,
+                std_scratch: *std_scratch,
+                unpackers: unpackers.clone(),
+                known_modules,
             },
-            deadline: *deadline,
-            wall_clock: {
-                debug_assert!(wall_clock.is_none());
-                None
+            render: RenderState {
+                missing: *missing,
+                empty_tuple: *empty_tuple,
+                shared_chars: copy_vec(shared_chars),
+                sbuf: sbuf.fork(),
+                post: *post,
+                completion_text: *completion_text,
+                want_text: *want_text,
+                int_bits_text: *int_bits_text,
+                host_text: *host_text,
+                report_cap: *report_cap,
+                report_cut: *report_cut,
+                report_steps: *report_steps,
+                name_error_built: *name_error_built,
             },
-            entropy: {
-                debug_assert!(entropy.is_none());
-                None
-            },
-            local_zone: local_zone.clone(),
-            outside_reads: *outside_reads,
-            zone_source: {
-                debug_assert!(zone_source.is_none());
-                None
-            },
-            host_args: *host_args,
-            slow: *slow,
-            shapes: {
-                let mut copy = Vec::with_capacity(shapes.capacity());
-                copy.extend(shapes.iter().map(|s| crate::class::Shape {
-                    names: copy_vec(&s.names),
-                    trans: copy_vec(&s.trans),
-                    reclaim_index: s.reclaim_index,
-                }));
-                copy
-            },
-            next_version: *next_version,
-            prelude_globals: *prelude_globals,
-            tramp: *tramp,
-            missing: *missing,
-            empty_tuple: *empty_tuple,
-            shared_chars: copy_vec(shared_chars),
-            post: *post,
-            completion_text: *completion_text,
-            want_text: *want_text,
-            int_bits_text: *int_bits_text,
-            host_text: *host_text,
-            report_cap: *report_cap,
-            report_cut: *report_cut,
-            report_steps: *report_steps,
-            name_error_built: *name_error_built,
-            gc_stress: *gc_stress,
-            gc_wait: *gc_wait,
-            gc_release: *gc_release,
-            gc_owed: *gc_owed,
-            gc_off: *gc_off,
-            gc_yield: *gc_yield,
-            oom_wait: *oom_wait,
-            oom_rerun: *oom_rerun,
-            oom_rerun_at: *oom_rerun_at,
-            oom_defer_at: *oom_defer_at,
-            hand_off_refused: *hand_off_refused,
-            consumed_at: *consumed_at,
-            tick_epoch: *tick_epoch,
-            gc_inc_stress: *gc_inc_stress,
-            consumed: {
-                debug_assert!(consumed.is_empty());
-                Vec::with_capacity(consumed.capacity())
-            },
-            partial: {
-                debug_assert!(partial.is_none());
-                None
-            },
-            conts: copy_vec(conts),
-            cont_free: copy_vec(cont_free),
-            ctors: copy_vec(ctors),
-            sbuf: sbuf.fork(),
-            stdlib,
-            std_codes: copy_vec(std_codes),
-            std_globals: copy_vec(std_globals),
-            prelude_unpack: *prelude_unpack,
-            std_scratch: *std_scratch,
-            module_cache,
-            host_code_in_snapshots: *host_code_in_snapshots,
-            unpackers: unpackers.clone(),
-            synth: copy_vec(synth),
-            call_log: copy_vec(call_log),
-            fresh: copy_vec(fresh),
-            gens: copy_vec(gens),
-            gens_at: *gens_at,
-            dead_cache: copy_vec(dead_cache),
-            known_modules,
         }
     }
 
@@ -1908,23 +2013,23 @@ impl Vm {
                 let res = self.heap.alloc_init(ty::TYPE, 0, &[name], &[t as u64]);
                 self.hx_hot(res)
             }?;
-            self.types.push(Value::from_ref(r, ty::TYPE as u8));
+            self.code.types.push(Value::from_ref(r, ty::TYPE as u8));
         }
-        self.builtins = self.new_dict_hot()?;
+        self.code.builtins = self.new_dict_hot()?;
         crate::builtins::install(self)?;
         self.fresh_globals()?;
-        self.shapes.push(crate::class::Shape::default());
-        self.tramp = self.add_trampoline();
+        self.code.shapes.push(crate::class::Shape::default());
+        self.exec.tramp = self.add_trampoline();
         let obj = self.type_obj(T::object);
-        self.missing = self.new_instance(obj, 0)?;
-        self.empty_tuple = self.alloc_tuple_hot(&[])?;
+        self.render.missing = self.new_instance(obj, 0)?;
+        self.render.empty_tuple = self.alloc_tuple_hot(&[])?;
         // Room for what `init_prelude` binds: growing to it from 8 entries
         // cost startup about 15k Ir [M].
-        self.prelude_globals = self.new_globals_dict(64)?;
+        self.code.prelude_globals = self.new_globals_dict(64)?;
         self.init_prelude()?;
         let args = self.alloc_tuple_hot(&[])?;
-        let t = self.types[T::MemoryError as usize];
-        self.memory_error = self.alloc_exc(t, args)?;
+        let t = self.code.types[T::MemoryError as usize];
+        self.exec.memory_error = self.alloc_exc(t, args)?;
         Ok(())
     }
 
@@ -1938,11 +2043,11 @@ impl Vm {
         let n = self.intern_hot("__name__")?;
         let m = self.intern_hot("__main__")?;
         self.dict_set(g, n, m)?;
-        self.globals = g;
-        self.modules = modules;
-        self.std_globals.fill(Value::NONE);
-        self.gver = self.gver.wrapping_add(1);
-        self.ics.fill(Ic::Empty);
+        self.code.globals = g;
+        self.modules.modules = modules;
+        self.modules.std_globals.fill(Value::NONE);
+        self.code.gver = self.code.gver.wrapping_add(1);
+        self.code.ics.fill(Ic::Empty);
         Ok(())
     }
 
@@ -1960,13 +2065,14 @@ impl Vm {
     #[inline]
     pub(crate) fn globals_of(&self, c: &CodeObj) -> Value {
         match c.gslot {
-            GSLOT_USER => self.globals,
-            GSLOT_PRELUDE => self.prelude_globals,
+            GSLOT_USER => self.code.globals,
+            GSLOT_PRELUDE => self.code.prelude_globals,
             k => self
+                .modules
                 .std_globals
                 .get((k - GSLOT_STD) as usize)
                 .copied()
-                .unwrap_or(self.globals),
+                .unwrap_or(self.code.globals),
         }
     }
 
@@ -1986,7 +2092,7 @@ impl Vm {
         // allocates, so a collection can help its rerun.
         self.heap.idle_collected = false;
         let set = self.between_cells(|vm| {
-            let g = vm.globals;
+            let g = vm.code.globals;
             for (key, v) in [("__name__", name), ("__file__", file)] {
                 let k = vm.intern_hot(key)?;
                 match v {
@@ -2005,21 +2111,21 @@ impl Vm {
         // later step was refused: `__name__` may be deleted already.
         self.heap.idle_collected = false;
         set?;
-        self.gver = self.gver.wrapping_add(1);
-        self.ics.fill(Ic::Empty);
+        self.code.gver = self.code.gver.wrapping_add(1);
+        self.code.ics.fill(Ic::Empty);
         Ok(())
     }
 
     /// Sets the callback that receives `print` and stream output.
     pub fn set_output(&mut self, out: Output) {
-        self.output = Some(out);
+        self.host.output = Some(out);
     }
 
     /// Changes the fuel budget (`None` = unlimited). One unit is one
     /// safepoint (a call or a backward jump), plus what natives charge.
     pub fn set_fuel(&mut self, fuel: Option<u64>) {
-        self.fuel = fuel;
-        self.fuel_overdraft = 0;
+        self.limits.fuel = fuel;
+        self.limits.fuel_overdraft = 0;
         self.reset_ticks();
     }
 
@@ -2027,7 +2133,7 @@ impl Vm {
     /// `sys.setrecursionlimit` cannot raise).
     #[must_use]
     pub fn recursion_ceiling(&self) -> u32 {
-        self.recursion_ceiling
+        self.limits.recursion_ceiling
     }
 
     /// Exact fuel accounting since the last [`Vm::set_fuel`]: the fuel
@@ -2036,12 +2142,14 @@ impl Vm {
     #[must_use]
     pub fn fuel_account(&self) -> (Option<u64>, u64) {
         let used = self.ticks_used();
-        match self.fuel {
+        match self.limits.fuel {
             Some(f) => (
                 Some(f.saturating_sub(used)),
-                self.fuel_overdraft.saturating_add(used.saturating_sub(f)),
+                self.limits
+                    .fuel_overdraft
+                    .saturating_add(used.saturating_sub(f)),
             ),
-            None => (None, self.fuel_overdraft),
+            None => (None, self.limits.fuel_overdraft),
         }
     }
 
@@ -2054,7 +2162,7 @@ impl Vm {
     /// resuming) carries live marks into it (`Vm::reset_ticks`), so where
     /// a host's fuel slices end does not move them, and no hot path pays.
     pub(crate) fn op_stamp(&self) -> u64 {
-        (u64::from(self.tick_epoch) << 32) | (self.ticks_used() & 0xFFFF_FFFF)
+        (u64::from(self.limits.tick_epoch) << 32) | (self.ticks_used() & 0xFFFF_FFFF)
     }
 
     /// Instruction `st.pc` of code `st.ci`, for `oom_rerun_at`.
@@ -2065,16 +2173,16 @@ impl Vm {
     /// Drops what an earlier instruction's builtin consumed.
     pub(crate) fn fresh_consumed(&mut self) {
         let now = self.op_stamp();
-        if self.consumed_at != now {
-            self.consumed.clear();
-            self.consumed_at = now;
+        if self.exec.consumed_at != now {
+            self.exec.consumed.clear();
+            self.exec.consumed_at = now;
         }
     }
 
     /// The safepoints run since the last check.
     pub(crate) fn ticks_used(&self) -> u64 {
-        let left = (self.ticks + self.tick_spare).max(0);
-        u64::from((self.tick_period - left).unsigned_abs())
+        let left = (self.limits.ticks + self.limits.tick_spare).max(0);
+        u64::from((self.limits.tick_period - left).unsigned_abs())
     }
 
     /// Charges the safepoints run since the last check and starts a new
@@ -2088,9 +2196,12 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn charge_ticks(&mut self) {
         let used = self.ticks_used();
-        if let Some(f) = self.fuel {
-            self.fuel = Some(f.saturating_sub(used));
-            self.fuel_overdraft = self.fuel_overdraft.saturating_add(used.saturating_sub(f));
+        if let Some(f) = self.limits.fuel {
+            self.limits.fuel = Some(f.saturating_sub(used));
+            self.limits.fuel_overdraft = self
+                .limits
+                .fuel_overdraft
+                .saturating_add(used.saturating_sub(f));
         }
         self.reset_ticks();
     }
@@ -2102,13 +2213,13 @@ impl Vm {
     /// overdraft); a host enforcing a budget stops instead of resuming.
     #[must_use]
     pub fn fuel_wanted(&self) -> u64 {
-        self.fuel_wanted
+        self.limits.fuel_wanted
     }
 
     /// Fuel left (`None` = unlimited), as of the last safepoint check.
     #[must_use]
     pub fn fuel(&self) -> Option<u64> {
-        self.fuel
+        self.limits.fuel
     }
 
     /// What the cell is stopped at: a park and a host call save the
@@ -2116,10 +2227,10 @@ impl Vm {
     /// cell's tasks still held.
     #[must_use]
     pub fn stopped(&self) -> Stopped {
-        match (&self.saved, self.host_call) {
+        match (&self.exec.saved, self.host.host_call) {
             (Some(_), Some((id, _))) => Stopped::HostCall(id),
             (Some(_), None) => Stopped::Parked,
-            (None, None) if self.tasks.is_empty() => Stopped::Idle,
+            (None, None) if self.sched.tasks.is_empty() => Stopped::Idle,
             (None, None) => Stopped::Waiting,
             (None, Some(_)) => Stopped::Inconsistent,
         }
@@ -2132,43 +2243,43 @@ impl Vm {
     /// to check (`Vm::burn`).
     pub(crate) fn reset_ticks(&mut self) {
         let was = self.op_stamp();
-        self.tick_epoch = self.tick_epoch.wrapping_add(1);
+        self.limits.tick_epoch = self.limits.tick_epoch.wrapping_add(1);
         // `ticks_used() <= tick_period <= TICKS - sp_phase`.
         let used = i32::try_from(self.ticks_used()).unwrap_or(0);
-        self.sp_phase = (self.sp_phase + used) % TICKS;
-        let to_boundary = TICKS - self.sp_phase;
-        let p = match self.fuel {
-            _ if self.gc_stress || self.gc_inc_stress => 1,
+        self.limits.sp_phase = (self.limits.sp_phase + used) % TICKS;
+        let to_boundary = TICKS - self.limits.sp_phase;
+        let p = match self.limits.fuel {
+            _ if self.gc.gc_stress || self.gc.gc_inc_stress => 1,
             Some(f) => i32::try_from(f.min(to_boundary.unsigned_abs().into())).unwrap_or(TICKS),
             None => to_boundary,
         };
-        self.tick_period = p.max(1);
-        self.ticks = self.tick_period;
-        self.tick_spare = 0;
-        if self.gc_pending {
-            self.tick_spare = self.ticks;
-            self.ticks = 0;
+        self.limits.tick_period = p.max(1);
+        self.limits.ticks = self.limits.tick_period;
+        self.limits.tick_spare = 0;
+        if self.gc.gc_pending {
+            self.limits.tick_spare = self.limits.ticks;
+            self.limits.ticks = 0;
         }
-        if self.burned > 64 {
+        if self.limits.burned > 64 {
             self.force_check();
         }
         // Marks of the instruction running now stay its own.
         let now = self.op_stamp();
-        if self.oom_rerun == was {
-            self.oom_rerun = now;
+        if self.gc.oom_rerun == was {
+            self.gc.oom_rerun = now;
         }
-        if self.consumed_at == was {
-            self.consumed_at = now;
+        if self.exec.consumed_at == was {
+            self.exec.consumed_at = now;
         }
     }
 
     /// Makes the next safepoint check. The ticks this skips do not run, so
     /// the period shrinks with them: the check charges only those that did.
     pub(crate) fn force_check(&mut self) {
-        let left = (self.ticks + self.tick_spare).max(0);
-        self.ticks = self.ticks.min(1);
-        self.tick_spare = self.tick_spare.min(1);
-        self.tick_period -= left - (self.ticks + self.tick_spare).max(0);
+        let left = (self.limits.ticks + self.limits.tick_spare).max(0);
+        self.limits.ticks = self.limits.ticks.min(1);
+        self.limits.tick_spare = self.limits.tick_spare.min(1);
+        self.limits.tick_period -= left - (self.limits.ticks + self.limits.tick_spare).max(0);
     }
 
     /// Whether the check being made is one every run of the cell makes at
@@ -2187,13 +2298,13 @@ impl Vm {
     pub(crate) fn regular_check(&mut self) -> bool {
         // The phase `reset_ticks` is about to reach.
         let used = i32::try_from(self.ticks_used()).unwrap_or(0);
-        let regular = (used > 0 && (self.sp_phase + used) % TICKS == 0)
-            || self.burned > 64
-            || self.gc_stress
-            || self.gc_inc_stress;
+        let regular = (used > 0 && (self.limits.sp_phase + used) % TICKS == 0)
+            || self.limits.burned > 64
+            || self.gc.gc_stress
+            || self.gc.gc_inc_stress;
         if regular {
-            self.burned = 0;
-            self.long_work = false;
+            self.limits.burned = 0;
+            self.limits.long_work = false;
         }
         regular
     }
@@ -2201,10 +2312,10 @@ impl Vm {
     /// Asks for a collection at the next safepoint. Private: guest code
     /// asks through [`Vm::guest_collection`], which charges for it.
     fn request_gc(&mut self) {
-        if !self.gc_pending {
-            self.gc_pending = true;
-            self.tick_spare = self.ticks;
-            self.ticks = 0;
+        if !self.gc.gc_pending {
+            self.gc.gc_pending = true;
+            self.limits.tick_spare = self.limits.ticks;
+            self.limits.ticks = 0;
         }
     }
 
@@ -2216,8 +2327,8 @@ impl Vm {
     /// always waits for one that starts after it (`fresh`).
     fn collect_in_steps(&mut self, fresh: bool) {
         let n = self.heap.stats().collections;
-        if fresh || self.gc_wait <= n {
-            self.gc_wait = n + 1 + u64::from(self.heap.marking());
+        if fresh || self.gc.gc_wait <= n {
+            self.gc.gc_wait = n + 1 + u64::from(self.heap.marking());
             self.heap.force_collection();
         }
         self.request_gc();
@@ -2227,7 +2338,7 @@ impl Vm {
     /// running; if so, the next safepoint runs its next step.
     pub(crate) fn gc_waiting(&mut self) -> bool {
         if !self.gc_held() {
-            self.gc_wait = 0;
+            self.gc.gc_wait = 0;
             return false;
         }
         self.request_gc();
@@ -2241,8 +2352,8 @@ impl Vm {
     /// fuel. A full collection that ran meanwhile (a snapshot's, or one
     /// between cells) leaves nothing to step: it ended the wait.
     pub(crate) fn gc_held(&self) -> bool {
-        self.gc_wait != 0
-            && self.heap.stats().collections < self.gc_wait
+        self.gc.gc_wait != 0
+            && self.heap.stats().collections < self.gc.gc_wait
             && (self.heap.marking() || self.heap.sweeping() || self.heap.should_collect())
     }
 
@@ -2416,7 +2527,7 @@ impl Vm {
     pub(crate) fn oom_retry_op(&mut self, a: Value, inplace: bool) {
         // A native handing the operation to its prelude twin (`slow`)
         // raised nothing: `exc` is stale.
-        if self.slow {
+        if self.exec.slow {
             return;
         }
         // A builtin-type subclass's instance changes its backing object.
@@ -2458,9 +2569,10 @@ impl Vm {
         use mm_compile::bytecode::{op, operand};
         let seq = |v: Value| v.is_obj_kind(ty::LIST as u8) || v.is_obj_kind(ty::TUPLE as u8);
         let Some(bc) = self
+            .code
             .codes
             .get(st.ci as usize)
-            .filter(|_| st.ci != self.tramp)
+            .filter(|_| st.ci != self.exec.tramp)
             .map(|c| &c.code.bytecode)
         else {
             return false;
@@ -2525,14 +2637,17 @@ impl Vm {
             // shorter it did not start. Other calls of a builtin grow it
             // in `Vm::call_value`, which asks for the rerun itself.
             Some(o @ (op::CALL_METHOD | op::CALL_KW | op::CALL_METHOD_KW)) => self
+                .exec
                 .stack
                 .get(st.base + operand(bc, st.pc, 0))
                 .is_some_and(|&f| {
                     self.python_fn_of(f).is_some()
                         || (o == op::CALL_METHOD
                             && f.as_native().is_some()
-                            && self.stack.len()
-                                < st.base + self.codes[st.ci as usize].code.nregs as usize + 64)
+                            && self.exec.stack.len()
+                                < st.base
+                                    + self.code.codes[st.ci as usize].code.nregs as usize
+                                    + 64)
                 }),
             // An `async with` exit (b 2 and 3) of a coroutine function
             // only makes its coroutine, an awaitable its check passes
@@ -2541,12 +2656,13 @@ impl Vm {
             Some(op::WITH_EXIT) => {
                 operand(bc, st.pc, 1) >= 2
                     && self
+                        .exec
                         .stack
                         .get(st.base + operand(bc, st.pc, 0))
                         .and_then(|&f| self.python_fn_of(f))
                         .and_then(|f| {
                             let cidx = self.raw(f.as_obj()?, fn_slot::CODE);
-                            self.codes.get(usize::try_from(cidx).ok()?)
+                            self.code.codes.get(usize::try_from(cidx).ok()?)
                         })
                         .is_some_and(|c| c.code.is_coroutine)
             }
@@ -2560,7 +2676,7 @@ impl Vm {
             // `CALL_METHOD` above.
             Some(o @ (op::CALL | op::CALL_EX)) => {
                 let at = st.base + operand(bc, st.pc, 0);
-                let f = self.stack.get(at).copied().unwrap_or(Value::NONE);
+                let f = self.exec.stack.get(at).copied().unwrap_or(Value::NONE);
                 let args = (at + 2)..(at + 2 + operand(bc, st.pc, 1));
                 let builtin = if o == op::CALL_EX && f.is_obj_kind(ty::BOUND as u8) {
                     self.vslot(f, 1).as_native()
@@ -2576,12 +2692,13 @@ impl Vm {
                         .is_some_and(Self::native_pure)
                     || (o == op::CALL
                         && (self.call_only_allocates(f, args)
-                            || (self.hand_off_refused == self.op_stamp()
+                            || (self.gc.hand_off_refused == self.op_stamp()
                                 && self.type_of_typeobj(f).is_some())))
             }
             // A subscript read of a builtin container builds only its
             // result (a slice); a user `__getitem__` runs as a request.
             Some(op::GET_ITEM) => self
+                .exec
                 .stack
                 .get(st.base + operand(bc, st.pc, 0))
                 .is_some_and(|&o| self.user_class(o).is_none() && !Self::is_class(o)),
@@ -2592,7 +2709,7 @@ impl Vm {
         }
         // The caller waits for the collection itself.
         let retry = self.oom_retry_if(true, Self::op_at(st));
-        self.oom_wait = false;
+        self.gc.oom_wait = false;
         retry
     }
 
@@ -2647,7 +2764,7 @@ impl Vm {
         }
         match self.type_of_typeobj(f) {
             Some(t) if t.is_exception() => true,
-            Some(t @ (T::str | T::int | T::float)) => self.stack.get(args).is_some_and(|a| {
+            Some(t @ (T::str | T::int | T::float)) => self.exec.stack.get(args).is_some_and(|a| {
                 a.iter()
                     .all(|&v| Self::plain_scalar(v) || (t == T::str && self.exc_str_plain(v)))
             }),
@@ -2668,7 +2785,9 @@ impl Vm {
     #[cold]
     #[inline(never)]
     pub(crate) fn oom_retry_expansion(&mut self, st: &State, pc: usize) -> Raised {
-        if st.ci != self.tramp && !self.oom_retry_if(true, (u64::from(st.ci) << 32) | pc as u64) {
+        if st.ci != self.exec.tramp
+            && !self.oom_retry_if(true, (u64::from(st.ci) << 32) | pc as u64)
+        {
             let _ = self.heap.refuse(u64::MAX);
         }
         Raised
@@ -2690,12 +2809,12 @@ impl Vm {
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn oom_defer(&mut self) -> bool {
-        if self.exc_type(self.exc) != T::MemoryError || !self.room_may_help() {
+        if self.exc_type(self.exec.exc) != T::MemoryError || !self.room_may_help() {
             return false;
         }
-        self.exc = Value::NONE;
+        self.exec.exc = Value::NONE;
         self.guest_collection(GuestGc::Retry);
-        self.oom_defer_at = self.gc_wait;
+        self.gc.oom_defer_at = self.gc.gc_wait;
         true
     }
 
@@ -2719,7 +2838,7 @@ impl Vm {
     /// collect [M, reviewer: 565M units, heap unchanged].
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn oom_deferred(&self) -> bool {
-        self.oom_defer_at > self.heap.stats().collections && self.gc_held()
+        self.gc.oom_defer_at > self.heap.stats().collections && self.gc_held()
     }
 
     /// What an operation pays for a full collection it asks for out of
@@ -2748,7 +2867,7 @@ impl Vm {
         match why {
             GuestGc::Refused(false) => {}
             GuestGc::Refused(true) => {
-                if !self.gc_pending {
+                if !self.gc.gc_pending {
                     self.burn(self.collection_charge());
                 }
                 self.request_gc();
@@ -2757,11 +2876,11 @@ impl Vm {
                 self.heap.take_refused();
                 self.burn(self.collection_charge());
                 self.heap.restart_collection();
-                self.gc_release = true;
+                self.gc.gc_release = true;
                 self.collect_in_steps(false);
             }
             GuestGc::Result(paid) => {
-                if self.gc_wait <= self.heap.stats().collections
+                if self.gc.gc_wait <= self.heap.stats().collections
                     && self.heap.allocated_since_own_gc() < self.heap.memory_limit() / 64
                 {
                     self.burn(self.collection_charge().saturating_sub(paid));
@@ -2770,7 +2889,7 @@ impl Vm {
             }
             GuestGc::Collect => {
                 self.burn(self.collection_charge());
-                self.gc_release = true;
+                self.gc.gc_release = true;
                 self.collect_in_steps(true);
             }
         }
@@ -2784,19 +2903,19 @@ impl Vm {
         // such a mark only: one failing in the same tick as an earlier
         // instruction's successful rerun (a slice, a spread), whose mark
         // names that instruction, is a first failure.
-        let rerun = core::mem::replace(&mut self.oom_rerun, u64::MAX) == self.op_stamp()
-            && [u64::MAX, at].contains(&self.oom_rerun_at);
+        let rerun = core::mem::replace(&mut self.gc.oom_rerun, u64::MAX) == self.op_stamp()
+            && [u64::MAX, at].contains(&self.gc.oom_rerun_at);
         let retry = !rerun
             && pure
-            && self.exc_type(self.exc) == T::MemoryError
+            && self.exc_type(self.exec.exc) == T::MemoryError
             && self.room_may_help()
-            && self.consumed.is_empty()
-            && self.partial.is_none();
+            && self.exec.consumed.is_empty()
+            && self.exec.partial.is_none();
         if retry {
             self.guest_collection(GuestGc::Retry);
-            self.oom_wait = true;
-            self.oom_rerun_at = at;
-        } else if rerun && self.exc_type(self.exc) == T::MemoryError {
+            self.gc.oom_wait = true;
+            self.gc.oom_rerun_at = at;
+        } else if rerun && self.exc_type(self.exec.exc) == T::MemoryError {
             // The rerun after its collection failed too: final, so its raise
             // asks for no second collection (as an expansion's, a start's).
             let _ = self.heap.refuse(u64::MAX);
@@ -2806,9 +2925,9 @@ impl Vm {
 
     /// Clears a requested collection, giving back the ticks it set aside.
     pub(crate) fn gc_requested_done(&mut self) {
-        self.gc_pending = false;
-        self.ticks += self.tick_spare;
-        self.tick_spare = 0;
+        self.gc.gc_pending = false;
+        self.limits.ticks += self.limits.tick_spare;
+        self.limits.tick_spare = 0;
     }
 
     /// The flag that parks the running cell at its next safepoint
@@ -2816,7 +2935,7 @@ impl Vm {
     /// clears it when it parks.
     #[must_use]
     pub fn park_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.park)
+        Arc::clone(&self.host.park)
     }
 
     /// GC stress (testing): every safepoint checks and collects, so a value
@@ -2827,7 +2946,7 @@ impl Vm {
     /// cases 425, 427, 463 and 466 took hours at every safepoint over a few
     /// MiB live, and the other 249 of 260 never pass 1 MiB \[M\].
     pub fn set_gc_stress(&mut self, on: bool) {
-        self.gc_stress = on;
+        self.gc.gc_stress = on;
         self.reset_ticks();
     }
 
@@ -2845,7 +2964,7 @@ impl Vm {
     /// advanced a few objects at every safepoint and checked against a full
     /// mark when it ends, so a write the dirty flags miss aborts.
     pub fn set_gc_inc_stress(&mut self, on: bool) {
-        self.gc_inc_stress = on;
+        self.gc.gc_inc_stress = on;
         if on {
             self.heap.set_incremental(16, 0);
             self.heap.set_incremental_verify(true);
@@ -2853,16 +2972,27 @@ impl Vm {
         self.reset_ticks();
     }
 
+    /// Disables or re-enables automatic collection starts (`SessionSettings::gc_off`).
+    pub fn set_gc_off(&mut self, off: bool) {
+        self.gc.gc_off = off;
+    }
+
+    /// Enables or disables yielding after a collection step under a fuel limit,
+    /// returning the previous setting (`Session::set_gc_yield`).
+    pub fn set_gc_yield(&mut self, on: bool) -> bool {
+        core::mem::replace(&mut self.gc.gc_yield, on)
+    }
+
     /// Sets the host clock the deadline is compared with.
     pub fn set_clock(&mut self, clock: Option<Clock>) {
-        self.clock = clock;
+        self.host.clock = clock;
     }
 
     /// Shares decoded bundled modules through `cache` (`None`: each
     /// session decodes its own). A session behaves the same either way:
     /// a cached module is charged the workspace its decoding took.
     pub fn set_module_cache(&mut self, cache: Option<Arc<dyn ModuleCache>>) {
-        self.module_cache = cache;
+        self.host.module_cache = cache;
     }
 
     /// Whether snapshots store the code of host modules' current
@@ -2870,53 +3000,53 @@ impl Vm {
     /// key, for images restored where the embedder cannot give it back
     /// cheaply. Not saved.
     pub fn set_host_code_in_snapshots(&mut self, on: bool) {
-        self.host_code_in_snapshots = on;
+        self.host.host_code_in_snapshots = on;
     }
 
     /// The cache [`Vm::set_module_cache`] set.
     #[must_use]
     pub fn module_cache(&self) -> Option<&Arc<dyn ModuleCache>> {
-        self.module_cache.as_ref()
+        self.host.module_cache.as_ref()
     }
 
     /// Sets the wall clock `time.time()`, `datetime.now()` and friends read
     /// (`None`: they raise `RuntimeError`). The engine has no clock of its
     /// own (docs/spec.md §10).
     pub fn set_wall_clock(&mut self, clock: Option<WallClock>) {
-        self.wall_clock = clock;
+        self.host.wall_clock = clock;
     }
 
     /// Sets the local time zone (TZif data, RFC 8536; `None`: UTC) that
     /// `time.localtime`, `time.mktime` and naive `datetime` conversions
     /// read when `time` is first imported. Saved in snapshots.
     pub fn set_local_zone(&mut self, tzif: Option<Vec<u8>>) {
-        self.local_zone = tzif;
+        self.host.local_zone = tzif;
     }
 
     /// Sets where `zoneinfo.ZoneInfo(key)` gets a zone's TZif data
     /// (`None`: no zones but `UTC`). Not saved in snapshots; zones already
     /// loaded are.
     pub fn set_zone_source(&mut self, source: Option<ZoneSource>) {
-        self.zone_source = source;
+        self.host.zone_source = source;
     }
 
     /// How many times guest code read the wall clock or entropy since the
     /// VM was made or read from an image.
     #[must_use]
     pub fn outside_reads(&self) -> u64 {
-        self.outside_reads
+        self.host.outside_reads
     }
 
     /// Sets the entropy source of `os.urandom`, unseeded `random` and
     /// `uuid.uuid4` (`None`: they raise `RuntimeError`).
     pub fn set_entropy(&mut self, entropy: Option<Entropy>) {
-        self.entropy = entropy;
+        self.host.entropy = entropy;
     }
 
     /// Parks with [`ParkReason::Deadline`] at the first safepoint where the
     /// clock reads at least `deadline`; one-shot (cleared when it fires).
     pub fn set_deadline(&mut self, deadline: Option<u64>) {
-        self.deadline = deadline;
+        self.host.deadline = deadline;
     }
 
     /// Starts rendering an uncaught exception for the host
@@ -2926,34 +3056,34 @@ impl Vm {
     /// exceptions), so the report is bounded however large the exception's
     /// values are. [`Vm::end_report`] ends it.
     pub fn begin_report(&mut self, cap: usize) {
-        self.report_cap = cap;
-        self.report_cut = false;
-        self.report_steps = 0;
+        self.render.report_cap = cap;
+        self.render.report_cut = false;
+        self.render.report_steps = 0;
     }
 
     /// Ends [`Vm::begin_report`]: whether rendering stopped early.
     pub fn end_report(&mut self) -> bool {
-        self.report_cap = usize::MAX;
-        core::mem::take(&mut self.report_cut)
+        self.render.report_cap = usize::MAX;
+        core::mem::take(&mut self.render.report_cut)
     }
 
     /// While a report renders: whether `len` bytes are past its cap or,
     /// with `long` (long work), the deadline has passed. Records the stop.
     pub(crate) fn report_stop(&mut self, len: usize, long: bool) -> bool {
-        if self.report_cap == usize::MAX {
+        if self.render.report_cap == usize::MAX {
             return false;
         }
         let late = long
-            && matches!((self.deadline, self.clock.as_ref()), (Some(d), Some(clock)) if clock() >= d);
-        if len > self.report_cap || late {
-            self.report_cut = true;
+            && matches!((self.host.deadline, self.host.clock.as_ref()), (Some(d), Some(clock)) if clock() >= d);
+        if len > self.render.report_cap || late {
+            self.render.report_cut = true;
         }
-        self.report_cut
+        self.render.report_cut
     }
 
     /// Writes `s` to the output callback.
     pub(crate) fn write_out(&mut self, stream: Stream, s: &str) {
-        if let Some(out) = self.output.as_mut() {
+        if let Some(out) = self.host.output.as_mut() {
             out(stream, s);
         }
     }
@@ -2988,9 +3118,9 @@ impl Vm {
         let r = match step(self) {
             Err(Raised)
                 if !idle
-                    && !self.gc_off
-                    && self.tasks.is_empty()
-                    && self.exc_type(self.exc) == T::MemoryError
+                    && !self.gc.gc_off
+                    && self.sched.tasks.is_empty()
+                    && self.exc_type(self.exec.exc) == T::MemoryError
                     && self.room_may_help() =>
             {
                 self.heap.take_refused();
@@ -3017,9 +3147,9 @@ impl Vm {
         source: &str,
         gslot: u32,
     ) -> Result<u32, Raised> {
-        let old_codes = self.codes.len();
-        let old_ics = self.ics.len();
-        let old_sources = self.sources.len();
+        let old_codes = self.code.codes.len();
+        let old_ics = self.code.ics.len();
+        let old_sources = self.code.sources.len();
         self.reserve_code(
             prog.codes
                 .iter()
@@ -3031,23 +3161,23 @@ impl Vm {
             // Exact growth keeps table capacities inside the admission estimate.
             let n_ics = prog.codes.iter().map(|c| u64::from(c.n_ics)).sum::<u64>();
             let n_ics = usize::try_from(n_ics).map_err(|_| self.err(T::MemoryError, ""))?;
-            if Arc::make_mut(&mut self.codes)
+            if Arc::make_mut(&mut self.code.codes)
                 .try_reserve_exact(prog.codes.len())
                 .is_err()
-                || self.sources.try_reserve_exact(1).is_err()
-                || self.ics.try_reserve_exact(n_ics).is_err()
+                || self.code.sources.try_reserve_exact(1).is_err()
+                || self.code.ics.try_reserve_exact(n_ics).is_err()
             {
                 return Err(self.err(T::MemoryError, ""));
             }
-            let src = u32::try_from(self.sources.len()).unwrap_or(u32::MAX);
-            self.sources.push(Source {
+            let src = u32::try_from(self.code.sources.len()).unwrap_or(u32::MAX);
+            self.code.sources.push(Source {
                 name: filename.into(),
                 text: source.into(),
                 host: None,
                 unit: None,
                 reclaim_index: 0,
             });
-            let module_base = u32::try_from(self.codes.len()).unwrap_or(u32::MAX);
+            let module_base = u32::try_from(self.code.codes.len()).unwrap_or(u32::MAX);
             let mut seen =
                 Interned::new(prog.codes.iter().map(|c| c.names.len() + 2).sum::<usize>());
             for code in &prog.codes {
@@ -3109,10 +3239,11 @@ impl Vm {
                         self.intern_shared(&mut seen, &code.qualname)?,
                     )
                 };
-                let ic_base = u32::try_from(self.ics.len()).unwrap_or(u32::MAX);
-                self.ics
+                let ic_base = u32::try_from(self.code.ics.len()).unwrap_or(u32::MAX);
+                self.code
+                    .ics
                     .extend(core::iter::repeat_n(Ic::Empty, code.n_ics as usize));
-                Arc::make_mut(&mut self.codes).push(Arc::new(CodeObj {
+                Arc::make_mut(&mut self.code.codes).push(Arc::new(CodeObj {
                     code: code.clone(),
                     consts,
                     names,
@@ -3130,13 +3261,13 @@ impl Vm {
             Ok(module_base + prog.entry)
         })();
         if loaded.is_err() {
-            self.code_sums = (0, 0, 0);
-            Arc::make_mut(&mut self.codes).truncate(old_codes);
-            self.ics.truncate(old_ics);
-            self.sources.truncate(old_sources);
-            Arc::make_mut(&mut self.codes).shrink_to_fit();
-            self.ics.shrink_to_fit();
-            self.sources.shrink_to_fit();
+            self.code.code_sums = (0, 0, 0);
+            Arc::make_mut(&mut self.code.codes).truncate(old_codes);
+            self.code.ics.truncate(old_ics);
+            self.code.sources.truncate(old_sources);
+            Arc::make_mut(&mut self.code.codes).shrink_to_fit();
+            self.code.ics.shrink_to_fit();
+            self.code.sources.shrink_to_fit();
         }
         self.reserve_code(0)?;
         loaded
@@ -3144,9 +3275,9 @@ impl Vm {
 
     /// The one-instruction code (`RETURN`) that continuation frames run.
     fn add_trampoline(&mut self) -> u32 {
-        let ci = u32::try_from(self.codes.len()).unwrap_or(0);
-        let ic_base = u32::try_from(self.ics.len()).unwrap_or(0);
-        Arc::make_mut(&mut self.codes).push(Arc::new(CodeObj::trampoline(ci, ic_base)));
+        let ci = u32::try_from(self.code.codes.len()).unwrap_or(0);
+        let ic_base = u32::try_from(self.code.ics.len()).unwrap_or(0);
+        Arc::make_mut(&mut self.code.codes).push(Arc::new(CodeObj::trampoline(ci, ic_base)));
         ci
     }
 
@@ -3182,7 +3313,7 @@ impl Vm {
         args: Vec<Value>,
         cont: crate::cont::Cont,
     ) -> Value {
-        self.request = Some(Request::Call {
+        self.exec.request = Some(Request::Call {
             func,
             args: args.into(),
             kw: Value::NONE,
@@ -3200,7 +3331,7 @@ impl Vm {
             T::SystemError,
             "micro-monty: this operation needs Python code here",
         );
-        self.slow = true;
+        self.exec.slow = true;
         Raised
     }
 
@@ -3221,7 +3352,7 @@ impl Vm {
         match r {
             Ok(x) => Ok(x),
             Err(mm_core::Error::OutOfMemory) => {
-                self.exc = self.memory_error;
+                self.exec.exc = self.exec.memory_error;
                 Err(Raised)
             }
             Err(_) => Err(self.err(
@@ -3241,32 +3372,32 @@ impl Vm {
     /// CPython's (`Vm::raise_no_memory`).
     pub(crate) fn err(&mut self, t: T, msg: &str) -> Raised {
         if t == T::MemoryError && msg.is_empty() {
-            self.exc = self.memory_error;
+            self.exec.exc = self.exec.memory_error;
             return Raised;
         }
-        let tv = self.types[t as usize];
+        let tv = self.code.types[t as usize];
         let exc = (|| {
             let m = self.new_str(msg)?;
             let args = self.alloc_tuple_hot(&[m])?;
             self.alloc_exc(tv, args)
         })();
-        self.exc = match exc {
+        self.exec.exc = match exc {
             Ok(e) => e,
-            Err(Raised) => self.memory_error,
+            Err(Raised) => self.exec.memory_error,
         };
         Raised
     }
 
     /// Raises `t(arg)` with a non-string argument (`KeyError(key)`).
     pub(crate) fn err_value(&mut self, t: T, arg: Value) -> Raised {
-        let tv = self.types[t as usize];
+        let tv = self.code.types[t as usize];
         let exc = (|| {
             let args = self.alloc_tuple_hot(&[arg])?;
             self.alloc_exc(tv, args)
         })();
-        self.exc = match exc {
+        self.exec.exc = match exc {
             Ok(e) => e,
-            Err(Raised) => self.memory_error,
+            Err(Raised) => self.exec.memory_error,
         };
         Raised
     }
@@ -3274,7 +3405,7 @@ impl Vm {
     /// The pending or uncaught exception.
     #[must_use]
     pub fn exception(&self) -> Value {
-        self.exc
+        self.exec.exc
     }
 
     /// `repr(v)` cut to at most `limit` bytes, and whether it was cut; on
@@ -3298,14 +3429,14 @@ impl Vm {
     /// `<int with N bits>` instead of its digits. For an embedder's
     /// presentation of a completion value; never on while guest code runs.
     pub fn set_int_bits_text(&mut self, on: bool) {
-        self.int_bits_text = on;
+        self.render.int_bits_text = on;
     }
 
     /// Whether the next cell's completion value needs its `repr`/`str`:
     /// user `__repr__`/`__str__` then run before the cell ends.
     pub fn set_want_completion_text(&mut self, want: bool) {
-        self.want_text = want;
-        self.completion_text = None;
+        self.render.want_text = want;
+        self.render.completion_text = None;
     }
 
     /// The `(repr, str)` of the last completion value, when user code
@@ -3412,7 +3543,7 @@ impl Vm {
     #[inline(never)]
     fn hx_err(&mut self, e: mm_core::Error) -> Raised {
         if e == mm_core::Error::OutOfMemory {
-            self.exc = self.memory_error;
+            self.exec.exc = self.exec.memory_error;
             return Raised;
         }
         self.err(
@@ -3518,7 +3649,7 @@ impl Vm {
         let Some(i) = shared_index(s.as_bytes()) else {
             return self.intern_hot(s);
         };
-        if let Some(&v) = self.shared_chars.get(i)
+        if let Some(&v) = self.render.shared_chars.get(i)
             && v != Value::NONE
         {
             return Ok(v);
@@ -3531,19 +3662,24 @@ impl Vm {
         // capacity with the image's (`Vm::reserve_capacities`), and charged
         // again here it put 2,056 bytes on the restored session's charge
         // until the next recount, which moved a collection [M].
-        if self.shared_chars.is_empty() {
-            let room = (SHARED_CHARS.saturating_sub(self.shared_chars.capacity())
+        if self.render.shared_chars.is_empty() {
+            let room = (SHARED_CHARS.saturating_sub(self.render.shared_chars.capacity())
                 * size_of::<Value>()) as u64;
             let charged = self.heap.external_bytes();
             if self.heap.set_external_bytes(charged + room).is_err() {
                 self.heap.take_refused();
-            } else if self.shared_chars.try_reserve_exact(SHARED_CHARS).is_ok() {
-                self.shared_chars.resize(SHARED_CHARS, Value::NONE);
+            } else if self
+                .render
+                .shared_chars
+                .try_reserve_exact(SHARED_CHARS)
+                .is_ok()
+            {
+                self.render.shared_chars.resize(SHARED_CHARS, Value::NONE);
             } else {
                 let _ = self.heap.set_external_bytes(charged);
             }
         }
-        if let Some(slot) = self.shared_chars.get_mut(i) {
+        if let Some(slot) = self.render.shared_chars.get_mut(i) {
             *slot = v;
         }
         Ok(v)
@@ -3570,7 +3706,7 @@ impl Vm {
     /// The constructor native of builtin type `t` ([`crate::builtins::ctor`],
     /// cached on first use).
     pub(crate) fn ctor_of(&mut self, t: T) -> Option<u32> {
-        let slot = self.ctors.get_mut(t as usize)?;
+        let slot = self.code.ctors.get_mut(t as usize)?;
         if *slot == CTOR_UNKNOWN {
             *slot = crate::builtins::ctor(t).unwrap_or(CTOR_NONE);
         }
@@ -3611,7 +3747,7 @@ impl Vm {
         bytes: usize,
         build: impl FnOnce(&Self, &mut StrBuf) -> Result<(), mm_core::Error>,
     ) -> Result<Value, Raised> {
-        let mut b = core::mem::take(&mut self.sbuf);
+        let mut b = core::mem::take(&mut self.render.sbuf);
         b.clear();
         let old_capacity = b.capacity();
         let result = (|| {
@@ -3632,7 +3768,7 @@ impl Vm {
         })();
         // This only releases the temporary reservation or transfers it to the
         // retained buffer. Neither path can increase the admitted capacity.
-        if bytes > old_capacity || self.sbuf.capacity() != old_capacity {
+        if bytes > old_capacity || self.render.sbuf.capacity() != old_capacity {
             let _ = self.reserve_execution(0);
         }
         result
@@ -3643,7 +3779,7 @@ impl Vm {
     #[inline(never)]
     fn reserve_build(&mut self, bytes: usize) -> Result<(), Raised> {
         if (bytes / 64) as u64 >= crate::nstep::STEP_WORK {
-            (self.long_build, self.check_before) = (true, true);
+            (self.limits.long_build, self.limits.check_before) = (true, true);
             return Err(Raised);
         }
         self.reserve_execution(bytes as u64)
@@ -3670,7 +3806,7 @@ impl Vm {
             self.hx_hot(res).map(Value::from_str_ref)
         };
         if b.capacity() <= 1 << 16 {
-            self.sbuf = b;
+            self.render.sbuf = b;
         }
         r
     }
@@ -3683,8 +3819,8 @@ impl Vm {
 
     /// A tuple of `items`.
     pub(crate) fn alloc_tuple_hot(&mut self, items: &[Value]) -> Result<Value, Raised> {
-        if items.is_empty() && self.empty_tuple != Value::NONE {
-            return Ok(self.empty_tuple);
+        if items.is_empty() && self.render.empty_tuple != Value::NONE {
+            return Ok(self.render.empty_tuple);
         }
         if items.len() >= 8 {
             self.burn_result(items.len() * 8, false);
@@ -3771,7 +3907,7 @@ impl Vm {
 
     /// The type object for `t`.
     pub(crate) fn type_obj(&self, t: T) -> Value {
-        self.types[t as usize]
+        self.code.types[t as usize]
     }
 
     /// [`Vm::type_of_typeobj_hot`], out of line (`tests/hot_accessors.rs`).
@@ -4107,9 +4243,9 @@ impl Vm {
         };
         let mid = self.new_list(&[])?;
         self.extend_from(mid, sr, before, n - before - after)?;
-        Self::read_slots(&self.heap, sr, 0, &mut self.stack[r..r + before]);
-        self.stack[r + before] = mid;
-        let rest = &mut self.stack[r + before + 1..r + before + 1 + after];
+        Self::read_slots(&self.heap, sr, 0, &mut self.exec.stack[r..r + before]);
+        self.exec.stack[r + before] = mid;
+        let rest = &mut self.exec.stack[r + before + 1..r + before + 1 + after];
         Self::read_slots(&self.heap, sr, n - after, rest);
         Ok(true)
     }
@@ -4412,8 +4548,8 @@ impl Vm {
     /// The source file of loaded code `ci`.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn source_of(&self, ci: u32) -> Option<&Source> {
-        let c = self.codes.get(ci as usize)?;
-        self.sources.get(c.source as usize)
+        let c = self.code.codes.get(ci as usize)?;
+        self.code.sources.get(c.source as usize)
     }
 }
 

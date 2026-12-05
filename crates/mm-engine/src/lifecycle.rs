@@ -72,9 +72,9 @@ impl Vm {
     pub fn counters(&self) -> Counters {
         let used = i32::try_from(self.ticks_used()).unwrap_or(0);
         Counters {
-            calls: self.next_call,
-            tasks: self.task_counter,
-            phase: (self.sp_phase + used) % TICKS,
+            calls: self.host.next_call,
+            tasks: self.sched.task_counter,
+            phase: (self.limits.sp_phase + used) % TICKS,
         }
     }
 
@@ -101,17 +101,17 @@ impl Vm {
         redefined: &[alloc::string::String],
     ) -> Result<(), Raised> {
         let counters = Counters {
-            calls: old.next_call,
-            tasks: old.task_counter,
+            calls: old.host.next_call,
+            tasks: old.sched.task_counter,
             phase: self.counters().phase,
         };
         // Counted before the definitions that make them, they moved the
         // reclamation count (`code_kept`) from a new session's.
-        if old.host_ids != redefined {
-            self.host_ids = copy_vec(&old.host_ids);
+        if old.host.host_ids != redefined {
+            self.host.host_ids = copy_vec(&old.host.host_ids);
             self.reserve_code(0)?;
         }
-        self.outside_reads = old.outside_reads;
+        self.host.outside_reads = old.host.outside_reads;
         self.adopt_settings(old, counters)
     }
 
@@ -120,7 +120,7 @@ impl Vm {
     /// [`Vm::adopt`] moves them) and the local time zone stays.
     pub fn finish_reset(&mut self, old: &mut Vm) {
         self.take_host_side(old);
-        self.local_zone = old.local_zone.take();
+        self.host.local_zone = old.host.local_zone.take();
     }
 
     /// This VM, read from an image, takes the place of `old` between
@@ -143,8 +143,8 @@ impl Vm {
     /// fit.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn adopt(&mut self, old: &mut Vm, counters: Counters) -> Result<(), Raised> {
-        if old.host_ids.len() > self.host_ids.len() {
-            self.host_ids.clone_from(&old.host_ids);
+        if old.host.host_ids.len() > self.host.host_ids.len() {
+            self.host.host_ids.clone_from(&old.host.host_ids);
             self.reserve_code(0)?;
         }
         self.adopt_settings(old, counters)?;
@@ -163,49 +163,52 @@ impl Vm {
                 self.set_hint(group, text.as_deref())?;
             }
         }
-        let shift = counters.calls.wrapping_sub(self.next_call);
-        for e in &mut self.call_log {
+        let shift = counters.calls.wrapping_sub(self.host.next_call);
+        for e in &mut self.host.call_log {
             e.0 = e.0.wrapping_add(shift);
         }
-        self.next_call = counters.calls;
-        self.task_counter = counters.tasks;
+        self.host.next_call = counters.calls;
+        self.sched.task_counter = counters.tasks;
         // The image holds its own ceiling; a template's engine may have
         // allowed more than the session's.
-        self.recursion_ceiling = old.recursion_ceiling;
-        self.recursion_limit = self.recursion_limit.min(old.recursion_ceiling);
-        self.fuel = old.fuel;
-        self.fuel_overdraft = old.fuel_overdraft;
-        self.gc_off = old.gc_off;
-        self.gc_yield = old.gc_yield;
+        self.limits.recursion_ceiling = old.limits.recursion_ceiling;
+        self.limits.recursion_limit = self
+            .limits
+            .recursion_limit
+            .min(old.limits.recursion_ceiling);
+        self.limits.fuel = old.limits.fuel;
+        self.limits.fuel_overdraft = old.limits.fuel_overdraft;
+        self.gc.gc_off = old.gc.gc_off;
+        self.gc.gc_yield = old.gc.gc_yield;
         self.heap.copy_incremental(&old.heap);
-        if old.gc_stress {
+        if old.gc.gc_stress {
             self.set_gc_stress(true);
         }
-        if old.gc_inc_stress {
+        if old.gc.gc_inc_stress {
             self.set_gc_inc_stress(true);
         }
         // Phase `counters.phase` with no safepoint run since, and a period
         // that ends by the next multiple of `TICKS` from there.
-        self.ticks = self.tick_period;
-        self.tick_spare = 0;
-        self.sp_phase = counters.phase;
+        self.limits.ticks = self.limits.tick_period;
+        self.limits.tick_spare = 0;
+        self.limits.sp_phase = counters.phase;
         self.reset_ticks();
-        self.deadline = old.deadline;
-        self.park = Arc::clone(&old.park);
-        self.host_code_in_snapshots = old.host_code_in_snapshots;
-        self.known_modules = old.known_modules;
-        self.host_args = old.host_args;
+        self.host.deadline = old.host.deadline;
+        self.host.park = Arc::clone(&old.host.park);
+        self.host.host_code_in_snapshots = old.host.host_code_in_snapshots;
+        self.modules.known_modules = old.modules.known_modules;
+        self.host.host_args = old.host.host_args;
         Ok(())
     }
 
     /// What [`Vm::adopt`] moves from `old`: the host's handles.
     fn take_host_side(&mut self, old: &mut Vm) {
-        self.output = old.output.take();
-        self.clock = old.clock.take();
-        self.wall_clock = old.wall_clock.take();
-        self.entropy = old.entropy.take();
-        self.zone_source = old.zone_source.take();
-        self.module_cache = old.module_cache.take();
+        self.host.output = old.host.output.take();
+        self.host.clock = old.host.clock.take();
+        self.host.wall_clock = old.host.wall_clock.take();
+        self.host.entropy = old.host.entropy.take();
+        self.host.zone_source = old.host.zone_source.take();
+        self.host.module_cache = old.host.module_cache.take();
     }
 
     /// Whether a session in `old`'s place may take this image's state
@@ -216,10 +219,10 @@ impl Vm {
     #[must_use]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn adoptable(&self, old: &Vm) -> bool {
-        let n = self.host_ids.len().min(old.host_ids.len());
+        let n = self.host.host_ids.len().min(old.host.host_ids.len());
         self.same_host_modules(old)
-            && self.host_ids[..n] == old.host_ids[..n]
-            && self.local_zone == old.local_zone
+            && self.host.host_ids[..n] == old.host.host_ids[..n]
+            && self.host.local_zone == old.host.local_zone
     }
 
     /// Exact-sized tables that never grow after construction, plus the park
@@ -235,10 +238,10 @@ impl Vm {
     /// extended over the codes appended since.
     fn code_sums(&self, from: (usize, u64, u64)) -> (usize, u64, u64) {
         let (mut n, mut sum, mut verify) = from;
-        if n > self.codes.len() {
+        if n > self.code.codes.len() {
             (n, sum, verify) = (0, 0, 0);
         }
-        for c in &self.codes[n..] {
+        for c in &self.code.codes[n..] {
             verify = verify.max(c.code.verify_scratch_bytes() as u64);
             sum += c.code.buffer_bytes()
                 + (size_of::<CodeObj>()
@@ -246,32 +249,32 @@ impl Vm {
                     + (c.consts.capacity() + c.names.capacity()) * size_of::<Value>())
                     as u64;
         }
-        n = self.codes.len();
+        n = self.code.codes.len();
         (n, sum, verify)
     }
 
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn code_bytes(&self) -> u64 {
-        let (_, sum, verify) = self.code_sums(self.code_sums);
-        (self.codes.capacity() * size_of::<Arc<CodeObj>>()
-            + self.sources.capacity() * size_of::<Source>()
-            + self.ics.capacity() * size_of::<Ic>()
-            + self.synth.capacity() * size_of::<u32>()
-            + self.shapes.capacity() * size_of::<Shape>()
-            + self.host_modules.capacity() * size_of::<Arc<HostModule>>()) as u64
-            + Self::fixed_bytes(self.stdlib.len())
-            + self.std_scratch
-            + self.host_modules.iter().map(|m| m.bytes).sum::<u64>()
-            + (self.host_ids.capacity() * size_of::<alloc::string::String>()) as u64
-            + self.host_ids.iter().map(|n| n.len() as u64).sum::<u64>()
+        let (_, sum, verify) = self.code_sums(self.code.code_sums);
+        (self.code.codes.capacity() * size_of::<Arc<CodeObj>>()
+            + self.code.sources.capacity() * size_of::<Source>()
+            + self.code.ics.capacity() * size_of::<Ic>()
+            + self.code.synth.capacity() * size_of::<u32>()
+            + self.code.shapes.capacity() * size_of::<Shape>()
+            + self.host.host_modules.capacity() * size_of::<Arc<HostModule>>()) as u64
+            + Self::fixed_bytes(self.modules.stdlib.len())
+            + self.modules.std_scratch
+            + self.host.host_modules.iter().map(|m| m.bytes).sum::<u64>()
+            + (self.host.host_ids.capacity() * size_of::<alloc::string::String>()) as u64
+            + self.host.host_ids.iter().map(|n| n.len() as u64).sum::<u64>()
             + self
-                .host_modules
+                .host.host_modules
                 .iter()
                 .map(|m| m.scratch)
                 .max()
                 .unwrap_or(0)
             + self
-                .shapes
+                .code.shapes
                 .iter()
                 .map(|s| {
                     (s.names.capacity() * size_of::<Value>()
@@ -279,7 +282,7 @@ impl Vm {
                 })
                 .sum::<u64>()
             + self
-                .sources
+                .code.sources
                 .iter()
                 .map(|s| (s.name.capacity() + s.text.capacity()) as u64)
                 .sum::<u64>()
@@ -295,8 +298,9 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn check_parked_bytes(&self) {
         debug_assert_eq!(
-            self.parked_bytes,
-            self.tasks
+            self.sched.parked_bytes,
+            self.sched
+                .tasks
                 .iter()
                 .flatten()
                 .map(Task::buffer_bytes)
@@ -306,22 +310,23 @@ impl Vm {
     }
 
     pub(crate) fn execution_bytes(&self) -> u64 {
-        (self.stack.capacity() * size_of::<Value>() + self.specials.capacity() * size_of::<Frame>())
-            as u64
-            + self.sbuf.capacity() as u64
-            + self.parked_bytes
-            + (self.conts.capacity() * size_of::<Option<crate::cont::Cont>>()
-                + self.cont_free.capacity() * size_of::<u32>()
-                + self.tasks.capacity() * size_of::<Option<Task>>()
-                + self.ready.capacity() * size_of::<Ready>()
-                + self.blocked.capacity() * size_of::<usize>()
-                + self.gathers.capacity() * size_of::<Value>()
-                + self.consumed.capacity() * size_of::<(Value, crate::scratch::NativeValues)>()
-                + self.futures.capacity() * size_of::<(u64, Value)>()
-                + self.call_log.capacity() * size_of::<crate::host::CallEntry>()
-                + self.fresh.capacity() * size_of::<Value>()
-                + self.gens.capacity() * size_of::<Value>()
-                + self.shared_chars.capacity() * size_of::<Value>()) as u64
+        (self.exec.stack.capacity() * size_of::<Value>()
+            + self.exec.specials.capacity() * size_of::<Frame>()) as u64
+            + self.render.sbuf.capacity() as u64
+            + self.sched.parked_bytes
+            + (self.exec.conts.capacity() * size_of::<Option<crate::cont::Cont>>()
+                + self.exec.cont_free.capacity() * size_of::<u32>()
+                + self.sched.tasks.capacity() * size_of::<Option<Task>>()
+                + self.sched.ready.capacity() * size_of::<Ready>()
+                + self.sched.blocked.capacity() * size_of::<usize>()
+                + self.sched.gathers.capacity() * size_of::<Value>()
+                + self.exec.consumed.capacity()
+                    * size_of::<(Value, crate::scratch::NativeValues)>()
+                + self.sched.futures.capacity() * size_of::<(u64, Value)>()
+                + self.host.call_log.capacity() * size_of::<crate::host::CallEntry>()
+                + self.sched.fresh.capacity() * size_of::<Value>()
+                + self.gc.gens.capacity() * size_of::<Value>()
+                + self.render.shared_chars.capacity() * size_of::<Value>()) as u64
     }
 
     // One shared copy: inlined, it would add hundreds of bytes to each of
@@ -329,7 +334,8 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn reserve_execution(&mut self, additional: u64) -> Result<(), Raised> {
         let res = self.heap.set_external_bytes(
-            self.code_charge
+            self.code
+                .code_charge
                 .saturating_add(self.execution_bytes())
                 .saturating_add(additional),
         );
@@ -343,6 +349,7 @@ impl Vm {
     #[must_use]
     pub fn code_state(&self) -> (u64, usize) {
         let deferred = self
+            .code
             .codes
             .iter()
             .filter(|c| c.code.bytecode_deferred())
@@ -357,6 +364,7 @@ impl Vm {
     /// session was restored or not.
     pub(crate) fn load_bytecode(&mut self, ci: u32) -> Result<(), Raised> {
         if self
+            .code
             .codes
             .get(ci as usize)
             .is_some_and(|c| c.code.bytecode_deferred())
@@ -377,6 +385,7 @@ impl Vm {
         use mm_compile::bytecode::DEFERRED;
         self.load_bytecode(ci)?;
         if self
+            .code
             .codes
             .get(ci as usize)
             .and_then(|c| c.code.bytecode.get(pc))
@@ -391,14 +400,14 @@ impl Vm {
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn decode_bytecode(&mut self, ci: u32) -> Result<(), Raised> {
-        let cache = self.module_cache.clone();
+        let cache = self.host.module_cache.clone();
         crate::vm::load_bytecode_in(
-            &mut Arc::make_mut(&mut self.codes)[..],
+            &mut Arc::make_mut(&mut self.code.codes)[..],
             ci as usize,
-            &self.sources,
-            self.stdlib,
+            &self.code.sources,
+            self.modules.stdlib,
             cache.as_deref(),
-            &mut self.unpackers,
+            &mut self.modules.unpackers,
         )
         .map_err(|_| {
             self.err(
@@ -412,20 +421,21 @@ impl Vm {
     /// Cache this cold scan so stack growth never walks every loaded code.
     pub(crate) fn reserve_code(&mut self, additional: u64) -> Result<(), Raised> {
         let bytes = self.code_bytes().saturating_add(additional);
-        self.code_sums = self.code_sums(self.code_sums);
+        self.code.code_sums = self.code_sums(self.code.code_sums);
         // The full walk is O(loaded codes): only where their count reaches a
         // power of two, so loading N codes stays O(N) with debug assertions
         // on (the `snapshot_restore` fuzz target took 80 s under ASan with a
         // walk per load).
         debug_assert!(
-            !self.codes.len().is_power_of_two() || self.code_sums == self.code_sums((0, 0, 0)),
+            !self.code.codes.len().is_power_of_two()
+                || self.code.code_sums == self.code_sums((0, 0, 0)),
             "code_sums out of step"
         );
         let res = self
             .heap
             .set_external_bytes(bytes.saturating_add(self.execution_bytes()));
         self.hx_hot(res)?;
-        self.code_charge = bytes;
+        self.code.code_charge = bytes;
         Ok(())
     }
 
@@ -437,7 +447,7 @@ impl Vm {
     /// memory limit, and the next reclamation frees what a cell dropped of
     /// it. Between cells.
     pub fn setup_done(&mut self) {
-        self.code_kept = self.code_charge;
+        self.code.code_kept = self.code.code_charge;
     }
 
     /// Cancels the previous cell and releases its transient execution state
@@ -446,9 +456,9 @@ impl Vm {
     /// the next program, never before resuming.
     pub fn prepare_cell(&mut self) {
         self.cancel();
-        self.exc = Value::NONE;
-        self.post = None;
-        self.completion_text = None;
+        self.exec.exc = Value::NONE;
+        self.render.post = None;
+        self.render.completion_text = None;
         // Reclamation is a full collection plus a heap scan, so it waits
         // until the code and shapes loaded since the last one reach an
         // eighth of the live heap (at least 16 KiB) or a quarter of the
@@ -469,16 +479,16 @@ impl Vm {
         // the start's one
         // collection; the constants of the code it drops are collected by
         // `Vm::between_cells`' rerun if the start is refused.
-        let debt = self.code_charge.saturating_sub(self.code_kept);
-        let wall = !self.gc_off && !self.heap.idle() && self.heap.at_wall();
+        let debt = self.code.code_charge.saturating_sub(self.code.code_kept);
+        let wall = !self.gc.gc_off && !self.heap.idle() && self.heap.at_wall();
         if wall
-            || !self.gc_off
+            || !self.gc.gc_off
                 && (debt > (self.heap.stats().live_bytes / 8).max(16 << 10)
                     || debt > self.heap.available_bytes() / 4
                     || (self.heap.should_collect() && !self.heap.incremental()))
         {
             let collected = self.reclaim_code();
-            self.code_kept = self.code_charge;
+            self.code.code_kept = self.code.code_charge;
             if wall && !collected {
                 self.collect_now();
             }
@@ -488,28 +498,30 @@ impl Vm {
     /// Returns whether it collected.
     #[cold]
     pub(crate) fn reclaim_code(&mut self) -> bool {
-        if !self.tasks.is_empty() || self.saved.is_some() || self.request.is_some() {
+        if !self.sched.tasks.is_empty() || self.exec.saved.is_some() || self.exec.request.is_some()
+        {
             return false;
         }
         // Synthesized functions are hidden from tracebacks like the prelude,
         // but only live functions keep their code. Bundled source and the
         // continuation trampoline remain available for future cells.
-        for (i, c) in Arc::make_mut(&mut self.codes).iter_mut().enumerate() {
+        for (i, c) in Arc::make_mut(&mut self.code.codes).iter_mut().enumerate() {
             if let Some(c) = unique(c) {
-                c.reclaim_live = i == self.tramp as usize || (c.prelude && c.source != u32::MAX);
+                c.reclaim_live =
+                    i == self.exec.tramp as usize || (c.prelude && c.source != u32::MAX);
             }
         }
-        if self.codes.iter().all(|c| c.reclaim_live) && self.shapes.len() <= 1 {
+        if self.code.codes.iter().all(|c| c.reclaim_live) && self.code.shapes.len() <= 1 {
             return false;
         }
-        self.stack.fill(Value::UNDEFINED);
-        self.consumed.clear();
-        self.partial = None;
+        self.exec.stack.fill(Value::UNDEFINED);
+        self.exec.consumed.clear();
+        self.exec.partial = None;
         self.collect_now();
-        for s in &mut self.shapes {
+        for s in &mut self.code.shapes {
             s.reclaim_index = u32::MAX;
         }
-        self.shapes[0].reclaim_index = 0;
+        self.code.shapes[0].reclaim_index = 0;
 
         // Constants cannot contain functions, generators or exceptions, so
         // rooting historical constants for this GC cannot retain dead code.
@@ -518,7 +530,7 @@ impl Vm {
         self.visit_references(|vm, r, i, kind| {
             if kind == Reference::Shape {
                 if let Some(i) = vm.slot(r, i).as_int()
-                    && let Some(s) = vm.shapes.get_mut(i as usize)
+                    && let Some(s) = vm.code.shapes.get_mut(i as usize)
                 {
                     s.reclaim_index = 0;
                 }
@@ -531,20 +543,21 @@ impl Vm {
                 Some(vm.raw(r, i))
             }
             .and_then(|n| usize::try_from(n).ok());
-            if let Some(base) = ci.and_then(|ci| vm.codes.get(ci).map(|c| c.module_base))
-                && let Some(c) = Arc::make_mut(&mut vm.codes)
+            if let Some(base) = ci.and_then(|ci| vm.code.codes.get(ci).map(|c| c.module_base))
+                && let Some(c) = Arc::make_mut(&mut vm.code.codes)
                     .get_mut(base as usize)
                     .and_then(unique)
             {
                 c.reclaim_live = true;
             }
         });
-        for i in 0..self.codes.len() {
+        for i in 0..self.code.codes.len() {
             let live = self
+                .code
                 .codes
-                .get(self.codes[i].module_base as usize)
+                .get(self.code.codes[i].module_base as usize)
                 .is_some_and(|c| c.reclaim_live);
-            if let Some(c) = unique(&mut Arc::make_mut(&mut self.codes)[i]) {
+            if let Some(c) = unique(&mut Arc::make_mut(&mut self.code.codes)[i]) {
                 c.reclaim_live |= live;
             }
         }
@@ -553,11 +566,14 @@ impl Vm {
         // does not need additional budget when the session is full. Prefix
         // counts also map exclusive ends of prelude/stdlib ranges.
         let mut count = 0u32;
-        for c in Arc::make_mut(&mut self.codes).iter_mut().filter_map(unique) {
+        for c in Arc::make_mut(&mut self.code.codes)
+            .iter_mut()
+            .filter_map(unique)
+        {
             c.reclaim_index = count;
             count += u32::from(c.reclaim_live);
         }
-        let codes_changed = count as usize != self.codes.len();
+        let codes_changed = count as usize != self.code.codes.len();
         let shapes_changed = self.map_shapes();
         if !codes_changed && !shapes_changed {
             return true;
@@ -568,11 +584,13 @@ impl Vm {
         // Dropping only trailing records does not change any live reference.
         // This is the usual case for transient cells; avoid a second heap scan.
         let codes_moved = self
+            .code
             .codes
             .iter()
             .enumerate()
             .any(|(i, c)| c.reclaim_live && c.reclaim_index as usize != i);
         let shapes_moved = self
+            .code
             .shapes
             .iter()
             .enumerate()
@@ -582,7 +600,7 @@ impl Vm {
                 if kind == Reference::Shape {
                     if shapes_moved
                         && let Some(old) = vm.slot(r, i).as_int()
-                        && let Some(s) = vm.shapes.get(old as usize)
+                        && let Some(s) = vm.code.shapes.get(old as usize)
                     {
                         let shape = Value::int(i64::from(s.reclaim_index)).unwrap_or(Value::NONE);
                         vm.set_slot(r, i, shape);
@@ -595,13 +613,13 @@ impl Vm {
                     // allocation, GC, callback or snapshot can observe this tag.
                     if let Some(n) = vm.slot(r, i).as_int()
                         && n >= 0
-                        && let Some(c) = vm.codes.get((n >> 28) as usize)
+                        && let Some(c) = vm.code.codes.get((n >> 28) as usize)
                         && let Some(v) =
                             Value::int(!((i64::from(c.reclaim_index) << 28) | (n & 0x0fff_ffff)))
                     {
                         vm.set_slot(r, i, v);
                     }
-                } else if let Some(c) = vm.codes.get(vm.raw(r, i) as usize) {
+                } else if let Some(c) = vm.code.codes.get(vm.raw(r, i) as usize) {
                     vm.set_raw(r, i, u64::from(c.reclaim_index));
                 }
             });
@@ -625,32 +643,34 @@ impl Vm {
             return true;
         }
         let remap = |ci: u32| {
-            self.codes
+            self.code
+                .codes
                 .get(ci as usize)
                 .map_or(count, |c| c.reclaim_index)
         };
-        self.tramp = remap(self.tramp);
-        for (first, end, entry) in self.std_codes.iter_mut().flatten() {
+        self.exec.tramp = remap(self.exec.tramp);
+        for (first, end, entry) in self.modules.std_codes.iter_mut().flatten() {
             *first = remap(*first);
             *end = remap(*end);
             *entry = remap(*entry);
         }
-        self.synth
-            .retain(|&ci| self.codes[ci as usize].reclaim_live);
-        for ci in &mut self.synth {
+        self.code
+            .synth
+            .retain(|&ci| self.code.codes[ci as usize].reclaim_live);
+        for ci in &mut self.code.synth {
             *ci = remap(*ci);
         }
 
-        for s in &mut self.sources {
+        for s in &mut self.code.sources {
             s.reclaim_index = u32::MAX;
         }
-        for c in self.codes.iter().filter(|c| c.reclaim_live) {
-            if let Some(s) = self.sources.get_mut(c.source as usize) {
+        for c in self.code.codes.iter().filter(|c| c.reclaim_live) {
+            if let Some(s) = self.code.sources.get_mut(c.source as usize) {
                 s.reclaim_index = 0;
             }
         }
         let mut next = 0;
-        for s in &mut self.sources {
+        for s in &mut self.code.sources {
             if s.reclaim_index != u32::MAX {
                 s.reclaim_index = next;
                 next += 1;
@@ -658,35 +678,40 @@ impl Vm {
         }
         // Read mappings before compacting either table. No frames exist
         // between cells: the table uniquely owns its codes.
-        for i in 0..self.codes.len() {
-            let c = &self.codes[i];
-            let base = self.codes[c.module_base as usize].reclaim_index;
+        for i in 0..self.code.codes.len() {
+            let c = &self.code.codes[i];
+            let base = self.code.codes[c.module_base as usize].reclaim_index;
             let source = self
+                .code
                 .sources
                 .get(c.source as usize)
                 .map_or(u32::MAX, |s| s.reclaim_index);
-            if let Some(c) = unique(&mut Arc::make_mut(&mut self.codes)[i]) {
+            if let Some(c) = unique(&mut Arc::make_mut(&mut self.code.codes)[i]) {
                 c.module_base = base;
                 c.source = source;
             }
         }
-        self.code_sums = (0, 0, 0);
-        Arc::make_mut(&mut self.codes).retain(|c| c.reclaim_live);
+        self.code.code_sums = (0, 0, 0);
+        Arc::make_mut(&mut self.code.codes).retain(|c| c.reclaim_live);
         // The codes are renumbered: a dead set the collection above (or an
         // earlier one) cached under an old index would be another code's.
         // Nothing between that collection and here collects.
-        self.dead_cache.clear();
-        self.sources.retain(|s| s.reclaim_index != u32::MAX);
-        self.ics.clear();
-        for c in Arc::make_mut(&mut self.codes).iter_mut().filter_map(unique) {
-            c.ic_base = u32::try_from(self.ics.len()).unwrap_or(u32::MAX);
-            self.ics
+        self.gc.dead_cache.clear();
+        self.code.sources.retain(|s| s.reclaim_index != u32::MAX);
+        self.code.ics.clear();
+        for c in Arc::make_mut(&mut self.code.codes)
+            .iter_mut()
+            .filter_map(unique)
+        {
+            c.ic_base = u32::try_from(self.code.ics.len()).unwrap_or(u32::MAX);
+            self.code
+                .ics
                 .extend(core::iter::repeat_n(Ic::Empty, c.code.n_ics as usize));
         }
-        Arc::make_mut(&mut self.codes).shrink_to_fit();
-        self.sources.shrink_to_fit();
-        self.ics.shrink_to_fit();
-        self.synth.shrink_to_fit();
+        Arc::make_mut(&mut self.code.codes).shrink_to_fit();
+        self.code.sources.shrink_to_fit();
+        self.code.ics.shrink_to_fit();
+        self.code.synth.shrink_to_fit();
         // Reclamation only decreases the reservation.
         let _ = self.reserve_code(0);
         true
@@ -722,23 +747,23 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn map_shapes(&mut self) -> bool {
         // Transitions always point to newer shapes, including after compaction.
-        for i in (0..self.shapes.len()).rev() {
-            if self.shapes[i]
+        for i in (0..self.code.shapes.len()).rev() {
+            if self.code.shapes[i]
                 .trans
                 .iter()
-                .any(|&(_, to)| self.shapes[to as usize].reclaim_index != u32::MAX)
+                .any(|&(_, to)| self.code.shapes[to as usize].reclaim_index != u32::MAX)
             {
-                self.shapes[i].reclaim_index = 0;
+                self.code.shapes[i].reclaim_index = 0;
             }
         }
         let mut count = 0;
-        for s in &mut self.shapes {
+        for s in &mut self.code.shapes {
             if s.reclaim_index != u32::MAX {
                 s.reclaim_index = count;
                 count += 1;
             }
         }
-        count as usize != self.shapes.len()
+        count as usize != self.code.shapes.len()
     }
 
     /// Instances have been remapped. Compact their shape table in place.
@@ -746,15 +771,15 @@ impl Vm {
     fn compact_shapes(&mut self) {
         // Rewrite transitions before retaining shapes, while old indices
         // still address the complete mapping.
-        for i in 0..self.shapes.len() {
-            if self.shapes[i].reclaim_index != u32::MAX {
-                for j in 0..self.shapes[i].trans.len() {
-                    let to = self.shapes[i].trans[j].1 as usize;
-                    self.shapes[i].trans[j].1 = self.shapes[to].reclaim_index;
+        for i in 0..self.code.shapes.len() {
+            if self.code.shapes[i].reclaim_index != u32::MAX {
+                for j in 0..self.code.shapes[i].trans.len() {
+                    let to = self.code.shapes[i].trans[j].1 as usize;
+                    self.code.shapes[i].trans[j].1 = self.code.shapes[to].reclaim_index;
                 }
             }
         }
-        self.shapes.retain_mut(|s| {
+        self.code.shapes.retain_mut(|s| {
             let keep = s.reclaim_index != u32::MAX;
             if keep {
                 s.trans.retain(|&(_, to)| to != u32::MAX);
@@ -762,7 +787,7 @@ impl Vm {
             }
             keep
         });
-        self.shapes.shrink_to_fit();
+        self.code.shapes.shrink_to_fit();
     }
 }
 

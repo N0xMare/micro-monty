@@ -289,7 +289,7 @@ impl Vm {
         if out.reserve(&mut self.heap, n.min(256) + 32).is_err() {
             return Err(self.err(T::MemoryError, ""));
         }
-        let start = self.work.get();
+        let start = self.limits.work.get();
         match self.pct_run(&mut r, &mut parts, &mut out, start)? {
             Ok(true) => self.pct_done(&r, Value::NONE, parts, out).map(Pct::Done),
             Ok(false) => {
@@ -336,7 +336,7 @@ impl Vm {
         };
         let mut parts = Vec::new();
         let mut out = NativeVec::<u8>::default();
-        let start = self.work.get();
+        let start = self.limits.work.get();
         match self.pct_run(&mut r, &mut parts, &mut out, start)? {
             Ok(true) => Ok(Step::Done(self.pct_done(&r, list, parts, out)?)),
             Ok(false) => {
@@ -381,7 +381,7 @@ impl Vm {
         // a window is read in the one step that reaches it.
         let from = r.i;
         while r.i < n {
-            if long && r.i > from && self.work.get().wrapping_sub(begun) >= STEP_WORK {
+            if long && r.i > from && self.limits.work.get().wrapping_sub(begun) >= STEP_WORK {
                 return Ok(Ok(false));
             }
             // A copy of the window: formatting can allocate. Its end is
@@ -565,7 +565,8 @@ impl Vm {
                 let v = self.pct_next(r)?;
                 if Vm::is_heap_int(v)
                     && base + conv_at > from
-                    && self.work.get().wrapping_sub(begun) + self.decimal_units(v) > STEP_WORK
+                    && self.limits.work.get().wrapping_sub(begun) + self.decimal_units(v)
+                        > STEP_WORK
                 {
                     (r.args, r.arglen, r.argidx, r.used) = before;
                     r.i = base + conv_at;
@@ -656,7 +657,7 @@ impl Vm {
                 }
                 // Any format ends a step at a conversion past its work (a
                 // big int's decimal text is charged by its size).
-                if self.work.get().wrapping_sub(begun) >= STEP_WORK {
+                if self.limits.work.get().wrapping_sub(begun) >= STEP_WORK {
                     r.i = base + i;
                     return Ok(Ok(false));
                 }
@@ -879,7 +880,7 @@ impl Vm {
                     let s = need!(r.converted(self, v, char::from(conv)));
                     Text::Arena(s, usize::MAX)
                 } else {
-                    let saved = self.exc;
+                    let saved = self.exec.exc;
                     let s = if conv == b's' {
                         self.stringify(v)
                     } else {
@@ -887,9 +888,9 @@ impl Vm {
                     };
                     match s {
                         // A long container `repr` continues in Python, on fuel.
-                        Err(_) if self.slow => {
-                            self.slow = false;
-                            self.exc = saved;
+                        Err(_) if self.exec.slow => {
+                            self.exec.slow = false;
+                            self.exec.exc = saved;
                             let s = need!(r.converted(self, v, char::from(conv)));
                             Text::Arena(s, usize::MAX)
                         }
@@ -923,11 +924,11 @@ impl Vm {
                     let s = need!(r.converted(self, v, 'a'));
                     Text::Arena(s, usize::MAX)
                 } else {
-                    let saved = self.exc;
+                    let saved = self.exec.exc;
                     match self.repr(v) {
-                        Err(_) if self.slow => {
-                            self.slow = false;
-                            self.exc = saved;
+                        Err(_) if self.exec.slow => {
+                            self.exec.slow = false;
+                            self.exec.exc = saved;
                             let s = need!(r.converted(self, v, 'a'));
                             Text::Arena(s, usize::MAX)
                         }

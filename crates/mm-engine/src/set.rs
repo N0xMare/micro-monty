@@ -797,7 +797,7 @@ impl Vm {
         } else {
             // Its hash needs Python code: no exception is left for the
             // caller.
-            self.slow = false;
+            self.exec.slow = false;
             false
         }
     }
@@ -1381,8 +1381,8 @@ impl Vm {
                 if top {
                     // Read in place: a call that runs again after a
                     // collection would miss the items taken.
-                    self.oom_rerun = self.op_stamp();
-                    self.oom_rerun_at = u64::MAX;
+                    self.gc.oom_rerun = self.op_stamp();
+                    self.gc.oom_rerun_at = u64::MAX;
                 } else {
                     // The caller's twin runs the call again from the
                     // start: it gets the items (`Vm::unconsume`).
@@ -1562,13 +1562,13 @@ impl Vm {
     /// work is spent.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn bulk_run(&mut self, b: &mut Bulk, limit: bool) -> Result<Flow, Raised> {
-        let start = self.work.get();
+        let start = self.limits.work.get();
         let mut units = 0u64;
         let r = self.bulk_phases(b, limit, start, &mut units);
         self.burn(units);
         match r {
-            Err(Raised) if self.slow => {
-                self.slow = false;
+            Err(Raised) if self.exec.slow => {
+                self.exec.slow = false;
                 Ok(Flow::Py)
             }
             r => r,
@@ -1588,7 +1588,7 @@ impl Vm {
         // free runs ([`ITEM_WALK`]).
         let mut free = 0u64;
         loop {
-            let spent = *units + free + self.work.get().wrapping_sub(start);
+            let spent = *units + free + self.limits.work.get().wrapping_sub(start);
             if limit && spent >= crate::nstep::STEP_WORK {
                 return Ok(Flow::More);
             }
@@ -1689,7 +1689,7 @@ impl Vm {
                 let unit = self.bulk_unit(out, other);
                 for &x in &buf[..n] {
                     b.room = !limit
-                        || *units + free + self.work.get().wrapping_sub(start)
+                        || *units + free + self.limits.work.get().wrapping_sub(start)
                             < crate::nstep::STEP_WORK / 4;
                     *units += unit;
                     free += ITEM_WALK;
@@ -1717,7 +1717,7 @@ impl Vm {
                     // stops.
                     if b.nk != Value::UNDEFINED
                         || limit
-                            && *units + free + self.work.get().wrapping_sub(start)
+                            && *units + free + self.limits.work.get().wrapping_sub(start)
                                 >= crate::nstep::STEP_WORK
                     {
                         break;
@@ -1749,7 +1749,9 @@ impl Vm {
                     && (a != act::DISJOINT || !other.is_obj_kind(ty::DICT as u8))
             });
             let r = self.bulk_act(b, a, out, src, other, at, x, v, h);
-            if one_shot && (matches!(r, Ok(Item::Wait | Item::Yield)) || r.is_err() && self.slow) {
+            if one_shot
+                && (matches!(r, Ok(Item::Wait | Item::Yield)) || r.is_err() && self.exec.slow)
+            {
                 for &(o, i, w) in pos.iter().flatten() {
                     match (i, Value::from_bits(w)) {
                         (u32::MAX, Some(v)) => self.set_slot_hot(o, 1, v),

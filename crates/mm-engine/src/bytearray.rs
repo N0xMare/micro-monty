@@ -335,7 +335,7 @@ impl Vm {
         let items = match self.collect(src) {
             Ok(items) => items,
             Err(e) => {
-                if self.exc_type(self.exc) == T::TypeError && !self.slow {
+                if self.exc_type(self.exec.exc) == T::TypeError && !self.exec.slow {
                     let msg = format!(
                         "cannot convert '{}' object to bytearray",
                         self.type_name(src)
@@ -471,7 +471,8 @@ impl Vm {
             if i >= end {
                 break;
             }
-            let left = crate::nstep::STEP_WORK.saturating_sub(self.work.get().wrapping_sub(start));
+            let left =
+                crate::nstep::STEP_WORK.saturating_sub(self.limits.work.get().wrapping_sub(start));
             let k = (end - i)
                 .min(1024)
                 .min(usize::try_from(left * 64).unwrap_or(usize::MAX));
@@ -659,8 +660,8 @@ pub(crate) fn extend(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let items = match vm.collect(it) {
         Ok(items) => items,
         Err(e) => {
-            if !vm.slow && vm.exc_type(vm.exc) == T::TypeError && {
-                let e = vm.exc;
+            if !vm.exec.slow && vm.exc_type(vm.exec.exc) == T::TypeError && {
+                let e = vm.exec.exc;
                 vm.exc_str(e).is_ok_and(|m| m.ends_with("is not iterable"))
             } {
                 let msg = format!("can't extend bytearray with {}", vm.type_name(it));

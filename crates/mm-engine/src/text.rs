@@ -538,26 +538,27 @@ impl Vm {
     /// at safepoints. So does a long str or bytes-like, whose repr
     /// `repr()` builds a step at a time.
     pub(crate) fn repr(&mut self, v: Value) -> Result<NativeText, Raised> {
-        if !self.host_text && crate::strmeth::big_repr(self, v) {
+        if !self.render.host_text && crate::strmeth::big_repr(self, v) {
             return Err(self.need_py());
         }
-        let budget = (!self.host_text && Vm::repr_twin_handles(self, v)).then_some(REPR_SLICE);
+        let budget =
+            (!self.render.host_text && Vm::repr_twin_handles(self, v)).then_some(REPR_SLICE);
         let mut out = NativeText::default();
         let limit = usize::try_from(self.heap.memory_limit()).unwrap_or(usize::MAX);
         // In a host report the text stops at the report's cap (or the
         // deadline) and is kept, cut ([`Vm::begin_report`]).
-        let report = self.report_cap != usize::MAX;
+        let report = self.render.report_cap != usize::MAX;
         match self.repr_walk(
             v,
             &mut out,
-            limit.min(self.report_cap),
+            limit.min(self.render.report_cap),
             0,
             Value::NONE,
             budget,
         )? {
             Some(true) => Ok(out),
             Some(false) if report => {
-                self.report_cut = true;
+                self.render.report_cut = true;
                 Ok(out)
             }
             Some(false) => Err(self.err(T::MemoryError, "")),
@@ -613,7 +614,7 @@ impl Vm {
         &mut self,
         limit: usize,
     ) -> Option<((String, bool), (String, bool))> {
-        let (r, s) = self.completion_text.take()?;
+        let (r, s) = self.render.completion_text.take()?;
         let cap = |v| {
             let s = self.str_ref(v);
             (
@@ -638,9 +639,9 @@ impl Vm {
             return self.str_capped(b, limit);
         }
         let mut out = if v.is_obj_kind(ty::EXC as u8) {
-            self.host_text = true;
+            self.render.host_text = true;
             let r = self.exc_str(v);
-            self.host_text = false;
+            self.render.host_text = false;
             r?
         } else if self.uflags(v) & crate::class::f::STR != 0 {
             return Err(self.need_py());
@@ -1012,7 +1013,7 @@ impl Vm {
         let mut units = 0;
         // The budget is fuel units of work since the walk began: visits,
         // and each big int's decimal conversion by its size.
-        let begun = self.work.get();
+        let begun = self.limits.work.get();
         while let Some(w) = first.take().or_else(|| work.pop()) {
             // Shared containers can expand exponentially. Charge traversal,
             // not distinct heap objects, and poll at the next safepoint.
@@ -1024,7 +1025,7 @@ impl Vm {
                 if self.report_stop(0, true) {
                     return Ok(Some(false));
                 }
-                if budget.is_some_and(|b| self.work.get().wrapping_sub(begun) > b) {
+                if budget.is_some_and(|b| self.limits.work.get().wrapping_sub(begun) > b) {
                     self.burn((out.len().saturating_sub(start) / 64) as u64);
                     return Ok(None);
                 }
@@ -1105,7 +1106,9 @@ impl Vm {
                 // 26 ms (whole floats), 33 to 40 ms (random()) and 49 to
                 // 86 ms (subnormals) [M]; at ten, subnormals were 55.7 ms
                 // on musl's malloc, whose Big allocations are slow [M].
-                self.work.set(self.work.get() + 1 + 22 * u64::from(exact));
+                self.limits
+                    .work
+                    .set(self.limits.work.get() + 1 + 22 * u64::from(exact));
                 continue;
             }
             // A long text, or a big int once the budget is spent, is left
@@ -1113,7 +1116,7 @@ impl Vm {
             // in a call of its own.
             if budget.is_some_and(|b| {
                 crate::strmeth::big_repr(self, v)
-                    || self.work.get().wrapping_sub(begun) + self.decimal_units(v) > b
+                    || self.limits.work.get().wrapping_sub(begun) + self.decimal_units(v) > b
             }) {
                 self.burn((out.len().saturating_sub(start) / 64) as u64);
                 return Ok(None);
@@ -1133,7 +1136,7 @@ impl Vm {
                 continue;
             }
             if Vm::is_heap_int(v) {
-                if self.int_bits_text {
+                if self.render.int_bits_text {
                     let bits = self.heap_int_bits(v);
                     if bits > INT_BITS_TEXT_ABOVE {
                         let _ = write!(writer!(), "<int with {bits} bits>");

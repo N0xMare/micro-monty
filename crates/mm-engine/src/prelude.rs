@@ -378,9 +378,9 @@ impl Vm {
     /// Binds what the prelude's globals start with: its natives, `_MISSING`
     /// and `__name__`.
     pub(crate) fn init_prelude(&mut self) -> Result<(), Raised> {
-        let ns = self.prelude_globals;
+        let ns = self.code.prelude_globals;
         let k = self.intern_hot("_MISSING")?;
-        let m = self.missing;
+        let m = self.render.missing;
         self.dict_set(ns, k, m)?;
         for &i in &crate::builtins::PRELUDE_FNS {
             let k = self.intern_hot(crate::builtins::NATIVES[usize::from(i)].name())?;
@@ -393,7 +393,7 @@ impl Vm {
 
     /// Prelude global `name` (interned): bound, or built from its unit.
     pub(crate) fn prelude_get(&mut self, name: Value) -> Result<Option<Value>, Raised> {
-        match self.dict_get_str(self.prelude_globals, name) {
+        match self.dict_get_str(self.code.prelude_globals, name) {
             Some(v) => Ok(Some(v)),
             None => self.prelude_unit(name),
         }
@@ -402,7 +402,7 @@ impl Vm {
     /// Builtin `name` (interned), putting a prelude function that is a
     /// builtin there on its first lookup.
     pub(crate) fn builtin_get(&mut self, name: Value) -> Result<Option<Value>, Raised> {
-        if let Some(v) = self.dict_get(self.builtins, name)? {
+        if let Some(v) = self.dict_get(self.code.builtins, name)? {
             return Ok(Some(v));
         }
         if !AS_BUILTINS.contains(&self.str_ref_hot(name)) {
@@ -411,7 +411,7 @@ impl Vm {
         let Some(f) = self.prelude_get(name)? else {
             return Ok(None);
         };
-        let b = self.builtins;
+        let b = self.code.builtins;
         self.dict_set(b, name, f)?;
         Ok(Some(f))
     }
@@ -432,7 +432,7 @@ impl Vm {
                 "_index_callable" => Value::native(crate::builtins::INDEX_CALLABLE),
                 _ => return Ok(None),
             };
-            let g = self.prelude_globals;
+            let g = self.code.prelude_globals;
             self.dict_set(g, name, v)?;
             return Ok(Some(v));
         };
@@ -455,7 +455,7 @@ impl Vm {
                 None => return Err(self.err(T::SystemError, "micro-monty: the prelude is corrupt")),
             }
         };
-        let g = self.prelude_globals;
+        let g = self.code.prelude_globals;
         self.dict_set(g, name, v)?;
         Ok(Some(v))
     }
@@ -471,7 +471,7 @@ impl Vm {
         for (i, n) in names.iter().enumerate() {
             let k = self.intern(n)?;
             keys.push(k);
-            if self.dict_get_str(self.prelude_globals, k).is_none()
+            if self.dict_get_str(self.code.prelude_globals, k).is_none()
                 && let Some(&[_, chunk, at, len, kind]) = unit(n)
                 && kind != ALIAS
             {
@@ -520,7 +520,7 @@ impl Vm {
         drop(held);
         let mut out = Vec::with_capacity(names.len());
         for (i, &k) in keys.iter().enumerate() {
-            if let Some(v) = self.dict_get_str(self.prelude_globals, k) {
+            if let Some(v) = self.dict_get_str(self.code.prelude_globals, k) {
                 out.push(Some(v));
                 continue;
             }
@@ -543,7 +543,7 @@ impl Vm {
             let Some(v) = built else {
                 return Err(self.err(T::SystemError, "micro-monty: the prelude is corrupt"));
             };
-            let g = self.prelude_globals;
+            let g = self.code.prelude_globals;
             self.dict_set(g, k, v)?;
             out.push(Some(v));
         }
@@ -562,12 +562,15 @@ impl Vm {
     /// its unpacking took, so the session behaves the same either way.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn unpack_chunk_with(&mut self, chunk: u16, extra: u64) -> Result<Arc<PreludeChunk>, Raised> {
-        let allowance = self.heap.available_bytes().saturating_add(self.std_scratch);
+        let allowance = self
+            .heap
+            .available_bytes()
+            .saturating_add(self.modules.std_scratch);
         let Some(mut remaining) = allowance.checked_sub(extra) else {
             let _ = self.heap.refuse(self.heap.memory_limit());
             return Err(self.err(T::MemoryError, ""));
         };
-        let cache = self.module_cache.clone();
+        let cache = self.host.module_cache.clone();
         let c = if let Some(c) = cache.as_deref().and_then(|c| c.prelude_chunk(chunk.into())) {
             let Some(left) = remaining.checked_sub(c.workspace) else {
                 let _ = self.heap.refuse(self.heap.memory_limit());
@@ -580,7 +583,7 @@ impl Vm {
             let parts = unpack_parts(
                 chunk.into(),
                 cache.as_deref(),
-                &mut self.unpackers,
+                &mut self.modules.unpackers,
                 &mut remaining,
                 ALL_PARTS,
             )
@@ -598,9 +601,9 @@ impl Vm {
         // computes the code charge from what it holds, and the session that
         // went on must be charged the same.
         let used = allowance - remaining;
-        self.prelude_unpack = self.prelude_unpack.max(used);
-        if used > self.std_scratch {
-            self.std_scratch = used;
+        self.modules.prelude_unpack = self.modules.prelude_unpack.max(used);
+        if used > self.modules.std_scratch {
+            self.modules.std_scratch = used;
             self.reserve_code(0)?;
         }
         Ok(c)
@@ -631,21 +634,24 @@ impl Vm {
         let first = if sections.iter().all(|s| s.is_empty()) {
             0
         } else {
-            let allowance = self.heap.available_bytes().saturating_add(self.std_scratch);
+            let allowance = self
+                .heap
+                .available_bytes()
+                .saturating_add(self.modules.std_scratch);
             let mut remaining = allowance;
             let shared = SharedStrings::new(TEXT, ENDS);
             let prog = Program::decode_sections(sections, shared, &mut remaining)
                 .map_err(|e| self.decode_error(e))?;
-            let old_scratch = self.std_scratch;
-            self.std_scratch = old_scratch.max(allowance - remaining);
-            let first = u32::try_from(self.codes.len()).unwrap_or(u32::MAX);
+            let old_scratch = self.modules.std_scratch;
+            self.modules.std_scratch = old_scratch.max(allowance - remaining);
+            let first = u32::try_from(self.code.codes.len()).unwrap_or(u32::MAX);
             if let Err(e) = self.load_in(&prog, "<prelude>", "", GSLOT_PRELUDE) {
-                self.std_scratch = old_scratch;
+                self.modules.std_scratch = old_scratch;
                 self.reserve_code(0)?;
                 return Err(e);
             }
             // Images name its code by the unit (`CODE_PRELUDE`).
-            if let Some(s) = self.sources.last_mut() {
+            if let Some(s) = self.code.sources.last_mut() {
                 s.unit = Some(unit);
             }
             first

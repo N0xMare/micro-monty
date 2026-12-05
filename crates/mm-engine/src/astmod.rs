@@ -192,7 +192,7 @@ fn syntax_error(vm: &mut Vm, e: &CompileError, src: &str, file: Value, exec: boo
     })();
     match r {
         Ok(x) => {
-            vm.exc = x;
+            vm.exec.exc = x;
             Raised
         }
         Err(r) => r,

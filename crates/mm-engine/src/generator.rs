@@ -115,20 +115,21 @@ impl Vm {
         top: usize,
         nregs: usize,
     ) -> Result<Value, Raised> {
-        if self.gens.len() == self.gens.capacity() {
-            let extra = gens_room(self.gens.len() + 1) - self.gens.len();
+        if self.gc.gens.len() == self.gc.gens.capacity() {
+            let extra = gens_room(self.gc.gens.len() + 1) - self.gc.gens.len();
             self.reserve_execution((extra * size_of::<Value>()) as u64)?;
-            let grown = self.gens.try_reserve_exact(extra);
+            let grown = self.gc.gens.try_reserve_exact(extra);
             self.reserve_execution(0)?;
             grown.map_err(|_| self.err(T::MemoryError, "generator list allocation failed"))?;
         }
         let buf = self.alloc_buf(nregs.max(1))?;
         for i in 0..nregs {
-            let v = self.stack[top + i];
+            let v = self.exec.stack[top + i];
             self.set_slot_hot(buf, u32::try_from(i).unwrap_or(0), v);
         }
         // An `async def` with `yield` makes an async generator.
         let kind = if self
+            .code
             .codes
             .get(cidx as usize)
             .is_some_and(|c| c.code.is_coroutine)
@@ -153,7 +154,7 @@ impl Vm {
         }?;
         let gn = Value::from_ref(r, kind as u8);
         // Room was reserved before the allocation.
-        self.gens.push(gn);
+        self.gc.gens.push(gn);
         Ok(gn)
     }
 
@@ -204,17 +205,17 @@ impl Vm {
         let [func, regs, handled] = fields;
         // A created generator's code may still be left out: its first
         // fetch decodes it (`Rare::Load`). A suspended one's has run.
-        let nregs = self.codes.get(cidx as usize).map_or(0, |c| {
+        let nregs = self.code.codes.get(cidx as usize).map_or(0, |c| {
             debug_assert!(
                 state == g::CREATED || !c.code.bytecode_deferred(),
                 "a suspended generator's code was decoded"
             );
             c.code.nregs as usize
         });
-        let new_base = st.base + self.codes[st.ci as usize].code.nregs as usize + HDR;
+        let new_base = st.base + self.code.codes[st.ci as usize].code.nregs as usize + HDR;
         self.ensure_stack(new_base + nregs + 1)?;
         // The registers in one copy.
-        let dst = &mut self.stack[new_base..new_base + nregs];
+        let dst = &mut self.exec.stack[new_base..new_base + nregs];
         if regs
             .as_obj()
             .is_none_or(|b| self.heap.read_values(b, 0, dst).is_err())
@@ -227,7 +228,7 @@ impl Vm {
             g::CREATED => 0,
             _ => {
                 ypc + instr_len(
-                    self.codes[st.ci as usize]
+                    self.code.codes[st.ci as usize]
                         .code
                         .bytecode
                         .get(ypc)
@@ -239,8 +240,8 @@ impl Vm {
         if handled != Value::NONE
             && let Some(r) = gn.as_obj()
         {
-            self.set_slot_hot(r, g::OUTER, self.handled);
-            self.handled = handled;
+            self.set_slot_hot(r, g::OUTER, self.exec.handled);
+            self.exec.handled = handled;
         }
         self.gen_set_raw(gn, g::STATE, g::RUNNING);
         Ok(())
@@ -293,7 +294,7 @@ impl Vm {
         }
         let handled = w[g::HANDLED as usize];
         let cidx = u32::try_from(w[g::CODE as usize]).unwrap_or(u32::MAX);
-        let Some(code) = self.codes.get(cidx as usize) else {
+        let Some(code) = self.code.codes.get(cidx as usize) else {
             return Ok(false);
         };
         let nregs = code.code.nregs as usize;
@@ -302,8 +303,8 @@ impl Vm {
             "a suspended generator's code was decoded"
         );
         if !code.code.freevars.is_empty()
-            || self.depth as usize + 1 >= self.recursion_limit as usize
-            || self.specials.len() == self.specials.capacity()
+            || self.exec.depth as usize + 1 >= self.limits.recursion_limit as usize
+            || self.exec.specials.len() == self.exec.specials.capacity()
         {
             return Ok(false);
         }
@@ -323,11 +324,11 @@ impl Vm {
         } else {
             return Ok(false);
         };
-        let new_base = st.base + self.codes[st.ci as usize].code.nregs as usize + HDR;
+        let new_base = st.base + self.code.codes[st.ci as usize].code.nregs as usize + HDR;
         self.ensure_stack(new_base + nregs + 1)?;
         if self
             .heap
-            .read_values(b, 0, &mut self.stack[new_base..new_base + nregs])
+            .read_values(b, 0, &mut self.exec.stack[new_base..new_base + nregs])
             .is_err()
         {
             return Ok(false);
@@ -337,7 +338,7 @@ impl Vm {
             Cont::Send(exit) if exit < SEND_LINK => ITER_LINK | SEND_LINK | exit,
             _ => self.cont_put(cont)?,
         };
-        self.specials.push(crate::vm::Frame {
+        self.exec.specials.push(crate::vm::Frame {
             code: st.ci,
             func: st.func,
             base: u32::try_from(st.base).unwrap_or(0),
@@ -346,9 +347,9 @@ impl Vm {
             coro: st.coro,
             cont,
         });
-        self.stack[new_base - 2] = st.func;
-        self.stack[new_base - 1] = crate::vm::SPECIAL_LINK;
-        self.depth += 1;
+        self.exec.stack[new_base - 2] = st.func;
+        self.exec.stack[new_base - 1] = crate::vm::SPECIAL_LINK;
+        self.exec.depth += 1;
         st.base = new_base;
         st.ci = cidx;
         st.func = func;
@@ -356,8 +357,8 @@ impl Vm {
         st.pc = resume_pc;
         // The kind byte proved a generator: its slots are in place.
         if handled != Value::NONE {
-            self.heap.set_guarded(r, g::OUTER, self.handled);
-            self.handled = handled;
+            self.heap.set_guarded(r, g::OUTER, self.exec.handled);
+            self.exec.handled = handled;
         }
         self.heap.set_raw_guarded(r, g::STATE, g::RUNNING);
         Ok(true)
@@ -373,7 +374,7 @@ impl Vm {
         };
         let regs = self.heap.get_guarded(r, g::REGS);
         if let Some(b) = regs.as_obj()
-            && let Some(frame) = self.stack.get(st.base..st.base + nregs)
+            && let Some(frame) = self.exec.stack.get(st.base..st.base + nregs)
         {
             let _ = self.heap.set_values(b, 0, frame);
         }
@@ -451,7 +452,7 @@ impl Vm {
                 // exception is raised to the caller. Its frame (the bound
                 // arguments) goes: nothing reads it again.
                 self.gen_over(gn);
-                self.exc = exc;
+                self.exec.exc = exc;
                 return Ok(Resumed::Out(Outcome::Raise));
             }
             _ => {}
@@ -459,14 +460,14 @@ impl Vm {
         self.gen_enter(st, gn, cont, call_pc, ret_pc)?;
         let ypc = (self.gen_raw(gn, g::YPC) & !g::CLEARED) as usize;
         st.pc = ypc;
-        let bc = &self.codes[st.ci as usize].code.bytecode;
+        let bc = &self.code.codes[st.ci as usize].code.bytecode;
         if bc.get(ypc).map(|&w| op_of(w)) == Some(op::YIELD_FROM) {
             // Delegate to the sub-iterator; its yields are re-yielded by
             // this `YIELD_FROM`, its return value ends the delegation.
             let r = operand(bc, ypc, 0);
             let send_pc = ypc.saturating_sub(instr_len(op::SEND));
             let exit = u32::try_from(operand(bc, send_pc, 1)).unwrap_or(0);
-            let sub = self.stack[st.base + r];
+            let sub = self.exec.stack[st.base + r];
             let dcont = Cont::Delegate {
                 exit,
                 at: u32::try_from(ypc).unwrap_or(0),
@@ -499,7 +500,7 @@ impl Vm {
                 };
             }
         }
-        self.exc = exc;
+        self.exec.exc = exc;
         Ok(Resumed::Fault)
     }
 
@@ -516,16 +517,16 @@ impl Vm {
     /// copy holds was reachable when the mark began and is marked anyway.
     pub(crate) fn clear_running(&mut self, st: &State) {
         self.clear_copy(st.coro);
-        if let Some(c) = self.saved.as_ref().map(|s| s.coro) {
+        if let Some(c) = self.exec.saved.as_ref().map(|s| s.coro) {
             self.clear_copy(c);
         }
         // By index: the copies are cleared through the heap.
-        for i in 0..self.specials.len() {
-            self.clear_copy(self.specials[i].coro);
+        for i in 0..self.exec.specials.len() {
+            self.clear_copy(self.exec.specials[i].coro);
         }
         // A task cleared so and not run since is skipped (`Task::copies_cleared`).
-        for t in 0..self.tasks.len() {
-            let Some(task) = &self.tasks[t] else {
+        for t in 0..self.sched.tasks.len() {
+            let Some(task) = &self.sched.tasks[t] else {
                 continue;
             };
             if task.copies_cleared {
@@ -537,12 +538,12 @@ impl Vm {
             );
             self.clear_copy(c);
             for i in 0..n {
-                let c = self.tasks[t]
+                let c = self.sched.tasks[t]
                     .as_ref()
                     .map_or(Value::NONE, |task| task.specials[i].coro);
                 self.clear_copy(c);
             }
-            if let Some(task) = &mut self.tasks[t] {
+            if let Some(task) = &mut self.sched.tasks[t] {
                 task.copies_cleared = true;
             }
         }
@@ -565,16 +566,16 @@ impl Vm {
         // also those a sliced pass in progress already passed and that
         // have yielded since.
         if budget == u64::MAX {
-            self.gens_at = 0;
+            self.gc.gens_at = 0;
         }
-        while let Some(&gn) = self.gens.get(self.gens_at) {
+        while let Some(&gn) = self.gc.gens.get(self.gc.gens_at) {
             if budget == 0 {
                 return false;
             }
-            self.gens_at += 1;
+            self.gc.gens_at += 1;
             budget = budget.saturating_sub(1 + self.clear_saved(gn));
         }
-        self.gens_at = 0;
+        self.gc.gens_at = 0;
         true
     }
 
@@ -606,23 +607,23 @@ impl Vm {
         };
         let slot = (ci.wrapping_mul(0x9E37_79B9) ^ pc) as usize % DEAD_CACHE;
         let key = ci.wrapping_add(1);
-        if self.dead_cache.is_empty() {
-            self.dead_cache.resize(DEAD_CACHE, NO_MEMO);
+        if self.gc.dead_cache.is_empty() {
+            self.gc.dead_cache.resize(DEAD_CACHE, NO_MEMO);
         }
-        let dead = match self.dead_cache[slot] {
+        let dead = match self.gc.dead_cache[slot] {
             (c, p, dead) if (c, p) == (key, pc) => dead,
             _ => {
-                let Some(code) = self.codes.get(ci as usize) else {
+                let Some(code) = self.code.codes.get(ci as usize) else {
                     return 0;
                 };
                 let code = &code.code;
                 let dead = crate::interp::dead_where(code, &suspend_pcs(code, ypc));
-                self.dead_cache[slot] = (key, pc, dead);
+                self.gc.dead_cache[slot] = (key, pc, dead);
                 dead
             }
         };
         #[cfg(debug_assertions)]
-        let fill = crate::interp::dead_fill(&mut self.dead_cache, &self.codes, ci);
+        let fill = crate::interp::dead_fill(&mut self.gc.dead_cache, &self.code.codes, ci);
         #[cfg(not(debug_assertions))]
         let fill = crate::interp::DEAD;
         let looked = self.heap.fill_bits(b, dead, fill).unwrap_or(0);
@@ -648,6 +649,7 @@ impl Vm {
             return;
         }
         let n = self
+            .code
             .codes
             .get(self.gen_raw(c, g::CODE) as usize)
             .map_or(0, |code| code.code.nregs);
@@ -661,10 +663,10 @@ impl Vm {
     /// `YIELD`: saves the running generator frame (suspended at `pc`).
     pub(crate) fn gen_yield(&mut self, st: &State, pc: usize) {
         let gn = st.coro;
-        let nregs = self.codes[st.ci as usize].code.nregs as usize;
+        let nregs = self.code.codes[st.ci as usize].code.nregs as usize;
         let regs = self.vslot(gn, g::REGS);
         if let Some(b) = regs.as_obj()
-            && let Some(frame) = self.stack.get(st.base..st.base + nregs)
+            && let Some(frame) = self.exec.stack.get(st.base..st.base + nregs)
         {
             let _ = self.heap.set_values(b, 0, frame);
         }
@@ -727,7 +729,7 @@ impl Vm {
     pub(crate) fn own_handler_leave(&mut self, c: Value) {
         let at = Self::handled_slot(c);
         if let Some(r) = c.as_obj() {
-            self.handled = self.slot(r, at + 1);
+            self.exec.handled = self.slot(r, at + 1);
             let _ = self.heap.set_values(r, at, &[Value::NONE, Value::NONE]);
         }
     }
@@ -741,16 +743,18 @@ impl Vm {
     pub(crate) fn own_handler_suspend(&mut self, r: mm_core::Ref, at: u32) {
         let outer = self.slot(r, at + 1);
         // `HANDLED` and `OUTER` are adjacent: one write.
-        let _ = self.heap.set_values(r, at, &[self.handled, Value::NONE]);
-        self.handled = outer;
+        let _ = self
+            .heap
+            .set_values(r, at, &[self.exec.handled, Value::NONE]);
+        self.exec.handled = outer;
     }
 
     /// The frame of generator or coroutine `r`, suspended inside a handler
     /// of its own, runs again: its handled exception goes on top of this
     /// resumption's caller's.
     pub(crate) fn own_handler_resume(&mut self, r: mm_core::Ref, at: u32, handled: Value) {
-        self.set_slot(r, at + 1, self.handled);
-        self.handled = handled;
+        self.set_slot(r, at + 1, self.exec.handled);
+        self.exec.handled = handled;
     }
 
     /// The generator returned: it is done.
@@ -785,7 +789,7 @@ impl Vm {
         } else {
             self.gen_done(gn);
         }
-        let e = self.exc;
+        let e = self.exec.exc;
         let t = if e.is_obj_kind(ty::EXC as u8) {
             self.exc_type(e)
         } else {
@@ -800,7 +804,7 @@ impl Vm {
         };
         if !msg.is_empty() {
             let _ = self.err(T::RuntimeError, msg);
-            let new = self.exc;
+            let new = self.exec.exc;
             if let Some(r) = new.as_obj() {
                 self.set_slot(r, exc_slot::CAUSE, e);
                 self.set_slot(r, exc_slot::CONTEXT, e);
@@ -871,7 +875,7 @@ impl Vm {
             };
             return Err(self.err(T::RuntimeError, msg));
         }
-        self.request = Some(if mode == ag::SEND {
+        self.exec.request = Some(if mode == ag::SEND {
             if state == g::CREATED && arg != Value::NONE {
                 return Err(self.err(
                     T::TypeError,
@@ -879,7 +883,7 @@ impl Vm {
                 ));
             }
             #[cfg(feature = "asyncio")]
-            if state == g::CREATED && self.loop_flags & crate::vm::LOOP_IN_RUN != 0 {
+            if state == g::CREATED && self.sched.loop_flags & crate::vm::LOOP_IN_RUN != 0 {
                 self.track_asyncgen(agen)?;
             }
             crate::vm::Request::Call {

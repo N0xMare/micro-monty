@@ -58,7 +58,7 @@ impl Vm {
         let c = self.class_of(obj);
         let b = self.bind_attr(m, obj, c)?;
         if b == Value::UNDEFINED {
-            self.request = None;
+            self.exec.request = None;
             return Err(self.err(
                 T::TypeError,
                 "micro-monty does not support properties as special methods",
@@ -73,7 +73,7 @@ impl Vm {
         match n {
             Next::Acc(v) => Ok(v),
             Next::Invoke(func, args, kw, cont) => {
-                self.request = Some(Request::Call {
+                self.exec.request = Some(Request::Call {
                     func,
                     args,
                     kw,
@@ -83,7 +83,7 @@ impl Vm {
                 Ok(Value::UNDEFINED)
             }
             Next::Throw(gn, exc, cont) => {
-                self.request = Some(Request::Throw { gn, exc, cont });
+                self.exec.request = Some(Request::Throw { gn, exc, cont });
                 Ok(Value::UNDEFINED)
             }
             _ => Err(self.err(T::SystemError, "micro-monty: bad continuation")),
@@ -107,7 +107,7 @@ impl Vm {
 
     /// Wraps the pending call request so that `outer` finishes it.
     pub(crate) fn wrap_request(&mut self, outer: Cont) {
-        if let Some(Request::Call { cont, outer: o, .. }) = self.request.as_mut() {
+        if let Some(Request::Call { cont, outer: o, .. }) = self.exec.request.as_mut() {
             if *cont == Cont::None {
                 *cont = outer;
             } else {
@@ -266,8 +266,8 @@ impl Vm {
             // extend.
             return match self.binop_bx(bop, a, b, inplace) {
                 Ok(v) => Ok(Next::Acc(v)),
-                Err(Raised) if self.slow => {
-                    self.slow = false;
+                Err(Raised) if self.exec.slow => {
+                    self.exec.slow = false;
                     // `%` formats its right operand as given. An in-place repeat of a list subclass's instance by
                     // an `__index__` count: the twin repeats its backing
                     // list in place and returns the instance itself. A
@@ -367,7 +367,7 @@ impl Vm {
             let n = self.binop_next(opb, a, b, 0)?;
             return self.next_request(n);
         }
-        if self.fuel.is_some()
+        if self.limits.fuel.is_some()
             && matches!(
                 bop,
                 BinOp::Mul | BinOp::Pow | BinOp::Div | BinOp::FloorDiv | BinOp::Mod
@@ -507,8 +507,8 @@ impl Vm {
             }
             return match self.compare(opcode, ua, ub) {
                 Ok(v) => Ok(Next::Acc(v)),
-                Err(Raised) if self.slow => {
-                    self.slow = false;
+                Err(Raised) if self.exec.slow => {
+                    self.exec.slow = false;
                     let (f, args) = match opcode {
                         op::TEST_EQ => ("_op_eq", vec![ua, ub]),
                         op::TEST_NE => ("_op_ne", vec![ua, ub]),

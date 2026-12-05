@@ -1903,7 +1903,7 @@ impl Session {
         if let Some((slice, min_live)) = gc_incremental {
             self.vm.heap.set_incremental(slice, min_live);
         }
-        self.vm.gc_off = gc_off;
+        self.vm.set_gc_off(gc_off);
         self.text_cut = text_cut;
         self.int_bits_text = int_bits_text;
     }
@@ -2031,7 +2031,7 @@ impl Session {
     /// it on while it slices. Not saved in snapshots.
     pub fn set_gc_yield(&mut self, on: bool) {
         self.before_defines();
-        self.vm.gc_yield = on;
+        self.vm.set_gc_yield(on);
     }
 
     /// Incremental GC stress, for testing the engine: an incremental mark

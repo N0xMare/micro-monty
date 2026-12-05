@@ -453,7 +453,7 @@ impl Vm {
             // chunked native runs it in (`sum`, `math.prod`), charging no
             // fuel: 131,072 additions of 65-bit ints were one 44 ms step [M].
             if let (Some(x), Some(y)) = (self.int128_of(a), self.int128_of(b)) {
-                self.work.set(self.work.get().wrapping_add(8));
+                self.limits.work.set(self.limits.work.get().wrapping_add(8));
                 if op == BinOp::Pow {
                     if let Some(r) = self.int128_pow(x, y) {
                         return r;
@@ -467,7 +467,9 @@ impl Vm {
                 self.big_of(b).unwrap_or_default(),
             );
             let limbs = x.mag.len() + y.mag.len();
-            self.work.set(self.work.get().wrapping_add(limbs as u64));
+            self.limits
+                .work
+                .set(self.limits.work.get().wrapping_add(limbs as u64));
             return self.big_binop(op, &x, &y);
         }
         if (Vm::is_heap_int(a) && b.is_float()) || (a.is_float() && Vm::is_heap_int(b)) {
@@ -726,9 +728,9 @@ impl Vm {
             // with equal hashes are charged by the slots they pass: past a
             // step's work the twin goes on, a safepoint per item.
             if self.type_of(probe) == T::dict_items {
-                let start = self.work.get();
+                let start = self.limits.work.get();
                 for &x in &self.collect(src)? {
-                    if self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
+                    if self.limits.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                         return Err(self.need_py());
                     }
                     if self.contains(probe, x)? {
@@ -863,9 +865,9 @@ impl Vm {
         }
         let r = match self.binop(op, x, y, inplace) {
             Ok(r) => r,
-            Err(Raised) if !self.slow && self.exc_type(self.exc) == T::TypeError => {
+            Err(Raised) if !self.exec.slow && self.exc_type(self.exec.exc) == T::TypeError => {
                 // Unsupported for the values: report the subclasses.
-                let msg = self.exc_str(self.exc).unwrap_or_default();
+                let msg = self.exc_str(self.exec.exc).unwrap_or_default();
                 if msg.starts_with("unsupported operand") {
                     return Err(self.unsupported_binop(op, a, b, inplace));
                 }
@@ -1111,7 +1113,7 @@ impl Vm {
                     // CPython raises `OverflowError(ERANGE, strerror)`.
                     let errno = self.new_int(34)?;
                     let text = self.new_str("Numerical result out of range")?;
-                    self.exc = self.new_exception(T::OverflowError, &[errno, text])?;
+                    self.exec.exc = self.new_exception(T::OverflowError, &[errno, text])?;
                     return Err(Raised);
                 }
                 r
@@ -1441,8 +1443,8 @@ impl Vm {
                     return Ok(Value::from_bool(!neg));
                 }
                 Ok(false) => {}
-                Err(Raised) if self.slow => {
-                    self.slow = false;
+                Err(Raised) if self.exec.slow => {
+                    self.exec.slow = false;
                     self.burn(u64::from(n - 1));
                     let args = alloc::vec![it, x, y, Value::from_bool(neg)];
                     return self.prelude_request("_iter_contains", args, crate::cont::Cont::None);
@@ -1472,7 +1474,7 @@ impl Vm {
         i: &mut usize,
         neg: bool,
     ) -> Result<Option<Value>, Raised> {
-        let start = self.work.get();
+        let start = self.limits.work.get();
         let mut n = 0u64;
         let out = loop {
             let Some(&y) = self.seq_words(s).get(*i) else {
@@ -1483,8 +1485,8 @@ impl Vm {
             match self.eq_elem(y, x) {
                 Ok(true) => break Some(Value::from_bool(!neg)),
                 Ok(false) => {}
-                Err(Raised) if self.slow => {
-                    self.slow = false;
+                Err(Raised) if self.exec.slow => {
+                    self.exec.slow = false;
                     self.burn(n);
                     let at = Value::int(*i as i64).unwrap_or(Value::NONE);
                     let args = alloc::vec![s, x, at, Value::from_bool(neg)];
@@ -1497,7 +1499,7 @@ impl Vm {
                 }
             }
             *i += 1;
-            if n + self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
+            if n + self.limits.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                 break None;
             }
         };
@@ -1551,7 +1553,7 @@ impl Vm {
         neg: bool,
     ) -> Result<Option<Value>, Raised> {
         let d = self.vslot(v, 0);
-        let start = self.work.get();
+        let start = self.limits.work.get();
         let mut n = 0u64;
         let out = loop {
             let e = u32::try_from(*i).unwrap_or(u32::MAX);
@@ -1564,8 +1566,8 @@ impl Vm {
                 match self.eq_elem(y, x) {
                     Ok(true) => break Some(Value::from_bool(!neg)),
                     Ok(false) => {}
-                    Err(Raised) if self.slow => {
-                        self.slow = false;
+                    Err(Raised) if self.exec.slow => {
+                        self.exec.slow = false;
                         self.burn(n);
                         let twin = if neg {
                             "_op_not_contains"
@@ -1582,7 +1584,7 @@ impl Vm {
                     }
                 }
             }
-            if n + self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
+            if n + self.limits.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                 break None;
             }
         };
@@ -1663,7 +1665,7 @@ impl Vm {
     /// step's work is spent (`None`, `w` updated).
     #[cfg_attr(mm_shipped, optimize(size))]
     fn seq_build_run(&mut self, r: &[Value; 6], w: &mut Build) -> Result<Option<Value>, Raised> {
-        let start = self.work.get();
+        let start = self.limits.work.get();
         let mut units = 0u64;
         let (total, dstep) = (w[0], w[5].cast_signed());
         let [mut seg, mut pos, mut rep, mut at] = [w[1], w[2], w[3], w[4]];
@@ -1675,7 +1677,7 @@ impl Vm {
         // most `STEP_WORK` of them (about a millisecond).
         let mut moved = 0u64;
         loop {
-            let spent = units + self.work.get().wrapping_sub(start);
+            let spent = units + self.limits.work.get().wrapping_sub(start);
             if spent >= crate::nstep::STEP_WORK || moved >= crate::nstep::STEP_WORK {
                 self.burn(units);
                 w[1..5].copy_from_slice(&[seg, pos, rep, at]);
@@ -1936,8 +1938,8 @@ impl Vm {
                 }
             }
             // What it yields is gone: not run again after a collection.
-            self.oom_rerun = self.op_stamp();
-            self.oom_rerun_at = u64::MAX;
+            self.gc.oom_rerun = self.op_stamp();
+            self.gc.oom_rerun_at = u64::MAX;
             if self.list_more(l, src)? {
                 return Err(self.need_py());
             }
@@ -2030,7 +2032,7 @@ impl Vm {
         x: Value,
         raw: &mut [u64; 5],
     ) -> Result<Option<Value>, Raised> {
-        let start = self.work.get();
+        let start = self.limits.work.get();
         let [kind, i, stop, c, _] = *raw;
         let (mut i, mut c, mut n) = (usize::try_from(i).unwrap_or(usize::MAX), c, 0u64);
         let stop = usize::try_from(stop).unwrap_or(usize::MAX);
@@ -2044,8 +2046,8 @@ impl Vm {
                 Ok(true) if kind == 0 => c += 1,
                 Ok(true) => break true,
                 Ok(false) => {}
-                Err(Raised) if self.slow => {
-                    self.slow = false;
+                Err(Raised) if self.exec.slow => {
+                    self.exec.slow = false;
                     self.burn(n);
                     let mut args = alloc::vec![s, x];
                     for w in [i as u64, stop as u64, kind, c] {
@@ -2060,7 +2062,7 @@ impl Vm {
                 }
             }
             i += 1;
-            if n + self.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
+            if n + self.limits.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
                 self.burn(n);
                 (raw[1], raw[3]) = (i as u64, c);
                 return Ok(None);
@@ -2575,7 +2577,7 @@ impl Vm {
                     let (start, _, step, len) = self.slice_indices(key, n)?;
                     let itv = match self.get_iter(v) {
                         Ok(i) => i,
-                        Err(Raised) if self.slow => return Err(Raised),
+                        Err(Raised) if self.exec.slow => return Err(Raised),
                         Err(Raised) => {
                             let msg = "must assign iterable to extended slice";
                             return Err(self.err(T::TypeError, msg));
@@ -3369,7 +3371,7 @@ impl Vm {
         it: Value,
         cont: crate::cont::Cont,
     ) -> Result<Value, Raised> {
-        self.slow = false;
+        self.exec.slow = false;
         self.prelude_request("_nest_next", alloc::vec![it], cont)
     }
 
@@ -3471,7 +3473,7 @@ impl Vm {
         let itv = self.get_iter(v)?;
         if itv == v {
             self.fresh_consumed();
-            if self.consumed.len() == 4 {
+            if self.exec.consumed.len() == 4 {
                 // The twin gets the four remembered arguments and reads
                 // this iterator itself. Never drain one we cannot replay.
                 return Err(self.need_py());
@@ -3480,8 +3482,8 @@ impl Vm {
             // instruction or call failing while or after gathering it does
             // not run again after a collection (`Vm::oom_retry_if`): it
             // would gather what is left (`l[:] = zip(a, b)` emptied `l`).
-            self.oom_rerun = self.op_stamp();
-            self.oom_rerun_at = u64::MAX;
+            self.gc.oom_rerun = self.op_stamp();
+            self.gc.oom_rerun_at = u64::MAX;
         }
         // A range knows its length: refuse what cannot fit up front.
         let left = self.range_left(itv);
@@ -3503,10 +3505,10 @@ impl Vm {
                 Ok(Some(x)) => x,
                 Ok(None) => break,
                 Err(e) => {
-                    if self.slow && endless && !out.is_empty() {
+                    if self.exec.slow && endless && !out.is_empty() {
                         // An item needs Python code: keep what came before.
                         self.burn((out.len() % CHUNK) as u64);
-                        self.partial = Some((v, itv, out));
+                        self.exec.partial = Some((v, itv, out));
                     }
                     return Err(e);
                 }
@@ -3516,7 +3518,7 @@ impl Vm {
             if out.len().is_multiple_of(CHUNK) {
                 self.burn(CHUNK as u64);
                 if out.len() >= COLLECT_CHUNK {
-                    self.partial = Some((v, itv, out));
+                    self.exec.partial = Some((v, itv, out));
                     return Err(self.need_py());
                 }
             }
@@ -3525,15 +3527,18 @@ impl Vm {
         if itv == v {
             // A one-shot iterator: remembered in case the caller hands off
             // to Python code that must see the items again.
-            if self.consumed.capacity() < 4 {
+            if self.exec.consumed.capacity() < 4 {
                 self.reserve_execution((4 * size_of::<(Value, NativeValues)>()) as u64)?;
-                let res = self.consumed.try_reserve_exact(4 - self.consumed.len());
+                let res = self
+                    .exec
+                    .consumed
+                    .try_reserve_exact(4 - self.exec.consumed.len());
                 let _ = self.reserve_execution(0);
                 self.hx_hot(res.map_err(|_| mm_core::Error::OutOfMemory))?;
             }
             let res = out.try_clone(&mut self.heap);
             let remembered = self.hx_hot(res)?;
-            self.consumed.push((v, remembered));
+            self.exec.consumed.push((v, remembered));
         }
         Ok(out)
     }
@@ -3579,7 +3584,7 @@ impl Vm {
         mut args: Vec<Value>,
         kw: Value,
     ) -> Result<(Value, Vec<Value>, Value), Raised> {
-        let Some((src, it, items)) = self.partial.take() else {
+        let Some((src, it, items)) = self.exec.partial.take() else {
             return Ok((f, args, kw));
         };
         let Some(slot) = args.iter_mut().find(|a| **a == src) else {
@@ -3630,9 +3635,9 @@ impl Vm {
     /// `v`, or a list of its items if the running builtin consumed it.
     pub(crate) fn unconsume(&mut self, v: Value) -> Result<Value, Raised> {
         self.fresh_consumed();
-        match self.consumed.iter().position(|(k, _)| *k == v) {
+        match self.exec.consumed.iter().position(|(k, _)| *k == v) {
             Some(i) => {
-                let (_, items) = self.consumed.swap_remove(i);
+                let (_, items) = self.exec.consumed.swap_remove(i);
                 self.new_list(&items)
             }
             None => Ok(v),
@@ -3665,7 +3670,7 @@ impl Vm {
             }
             let itv = match self.get_iter(v) {
                 Ok(i) => i,
-                Err(Raised) if self.slow => return Err(Raised),
+                Err(Raised) if self.exec.slow => return Err(Raised),
                 Err(Raised) => {
                     let msg = format!("cannot unpack non-iterable {} object", self.type_name(v));
                     return Err(self.err(T::TypeError, &msg));
@@ -3791,6 +3796,7 @@ impl Vm {
             (T::function, "__doc__") => {
                 let cidx = u32::try_from(self.vslot_raw_of(obj, fn_slot::CODE)).unwrap_or(0);
                 let doc: Option<String> = self
+                    .code
                     .codes
                     .get(cidx as usize)
                     .and_then(|c| c.code.doc.clone());
@@ -3950,7 +3956,7 @@ impl Vm {
     /// [`Vm::is_shared_class`]'s debug assertion only.
     #[cfg(debug_assertions)]
     fn prelude_binds_class(&self, c: Value) -> bool {
-        let pg = self.prelude_globals;
+        let pg = self.code.prelude_globals;
         (0..u32::try_from(self.dict_used(pg)).unwrap_or(u32::MAX))
             .any(|e| self.dict_entry_at(pg, e).is_some_and(|(_, v)| v == c))
     }
@@ -3984,11 +3990,11 @@ impl Vm {
     /// globals and was loaded from one.
     fn fn_source(&self, f: Value) -> Option<&crate::vm::Source> {
         let ci = self.vslot_raw_of(f, fn_slot::CODE);
-        let c = self.codes.get(usize::try_from(ci).ok()?)?;
+        let c = self.code.codes.get(usize::try_from(ci).ok()?)?;
         if c.gslot != GSLOT_PRELUDE {
             return None;
         }
-        self.sources.get(c.source as usize)
+        self.code.sources.get(c.source as usize)
     }
 
     /// Whether `v` carries the mark of a host definition
@@ -4009,6 +4015,7 @@ impl Vm {
         code.gslot == GSLOT_PRELUDE
             && (code.name == Value::NONE
                 || self
+                    .code
                     .sources
                     .get(code.source as usize)
                     .is_some_and(|s| s.host.is_some()))
