@@ -1411,6 +1411,8 @@ pub(crate) struct HostState {
     pub(crate) call_log: Vec<crate::host::CallEntry>,
     pub(crate) output: Option<Output>,
     pub(crate) park: Arc<AtomicBool>,
+    pub(crate) park_poll: Option<ParkPoll>,
+    pub(crate) last_park_poll: core::cell::Cell<u64>,
     pub(crate) clock: Option<Clock>,
     pub(crate) deadline: Option<u64>,
     /// The wall clock `time.time()` and `datetime.now()` read.
@@ -1525,6 +1527,10 @@ pub struct Vm {
 
 /// The output callback: every `print` and stream write, in order.
 pub type Output = Box<dyn FnMut(Stream, &str) + Send>;
+
+/// A host callback polled at safepoints and mid-native step boundaries to
+/// check whether the host has requested the running cell to park.
+pub type ParkPoll = Box<dyn Fn() -> bool + Send>;
 
 /// A monotonic host clock, in any unit the deadline uses.
 pub type Clock = Box<dyn Fn() -> u64 + Send>;
@@ -1727,6 +1733,8 @@ impl Vm {
                 call_log: Vec::new(),
                 output: None,
                 park: Arc::new(AtomicBool::new(false)),
+                park_poll: None,
+                last_park_poll: core::cell::Cell::new(0),
                 clock: None,
                 deadline: None,
                 wall_clock: None,
@@ -1906,6 +1914,8 @@ impl Vm {
                     call_log,
                     output,
                     park: _,
+                    park_poll,
+                    last_park_poll: _,
                     clock,
                     deadline,
                     wall_clock,
@@ -2099,6 +2109,11 @@ impl Vm {
                     None
                 },
                 park: Arc::new(AtomicBool::new(false)),
+                park_poll: {
+                    debug_assert!(park_poll.is_none());
+                    None
+                },
+                last_park_poll: core::cell::Cell::new(0),
                 clock: {
                     debug_assert!(clock.is_none());
                     None
@@ -2426,7 +2441,8 @@ impl Vm {
 
     /// Makes the next safepoint check. The ticks this skips do not run, so
     /// the period shrinks with them: the check charges only those that did.
-    pub(crate) fn force_check(&mut self) {
+    #[doc(hidden)]
+    pub fn force_check(&mut self) {
         let left = (self.limits.ticks + self.limits.tick_spare).max(0);
         self.limits.ticks = self.limits.ticks.min(1);
         self.limits.tick_spare = self.limits.tick_spare.min(1);
@@ -3089,6 +3105,91 @@ impl Vm {
         Arc::clone(&self.host.park)
     }
 
+    /// Sets the callback polled at safepoints and mid-native step boundaries
+    /// to check whether the host has requested a park (`None`: only
+    /// [`Vm::park_flag`] is checked). Not saved in snapshots.
+    pub fn set_park_poll(&mut self, poll: Option<ParkPoll>) {
+        self.host.park_poll = poll;
+    }
+
+    /// Whether a park request has already been latched on [`Vm::park_flag`].
+    #[inline]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn park_requested(&self) -> bool {
+        self.host.park.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether a host park-poll callback is installed.
+    #[inline]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_park_poll(&self) -> bool {
+        self.host.park_poll.is_some()
+    }
+
+    /// Checks whether a park has been requested via [`Vm::park_flag`] or the
+    /// installed [`ParkPoll`] callback, latching the flag if the callback
+    /// reports one.
+    #[inline]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn poll_park(&self) -> bool {
+        if self.host.park.load(core::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        if self.host.park_poll.is_none() {
+            return false;
+        }
+        self.poll_park_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn poll_park_slow(&self) -> bool {
+        if let Some(poll) = self.host.park_poll.as_ref()
+            && poll()
+        {
+            self.host
+                .park
+                .store(true, core::sync::atomic::Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+
+    /// Mid-native step yield check: yields at `STEP_WORK` (131,072), or on a
+    /// `1 << 14` (16,384) work cadence when a park is requested. Hot callers pay
+    /// one immediate comparison (`spent < 1 << 14`) with no extra loop register.
+    #[inline]
+    #[doc(hidden)]
+    pub fn step_should_yield(&self, spent: u64) -> bool {
+        if spent < (1 << 14) {
+            return false;
+        }
+        self.step_should_yield_slow(spent)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn step_should_yield_slow(&self, spent: u64) -> bool {
+        if spent >= crate::nstep::STEP_WORK {
+            return true;
+        }
+        if self.host.park.load(core::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        if self.host.park_poll.is_none() {
+            return false;
+        }
+        let now = self.limits.work.get();
+        if now.wrapping_sub(self.host.last_park_poll.get()) < (1 << 14) {
+            return false;
+        }
+        self.host.last_park_poll.set(now);
+        self.poll_park_slow()
+    }
+
     /// GC stress (testing): every safepoint checks and collects, so a value
     /// some root misses is reclaimed at the first chance. Very slow. Over
     /// 1 MiB live it collects after every 1/64 of the live
@@ -3211,13 +3312,15 @@ impl Vm {
     }
 
     /// While a report renders: whether `len` bytes are past its cap or,
-    /// with `long` (long work), the deadline has passed. Records the stop.
+    /// with `long` (long work), a park was requested or the deadline has
+    /// passed. Records the stop.
     pub(crate) fn report_stop(&mut self, len: usize, long: bool) -> bool {
         if self.render.report_cap == usize::MAX {
             return false;
         }
         let late = long
-            && matches!((self.host.deadline, self.host.clock.as_ref()), (Some(d), Some(clock)) if clock() >= d);
+            && (self.poll_park()
+                || matches!((self.host.deadline, self.host.clock.as_ref()), (Some(d), Some(clock)) if clock() >= d));
         if len > self.render.report_cap || late {
             self.render.report_cut = true;
         }

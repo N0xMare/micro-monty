@@ -79,14 +79,21 @@ def main():
     out = (Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'hosts/js/guests').resolve()
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run(['cargo', 'xtask', 'size'], cwd=ROOT, check=True)
+    subprocess.run(['cargo', 'xtask', 'wasm-codemode-bundle'], cwd=ROOT, check=True)
     shutil.copy(ROOT / 'target' / UU / 'shipped/mm_wasm_guest.wasm',
                 out / 'default.wasm')
     shutil.copy(ROOT / 'target/mm-wasm-bundle' / UU / 'shipped/mm_wasm_guest_bundle.wasm',
                 out / 'bundle.wasm')
+    shutil.copy(ROOT / 'target/mm-wasm-codemode' / UU / 'shipped/mm_wasm_guest_codemode.wasm',
+                out / 'codemode.wasm')
+    shutil.copy(ROOT / 'target/mm-wasm-codemode-bundle' / UU / 'shipped/mm_wasm_guest_codemode_bundle.wasm',
+                out / 'codemode-bundle.wasm')
+    shutil.copy(ROOT / 'target/mm-wasm-codemode-bundle' / UU / 'shipped/mm_wasm_guest_codemode_bundle.wasm',
+                out / 'mm_wasm_guest_codemode_bundle.wasm')
     for name, (wt, mods) in VARIANTS.items():
         variant(name, wt, mods, out)
     sizes = {}
-    for name in ['default', 'bundle', *VARIANTS]:
+    for name in ['default', 'bundle', 'codemode', 'codemode-bundle', *VARIANTS]:
         data = (out / f'{name}.wasm').read_bytes()
         sizes[name] = {'bytes': len(data), 'gzip9': len(gzip.compress(data, 9))}
         if shutil.which('brotli'):

@@ -203,6 +203,7 @@ impl Vm {
     /// What [`Vm::adopt`] moves from `old`: the host's handles.
     fn take_host_side(&mut self, old: &mut Vm) {
         self.host.output = old.host.output.take();
+        self.host.park_poll = old.host.park_poll.take();
         self.host.clock = old.host.clock.take();
         self.host.wall_clock = old.host.wall_clock.take();
         self.host.entropy = old.host.entropy.take();

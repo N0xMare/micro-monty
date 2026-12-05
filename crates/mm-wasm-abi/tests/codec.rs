@@ -11,12 +11,12 @@ use micro_monty::{
 };
 use mm_wasm_abi::Bad;
 use mm_wasm_abi::{
-    MAX_DEPTH, RESERVED, Reader, SessionOptions, event, get_call_log, get_compile_error,
+    MAX_DEPTH, RESERVED, Reader, SessionOptions, event, export, get_call_log, get_compile_error,
     get_define_error, get_function_refs, get_module, get_modules, get_options, get_progress,
     get_resume, get_resume_error, get_snapshot_error, get_stubs, get_value, hint_group, option,
     put_call_log, put_compile_error, put_define_error, put_function_refs, put_module, put_modules,
     put_opt_bytes, put_options, put_progress, put_resume, put_resume_error, put_snapshot_error,
-    put_stubs, put_value, text_cut, text_cut_code, text_cut_from_code,
+    put_stubs, put_value, text_cut, text_cut_code, text_cut_from_code, value_tag,
 };
 
 fn module() -> HostModule {
@@ -289,7 +289,7 @@ fn nested_counts_do_not_multiply_preallocation() {
     let mut input = Vec::new();
     for _ in 0..1000 {
         let left = u32::try_from(total - input.len() - 5).unwrap();
-        input.push(8);
+        input.push(value_tag::LIST);
         input.extend_from_slice(&left.to_le_bytes());
     }
     input.resize(total, 0xff);
@@ -420,6 +420,7 @@ fn the_options_record_carries_what_differs_from_the_defaults() {
     all.text_cut = TextCut::HeadTail;
     all.int_bits_text = true;
     all.gc_stress = true;
+    all.park_poll = false;
     let mut out = Vec::new();
     put_options(&mut out, &all);
     assert_eq!(options(&out), Ok(all));
@@ -481,7 +482,7 @@ fn the_options_record_skips_only_ignorable_unknown_tags() {
             "tag {tag:#x}"
         );
     }
-    for tag in [0x00, option::GC_STRESS + 1, option::IGNORABLE - 1] {
+    for tag in [0x00, option::PARK_POLL + 1, option::IGNORABLE - 1] {
         assert_eq!(around(tag, &[]), Err(Bad("unknown option")), "tag {tag:#x}");
     }
     // A repeated tag is refused rather than one of its values taken.
@@ -501,6 +502,7 @@ fn the_options_record_skips_only_ignorable_unknown_tags() {
         (option::WALL_CLOCK, &[2][..]),
         (option::ENTROPY, &[1, 0][..]),
         (option::TEXT_CUT, &[2][..]),
+        (option::PARK_POLL, &[2][..]),
     ] {
         assert!(
             options(&record(&[(tag, payload)])).is_err(),
@@ -566,7 +568,7 @@ fn values_nested_past_the_depth_limit_are_refused_in_every_container() {
     let nest = |levels: u32, wrap: fn(HostValue) -> HostValue| {
         (0..levels).fold(HostValue::None, |v, _| wrap(v))
     };
-    let wraps: [fn(HostValue) -> HostValue; 4] = [
+    let wraps: [fn(HostValue) -> HostValue; 5] = [
         |v| HostValue::List(vec![v]),
         |v| HostValue::Tuple(vec![v]),
         |v| HostValue::Dict(vec![("k".into(), v)]),
@@ -574,9 +576,13 @@ fn values_nested_past_the_depth_limit_are_refused_in_every_container() {
             name: "R".into(),
             fields: vec![("k".into(), v)],
         },
+        |v| HostValue::Object {
+            class: "C".into(),
+            fields: vec![("k".into(), v)],
+        },
     ];
-    // Encoding, decoding, comparing and dropping recurse: unoptimized,
-    // 1000 levels need more than a test thread's stack.
+    // `put_value` and `get_value` are iterative, but comparing and dropping
+    // nested `HostValue` trees still recurse in unoptimized debug builds.
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
@@ -589,4 +595,65 @@ fn values_nested_past_the_depth_limit_are_refused_in_every_container() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn canonical_value_tags_and_required_exports_match_v5() {
+    assert!(export::REQUIRED.contains(&export::SET_GC_YIELD));
+    let cases = [
+        (HostValue::None, value_tag::NONE),
+        (HostValue::Bool(false), value_tag::FALSE),
+        (HostValue::Bool(true), value_tag::TRUE),
+        (HostValue::Int(1), value_tag::INT),
+        (HostValue::BigInt("1".repeat(30)), value_tag::BIGINT),
+        (HostValue::Float(1.5), value_tag::FLOAT),
+        (HostValue::Str("a".into()), value_tag::STR),
+        (HostValue::Bytes(vec![1]), value_tag::BYTES),
+        (HostValue::List(vec![]), value_tag::LIST),
+        (HostValue::Tuple(vec![]), value_tag::TUPLE),
+        (HostValue::Dict(vec![]), value_tag::DICT),
+        (
+            HostValue::Record {
+                name: "R".into(),
+                fields: vec![],
+            },
+            value_tag::RECORD,
+        ),
+        (
+            HostValue::Object {
+                class: "C".into(),
+                fields: vec![],
+            },
+            value_tag::OBJECT,
+        ),
+        (
+            HostValue::Unconverted(Unconverted::Opaque {
+                type_name: "s".into(),
+                repr: "r".into(),
+            }),
+            value_tag::OPAQUE,
+        ),
+        (
+            HostValue::Unconverted(Unconverted::KeyNotStr),
+            value_tag::KEY_NOT_STR,
+        ),
+        (
+            HostValue::Unconverted(Unconverted::TooDeep),
+            value_tag::TOO_DEEP,
+        ),
+        (
+            HostValue::Unconverted(Unconverted::TooLarge {
+                type_name: "s".into(),
+            }),
+            value_tag::TOO_LARGE,
+        ),
+    ];
+    for (v, tag) in cases {
+        let mut out = Vec::new();
+        put_value(&mut out, &v);
+        assert_eq!(out[0], tag, "{v:?}");
+        assert_eq!(get_value(&mut Reader::new(&out)).unwrap(), v);
+    }
+    assert!(get_value(&mut Reader::new(&[value_tag::TOO_LARGE + 1])).is_err());
+    assert!(get_value(&mut Reader::new(&[RESERVED])).is_err());
 }

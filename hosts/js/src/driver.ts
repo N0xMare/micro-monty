@@ -1,17 +1,20 @@
 /**
- * The async loop a code-mode host runs on a {@link Session}: tools are async
- * JavaScript functions, the cell calls them as awaitables (`await tool(...)`,
- * `asyncio.gather(...)`), and CPU is bounded by fuel slices.
+ * The async loop a code-mode host runs on a {@link Session}: tools may be sync
+ * or async JavaScript functions, Python calls them synchronously by default
+ * (`x = tool(...)`, pausing the cell while JS awaits the result), and CPU is
+ * bounded by fuel slices.
  *
- * - A host call to an async tool is answered `{ kind: "future" }` and the tool
- *   starts at once, so a fan-out runs its tools concurrently. When the cell
- *   waits, every settled answer among the calls it waits on goes back in one
- *   batch; if none has settled, the driver awaits the first.
- * - A tool listed in `sync` is answered with its value directly (`tool(...)`
- *   without `await` in the cell); it must not return a promise.
- * - A tool's own failure (a sync tool that throws, an async one that rejects)
- *   reaches the cell as an exception ({@link hostError}). An answer that does not
- *   encode, or a resume the guest refuses, rejects `run` and cancels the cell.
+ * - By default, a host call awaits the JS tool (whether sync or `async`) while
+ *   the cell stays paused, then resumes it directly with the value (`tool(...)`
+ *   in Python, no `await` needed).
+ * - A tool registered with `{ fn, async: true }` (or named in `async`) is
+ *   answered `{ kind: "future" }` and starts at once, so `await tool(...)` and
+ *   `asyncio.gather(...)` fan-outs run concurrently. When the cell waits, every
+ *   settled answer among the calls it waits on goes back in one batch; if none
+ *   has settled, the driver awaits the first.
+ * - A tool's own failure (a sync throw or a rejected promise) reaches the cell
+ *   as an exception ({@link hostError}). An answer that does not encode, or a
+ *   resume the guest refuses, rejects `run` and cancels the cell.
  * - With `fuelSlice`, the cell runs in slices of that much fuel and the driver
  *   yields to the event loop between slices (`yieldEvery`), so one busy cell does
  *   not starve other requests of the isolate. Before each new slice it reads
@@ -19,9 +22,8 @@
  *   the cell before it starts (the reference host's advice). The budget counts what
  *   the engine charged, overdrafts included: a native that charges after it runs
  *   (`str.replace`, `json.loads`, ...) can take more than the slice in one step, and
- *   the next slice is then refused. While it slices, it turns on `setGcYield`
- *   (when the guest has it), so a collection step ends a slice too, without fuel
- *   charged for it.
+ *   the next slice is then refused. While it slices, it turns on `setGcYield`,
+ *   so a collection step ends a slice too, without fuel charged for it.
  */
 
 import { type HostError, type HostValue, MmError, type Outcome, type Progress, type Resume, type Session, U64_MAX } from "./host.ts";
@@ -34,12 +36,19 @@ export interface ToolCall {
 }
 
 export type Tool = (call: ToolCall) => unknown;
+export type ToolEntry = Tool | { readonly fn: Tool; readonly async?: boolean };
 
 export interface RunOptions {
-	/** Tools by the host-call name the guest reports (`module.function`, or `function` for builtins). */
-	tools: Record<string, Tool>;
-	/** Tools answered synchronously. */
-	sync?: ReadonlySet<string>;
+	/**
+	 * Tools by the host-call name the guest reports (`module.function`, or
+	 * `function` for builtins). Both sync and `async` JS functions default to
+	 * synchronous Python calls (`x = tool(...)`). Pass `{ fn, async: true }` (or
+	 * list the name in `async`) for an awaitable coroutine tool (`await tool(...)`,
+	 * `asyncio.gather(...)`).
+	 */
+	tools: Record<string, ToolEntry>;
+	/** Tool names that return an awaitable host future instead of blocking the Python call. */
+	async?: ReadonlySet<string>;
 	filename?: string;
 	/** Positive safe integer fuel per slice; `undefined` uses the session's per-cell fuel. */
 	fuelSlice?: number;
@@ -126,7 +135,10 @@ async function drive(
 	try {
 		if (replaceTotal) call(() => session.setFuelTotal(meter));
 		if (slice !== undefined) {
-			gcYield = !session.gcYield && call(() => session.setGcYield(true));
+			if (!session.gcYield) {
+				call(() => session.setGcYield(true));
+				gcYield = true;
+			}
 			call(() => session.setFuel(cap === null ? slice : min(slice, cap)));
 			queuedSlice = true;
 		}
@@ -150,33 +162,44 @@ async function drive(
 			}
 			switch (p.kind) {
 				case "host-call": {
-					const tools = o.tools;
-					const tool = Object.hasOwn(tools, p.name) ? tools[p.name] : undefined;
+					const raw = Object.hasOwn(o.tools, p.name) ? o.tools[p.name] : undefined;
+					let tool: Tool | undefined;
+					let isAsync = false;
+					if (typeof raw === "function") {
+						tool = raw;
+						isAsync = o.async?.has(p.name) ?? false;
+					} else if (raw && typeof raw === "object" && Object.hasOwn(raw, "fn") && typeof raw.fn === "function") {
+						tool = raw.fn;
+						isAsync = (Object.hasOwn(raw, "async") && raw.async === true) || (o.async?.has(p.name) ?? false);
+					}
 					const args: ToolCall = { call: p.call, name: p.name, args: p.args, kwargs: p.kwargs };
-					if (typeof tool !== "function") {
+					if (!tool) {
 						p = resume({ kind: "error", error: { kind: "NameError", message: `no tool ${p.name}` } });
-					} else if (o.sync?.has(p.name)) {
-						// Only the tool's own failure is the cell's; a value that does not
-						// encode or a refused resume ends the run, as for an async tool.
-						let answer: Resume;
-						try {
-							answer = { kind: "value", value: (tool(args) ?? null) as HostValue };
-						} catch (e) {
-							if (session.isDead) throw e;
-							answer = { kind: "error", error: hostError(e) };
-						}
-						p = resume(answer);
-					} else {
+					} else if (isAsync) {
 						const entry: Open = { done: undefined, promise: Promise.resolve() };
+						const fn = tool;
 						entry.promise = (async () => {
 							try {
-								entry.done = { ok: true, value: ((await tool(args)) ?? null) as HostValue };
+								entry.done = { ok: true, value: ((await fn(args)) ?? null) as HostValue };
 							} catch (e) {
 								entry.done = { ok: false, error: hostError(e) };
 							}
 						})();
 						open.set(p.call, entry);
 						p = resume({ kind: "future" });
+					} else {
+						// Default (sync in Python): await both sync and async JS tools while the
+						// cell stays paused (`session.runExclusive` keeps ownership). Only the
+						// tool's own throw/rejection becomes a Python exception; an unencodable
+						// return value or refused resume ends the run and cancels the cell.
+						let answer: Resume;
+						try {
+							answer = { kind: "value", value: ((await tool(args)) ?? null) as HostValue };
+						} catch (e) {
+							if (session.isDead) throw e;
+							answer = { kind: "error", error: hostError(e) };
+						}
+						p = resume(answer);
 					}
 					break;
 				}

@@ -7,10 +7,6 @@ declare module "cloudflare:workers" {
 		constructor(ctx: DurableObjectState, env: Env);
 	}
 }
-declare module "*.wasm" {
-	const module: WebAssembly.Module;
-	export default module;
-}
 declare module "pi-codemode" {
 	export const InlineCodemodeSandbox: unknown;
 }

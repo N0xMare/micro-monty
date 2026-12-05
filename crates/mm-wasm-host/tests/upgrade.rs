@@ -238,3 +238,31 @@ fn an_image_of_an_unloaded_build_is_refused() {
         Progress::Complete(Some(c)) if c.repr == "2"
     ));
 }
+
+#[test]
+fn bundle_and_plain_guests_share_a_build_and_snapshots() {
+    let Some(pair) = std::env::var_os("MM_WASM_GUEST_PAIR") else {
+        return;
+    };
+    let a = Runtime::new(&new_guest(), RuntimeConfig::default()).unwrap();
+    let b = Runtime::new(std::path::Path::new(&pair), RuntimeConfig::default()).unwrap();
+    assert_eq!(a.current_build(), b.current_build());
+    assert_eq!(*micro_monty::build_id(), a.current_build());
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let mut s = from.session(&OPTIONS).unwrap();
+        assert!(matches!(
+            s.start(
+                "import json, re, collections\nx = json.dumps(collections.Counter('abca'))",
+                "c.py"
+            )
+            .unwrap(),
+            Progress::Complete(_)
+        ));
+        let mut r = to.restore(&s.snapshot(None).unwrap(), &OPTIONS).unwrap();
+        let done = r.start("x + re.sub('a', 'b', 'aa')", "c.py").unwrap();
+        assert!(
+            matches!(done, Progress::Complete(Some(ref c)) if c.repr == "'{\"a\": 2, \"b\": 1, \"c\": 1}bb'"),
+            "{done:?}"
+        );
+    }
+}

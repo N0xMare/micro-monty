@@ -1589,7 +1589,7 @@ impl Vm {
         let mut free = 0u64;
         loop {
             let spent = *units + free + self.limits.work.get().wrapping_sub(start);
-            if limit && spent >= crate::nstep::STEP_WORK {
+            if limit && self.step_should_yield(spent) {
                 return Ok(Flow::More);
             }
             let p = b.prog.checked_shr(16 * (b.pc & 7) as u32).unwrap_or(0) & 0xFFFF;
@@ -1717,8 +1717,9 @@ impl Vm {
                     // stops.
                     if b.nk != Value::UNDEFINED
                         || limit
-                            && *units + free + self.limits.work.get().wrapping_sub(start)
-                                >= crate::nstep::STEP_WORK
+                            && self.step_should_yield(
+                                *units + free + self.limits.work.get().wrapping_sub(start),
+                            )
                     {
                         break;
                     }

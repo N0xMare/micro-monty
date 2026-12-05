@@ -154,6 +154,7 @@ jobs:
         run: |
           set -o pipefail
           cargo xtask size --head | tee size.log
+          cargo xtask wasm-codemode-bundle | tee -a size.log
           cat target/size/head.tsv | tee -a size.log
       - name: Collect modules and build ids
         run: |
@@ -169,6 +170,8 @@ jobs:
             out/mm_wasm_guest_bundle-wasm32-unknown-unknown.wasm
           cp target/mm-wasm-codemode/wasm32-unknown-unknown/shipped/mm_wasm_guest_codemode.wasm \
             out/mm_wasm_guest_codemode-wasm32-unknown-unknown.wasm
+          cp target/mm-wasm-codemode-bundle/wasm32-unknown-unknown/shipped/mm_wasm_guest_codemode_bundle.wasm \
+            out/mm_wasm_guest_codemode_bundle-wasm32-unknown-unknown.wasm
           id=$("$HOME/.local/bin/wasmtime" out/roundtrip-wasm32-wasip1.wasm | sed -n 's/^build_id //p')
           test -n "$id"
           # The build id has no target input, so the facade with the preset
@@ -182,7 +185,7 @@ jobs:
             printf 'wasm32-unknown-unknown hello,roundtrip %s\n' "$id"
             # The guests build the facade with its default features too.
             printf 'wasm32-unknown-unknown mm_wasm_guest,mm_wasm_guest_bundle %s\n' "$id"
-            printf 'wasm32-unknown-unknown mm_wasm_guest_codemode %s\n' "$codemode"
+            printf 'wasm32-unknown-unknown mm_wasm_guest_codemode,mm_wasm_guest_codemode_bundle %s\n' "$codemode"
           } > out/build-ids-wasm.txt
       - uses: actions/upload-artifact@v4
         with:

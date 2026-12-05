@@ -1114,7 +1114,8 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn bytes_copy(&mut self, v: Value, ba: bool) -> Result<Value, Raised> {
         let n = self.bytes_data(v).len();
-        if ((n / 64) as u64) < crate::nstep::STEP_WORK {
+        let units = (n / 64) as u64;
+        if units < crate::nstep::STEP_WORK && !(units >= (1 << 14) && self.poll_park()) {
             return self.bytes_slice_as(v, ba);
         }
         let res = if ba { R_BYTEARRAY } else { R_BYTES };
@@ -2706,7 +2707,27 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     #[doc(hidden)]
     pub fn job_left(&self, start: u64) -> u64 {
-        crate::nstep::STEP_WORK.saturating_sub(self.limits.work.get().wrapping_sub(start))
+        let spent = self.limits.work.get().wrapping_sub(start);
+        if spent >= crate::nstep::STEP_WORK {
+            return 0;
+        }
+        if spent >= (1 << 14) && self.poll_park() {
+            return 0;
+        }
+        crate::nstep::STEP_WORK - spent
+    }
+
+    /// Sub-step fuel budget for loops that keep running until [`Vm::job_left`]
+    /// reaches zero: caps each inner slice at `1 << 14` units when a park
+    /// poller is installed so `park_poll` is observed mid-step without moving
+    /// unparked step boundaries or fuel.
+    fn job_sub_left(&self, start: u64) -> u64 {
+        let left = self.job_left(start);
+        if self.has_park_poll() {
+            left.min(1 << 14)
+        } else {
+            left
+        }
     }
 
     /// Runs `j` until it is done (its value) or has done a step's work
@@ -3063,7 +3084,7 @@ impl Vm {
             if end > self.job_data(j.v[0]).len() {
                 return Err(self.bad_step());
             }
-            let left = usize::try_from(self.job_left(start) * rate).unwrap_or(usize::MAX);
+            let left = usize::try_from(self.job_sub_left(start) * rate).unwrap_or(usize::MAX);
             let n = end.saturating_sub(i).min(left);
             if n == 0 {
                 break None;
@@ -3599,7 +3620,7 @@ impl Vm {
         let total = self.heap.bytes(out).map_or(0, <[u8]>::len);
         let mut o = j.at(W_O);
         while o < total {
-            let room = self.job_room(start);
+            let room = usize::try_from(self.job_sub_left(start) * 64).unwrap_or(usize::MAX);
             if room == 0 {
                 j.w[W_O] = o as u64;
                 return Ok(None);
@@ -3631,7 +3652,7 @@ impl Vm {
         let (end, c) = (j.at(W_A), j.w[W_A + 1] as u8);
         let mut o = j.at(W_O);
         while o < end {
-            let room = self.job_room(start);
+            let room = usize::try_from(self.job_sub_left(start) * 64).unwrap_or(usize::MAX);
             if room == 0 {
                 j.w[W_O] = o as u64;
                 return Ok(None);

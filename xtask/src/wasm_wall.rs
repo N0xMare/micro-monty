@@ -448,6 +448,8 @@ fn build(src: &Path, target: &Path, wasmtime: &Path) -> Result<Build, String> {
             src,
             &target.join("bundle"),
             "wasm32-unknown-unknown",
+            &["--features", "host-bundle"],
+            "mm_wasm_guest_bundle.wasm",
         )?)
     } else {
         None

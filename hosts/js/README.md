@@ -1,23 +1,28 @@
-# mm-wasm-host (JavaScript)
+# @micro-monty/wasm (JavaScript host)
 
-A JavaScript host for the `mm-wasm` guest (`crates/mm-wasm-guest`, as
-`cargo xtask size` ships it), for V8 runtimes: Node, and Cloudflare Workers
-and Durable Objects (workerd). It follows the reference wasmtime host
+A JavaScript/TypeScript host for the `mm-wasm` v5 guest (`crates/mm-wasm-guest`),
+for V8 runtimes: Node, Deno, Bun, browsers, and Cloudflare Workers and Durable
+Objects (`workerd`). It follows the reference wasmtime host
 (`crates/mm-wasm-host`) call for call, and its tests run that host's scenarios
-on the shipped guest. docs/user-guide.md covers embedding the guest in
+on the shipped guest. `docs/user-guide.md` covers embedding the guest in
 general.
 
-No build step: the sources are TypeScript with erasable syntax only, so Node
-(≥ 23.6) runs them as they are and any bundler (Wrangler's esbuild) strips
-the types. Nothing here is published; `package.json` is private.
+No build step is needed for local development: `src/{abi,host,driver,core}.ts`
+use erasable TypeScript syntax only, so Node (≥ 23.6) runs them directly and
+bundlers (Wrangler's esbuild) strip types. `npm run build` emits publishable
+`.js` and `.d.ts` files into `dist/` (with `workerd` and `./core` export
+conditions); `package.json` remains `"private": true` until release.
 
 | File | What |
 |---|---|
-| `src/abi.ts` | The codec (`crates/mm-wasm-abi`): names, codes, values, the options record, modules, resumes, progress and errors. Decoders refuse unknown tags. |
+| `src/abi.ts` | The `mm-wasm` v5 codec (`crates/mm-wasm-abi`): names, codes, `valueTag`, values, options record, modules, resumes, progress and errors. Decoders refuse unknown tags. |
 | `src/host.ts` | `Runtime` (loaded builds, keyed by build id) and `Session` (one instance each, or K per instance as an opt-in), mirroring `mm_wasm_host`. |
-| `src/driver.ts` | The async code-mode loop: async tools as futures, fan-outs answered in batches, fuel slices with yields and a budget. |
+| `src/driver.ts` | The async code-mode loop: sync-by-default async JS tools (`x = tool(...)`), opt-in `{ fn, async: true }` / `async` futures for `asyncio.gather`, fuel slices with yields and a budget. |
+| `src/core.ts` | Runtime-agnostic barrel re-exporting `host.ts` and `driver.ts` (zero `node:*` or `.wasm` imports). |
+| `src/index.ts` | Default Node entrypoint adding `createRuntime()` backed by `guests/mm_wasm_guest_codemode_bundle.wasm`. |
+| `src/workerd.ts` | `workerd` entrypoint statically importing `guests/mm_wasm_guest_codemode_bundle.wasm` with zero `node:*` imports. |
 | `test/host.test.ts` | The reference host's scenarios (`parity.rs`, `upgrade.rs`) with absolute checks. |
-| `scripts/build-guests.py` | The shipped guest plus the `core35` and no-stdlib builds (docs/user-guide.md's lists). |
+| `scripts/build-guests.py` | Builds the shipped guests (`default`, `bundle`, `codemode`, `codemode-bundle`) plus `core35` and `nostdlib`. |
 | `bench/` | Measurements in Node and workerd against pi's codemode on quickjs-wasi; a run writes `bench/results/<date>/` (the earlier runs' data is at `da1c21b5`, and on the `evidence` branch of the private archive `N0xMare/micro-monty-archive`). |
 
 ## Use
@@ -26,7 +31,7 @@ the types. Nothing here is published; `package.json` is private.
 import { Runtime, sessionOptions } from "./src/host.ts";
 import { run } from "./src/driver.ts";
 
-// Node: bytes. Workers: `import guest from "./mm_wasm_guest.wasm"` (a compiled
+// Node: bytes. Workers: `import guest from "./mm_wasm_guest_codemode_bundle.wasm"` (a compiled
 // WebAssembly.Module; Workers cannot compile bytes at run time).
 const rt = await Runtime.create(bytes);
 const s = rt.session(sessionOptions({ limits: { memory: 32 << 20 } }));
@@ -35,10 +40,15 @@ s.define({
 	name: "",
 	functions: [{ name: "get_order", params: [{ name: "order_id", kind: "keyword-only", default: null }], dictAsKwargs: true }],
 });
-const r = await run(s, "import asyncio\nxs = await asyncio.gather(*(get_order(order_id=i) for i in range(3)))\nlen(xs)", {
+// Default: both sync and `async` JS tools look synchronous in Python (`get_order(order_id=1)`).
+const r = await run(s, "order = get_order(order_id=1)\norder['id']", {
 	tools: { get_order: async (c) => ({ id: c.args[0] }) },
 	fuelSlice: 10_000, // yield to the event loop every 10k fuel
 	fuelBudget: 5_000_000, // stop the cell (before a big native operation) past this
+});
+// Pass `{ fn, async: true }` (or `async: new Set(["get_order"])`) for `asyncio.gather` fan-outs:
+const fanout = await run(s, "import asyncio\nxs = await asyncio.gather(*(get_order(order_id=i) for i in range(3)))\nlen(xs)", {
+	tools: { get_order: { fn: async (c) => ({ id: c.args[0] }), async: true } },
 });
 const image = s.snapshot(); // park a stopped session: store the image, drop the session
 const again = rt.restore(image); // later, in any isolate with the same build loaded
@@ -176,36 +186,38 @@ when a key is named `__proto__` or `constructor`.
 
 ### Which guest
 
-Two guest modules are shipped (docs/spec.md §10.3): the default `mm_wasm_guest.wasm` and the bundle guest
-`mm_wasm_guest_bundle.wasm`. This host runs both. The bundle guest keeps the
-stdlib and prelude bytecode out of its data segments, in the custom sections
-`mm.prelude` and `mm.stdlib`, which this host reads once per module
-(`WebAssembly.Module.customSections`) and serves through the import
-`mm_host.bundle_read`. V8 copies data segments into every instance, so the
-bundle guest takes about 300–340 KiB less RSS per idle session in Node and
-workerd [M]: 228 KiB of resident linear memory after `print(0)` against the
-default guest's 564 KiB [M, node 26]. A host without `mm_host.bundle_read`
-must use the default guest: the bundle guest fails to instantiate there. Snapshots cross between the two
-(same build id). `npm run guests` writes both to `guests/` (`default.wasm`,
-`bundle.wasm`); `MM_GUEST=bundle npm test` runs the tests on the bundle guest.
-`cargo xtask js-host` (in the release gate) runs the tests on both without
-`npm run guests`: on the guests `cargo xtask size --head` built, with
-`cargo xtask wasm-host`'s `mod-uuid` guest (`MM_GUEST_OLD`) in place of
-`core35` as the upgrade test's second build. The third shipped guest,
-`mm_wasm_guest_codemode.wasm`, is the default guest with the facade's
-`codemode` module preset: this host runs it as it runs the default guest,
-and `cargo xtask wasm-host`, not `js-host`, tests it.
+Four guest modules are built (`docs/spec.md` §10.3): the default
+`mm_wasm_guest.wasm`, the bundle guest `mm_wasm_guest_bundle.wasm`, the
+code-mode guest `mm_wasm_guest_codemode.wasm`, and the code-mode bundle guest
+`mm_wasm_guest_codemode_bundle.wasm`. This host runs all four. The bundle
+guests keep the stdlib and prelude bytecode out of their data segments, in the
+custom sections `mm.prelude` and `mm.stdlib`, which this host reads once per
+module (`WebAssembly.Module.customSections`) and serves through the import
+`mm_host.bundle_read`. V8 copies data segments into every instance, so a bundle
+guest takes about 300–340 KiB less RSS per idle session in Node and workerd
+[M]: 228 KiB of resident linear memory after `print(0)` against the default
+guest's 564 KiB [M, node 26]. A host without `mm_host.bundle_read` must use a
+plain guest: a bundle guest fails to instantiate there. Snapshots cross between
+each plain/bundle pair (same build id: `default` ↔ `bundle`, and `codemode` ↔
+`codemode-bundle`). `npm run guests` writes all four to `guests/`;
+`MM_GUEST=bundle npm test` runs the tests on the bundle guest. `cargo xtask
+js-host` (in the release gate) runs the tests on `default` and `bundle` without
+`npm run guests`, and `cargo xtask wasm-host` tests all five targets including
+`codemode` and `codemode-bundle`.
 
 ### Differences from the wasmtime host
 
 V8 has no epoch interruption and no store limits, so:
 
 - **No grace interrupt.** A park request (`requestPark()`, or a shared
-  `Int32Array` another thread sets, `RuntimeConfig.parkSignal`) parks at the
-  next safepoint check without a trap, as under wasmtime; one native operation
-  that reaches no safepoint cannot be stopped from JavaScript. Bound CPU with
-  fuel slices and `fuelWanted()` (the driver does), and rely on the platform as
-  the last resort (a Node worker's `terminate()`, the Workers CPU limit).
+  `Int32Array` another thread sets, `RuntimeConfig.parkSignal`) is polled via
+  `mm_host.park_poll` at bytecode safepoints and mid-step inside chunked native
+  and regex operations, parking cleanly without a trap as under wasmtime. Set
+  `sessionOptions({ parkPoll: false })` to opt out of `park_poll` imports when
+  you never request parks. Truly uninterruptible work cannot be interrupted by
+  an epoch trap in V8: bound CPU with fuel slices and `fuelWanted()` (the
+  driver does), and rely on the platform as the last resort (a Node worker's
+  `terminate()`, the Workers CPU limit).
 - **Snapshot and restore cannot park.** A snapshot writes the heap without
   collecting it. A park request or deadline does not stop one, and a
   host's own timeout must not cover a `snapshot()` or `restore()` call: cutting

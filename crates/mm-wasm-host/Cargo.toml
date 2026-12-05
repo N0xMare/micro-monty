@@ -1,10 +1,15 @@
 [package]
 name = "mm-wasm-host"
 description = "Reference wasmtime host for the mm-wasm guest (crates/mm-wasm-guest), with an API close to micro_monty::Session"
-version = "0.0.0"
+version = "0.0.4"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT AND PSF-2.0 AND Unicode-3.0"
+repository = "https://github.com/N0xMare/micro-monty"
+readme = "README.md"
+exclude = ["/tests/", "/examples/"]
+keywords = ["python", "wasm", "wasmtime", "sandbox", "micro-monty"]
+categories = ["wasm", "development-tools"]
 publish = false
 
 # Its own workspace and lockfile, so wasmtime (about 187 crates) stays out
@@ -19,8 +24,8 @@ default = ["micro-monty/default"]
 codemode = ["micro-monty/codemode"]
 
 [dependencies]
-micro-monty = { path = "../micro-monty", default-features = false }
-mm-wasm-abi = { path = "../mm-wasm-abi" }
+micro-monty = { path = "../micro-monty", version = "=0.0.4", default-features = false }
+mm-wasm-abi = { path = "../mm-wasm-abi", version = "=0.0.4" }
 # The precompiled cache's content key; already in the tree through wasmtime.
 sha2 = "0.10"
 wasmtime = "50"
@@ -34,6 +39,10 @@ rust_2018_idioms = { level = "deny", priority = -1 }
 # One `unsafe` call: wasmtime's `Module::deserialize` for the precompiled
 # module this host wrote itself (its cache directory must be host-only).
 unsafe_code = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

@@ -311,11 +311,17 @@ test("the options record: each option reaches a new session; a restore takes the
 	};
 	assert.deepEqual(bytes(sessionOptions()), [0, 0, 0, 0]);
 	assert.deepEqual(bytes(sessionOptions({ gcStress: true })), [6, 0, 0, 0, option.GC_STRESS, 1, 0, 0, 0, 1]);
+	assert.deepEqual(bytes(sessionOptions({ parkPoll: false })), [6, 0, 0, 0, option.PARK_POLL, 1, 0, 0, 0, 0]);
 	assert.deepEqual(
 		bytes(sessionOptions({ limits: { recursionDepth: 7 }, textCut: "head-tail" })),
 		[15, 0, 0, 0, option.RECURSION_DEPTH, 4, 0, 0, 0, 7, 0, 0, 0, option.TEXT_CUT, 1, 0, 0, 0, 1],
 	);
 	assert.equal(rt.session(sessionOptions({ limits: LIMITS, gcStress: true })).start("[1] * 3", "c.py").kind, "complete");
+	const noPoll = rt.session(sessionOptions({ limits: LIMITS, parkPoll: false }));
+	noPoll.requestPark();
+	const noPollRes = noPoll.start("for i in range(10_000): pass\n7", "c.py");
+	assert.ok(noPollRes.kind === "complete" && noPollRes.completion?.repr === "7", JSON.stringify(noPollRes));
+	noPoll.dispose();
 
 	// Every other option, against what the defaults do.
 	const all = sessionOptions({
@@ -638,7 +644,7 @@ test("a bundle guest without its sections is refused at load", async () => {
 	await assert.rejects(Runtime.create(stripped), (e: unknown) => e instanceof MmError && e.kind === "abi");
 });
 
-test("the driver: awaited calls, a fan-out answered out of order, sync tools, errors", async () => {
+test("the driver: sync-by-default async tools, async: true fan-out, and errors", async () => {
 	const s = rt.session();
 	s.define({
 		name: "",
@@ -646,6 +652,7 @@ test("the driver: awaited calls, a fan-out answered out of order, sync tools, er
 			{ name: "slow", params: [{ name: "i", kind: "keyword-only" }], dictAsKwargs: true },
 			{ name: "fail", params: [] },
 			{ name: "now", params: [] },
+			{ name: "fetch", params: [{ name: "x" }] },
 		],
 	});
 	let out = "";
@@ -674,60 +681,76 @@ try:
     await fail()
 except ValueError as e:
     print('caught', e)
-print(a, xs, now())
+print(a, xs, now(), fetch(21))
 `,
 		{
-			sync: new Set(["now"]),
+			async: new Set(["fail"]),
 			tools: {
-				slow: async (c) => {
-					const i = c.args[0] as number;
-					if (i > 0 && !letThrough) {
-						await new Promise<void>((res) => {
-							held.set(i, res);
-							fallback ??= setTimeout(answer, 10_000);
-							// After this call's own await is attached, so it resumes first.
-							if (held.size === 5) queueMicrotask(answer);
-						});
-					}
-					order.push(i);
-					return i * 10;
+				slow: {
+					async: true,
+					fn: async (c) => {
+						const i = c.args[0] as number;
+						if (i > 0 && !letThrough) {
+							await new Promise<void>((res) => {
+								held.set(i, res);
+								fallback ??= setTimeout(answer, 10_000);
+								// After this call's own await is attached, so it resumes first.
+								if (held.size === 5) queueMicrotask(answer);
+							});
+						}
+						order.push(i);
+						return i * 10;
+					},
 				},
 				fail: async () => {
 					throw { kind: "ValueError", message: "nope" };
 				},
 				now: () => 7,
+				fetch: async (c) => {
+					await new Promise<void>((res) => setTimeout(res, 1));
+					return (c.args[0] as number) * 2;
+				},
 			},
 		},
 	);
 	assert.equal(r.kind, "complete");
-	assert.equal(out, "caught nope\n0 [10, 20, 30, 40, 50] 7\n");
+	assert.equal(out, "caught nope\n0 [10, 20, 30, 40, 50] 7 42\n");
 	assert.deepEqual(order, [0, 5, 4, 3, 2, 1], "the fan-out ran concurrently");
 });
 
-test("the driver: a sync tool's own error is the cell's; an answer that does not encode ends the run", async () => {
+test("the driver: a tool's own error is the cell's; an answer that does not encode ends the run", async () => {
 	const s = rt.session();
 	s.define(untypedModule("", ["tool"]));
 	let out = "";
 	s.setOutput((_, t) => {
 		out += t;
 	});
-	const sync = new Set(["tool"]);
 	const catching = (call: string) => `try:\n    ${call}\nexcept Exception as e:\n    print('caught', type(e).__name__, e)\n`;
 	try {
 		const thrown = await run(s, catching("tool()"), {
 			tools: { tool: () => { throw { kind: "ValueError", message: "nope" }; } },
-			sync,
 		});
 		assert.equal(thrown.kind, "complete");
 		assert.equal(out, "caught ValueError nope\n");
+		out = "";
+		const rejected = await run(s, catching("tool()"), {
+			tools: { tool: async () => { throw { kind: "KeyError", message: "missing" }; } },
+		});
+		assert.equal(rejected.kind, "complete");
+		assert.equal(out, "caught KeyError 'missing'\n");
 		// A function has no host form: the answer fails to encode, which is the
-		// host's error, not the tool's. The run rejects for a sync tool as it does
-		// for an async one, the cell sees no exception, and it is cancelled.
+		// host's error, not the tool's. The run rejects for both default and
+		// `{ async: true }` tools, the cell sees no exception, and it is cancelled.
 		out = "";
 		const unencodable = () => () => 1;
-		await assert.rejects(run(s, catching("tool()"), { tools: { tool: unencodable }, sync }), /not a host value: function/);
+		await assert.rejects(run(s, catching("tool()"), { tools: { tool: unencodable } }), /not a host value: function/);
 		assert.equal(s.phase(), "idle");
-		await assert.rejects(run(s, catching("await tool()"), { tools: { tool: async () => unencodable() } }), /not a host value: function/);
+		await assert.rejects(run(s, catching("tool()"), { tools: { tool: async () => unencodable() } }), /not a host value: function/);
+		assert.equal(s.phase(), "idle");
+		await assert.rejects(
+			run(s, catching("await tool()"), { tools: { tool: { fn: async () => unencodable(), async: true } } }),
+			/not a host value: function/,
+		);
 		assert.equal(s.phase(), "idle");
 		assert.equal(out, "");
 		assert.equal((await run(s, "1 + 1", { tools: {} })).kind, "complete");
@@ -780,7 +803,7 @@ test("the driver honors session and cell totals across resumes, even unsliced", 
 			let parks = 0;
 			s.setFuelTotal(110);
 			const result = await run(s, source, {
-				...slice, tools, sync: new Set(["lookup"]), fuelBudget: 500, yieldEvery: async () => {},
+				...slice, tools, fuelBudget: 500, yieldEvery: async () => {},
 				onStop: (p) => {
 					assert.deepEqual(p, { kind: "parked", reason: "requested" });
 					parks++;
@@ -799,7 +822,7 @@ test("the driver honors session and cell totals across resumes, even unsliced", 
 		assert.equal(s.phase(), "idle");
 		assert.equal(s.fuelTotal(), null);
 		s.setFuel(12);
-		const ownGrant = await run(s, source, { tools, sync: new Set(["lookup"]), fuelBudget: 500, onStop: (p) =>
+		const ownGrant = await run(s, source, { tools, fuelBudget: 500, onStop: (p) =>
 			p.kind === "parked" && p.reason === "requested" ? { kind: "continue" } : undefined,
 		});
 		assert.equal(ownGrant.kind, "stopped", "unsliced mode did not replace the queued per-cell grant");
@@ -1066,13 +1089,18 @@ test("guest records produce own data fields and tools must be own callables", as
 		s.define(untypedModule("", ["lookup"]));
 		let calls = 0;
 		const lookup = () => ++calls;
-		for (const tools of [Object.create({ lookup }), { lookup: true }]) {
-			const result = await run(s, "lookup()", { tools, sync: new Set(["lookup"]) });
+		for (const tools of [Object.create({ lookup }), { lookup: true }, { lookup: Object.create({ fn: lookup }) }]) {
+			const result = await run(s, "lookup()", { tools });
 			assert.ok(result.kind === "error" && result.progress.error.typeName === "NameError");
 		}
 		assert.equal(calls, 0);
-		assert.equal((await run(s, "lookup()", { tools: { lookup }, sync: new Set(["lookup"]) })).kind, "complete");
+		// An inherited `async: true` on a descriptor prototype is ignored: own properties only.
+		const inheritedAsync = Object.assign(Object.create({ async: true }), { fn: lookup });
+		const syncRes = await run(s, "lookup()", { tools: { lookup: inheritedAsync } });
+		assert.ok(syncRes.kind === "complete" && syncRes.progress.completion?.repr === "1", JSON.stringify(syncRes));
 		assert.equal(calls, 1);
+		assert.equal((await run(s, "lookup()", { tools: { lookup } })).kind, "complete");
+		assert.equal(calls, 2);
 	} finally {
 		s.dispose();
 	}
@@ -1143,4 +1171,100 @@ test("past 2 GiB of linear memory, pointers stay unsigned: each session's bytes,
 	}
 	for (const s of ss) s.dispose();
 	assert.deepEqual(krt.stats(), { instances: 0, sessions: 0, memoryBytes: 0 });
+});
+
+test("the driver: sync-by-default async tools suspend across nested frames and keep runExclusive", async () => {
+	const s = rt.session(options);
+	s.define(untypedModule("", ["get_item"]));
+	let checkedExclusive = false;
+	try {
+		const res = await run(
+			s,
+			`def gen(n):
+    for i in range(n):
+        yield get_item(i)
+
+def total():
+    acc = 0
+    for x in gen(3):
+        acc += x
+    try:
+        get_item(-1)
+    except ValueError as e:
+        return (acc, str(e))
+
+total()
+`,
+			{
+				tools: {
+					get_item: async (c) => {
+						const i = c.args[0] as number;
+						await new Promise<void>((r) => setTimeout(r, 1));
+						if (!checkedExclusive) {
+							checkedExclusive = true;
+							assert.throws(() => s.start("1"), /owned by run/);
+							await assert.rejects(run(s, "1", { tools: {} }), /unowned session/);
+						}
+						if (i < 0) throw { kind: "ValueError", message: "neg" };
+						return (i + 1) * 10;
+					},
+				},
+			},
+		);
+		assert.ok(res.kind === "complete" && res.progress.completion?.repr === "(60, 'neg')", JSON.stringify(res));
+		assert.ok(checkedExclusive);
+	} finally {
+		s.dispose();
+	}
+});
+
+test("park_poll interrupts long native regex and bytes/str steps from another thread without trapping", async () => {
+	const signal = new Int32Array(new SharedArrayBuffer(4));
+	const prt = await Runtime.create(guest(main), { parkSignal: signal });
+	// 1. Mid-regex interrupt.
+	const s = prt.session(options);
+	try {
+		assert.equal(s.start("import re").kind, "complete");
+		const worker = new Worker(
+			"const { workerData } = require('node:worker_threads'); setTimeout(() => Atomics.store(workerData, 0, 1), 15);",
+			{ eval: true, workerData: signal },
+		);
+		const t = performance.now();
+		const p = s.start("re.search(r'(a+)+b', 'a' * 26)", "re.py");
+		const ms = performance.now() - t;
+		await worker.terminate();
+		assert.deepEqual(p, { kind: "parked", reason: "requested" });
+		assert.equal(s.isDead, false);
+		assert.equal(Atomics.load(signal, 0), 0);
+		assert.ok(ms < 2000, `${ms} ms`);
+		assert.equal(s.cancel(), true);
+		const ok = s.start("1 + 1");
+		assert.ok(ok.kind === "complete" && ok.completion?.repr === "2");
+	} finally {
+		s.dispose();
+	}
+	// 2. Mid-native bytes copy + str.replace interrupt, snapshot, restore and resume to exact result.
+	const s2 = prt.session();
+	try {
+		assert.equal(s2.start("a = bytearray(32_000_000)\ntext = 'ab' * 1_500_000").kind, "complete");
+		const worker = new Worker(
+			"const { workerData } = require('node:worker_threads'); setTimeout(() => Atomics.store(workerData, 0, 1), 15);",
+			{ eval: true, workerData: signal },
+		);
+		let p = s2.start("for _ in range(4):\n    b = bytes(a)\n    c = text.replace('a', 'xyz')\n(len(b), len(c))", "native.py");
+		await worker.terminate();
+		assert.deepEqual(p, { kind: "parked", reason: "requested" });
+		assert.equal(s2.isDead, false);
+		assert.equal(Atomics.load(signal, 0), 0);
+		const img = s2.snapshot();
+		const r = prt.restore(img);
+		try {
+			p = r.resume({ kind: "continue" });
+			assert.ok(p.kind === "complete" && p.completion?.repr === "(32000000, 6000000)", JSON.stringify(p));
+		} finally {
+			r.dispose();
+		}
+	} finally {
+		s2.dispose();
+	}
 });

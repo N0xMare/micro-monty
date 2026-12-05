@@ -2517,18 +2517,18 @@ struct Walk {
 }
 
 impl Walk {
-    /// Whether the step has done its work.
+    /// Whether the step has done its work (or yielded early on a park request).
     fn spent(&self, vm: &Vm) -> bool {
-        vm.limits.work.get().wrapping_sub(self.start) + self.owed >= STEP_WORK
+        let done = vm.limits.work.get().wrapping_sub(self.start) + self.owed;
+        vm.step_should_yield(done)
     }
 
     /// The fuel units left in the step (at least one).
     fn left(&self, vm: &Vm) -> usize {
-        usize::try_from(
-            STEP_WORK.saturating_sub(vm.limits.work.get().wrapping_sub(self.start) + self.owed),
-        )
-        .unwrap_or(1)
-        .max(1)
+        let done = vm.limits.work.get().wrapping_sub(self.start) + self.owed;
+        usize::try_from(STEP_WORK.saturating_sub(done))
+            .unwrap_or(1)
+            .max(1)
     }
 
     /// Raw word `i` as an index.

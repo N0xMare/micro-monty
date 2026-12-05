@@ -211,7 +211,7 @@ export class Mm {
 		tools.hsync = (c) => c.args[0] ?? null;
 		const r = await drive(m.s, src, {
 			tools,
-			sync: new Set(["hsync"]),
+			async: new Set(m.params.keys()),
 			...(this.o.fuelSlice ? { fuelSlice: this.o.fuelSlice } : {}),
 			...(this.o.yieldEvery ? { yieldEvery: this.o.yieldEvery } : {}),
 		});

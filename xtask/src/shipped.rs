@@ -81,7 +81,13 @@ pub(crate) fn shipped_guests(
     let bundle = if src == workspace_root() {
         wasm::shipped_bundle_guest(SIZE_TARGET_WASM)?
     } else {
-        wasm::bundle_guest_in(src, &dir.join("mm-wasm-bundle"), SIZE_TARGET_WASM)?
+        wasm::bundle_guest_in(
+            src,
+            &dir.join("mm-wasm-bundle"),
+            SIZE_TARGET_WASM,
+            &["--features", "host-bundle"],
+            "mm_wasm_guest_bundle.wasm",
+        )?
     };
     Ok(vec![
         ("mm_wasm_guest.wasm", guest),

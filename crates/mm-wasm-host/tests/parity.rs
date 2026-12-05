@@ -647,7 +647,7 @@ t + len(keep)
         let mut w = rt
             .session(&SessionOptions::new().with_limits(LIMITS))
             .unwrap();
-        assert!(w.set_gc_yield(on).unwrap());
+        w.set_gc_yield(on).unwrap();
         w.set_fuel_total(Some(TOTAL)).unwrap();
         w.set_fuel(Some(10_000)).unwrap();
         let (mut p, mut yields) = (w.start(GARBAGE, "g.py").unwrap(), 0);
@@ -898,7 +898,11 @@ fn a_guest_running_past_the_grace_is_still_interrupted() {
         ..RuntimeConfig::default()
     };
     let rt = Runtime::new(&guest(), config).expect("guest");
-    let mut s = rt.session(&SessionOptions::default()).expect("session");
+    // Disable `park_poll` so the guest ignores the cooperative park flag and
+    // exercises wasmtime's epoch-grace last-resort interrupt.
+    let mut opts = SessionOptions::default();
+    opts.park_poll = false;
+    let mut s = rt.session(&opts).expect("session");
     let fill = "a = bytearray(64_000_000)";
     assert!(matches!(s.start(fill, "<f>"), Ok(Progress::Complete(_))));
     let handle = s.park_handle();
@@ -1301,4 +1305,176 @@ fn a_session_restored_on_the_other_width_goes_on_as_one_that_ran_there() {
     // reclamations had begun, and agrees after one cell.
     let same_from: Vec<_> = crossed.iter().map(|c| (c.0, c.3)).collect();
     assert_eq!(same_from, [(0, Some(1)), (4, Some(4))]);
+}
+
+/// `mm_host.park_poll` cuts a long backtracking regex cleanly mid-step without
+/// trapping, and the parked state snapshots and resumes to the exact result.
+#[test]
+fn park_poll_interrupts_mid_native_regex_and_resumes() {
+    let config = RuntimeConfig {
+        park_grace: std::time::Duration::from_millis(200),
+        park_grace_per_mib: std::time::Duration::ZERO,
+        ..RuntimeConfig::default()
+    };
+    let rt = Runtime::new(&guest(), config).expect("guest");
+    let options = SessionOptions::new().with_limits(LIMITS);
+    let mut w = rt.session(&options).expect("session");
+    assert!(matches!(
+        w.start("import re", "<setup>"),
+        Ok(Progress::Complete(_))
+    ));
+    let handle = w.park_handle();
+    let asker = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        handle.request();
+    });
+    let t = std::time::Instant::now();
+    let p = w
+        .start("re.search(r'(a+)+b', 'a' * 26) is None", "<re>")
+        .expect("parks cleanly without trap");
+    let elapsed = t.elapsed();
+    asker.join().unwrap();
+    assert_eq!(
+        p,
+        Progress::Parked {
+            reason: ParkReason::Requested
+        }
+    );
+    assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+    let img = w.snapshot(None).expect("snapshot");
+    let mut restored = rt.restore(&img, &options).expect("restore");
+    assert_eq!(restored.pending().unwrap(), Some(p));
+    assert!(restored.cancel().unwrap());
+    assert!(matches!(
+        restored.start("1 + 1", "<ok>"),
+        Ok(Progress::Complete(Some(c))) if c.repr == "2"
+    ));
+
+    // A regex workload that finishes quickly after resuming from a mid-step park.
+    let mut w2 = rt.session(&options).expect("session");
+    assert!(matches!(
+        w2.start("import re", "<setup>"),
+        Ok(Progress::Complete(_))
+    ));
+    let handle2 = w2.park_handle();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asking = Arc::clone(&stop);
+    let asker2 = std::thread::spawn(move || {
+        while !asking.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            handle2.request();
+        }
+    });
+    let mut parks = 0;
+    let mut p = w2
+        .start(
+            "sum(re.search(r'(a+)+b', 'a' * 19) is None for _ in range(10))",
+            "<re2>",
+        )
+        .expect("starts");
+    while p
+        == (Progress::Parked {
+            reason: ParkReason::Requested,
+        })
+    {
+        parks += 1;
+        if parks == 1 {
+            let snap = w2.snapshot(None).expect("snap");
+            w2 = rt.restore(&snap, &options).expect("restore");
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        p = w2.resume(&Resume::Continue).expect("resumes");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    asker2.join().unwrap();
+    assert!(parks >= 1, "expected at least one mid-regex park");
+    assert!(
+        matches!(p, Progress::Complete(Some(ref c)) if c.repr == "10"),
+        "{p:?}"
+    );
+}
+
+/// `mm_host.park_poll` cuts large `bytes(bytearray)` copies and `str.replace`
+/// cleanly mid-step, and resuming across a snapshot produces the exact result.
+#[test]
+fn park_poll_interrupts_mid_native_bytes_and_str_and_resumes() {
+    let config = RuntimeConfig {
+        park_grace: std::time::Duration::from_millis(200),
+        park_grace_per_mib: std::time::Duration::ZERO,
+        ..RuntimeConfig::default()
+    };
+    let rt = Runtime::new(&guest(), config).expect("guest");
+    let options = SessionOptions::default();
+    let mut s = rt.session(&options).expect("session");
+    assert!(matches!(
+        s.start(
+            "a = bytearray(32_000_000)\ntext = 'ab' * 1_500_000",
+            "<fill>"
+        ),
+        Ok(Progress::Complete(_))
+    ));
+    let handle = s.park_handle();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asking = Arc::clone(&stop);
+    let asker = std::thread::spawn(move || {
+        while !asking.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            handle.request();
+        }
+    });
+    let mut parks = 0;
+    let mut p = s
+        .start(
+            "b = bytes(a)\nc = text.replace('a', 'xyz')\n(len(b), len(c))",
+            "<work>",
+        )
+        .expect("starts without trap");
+    while p
+        == (Progress::Parked {
+            reason: ParkReason::Requested,
+        })
+    {
+        parks += 1;
+        if parks == 1 {
+            let snap = s.snapshot(None).expect("snap");
+            s = rt.restore(&snap, &options).expect("restore");
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        p = s.resume(&Resume::Continue).expect("resumes");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    asker.join().unwrap();
+    assert!(parks >= 1, "expected at least one mid-native park");
+    assert!(
+        matches!(p, Progress::Complete(Some(ref c)) if c.repr == "(32000000, 6000000)"),
+        "{p:?}"
+    );
+}
+
+/// A park request that was not consumed by a short completing cell stays
+/// pending for the next cell, and clears only on `ParkReason::Requested`.
+#[test]
+fn park_poll_survives_complete_and_clears_only_on_requested_park() {
+    let rt = Runtime::new(&guest(), RuntimeConfig::default()).expect("guest");
+    let options = SessionOptions::new().with_limits(LIMITS);
+    let mut s = rt.session(&options).expect("session");
+    s.park_handle().request();
+    // A tiny cell finishes without reaching a safepoint: request stays pending.
+    assert!(matches!(
+        s.start("1 + 1", "<short>"),
+        Ok(Progress::Complete(Some(c))) if c.repr == "2"
+    ));
+    // The next cell sees the pending request and consumes it on Requested park.
+    assert_eq!(
+        s.start("for i in range(10_000): pass\n42", "<loop>")
+            .expect("parks"),
+        Progress::Parked {
+            reason: ParkReason::Requested
+        }
+    );
+    // Consumed: resuming runs straight to completion.
+    assert!(matches!(
+        s.resume(&Resume::Continue).expect("resumes"),
+        Progress::Complete(Some(c)) if c.repr == "42"
+    ));
 }

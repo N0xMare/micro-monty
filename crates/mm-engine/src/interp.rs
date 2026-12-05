@@ -1042,8 +1042,12 @@ impl Vm {
 
     /// A park that is due: requested, past the deadline, or out of fuel.
     fn take_park(&mut self) -> Option<ParkReason> {
-        // The clock is read first: a host may request the park from it
-        // (the mm-wasm guest polls its host there), and a request wins.
+        if self.poll_park() {
+            self.host.park.store(false, Ordering::SeqCst);
+            return Some(ParkReason::Requested);
+        }
+        // The clock is still read before a second check of the flag, so a
+        // clock callback that requests a park via `ParkHandle` still wins.
         let late = matches!((self.host.deadline, self.host.clock.as_ref()), (Some(d), Some(clock)) if clock() >= d);
         if self.host.park.swap(false, Ordering::SeqCst) {
             return Some(ParkReason::Requested);

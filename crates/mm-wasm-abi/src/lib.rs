@@ -22,7 +22,7 @@
 //!   an ignorable tag; one that limits or changes behaviour (a limit, the
 //!   clock, entropy, output, the text cut) takes a strict tag.
 //! - Optional exports are ones a host looks for and works without, as
-//!   [`export::SET_GC_YIELD`] and [`export::TEST_PANIC`].
+//!   [`export::TEST_PANIC`].
 //!
 //! The snapshot format is separate: images carry the
 //! engine's build id, and `mm_build_id` tells a host which images a guest
@@ -45,11 +45,11 @@ use micro_monty::{
     CallStatus, CompileError, Completion, DefineError, HintGroup, HostArgs, HostCallRecord,
     HostClass, HostError, HostErrorKind, HostException, HostFunctionRef, HostModule, HostParam,
     HostSignature, HostValue, Limits, ParamKind, ParkReason, Phase, Progress, PyException, Resume,
-    ResumeError, SnapshotError, TextCut, Unconverted,
+    ResumeError, SnapshotError, TextCut,
 };
 
 /// What [`export::ABI_VERSION`] returns. A host refuses other versions.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 /// The tag an encoder writes for a variant this version has no code for;
 /// every decoder refuses it.
@@ -159,8 +159,7 @@ pub mod export {
     pub const SET_INT_BITS_TEXT: &str = "mm_set_int_bits_text";
     /// `(s, on: u32) -> u32`: `Session::set_gc_stress` (engine testing).
     pub const SET_GC_STRESS: &str = "mm_set_gc_stress";
-    /// `(s, on: u32) -> u32`: `Session::set_gc_yield`. Optional: a guest
-    /// that predates it lacks it, and a host works without it.
+    /// `(s, on: u32) -> u32`: `Session::set_gc_yield`.
     pub const SET_GC_YIELD: &str = "mm_set_gc_yield";
     /// `(op: u32) -> u32`: only with the guest's `test-hooks` feature; the
     /// next `start` (0), `resume` (1), `snapshot` (2) or `restore` (3)
@@ -172,9 +171,8 @@ pub mod export {
     /// stopped.
     pub const PENDING: &str = "mm_pending";
 
-    /// Every export a host may rely on (all but [`SET_GC_YIELD`] and
-    /// [`TEST_PANIC`]).
-    pub const REQUIRED: [&str; 37] = [
+    /// Every export a host may rely on (all but [`TEST_PANIC`]).
+    pub const REQUIRED: [&str; 38] = [
         ABI_VERSION,
         BUILD_ID,
         INPUT,
@@ -210,6 +208,7 @@ pub mod export {
         SET_MODULE_DUNDERS,
         SET_INT_BITS_TEXT,
         SET_GC_STRESS,
+        SET_GC_YIELD,
         PENDING,
         "memory",
     ];
@@ -221,9 +220,11 @@ pub mod import {
     /// `(s) -> i64`: the host's monotonic clock in nanoseconds, for
     /// deadlines.
     pub const NOW_NS: &str = "now_ns";
-    /// `(s, clear: u32) -> u32`: whether a park of `s` is requested;
-    /// `clear` takes the request.
-    pub const PARK: &str = "park";
+    /// `(s) -> u32`: non-zero when the host has requested session `s` to park.
+    /// Polled at safepoints and mid-native step boundaries; the host keeps the
+    /// request pending until `mm_start` or `mm_resume` reports
+    /// `event::PARKED` (`ParkReason::Requested`).
+    pub const PARK_POLL: &str = "park_poll";
     /// `(s) -> f64`: seconds since the Unix epoch (`time.time()`).
     pub const WALL_CLOCK: &str = "wall_clock";
     /// `(s, ptr, len)`: fills `len` bytes at `ptr` with randomness.
@@ -293,7 +294,7 @@ pub mod status {
     pub const BAD_REQUEST: u32 = 7;
 }
 
-/// `mm_phase` codes, as [`super::put_resume_error`] encodes a phase too.
+/// `mm_phase` codes, as [`put_resume_error`] encodes a phase too.
 pub mod phase {
     /// `Phase::Idle`.
     pub const IDLE: u32 = 0;
@@ -370,11 +371,6 @@ pub fn text_cut_from_code(code: u32) -> Result<TextCut, Bad> {
 pub fn hint_group(key: &str) -> Option<HintGroup> {
     HintGroup::ALL.iter().copied().find(|g| g.key() == key)
 }
-
-/// What the deadline clock import (`mm_host.now_ns`) is compared against
-/// when the host has set no deadline: past any real clock, below the
-/// sentinel the guest's clock returns for a park request (`u64::MAX`).
-pub const ARMED: u64 = i64::MAX.cast_unsigned() - 1;
 
 /// Undecodable input; the text says what was wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -593,23 +589,43 @@ impl<'a> Reader<'a> {
 
 // ----------------------------------------------------------------- values
 
-const V_NONE: u8 = 0;
-const V_FALSE: u8 = 1;
-const V_TRUE: u8 = 2;
-const V_INT: u8 = 3;
-const V_BIGINT: u8 = 4;
-const V_FLOAT: u8 = 5;
-const V_STR: u8 = 6;
-const V_BYTES: u8 = 7;
-const V_LIST: u8 = 8;
-const V_TUPLE: u8 = 9;
-const V_DICT: u8 = 10;
-const V_RECORD: u8 = 11;
-const V_OBJECT: u8 = 12;
-const V_OPAQUE: u8 = 13;
-const V_KEY_NOT_STR: u8 = 14;
-const V_TOO_DEEP: u8 = 15;
-const V_TOO_LARGE: u8 = 16;
+/// Canonical `HostValue` wire tags (shared by snapshots and the mm-wasm ABI).
+pub mod value_tag {
+    /// `HostValue::None`.
+    pub const NONE: u8 = 0;
+    /// `HostValue::Bool(false)`.
+    pub const FALSE: u8 = 1;
+    /// `HostValue::Bool(true)`.
+    pub const TRUE: u8 = 2;
+    /// `HostValue::Int(i64)`.
+    pub const INT: u8 = 3;
+    /// `HostValue::BigInt(String)`.
+    pub const BIGINT: u8 = 4;
+    /// `HostValue::Float(f64)`.
+    pub const FLOAT: u8 = 5;
+    /// `HostValue::Str(String)`.
+    pub const STR: u8 = 6;
+    /// `HostValue::Bytes(Vec<u8>)`.
+    pub const BYTES: u8 = 7;
+    /// `HostValue::List(Vec<HostValue>)`.
+    pub const LIST: u8 = 8;
+    /// `HostValue::Tuple(Vec<HostValue>)`.
+    pub const TUPLE: u8 = 9;
+    /// `HostValue::Dict(Vec<(String, HostValue)>)`.
+    pub const DICT: u8 = 10;
+    /// `HostValue::Record { name, fields }`.
+    pub const RECORD: u8 = 11;
+    /// `HostValue::Object { class, fields }`.
+    pub const OBJECT: u8 = 12;
+    /// `HostValue::Unconverted(Unconverted::Opaque { type_name, repr })`.
+    pub const OPAQUE: u8 = 13;
+    /// `HostValue::Unconverted(Unconverted::KeyNotStr)`.
+    pub const KEY_NOT_STR: u8 = 14;
+    /// `HostValue::Unconverted(Unconverted::TooDeep)`.
+    pub const TOO_DEEP: u8 = 15;
+    /// `HostValue::Unconverted(Unconverted::TooLarge { type_name })`.
+    pub const TOO_LARGE: u8 = 16;
+}
 
 fn put_fields(out: &mut Vec<u8>, fields: &[(String, HostValue)]) {
     put_len(out, fields.len());
@@ -619,81 +635,10 @@ fn put_fields(out: &mut Vec<u8>, fields: &[(String, HostValue)]) {
     }
 }
 
-/// Appends a value: a tag byte (0 `None`, 1/2 `False`/`True`, 3 `int` as
-/// `i64`, 4 big int as decimal text, 5 `float` bits, 6 `str`, 7 `bytes`,
-/// 8 `list`, 9 `tuple`, 10 `dict`, 11 record, 12 host-class object,
-/// 13–16 the `Unconverted` forms; [`RESERVED`] for a kind this version
-/// does not know) and its payload. The recursion follows
-/// the value, which the engine already bounded by `HostArgs::max_depth`
-/// (or the host built).
+/// Appends a value using the canonical [`value_tag`] wire/snapshot encoding.
+/// Iterative, so deeply nested values cannot exhaust the wasm shadow stack.
 pub fn put_value(out: &mut Vec<u8>, v: &HostValue) {
-    match v {
-        HostValue::None => put_u8(out, V_NONE),
-        HostValue::Bool(false) => put_u8(out, V_FALSE),
-        HostValue::Bool(true) => put_u8(out, V_TRUE),
-        HostValue::Int(i) => {
-            put_u8(out, V_INT);
-            out.extend_from_slice(&i.to_le_bytes());
-        }
-        HostValue::BigInt(s) => {
-            put_u8(out, V_BIGINT);
-            put_str(out, s);
-        }
-        HostValue::Float(f) => {
-            put_u8(out, V_FLOAT);
-            put_u64(out, f.to_bits());
-        }
-        HostValue::Str(s) => {
-            put_u8(out, V_STR);
-            put_str(out, s);
-        }
-        HostValue::Bytes(b) => {
-            put_u8(out, V_BYTES);
-            put_bytes(out, b);
-        }
-        HostValue::List(items) | HostValue::Tuple(items) => {
-            let tag = if matches!(v, HostValue::List(_)) {
-                V_LIST
-            } else {
-                V_TUPLE
-            };
-            put_u8(out, tag);
-            put_values(out, items);
-        }
-        HostValue::Dict(fields) => {
-            put_u8(out, V_DICT);
-            put_fields(out, fields);
-        }
-        HostValue::Record { name, fields }
-        | HostValue::Object {
-            class: name,
-            fields,
-        } => {
-            let tag = if matches!(v, HostValue::Record { .. }) {
-                V_RECORD
-            } else {
-                V_OBJECT
-            };
-            put_u8(out, tag);
-            put_str(out, name);
-            put_fields(out, fields);
-        }
-        HostValue::Unconverted(u) => match u {
-            Unconverted::Opaque { type_name, repr } => {
-                put_u8(out, V_OPAQUE);
-                put_str(out, type_name);
-                put_str(out, repr);
-            }
-            Unconverted::KeyNotStr => put_u8(out, V_KEY_NOT_STR),
-            Unconverted::TooDeep => put_u8(out, V_TOO_DEEP),
-            Unconverted::TooLarge { type_name } => {
-                put_u8(out, V_TOO_LARGE);
-                put_str(out, type_name);
-            }
-            _ => put_u8(out, RESERVED),
-        },
-        _ => put_u8(out, RESERVED),
-    }
+    micro_monty::encode_host_value(out, v);
 }
 
 /// Items preallocated per container: each nesting level's count is checked
@@ -701,76 +646,26 @@ pub fn put_value(out: &mut Vec<u8>, v: &HostValue) {
 /// would multiply them by the depth.
 const PREALLOC: usize = 1024;
 
-fn get_fields(r: &mut Reader<'_>, depth: u32) -> Result<Vec<(String, HostValue)>, Bad> {
+fn get_fields(r: &mut Reader<'_>) -> Result<Vec<(String, HostValue)>, Bad> {
     let n = r.count(5)?;
     let mut fields = Vec::with_capacity(n.min(PREALLOC));
     for _ in 0..n {
         let k = r.string()?;
-        fields.push((k, get_value_at(r, depth)?));
+        fields.push((k, get_value(r)?));
     }
     Ok(fields)
 }
 
-/// A value ([`put_value`]).
+/// A value ([`put_value`]). Iterative, so deeply nested values cannot
+/// exhaust the wasm shadow stack.
 ///
 /// # Errors
 ///
 /// Truncated or malformed input, or nesting past [`MAX_DEPTH`].
 pub fn get_value(r: &mut Reader<'_>) -> Result<HostValue, Bad> {
-    get_value_at(r, 0)
-}
-
-fn get_value_at(r: &mut Reader<'_>, depth: u32) -> Result<HostValue, Bad> {
-    // The engine's lenient conversion puts `Unconverted::TooDeep` one
-    // level below `MAX_DEPTH`.
-    if depth > MAX_DEPTH + 1 {
-        return Err(Bad("value nested too deep"));
-    }
-    Ok(match r.u8()? {
-        V_NONE => HostValue::None,
-        V_FALSE => HostValue::Bool(false),
-        V_TRUE => HostValue::Bool(true),
-        V_INT => HostValue::Int(r.u64()?.cast_signed()),
-        V_BIGINT => HostValue::BigInt(r.string()?),
-        V_FLOAT => HostValue::Float(f64::from_bits(r.u64()?)),
-        V_STR => HostValue::Str(r.string()?),
-        V_BYTES => HostValue::Bytes(r.bytes()?.to_vec()),
-        tag @ (V_LIST | V_TUPLE) => {
-            let n = r.count(1)?;
-            let mut items = Vec::with_capacity(n.min(PREALLOC));
-            for _ in 0..n {
-                items.push(get_value_at(r, depth + 1)?);
-            }
-            if tag == V_LIST {
-                HostValue::List(items)
-            } else {
-                HostValue::Tuple(items)
-            }
-        }
-        V_DICT => HostValue::Dict(get_fields(r, depth + 1)?),
-        tag @ (V_RECORD | V_OBJECT) => {
-            let name = r.string()?;
-            let fields = get_fields(r, depth + 1)?;
-            if tag == V_RECORD {
-                HostValue::Record { name, fields }
-            } else {
-                HostValue::Object {
-                    class: name,
-                    fields,
-                }
-            }
-        }
-        V_OPAQUE => HostValue::Unconverted(Unconverted::Opaque {
-            type_name: r.string()?,
-            repr: r.string()?,
-        }),
-        V_KEY_NOT_STR => HostValue::Unconverted(Unconverted::KeyNotStr),
-        V_TOO_DEEP => HostValue::Unconverted(Unconverted::TooDeep),
-        V_TOO_LARGE => HostValue::Unconverted(Unconverted::TooLarge {
-            type_name: r.string()?,
-        }),
-        _ => return Err(Bad("value tag")),
-    })
+    let (v, used) = micro_monty::decode_host_value(r.rest()).map_err(Bad)?;
+    let _ = r.take(used)?;
+    Ok(v)
 }
 
 fn put_values(out: &mut Vec<u8>, vs: &[HostValue]) {
@@ -838,6 +733,10 @@ pub struct SessionOptions {
     pub int_bits_text: bool,
     /// `Session::set_gc_stress` (engine testing).
     pub gc_stress: bool,
+    /// Install `mm_host.park_poll` as the session's park poll callback.
+    /// Default on; set `false` when the host never interrupts mid-call to
+    /// skip `mm_host.park_poll` imports altogether.
+    pub park_poll: bool,
 }
 
 impl SessionOptions {
@@ -864,6 +763,7 @@ impl SessionOptions {
             text_cut: TextCut::Head,
             int_bits_text: false,
             gc_stress: false,
+            park_poll: true,
         }
     }
 
@@ -884,7 +784,7 @@ impl Default for SessionOptions {
 /// The options record's tags ([`put_options`]). Each names one option,
 /// with an encoding and a default that never change; an absent entry is
 /// the default. A guest refuses a record with a tag it does not know,
-/// unless the tag is [`IGNORABLE`].
+/// unless the tag is [`option::IGNORABLE`].
 pub mod option {
     /// Tags from here up name options a guest that does not know them
     /// skips; below, ones it must refuse the record for. Only an option a
@@ -924,6 +824,8 @@ pub mod option {
     pub const INT_BITS_TEXT: u8 = 0x0d;
     /// bool: `Session::set_gc_stress`. Default off.
     pub const GC_STRESS: u8 = 0x0e;
+    /// bool: the `mm_host.park_poll` import. Default on.
+    pub const PARK_POLL: u8 = 0x0f;
 }
 
 /// Appends the options record: a `u32` byte length, then an entry for
@@ -992,6 +894,9 @@ pub fn put_options(out: &mut Vec<u8>, o: &SessionOptions) {
     if o.gc_stress != d.gc_stress {
         entry(option::GC_STRESS, &[u8::from(o.gc_stress)]);
     }
+    if o.park_poll != d.park_poll {
+        entry(option::PARK_POLL, &[u8::from(o.park_poll)]);
+    }
     put_bytes(out, &e);
 }
 
@@ -1027,6 +932,7 @@ pub fn get_options(r: &mut Reader<'_>) -> Result<SessionOptions, Bad> {
             option::TEXT_CUT => o.text_cut = text_cut_from_code(u32::from(p.u8()?))?,
             option::INT_BITS_TEXT => o.int_bits_text = p.bool()?,
             option::GC_STRESS => o.gc_stress = p.bool()?,
+            option::PARK_POLL => o.park_poll = p.bool()?,
             t if t >= option::IGNORABLE => continue,
             _ => return Err(Bad("unknown option")),
         }
@@ -1155,7 +1061,7 @@ pub fn get_module(r: &mut Reader<'_>) -> Result<HostModule, Bad> {
             doc: r.string()?,
         });
     }
-    let constants = get_fields(r, 0)?;
+    let constants = get_fields(r)?;
     let n = r.count(12)?;
     let exceptions = (0..n)
         .map(|_| {
@@ -1636,7 +1542,7 @@ pub fn get_progress(code: u32, r: &mut Reader<'_>) -> Result<Progress, Bad> {
             function: r.u32()?,
             name: r.string()?,
             args: get_values(r)?,
-            kwargs: get_fields(r, 0)?,
+            kwargs: get_fields(r)?,
         },
         event::WAITING => {
             let n = r.count(8)?;

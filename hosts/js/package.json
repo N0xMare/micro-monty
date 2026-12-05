@@ -1,18 +1,53 @@
 {
-	"name": "mm-wasm-host",
-	"version": "0.0.0",
+	"name": "@micro-monty/wasm",
+	"version": "0.0.5",
 	"private": true,
-	"description": "A JavaScript host for the micro-monty mm-wasm guest (Node, workerd / Cloudflare Workers), and its measurements",
+	"description": "JavaScript/TypeScript host for the micro-monty Python 3.14 subset Wasm sandbox (Node, Deno, Bun, browsers, Cloudflare Workers / workerd)",
 	"type": "module",
-	"license": "MIT",
-	"exports": {
-		".": "./src/host.ts",
-		"./driver": "./src/driver.ts"
+	"license": "MIT AND PSF-2.0 AND Unicode-3.0",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/N0xMare/micro-monty.git",
+		"directory": "hosts/js"
 	},
+	"keywords": [
+		"python",
+		"sandbox",
+		"wasm",
+		"webassembly",
+		"agents",
+		"codemode",
+		"cloudflare-workers",
+		"micro-monty"
+	],
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"workerd": {
+				"types": "./dist/workerd.d.ts",
+				"default": "./dist/workerd.js"
+			},
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./core": {
+			"types": "./dist/core.d.ts",
+			"default": "./dist/core.js"
+		},
+		"./guest.wasm": "./guests/mm_wasm_guest_codemode_bundle.wasm"
+	},
+	"files": [
+		"dist/",
+		"guests/mm_wasm_guest_codemode_bundle.wasm",
+		"LICENSE",
+		"THIRD_PARTY.md",
+		"README.md"
+	],
 	"engines": {
 		"node": ">=23.6"
 	},
 	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
 		"guests": "python3.14 -I scripts/build-guests.py",
 		"test": "node --test --expose-gc test/*.test.ts",
 		"typecheck": "tsc -p tsconfig.json"

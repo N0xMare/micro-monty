@@ -6,8 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme.workspace = true
+readme = "README.md"
 exclude.workspace = true
+keywords = ["python", "wasm", "abi", "sandbox", "micro-monty"]
+categories = ["wasm", "encoding"]
 # Published together with `mm-wasm-host`, not before.
 publish = false
 

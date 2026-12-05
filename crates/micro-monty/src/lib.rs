@@ -20,7 +20,7 @@ pub use render::{TextCut, head_tail};
 
 pub use mm_engine::{
     CallStatus, Entropy, HintGroup, HostArgs, HostError, HostErrorKind, HostValue, MAX_HOST_DEPTH,
-    Stream, Unconverted, WallClock, ZoneSource,
+    ParkPoll, Stream, Unconverted, WallClock, ZoneSource,
 };
 
 /// One host call of a cell, as [`Session::call_log`] reports it.
@@ -52,6 +52,19 @@ impl HostCallRecord {
 
 /// The engine name that workers report in their protocol handshake.
 pub const ENGINE: &str = "micro-monty";
+
+/// Encodes a [`HostValue`] using the canonical wire/snapshot tag table (`0..=16`).
+#[doc(hidden)]
+pub fn encode_host_value(out: &mut Vec<u8>, value: &HostValue) {
+    mm_engine::snapshot::put_host_value(out, value);
+}
+
+/// Decodes a [`HostValue`] encoded by [`encode_host_value`], returning the value
+/// and number of bytes consumed.
+#[doc(hidden)]
+pub fn decode_host_value(input: &[u8]) -> Result<(HostValue, usize), &'static str> {
+    mm_engine::snapshot::decode_host_value_wire(input)
+}
 
 /// This build's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1181,6 +1194,8 @@ pub struct SessionSettings {
     pub entropy: Option<Entropy>,
     /// [`Session::set_zone_source`]. Default `None`.
     pub zone_source: Option<ZoneSource>,
+    /// [`Session::set_park_poll`]. Default `None`.
+    pub park_poll: Option<ParkPoll>,
     /// [`Session::set_text_cut`]. Default [`TextCut::Head`].
     pub text_cut: TextCut,
     /// [`Session::set_int_bits_text`]. Default `false`.
@@ -1210,6 +1225,7 @@ impl Default for SessionSettings {
             wall_clock: HAS_OS.then(system_clock),
             entropy: HAS_OS.then(os_entropy),
             zone_source: None,
+            park_poll: None,
             text_cut: TextCut::Head,
             int_bits_text: false,
             gc_stress: false,
@@ -1227,6 +1243,7 @@ impl fmt::Debug for SessionSettings {
             .field("wall_clock", &self.wall_clock.is_some())
             .field("entropy", &self.entropy.is_some())
             .field("zone_source", &self.zone_source.is_some())
+            .field("park_poll", &self.park_poll.is_some())
             .field("text_cut", &self.text_cut)
             .field("int_bits_text", &self.int_bits_text)
             .field("gc_stress", &self.gc_stress)
@@ -1809,6 +1826,7 @@ impl Session {
             wall_clock,
             entropy,
             zone_source,
+            park_poll,
             text_cut,
             int_bits_text,
             gc_stress,
@@ -1822,6 +1840,7 @@ impl Session {
         self.vm.set_wall_clock(wall_clock);
         self.vm.set_entropy(entropy);
         self.vm.set_zone_source(zone_source);
+        self.vm.set_park_poll(park_poll);
         // A new or restored session runs without them.
         if gc_stress {
             self.vm.set_gc_stress(true);
@@ -2155,6 +2174,14 @@ impl Session {
     #[must_use]
     pub fn fuel_wanted(&self) -> u64 {
         self.vm.fuel_wanted()
+    }
+
+    /// Sets the callback polled at safepoints and mid-native step boundaries
+    /// to check whether the host has requested the running cell to park
+    /// (`None`: only [`Session::park_handle`] is checked). Not saved in
+    /// snapshots ([`SessionSettings::park_poll`]).
+    pub fn set_park_poll(&mut self, poll: Option<ParkPoll>) {
+        self.vm.set_park_poll(poll);
     }
 
     /// Like [`Session::set_deadline`], on the host's monotonic clock: `now`

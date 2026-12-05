@@ -571,6 +571,8 @@ impl Run {
         s: &Subj<'_>,
         steps: &mut u64,
         budget: u64,
+        vm: &Vm,
+        next_poll: &mut u64,
     ) -> Result<Option<bool>, Stop> {
         macro_rules! fail {
             () => {{
@@ -585,6 +587,12 @@ impl Run {
             *steps += 1;
             if *steps >= budget {
                 return Ok(None);
+            }
+            if *steps >= *next_poll {
+                *next_poll = steps.saturating_add(1 << 14);
+                if vm.poll_park() {
+                    return Ok(None);
+                }
             }
             if self.stack.len() >= self.check_at {
                 return Err(Stop::Memory);
@@ -1502,6 +1510,7 @@ fn exec_slice(
             .iter()
             .map(|(it, _)| if matches!(it, Item::Other) { 3 } else { 1 })
             .sum();
+        let mut next_poll: u64 = 1 << 14;
         let stop = loop {
             if !run.active {
                 if run.limit == 0 || run.search > end {
@@ -1537,6 +1546,12 @@ fn exec_slice(
                         if steps >= budget {
                             break;
                         }
+                        if steps >= next_poll {
+                            next_poll = steps.saturating_add(1 << 14);
+                            if vm.poll_park() {
+                                break;
+                            }
+                        }
                     }
                     if at != run.search {
                         run.must_advance = false;
@@ -1546,7 +1561,7 @@ fn exec_slice(
                     if s.next(at).is_none() {
                         break Stop::Done;
                     }
-                    if steps >= budget {
+                    if steps >= budget || vm.park_requested() {
                         break Stop::Sliced;
                     }
                 }
@@ -1554,7 +1569,7 @@ fn exec_slice(
                 // Clearing the group registers: a step per 16.
                 steps += (run.regs.len() / 16) as u64;
             }
-            match run.attempt(&code, &s, &mut steps, budget) {
+            match run.attempt(&code, &s, &mut steps, budget, vm, &mut next_poll) {
                 Ok(None) => break Stop::Sliced,
                 Ok(Some(true)) => {
                     run.active = false;
@@ -1606,7 +1621,7 @@ fn exec_slice(
                 }
                 Err(e) => break e,
             }
-            if steps >= budget {
+            if steps >= budget || vm.park_requested() {
                 break Stop::Sliced;
             }
         };
@@ -1641,6 +1656,9 @@ fn exec_slice(
         (out, found, segs, stop, saved_out, chars.anchor)
     };
     vm.burn(steps / STEPS_PER_FUEL);
+    if matches!(stop, Stop::Sliced) && vm.park_requested() {
+        vm.force_check();
+    }
     match stop {
         Stop::Bad => Err(vm.err(T::SystemError, "re: corrupt program")),
         Stop::Memory => Err(vm.err(T::MemoryError, "")),

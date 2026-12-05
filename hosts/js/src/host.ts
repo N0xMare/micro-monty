@@ -18,9 +18,10 @@
  *
  * - No grace interrupt. A park request ({@link Session.requestPark}, or a
  *   shared `Int32Array` another thread writes, {@link RuntimeConfig.parkSignal})
- *   is polled by the guest every 256 safepoints and parks there without a trap,
- *   as under wasmtime; but one long native operation that reaches no safepoint
- *   cannot be stopped from JavaScript. Run cells in fuel slices and check
+ *   is polled by the guest through `mm_host.park_poll` every 256 safepoints and
+ *   mid-step inside chunked native operations and regex execution, parking
+ *   cleanly without a trap as under wasmtime. For truly uninterruptible host
+ *   work or a hung guest, run cells in fuel slices and check
  *   {@link Session.fuelWanted} before granting more (as the reference host
  *   documents), and rely on the platform's own limit (a Node worker's
  *   `terminate()`, the Workers CPU limit) as the last resort.
@@ -34,7 +35,6 @@
 
 import {
 	ABI_VERSION,
-	ARMED,
 	Bad,
 	bundleSections,
 	type CompileError,
@@ -136,10 +136,9 @@ export interface RuntimeConfig {
 }
 
 type Fn = (...args: never[]) => unknown;
-type Required = Exclude<(typeof exportName)[keyof typeof exportName], "mm_test_panic" | "mm_set_gc_yield">;
+type Required = Exclude<(typeof exportName)[keyof typeof exportName], "mm_test_panic">;
 type Exports = { [K in Required]: Fn } & {
 	memory: WebAssembly.Memory;
-	mm_set_gc_yield?: Fn;
 	mm_test_panic?: Fn;
 	_initialize?: Fn;
 };
@@ -162,7 +161,7 @@ function safeNumber(v: bigint): number {
 // as negative, pass `ptr + len <= m.length`, and index the wrong bytes.
 const u32 = (v: number): number => v >>> 0;
 
-const MAX_CLOCK_NS = ARMED - 1n;
+const MAX_CLOCK_NS = (1n << 63n) - 1n;
 
 function clockMs(config: RuntimeConfig): number {
 	const ms = (config.now ?? (() => performance.now()))();
@@ -390,6 +389,8 @@ class Instance {
 	templates = 0;
 	/** The session `mm_session_new`/`mm_session_restore` is creating, before its id is known. */
 	creating: Session | undefined;
+	/** Non-zero `parkSignal` value observed by `park_poll` during the current `start`/`resume`. */
+	parkSeenSig = 0;
 	private readonly w = new Writer();
 	private readonly config: RuntimeConfig;
 	readonly changed: ((inst: Instance) => void) | undefined;
@@ -418,15 +419,15 @@ class Instance {
 			},
 			[importName.NOW_NS]: (sid: number): bigint =>
 				elapsedNs(config, of(sid)?.base ?? base),
-			[importName.PARK]: (sid: number, clear: number): number => {
+			[importName.PARK_POLL]: (sid: number): number => {
 				const s = of(sid);
 				const sig = config.parkSignal;
-				const asked = (s?.parked ?? false) || (sig !== undefined && Atomics.load(sig, 0) !== 0);
-				if (clear && asked) {
-					if (s) s.parked = false;
-					if (sig) Atomics.store(sig, 0, 0);
+				const sigVal = sig !== undefined ? Atomics.load(sig, 0) : 0;
+				if (sigVal !== 0) {
+					this.parkSeenSig = sigVal;
+					return 1;
 				}
-				return asked ? 1 : 0;
+				return s?.parked ? 1 : 0;
 			},
 			[importName.WALL_CLOCK]: (_sid: number): number => wall(),
 			[importName.ENTROPY]: (_sid: number, ptr: number, len: number): void => {
@@ -799,19 +800,31 @@ export class Session {
 		return this.inst.decode(getFunctionRefs);
 	}
 
+	private runStep(step: () => number): Progress {
+		this.inst.parkSeenSig = 0;
+		const p = this.progress(this.call(step));
+		if (p.kind === "parked" && p.reason === "requested") {
+			this.parked = false;
+			const sig = this.config.parkSignal;
+			const seen = this.inst.parkSeenSig;
+			if (sig !== undefined && seen !== 0) Atomics.compareExchange(sig, 0, seen, 0);
+		}
+		return p;
+	}
+
 	/** Compiles `source` in the guest and starts it. */
 	start(source: string, filename = "cell.py"): Progress {
 		this.input((w) => {
 			w.str(filename);
 			w.str(source);
 		});
-		return this.progress(this.call(() => this.f.mm_start(this.sid as never) as number));
+		return this.runStep(() => this.f.mm_start(this.sid as never) as number);
 	}
 
 	/** `Session::resume`. */
 	resume(resume: Resume): Progress {
 		this.input((w) => putResume(w, resume));
-		return this.progress(this.call(() => this.f.mm_resume(this.sid as never) as number));
+		return this.runStep(() => this.f.mm_resume(this.sid as never) as number);
 	}
 
 	/** `Session::cancel`: whether a cell was stopped. */
@@ -1002,18 +1015,14 @@ export class Session {
 
 	/**
 	 * `Session::set_gc_yield`: under a fuel limit, a slice also ends after a garbage
-	 * collection step, as a `fuel` park with fuel left. No fuel is charged for it. Returns
-	 * whether the guest has the optional export (a guest that predates it does not).
+	 * collection step, as a `fuel` park with fuel left. No fuel is charged for it.
 	 */
-	setGcYield(on: boolean): boolean {
+	setGcYield(on: boolean): void {
 		this.checkAccess();
 		this.inst.checkReady();
 		if (typeof on !== "boolean") throw new Bad("expected a boolean");
-		const f = this.f.mm_set_gc_yield;
-		if (!f) return false;
-		this.checkStatus(this.call(() => f(this.sid as never, (on ? 1 : 0) as never) as number));
+		this.checkStatus(this.call(() => this.f.mm_set_gc_yield(this.sid as never, (on ? 1 : 0) as never) as number));
 		this.gcYield = on;
-		return true;
 	}
 
 	/**

@@ -1498,9 +1498,9 @@ gates.
 
 `crates/mm-wasm-guest` builds micro-monty as a wasm module for
 `wasm32-unknown-unknown` or `wasm32-wasip1` speaking the `mm-wasm` interface
-(`crates/mm-wasm-abi`, `ABI_VERSION` 4): a host sizes an input buffer, calls
+(`crates/mm-wasm-abi`, `ABI_VERSION` 5): a host sizes an input buffer, calls
 exports such as `mm_session_new`, `mm_define`, `mm_start`, `mm_resume` and
-`mm_snapshot`, and answers the `mm_host` imports (clock, park poll, wall
+`mm_snapshot`, and answers the `mm_host` imports (clock, `park_poll`, wall
 clock, entropy, output, time zones). The guest reads no WASI clock,
 randomness or files. micro-monty is 0.0.x with no compatibility layers: any
 change to the interface, a new option tag or optional export included, bumps
@@ -1517,7 +1517,7 @@ none. The
 reference host has `Session::setup_done`, the JavaScript host
 `session.setupDone()`.
 
-Three guests are shipped:
+Four guests are built:
 
 - **`mm_wasm_guest.wasm`**, the default guest: the stdlib and prelude
   bytecode is in its data segments.
@@ -1531,26 +1531,34 @@ Three guests are shipped:
   \[S, measured 2026-11-09\]. A host must provide `mm_host.bundle_read` to
   run it (both reference hosts below do): without that import it fails to
   instantiate. Both guests of a build have the same build id, so snapshots
-  cross between them. **On V8 and Workers, use the bundle guest:** V8
-  copies a module's data segments into every instance.
+  cross between them. **On V8 and Workers, use a bundle guest:** V8 copies a
+  module's data segments into every instance.
 - **`mm_wasm_guest_codemode.wasm`**, the code-mode guest: the default guest
   with the `codemode` module preset (see "Smaller module sets for code-mode
   agents") instead of the default modules. It is about 204 KB smaller
   (185 KB after brotli) \[M\], and as its stdlib bytecode is in its data
   segments, that is also about 183 KB less data in each instance \[M\]. It
   is for hosts that run the plain guest, such as wasmtime without
-  `mm_host.bundle_read`; on V8 the bundle guest already keeps the stdlib out
-  of its instances. Its build id is the preset's, not the other two's, so
-  its snapshots restore only on it.
+  `mm_host.bundle_read`. Its build id is the preset's, shared with
+  `mm_wasm_guest_codemode_bundle.wasm`.
+- **`mm_wasm_guest_codemode_bundle.wasm`**, the code-mode bundle guest: the
+  `codemode` module preset combined with `host-bundle` custom sections
+  (`mm.prelude` and `mm.stdlib`), giving both the smaller code-mode module
+  set and the bundle guest's lower per-instance RSS on V8/Workers. Built by
+  `cargo xtask wasm-codemode-bundle` (tested by `cargo xtask wasm-host`);
+  snapshots cross freely with `mm_wasm_guest_codemode.wasm`.
 
 Releases attach the guests (`mm_wasm_guest-wasm32-unknown-unknown.wasm`,
-`mm_wasm_guest_bundle-wasm32-unknown-unknown.wasm` and, from 0.0.4,
-`mm_wasm_guest_codemode-wasm32-unknown-unknown.wasm`); restore snapshots on
-the guests of the release that wrote them. `cargo xtask size` builds them
-as shipped (release, `panic=immediate-abort`, binaryen's `wasm-opt -Oz --converge`)
-under `target/wasm32-unknown-unknown/shipped/`,
+`mm_wasm_guest_bundle-wasm32-unknown-unknown.wasm`,
+`mm_wasm_guest_codemode-wasm32-unknown-unknown.wasm` and
+`mm_wasm_guest_codemode_bundle-wasm32-unknown-unknown.wasm`); restore
+snapshots on the guests of the release that wrote them. `cargo xtask size`
+builds the first three as shipped (release, `panic=immediate-abort`,
+binaryen's `wasm-opt -Oz --converge`) under `target/wasm32-unknown-unknown/shipped/`,
 `target/mm-wasm-bundle/wasm32-unknown-unknown/shipped/` and
-`target/mm-wasm-codemode/wasm32-unknown-unknown/shipped/`.
+`target/mm-wasm-codemode/wasm32-unknown-unknown/shipped/`, and
+`cargo xtask wasm-codemode-bundle` builds the fourth under
+`target/mm-wasm-codemode-bundle/wasm32-unknown-unknown/shipped/`.
 
 **wasmtime: `crates/mm-wasm-host`.** A synchronous reference host with an
 API close to `Session`: sessions start in their own wasmtime store and
@@ -1599,11 +1607,13 @@ one, and a delay past the host clock's range clamps to its last finite tick.
 `SessionOptions`' default host-argument depth is 1000, where the native
 `HostArgs` default is 100.
 
-**Node and Workers: `hosts/js`.** A TypeScript host for V8 that follows the
-wasmtime host call for call, with an async driver for code mode
-(async tools as futures, fan-outs answered in batches, fuel slices with
-yields and a fuel budget). It is not published: copy `hosts/js/src` into
-your project. Node 23.6 or later runs the sources as they are, and
+**Node and Workers: `hosts/js` (`@micro-monty/wasm`).** A TypeScript host for V8
+that follows the wasmtime host call for call, with an async driver for code
+mode (tools may be sync or `async` JS functions and default to synchronous
+Python calls `x = tool(...)`; pass `{ fn, async: true }` or `async: new Set(...)`
+for awaitable `asyncio.gather` fan-outs, fuel slices with yields and a fuel
+budget). It is currently marked private; copy `hosts/js/src` or build `dist/`
+with `npm run build`. Node 23.6 or later runs the sources as they are, and
 Wrangler's esbuild strips the types for Workers (`hosts/js/README.md`).
 
 ```ts
@@ -1611,7 +1621,7 @@ import { untypedModule } from "./src/abi.ts";
 import { Runtime, sessionOptions } from "./src/host.ts";
 import { run } from "./src/driver.ts";
 
-// Node: bytes. Workers: `import guest from "./mm_wasm_guest_bundle.wasm"`.
+// Node: bytes. Workers: `import guest from "./mm_wasm_guest_codemode_bundle.wasm"`.
 const rt = await Runtime.create(bytes);
 const s = rt.session(sessionOptions({ limits: { memory: 32 << 20 } }));
 s.define(untypedModule("", ["get_order"]));
@@ -1626,19 +1636,20 @@ const again = rt.restore(image); // later, in any isolate with the same build lo
 
 The driver starts only on an idle session and owns it until the run settles,
 including while it awaits tools or yields. Only own callable tool entries
-are used. A tool's own failure (a sync tool that throws, an async one that
-rejects) reaches the cell as a Python exception; an answer that does not
-encode or a resume the guest refuses rejects `run`, with the stopped cell
-cancelled. `fuelBudget` applies with or without slicing, and never supersedes
-a smaller remaining session total. Exhaustion ends a stopped cell but does
-not replace a completed result. In unsliced mode the guest chooses the
-per-cell grant and its saturating total may hide an overdraft at exhaustion;
-if so, the driver does not restore an unverified session balance.
+are used. A tool's own failure (a sync throw or a rejected promise) reaches
+the cell as a Python exception; an answer that does not encode or a resume
+the guest refuses rejects `run`, with the stopped cell cancelled. `fuelBudget`
+applies with or without slicing, and never supersedes a smaller remaining
+session total. Exhaustion ends a stopped cell but does not replace a
+completed result. In unsliced mode the guest chooses the per-cell grant and
+its saturating total may hide an overdraft at exhaustion; if so, the driver
+does not restore an unverified session balance.
 
-V8 has no epoch interruption and no store limits: one native operation that
-reaches no safepoint cannot be stopped from JavaScript, so bound CPU with
-fuel slices and `fuelWanted()` (the driver does), and rely on the platform
-as the last resort. In JS, `setDeadline(null)` clears a deadline, zero or a
+V8 has no epoch interruption and no store limits: `mm_host.park_poll`
+cooperatively interrupts bytecode safepoints and long chunked native/regex
+steps (via `requestPark()` or `RuntimeConfig.parkSignal`) without trapping,
+while truly uninterruptible work is bounded by fuel slices and `fuelWanted()`
+(the driver does) and the platform as the last resort. In JS, `setDeadline(null)` clears a deadline, zero or a
 negative delay requests an immediate one, and a delay outside the clock's
 range is rejected. On deployed Workers, `performance.now()` stands still
 while wasm runs, so future deadlines fire only after I/O; use fuel there.

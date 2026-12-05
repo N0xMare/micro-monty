@@ -358,6 +358,9 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     #[doc(hidden)]
     pub fn chunk_rest(&mut self, op: u8, vals: &[Value], raw: &[u64]) -> Result<Value, Raised> {
+        if self.park_requested() {
+            self.force_check();
+        }
         let mut words = alloc::vec![u64::from(op)];
         words.extend_from_slice(raw);
         let state = self.nstate(op, vals, &words)?;
@@ -396,7 +399,12 @@ impl Vm {
                 }
                 v
             }
-            Step::More => state,
+            Step::More => {
+                if self.park_requested() {
+                    self.force_check();
+                }
+                state
+            }
         })
     }
 

@@ -22,10 +22,9 @@
 use std::cell::RefCell;
 
 use micro_monty::{
-    Engine, EngineConfig, ParkReason, Progress, Session, SessionSettings, SessionTemplate, Stream,
-    ZoneSource,
+    Engine, EngineConfig, Progress, Session, SessionSettings, SessionTemplate, Stream, ZoneSource,
 };
-use mm_wasm_abi::{ARMED, Bad, Reader, SessionOptions, get_options, put_progress, put_str, status};
+use mm_wasm_abi::{Bad, Reader, SessionOptions, get_options, put_progress, put_str, status};
 
 // std's allocator without its per-site checks (crates/mm-wasm-alloc,
 // docs/user-guide.md); optional for embedders.
@@ -41,8 +40,8 @@ mod host {
     unsafe extern "C" {
         /// The host's monotonic clock in nanoseconds (deadlines).
         pub safe fn now_ns(session: u32) -> i64;
-        /// Whether a park of `session` is requested; `clear` takes it.
-        pub safe fn park(session: u32, clear: u32) -> u32;
+        /// Non-zero when the host has requested `session` to park.
+        pub safe fn park_poll(session: u32) -> u32;
         /// Seconds since the Unix epoch (`time.time()`).
         pub safe fn wall_clock(session: u32) -> f64;
         /// Fills `len` bytes at `ptr` with randomness.
@@ -76,7 +75,7 @@ mod host {
     pub fn now_ns(_: u32) -> i64 {
         0
     }
-    pub fn park(_: u32, _: u32) -> u32 {
+    pub fn park_poll(_: u32) -> u32 {
         0
     }
     pub fn wall_clock(_: u32) -> f64 {
@@ -89,15 +88,9 @@ mod host {
     }
 }
 
-struct Slot {
-    session: Session,
-    /// The host's deadline (`mm_set_deadline`), kept across park requests.
-    deadline: Option<u64>,
-}
-
 thread_local! {
     static ENGINE: Engine = instance_engine();
-    static SESSIONS: RefCell<Vec<Option<Box<Slot>>>> = const { RefCell::new(Vec::new()) };
+    static SESSIONS: RefCell<Vec<Option<Box<Session>>>> = const { RefCell::new(Vec::new()) };
     static TEMPLATES: RefCell<Vec<Option<SessionTemplate>>> = const { RefCell::new(Vec::new()) };
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -151,10 +144,10 @@ fn bad(what: &str) -> u32 {
     status::BAD_REQUEST
 }
 
-fn with_slot(s: u32, f: impl FnOnce(&mut Slot) -> u32) -> u32 {
+fn with_session(s: u32, f: impl FnOnce(&mut Session) -> u32) -> u32 {
     SESSIONS.with_borrow_mut(
         |all| match all.get_mut(s as usize).and_then(Option::as_deref_mut) {
-            Some(slot) => f(slot),
+            Some(session) => f(session),
             None => bad("no such session"),
         },
     )
@@ -222,47 +215,14 @@ fn settings(id: u32, o: &SessionOptions) -> SessionSettings {
     s.zone_source = o
         .zone_source
         .then(|| Box::new(move |key: &str| zone(id, key)) as ZoneSource);
+    s.park_poll = o
+        .park_poll
+        .then(|| Box::new(move || host::park_poll(id) != 0) as micro_monty::ParkPoll);
     s
 }
 
-/// Arms the deadline clock before running: the engine reads it at each
-/// safepoint check, before its park flag, so a park request the host
-/// answers through `mm_host.park` becomes the session's own request there
-/// and parks the cell as `Requested`, without a trap (owner decision: the
-/// poll stays here, with no facade hook). The clock then reads past any
-/// deadline, which also cuts a long report short.
-fn arm(id: u32, slot: &mut Slot) {
-    let park = slot.session.park_handle();
-    let deadline = slot.deadline;
-    slot.session.set_deadline_with(
-        Box::new(move || {
-            if host::park(id, 0) != 0 {
-                park.request();
-                u64::MAX
-            } else if deadline.is_some() {
-                host::now_ns(id).max(0).cast_unsigned()
-            } else {
-                0
-            }
-        }),
-        deadline.unwrap_or(ARMED),
-    );
-}
-
-/// Reports `progress`. The host's park request stays pending until the
-/// park it asked for is reported; a deadline is one-shot.
-fn report(id: u32, slot: &mut Slot, progress: &Progress) -> u32 {
-    match progress {
-        Progress::Parked {
-            reason: ParkReason::Requested,
-        } => {
-            host::park(id, 1);
-        }
-        Progress::Parked {
-            reason: ParkReason::Deadline,
-        } => slot.deadline = None,
-        _ => {}
-    }
+/// Reports `progress` into the output buffer and returns its event code.
+fn report(progress: &Progress) -> u32 {
     let mut code = 0;
     output(|o| code = put_progress(o, progress));
     code
@@ -280,17 +240,10 @@ fn vacant<T>(all: &[Option<T>]) -> usize {
     all.iter().position(Option::is_none).unwrap_or(all.len())
 }
 
-#[inline(never)] // Share placement of the large Slot across all three constructors.
+#[inline(never)] // Share placement of the large Session across all three constructors.
 fn push(id: u32, session: Session) -> i32 {
     SESSIONS.with_borrow_mut(|all| {
-        insert(
-            all,
-            id as usize,
-            Box::new(Slot {
-                session,
-                deadline: None,
-            }),
-        );
+        insert(all, id as usize, Box::new(session));
     });
     id.cast_signed()
 }
@@ -310,13 +263,12 @@ pub mod exports {
     use mm_wasm_abi::{
         ABI_VERSION, Reader, event, get_module, get_resume, hint_group, phase_code, put_call_log,
         put_compile_error, put_define_error, put_exception, put_function_refs, put_modules,
-        put_progress, put_resume_error, put_snapshot_error, put_str, put_stubs, status,
-        text_cut_from_code,
+        put_resume_error, put_snapshot_error, put_str, put_stubs, status, text_cut_from_code,
     };
 
     use super::{
-        ENGINE, INPUT, OUTPUT, SESSIONS, TEMPLATES, address, arm, bad, decode, get_options, input,
-        insert, next_id, output, push, py_status, recycle, report, settings, vacant, with_slot,
+        ENGINE, INPUT, OUTPUT, SESSIONS, TEMPLATES, address, bad, decode, get_options, host, input,
+        insert, next_id, output, push, py_status, recycle, report, settings, vacant, with_session,
     };
 
     #[inline(never)]
@@ -423,7 +375,7 @@ pub mod exports {
         let Ok(module) = decode(get_module) else {
             return bad("host module");
         };
-        with_slot(s, |slot| match slot.session.define(&module) {
+        with_session(s, |session| match session.define(&module) {
             Ok(refs) => {
                 output(|o| put_function_refs(o, &refs));
                 status::OK
@@ -442,12 +394,8 @@ pub mod exports {
             return bad("filename and source");
         };
         // Charged to the session's memory limit (`Session::compile`).
-        with_slot(s, |slot| match slot.session.compile(&source, &filename) {
-            Ok(code) => {
-                arm(s, slot);
-                let progress = slot.session.start(&code);
-                report(s, slot, &progress)
-            }
+        with_session(s, |session| match session.compile(&source, &filename) {
+            Ok(code) => report(&session.start(&code)),
             Err(e) => {
                 output(|o| put_compile_error(o, &e));
                 event::COMPILE_ERROR
@@ -461,14 +409,11 @@ pub mod exports {
         let Ok(resume) = decode(get_resume) else {
             return bad("resume");
         };
-        with_slot(s, |slot| {
-            arm(s, slot);
-            match slot.session.resume(resume) {
-                Ok(progress) => report(s, slot, &progress),
-                Err(e) => {
-                    output(|o| put_resume_error(o, &e));
-                    event::RESUME_ERROR
-                }
+        with_session(s, |session| match session.resume(resume) {
+            Ok(progress) => report(&progress),
+            Err(e) => {
+                output(|o| put_resume_error(o, &e));
+                event::RESUME_ERROR
             }
         })
     }
@@ -476,25 +421,25 @@ pub mod exports {
     /// `Session::cancel`: 1 if a cell was stopped, else 0.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_cancel(s: u32) -> u32 {
-        with_slot(s, |slot| u32::from(slot.session.cancel()))
+        with_session(s, |session| u32::from(session.cancel()))
     }
 
     /// `Session::reset`.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_reset(s: u32) -> u32 {
-        with_slot(s, |slot| py_status(slot.session.reset()))
+        with_session(s, |session| py_status(session.reset()))
     }
 
     /// Captures an idle session as an instance-local template.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_template_capture(s: u32) -> i32 {
         SESSIONS.with_borrow_mut(|all| {
-            let Some(slot) = all.get_mut(s as usize).and_then(Option::as_mut) else {
+            let Some(session) = all.get_mut(s as usize).and_then(Option::as_deref_mut) else {
                 bad("no such session");
                 return -2;
             };
-            let engine = ENGINE.with(|e| e.with_limits(slot.session.limits()));
-            match SessionTemplate::capture(&engine, &mut slot.session) {
+            let engine = ENGINE.with(|e| e.with_limits(session.limits()));
+            match SessionTemplate::capture(&engine, session) {
                 Ok(template) => TEMPLATES.with_borrow_mut(|all| {
                     let id = vacant(all);
                     insert(all, id, template);
@@ -534,12 +479,12 @@ pub mod exports {
     /// Replaces Python state while retaining the session's host settings.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_reset_to(s: u32, t: u32) -> u32 {
-        with_slot(s, |slot| {
+        with_session(s, |session| {
             TEMPLATES.with_borrow(|all| {
                 let Some(template) = all.get(t as usize).and_then(Option::as_ref) else {
                     return bad("no such template");
                 };
-                match slot.session.reset_to(template) {
+                match session.reset_to(template) {
                     Ok(()) => status::OK,
                     Err(e) => snapshot_failure(&e),
                 }
@@ -559,8 +504,8 @@ pub mod exports {
     /// `Session::setup_done`.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_setup_done(s: u32) -> u32 {
-        with_slot(s, |slot| {
-            slot.session.setup_done();
+        with_session(s, |session| {
+            session.setup_done();
             status::OK
         })
     }
@@ -569,11 +514,11 @@ pub mod exports {
     /// default cap (the memory limit).
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_snapshot(s: u32, max_bytes: u64) -> u32 {
-        with_slot(s, |slot| {
+        with_session(s, |session| {
             let result = if max_bytes == u64::MAX {
-                slot.session.snapshot()
+                session.snapshot()
             } else {
-                slot.session.snapshot_with_limit(max_bytes)
+                session.snapshot_with_limit(max_bytes)
             };
             match result {
                 Ok(image) => {
@@ -589,8 +534,8 @@ pub mod exports {
     /// `Session::set_fuel`; `u64::MAX` is unlimited.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_set_fuel(s: u32, fuel: u64) -> u32 {
-        with_slot(s, |slot| {
-            slot.session.set_fuel(Some(fuel).filter(|f| *f != u64::MAX));
+        with_session(s, |session| {
+            session.set_fuel(Some(fuel).filter(|f| *f != u64::MAX));
             status::OK
         })
     }
@@ -598,9 +543,8 @@ pub mod exports {
     /// `Session::set_fuel_total`; `u64::MAX` is no cap.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_set_fuel_total(s: u32, total: u64) -> u32 {
-        with_slot(s, |slot| {
-            slot.session
-                .set_fuel_total(Some(total).filter(|t| *t != u64::MAX));
+        with_session(s, |session| {
+            session.set_fuel_total(Some(total).filter(|t| *t != u64::MAX));
             status::OK
         })
     }
@@ -614,26 +558,24 @@ pub mod exports {
     /// `Session::phase` (`mm_wasm_abi::phase`).
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_phase(s: u32) -> u32 {
-        with_slot(s, |slot| phase_code(slot.session.phase()))
+        with_session(s, |session| phase_code(session.phase()))
     }
 
     /// `Session::pending`, as the event that reported the stop; `COMPLETE`
     /// without a completion between cells.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_pending(s: u32) -> u32 {
-        with_slot(s, |slot| {
-            let p = slot.session.pending().unwrap_or(Progress::Complete(None));
-            let mut code = 0;
-            output(|o| code = put_progress(o, &p));
-            code
+        with_session(s, |session| {
+            let p = session.pending().unwrap_or(Progress::Complete(None));
+            report(&p)
         })
     }
 
     fn query(s: u32, f: impl FnOnce(&Session) -> u64) -> u64 {
         SESSIONS.with_borrow(|all| {
             all.get(s as usize)
-                .and_then(Option::as_ref)
-                .map_or(u64::MAX, |slot| f(&slot.session))
+                .and_then(Option::as_deref)
+                .map_or(u64::MAX, f)
         })
     }
 
@@ -653,8 +595,15 @@ pub mod exports {
     /// as `Session::set_deadline`.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_set_deadline(s: u32, ns: u64) -> u32 {
-        with_slot(s, |slot| {
-            slot.deadline = Some(ns).filter(|d| *d != u64::MAX);
+        with_session(s, |session| {
+            if ns == u64::MAX {
+                session.set_deadline(None);
+            } else {
+                session.set_deadline_with(
+                    Box::new(move || host::now_ns(s).max(0).cast_unsigned()),
+                    ns,
+                );
+            }
             status::OK
         })
     }
@@ -669,8 +618,8 @@ pub mod exports {
         let Some(group) = hint_group(&key) else {
             return bad("no such hint group");
         };
-        with_slot(s, |slot| {
-            py_status(slot.session.set_hint(group, text.as_deref()))
+        with_session(s, |session| {
+            py_status(session.set_hint(group, text.as_deref()))
         })
     }
 
@@ -680,8 +629,8 @@ pub mod exports {
         let Ok(cut): Result<TextCut, _> = text_cut_from_code(cut) else {
             return bad("text cut");
         };
-        with_slot(s, |slot| {
-            slot.session.set_text_cut(cut);
+        with_session(s, |session| {
+            session.set_text_cut(cut);
             status::OK
         })
     }
@@ -692,8 +641,8 @@ pub mod exports {
         let Ok(tzif) = decode(|r| Ok(r.opt_bytes()?.map(<[u8]>::to_vec))) else {
             return bad("time zone");
         };
-        with_slot(s, |slot| {
-            slot.session.set_local_timezone(tzif);
+        with_session(s, |session| {
+            session.set_local_timezone(tzif);
             status::OK
         })
     }
@@ -701,8 +650,8 @@ pub mod exports {
     /// `Session::call_log` in the output.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_call_log(s: u32) -> u32 {
-        with_slot(s, |slot| {
-            let log = slot.session.call_log();
+        with_session(s, |session| {
+            let log = session.call_log();
             output(|o| put_call_log(o, &log));
             status::OK
         })
@@ -711,8 +660,8 @@ pub mod exports {
     /// `Engine::environment` for the session's engine, in the output.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_environment(s: u32) -> u32 {
-        with_slot(s, |slot| {
-            let text = slot.session.environment();
+        with_session(s, |session| {
+            let text = session.environment();
             output(|o| put_str(o, &text));
             status::OK
         })
@@ -721,8 +670,8 @@ pub mod exports {
     /// `Session::stubs` in the output.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_stubs(s: u32) -> u32 {
-        with_slot(s, |slot| {
-            let stubs = slot.session.stubs();
+        with_session(s, |session| {
+            let stubs = session.stubs();
             output(|o| put_stubs(o, &stubs));
             status::OK
         })
@@ -731,8 +680,8 @@ pub mod exports {
     /// `Session::host_modules` in the output.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_host_modules(s: u32) -> u32 {
-        with_slot(s, |slot| {
-            let modules = slot.session.host_modules();
+        with_session(s, |session| {
+            let modules = session.host_modules();
             output(|o| put_modules(o, &modules));
             status::OK
         })
@@ -745,19 +694,16 @@ pub mod exports {
         let Ok((name, file)) = decode(|r| Ok((r.opt_string()?, r.opt_string()?))) else {
             return bad("module dunders");
         };
-        with_slot(s, |slot| {
-            py_status(
-                slot.session
-                    .set_module_dunders(name.as_deref(), file.as_deref()),
-            )
+        with_session(s, |session| {
+            py_status(session.set_module_dunders(name.as_deref(), file.as_deref()))
         })
     }
 
     /// `Session::set_int_bits_text`.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_set_int_bits_text(s: u32, on: u32) -> u32 {
-        with_slot(s, |slot| {
-            slot.session.set_int_bits_text(on != 0);
+        with_session(s, |session| {
+            session.set_int_bits_text(on != 0);
             status::OK
         })
     }
@@ -765,8 +711,8 @@ pub mod exports {
     /// `Session::set_gc_stress`.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_set_gc_stress(s: u32, on: u32) -> u32 {
-        with_slot(s, |slot| {
-            slot.session.set_gc_stress(on != 0);
+        with_session(s, |session| {
+            session.set_gc_stress(on != 0);
             status::OK
         })
     }
@@ -774,8 +720,8 @@ pub mod exports {
     /// `Session::set_gc_yield`.
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_set_gc_yield(s: u32, on: u32) -> u32 {
-        with_slot(s, |slot| {
-            slot.session.set_gc_yield(on != 0);
+        with_session(s, |session| {
+            session.set_gc_yield(on != 0);
             status::OK
         })
     }

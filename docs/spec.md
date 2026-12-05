@@ -1209,7 +1209,7 @@ each other with `=` requirements, as one engine, and the five internal
 crates have no API of their own to keep.
 
 **The `mm-wasm` interface.** A host checks `ABI_VERSION` (`mm-wasm-abi`,
-currently 4) and the required export list before it runs anything, and
+currently 5) and the required export list before it runs anything, and
 refuses a guest of another version. A change to the interface, a new
 option tag or optional export included, bumps `ABI_VERSION`, with
 `crates/mm-wasm-host` and `hosts/js` updated in the same change; the tag
@@ -1219,12 +1219,17 @@ below `0x80` is strict (a guest that does not know it refuses the record), a tag
 from `0x80` (`option::IGNORABLE`) is skipped by a guest that does not know
 it. Only an option a guest can safely run without (a hint, a diagnostic)
 takes an ignorable tag; one that limits or changes behaviour (a limit, the
-clock, entropy, output, the text cut) takes a strict one. Some exports are
-optional, looked for and done without by a host (`mm_set_gc_yield`, the
-test-hook panic). Every other tagged encoding is closed: a decoder refuses
-a tag it does not know. The snapshot format is separate: images carry the
-engine's build id, and `mm_build_id` tells a host which images a guest
-restores (§9.3).
+clock, entropy, output, the text cut, `park_poll`) takes a strict one.
+`mm_host.park_poll(session: u32) -> u32` polls cooperative park requests
+at bytecode safepoints and mid-step inside chunked native and regex
+operations without clearing the host flag; the host clears its flag only
+when `mm_start`/`mm_resume` returns `ParkReason::Requested`. `HostValue`
+uses canonical wire tags `0..=16` (`mm_wasm_abi::value_tag`) shared with
+snapshot images. `mm_set_gc_yield` is required; `mm_test_panic` stays
+optional (built only under `test-hooks`). Every other tagged encoding is
+closed: a decoder refuses a tag it does not know. The snapshot format is
+separate: images carry the engine's build id, and `mm_build_id` tells a
+host which images a guest restores (§9.3).
 
 `plakous-cell`, plak's protocol crate, comes from a pinned git revision because
 it is not on crates.io. It brings tokio and nix (the host-side client; nix is

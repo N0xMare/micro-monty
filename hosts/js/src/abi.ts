@@ -22,14 +22,33 @@
  * any bundler (Wrangler's esbuild) strips the types.
  */
 
-export const ABI_VERSION = 4;
+export const ABI_VERSION = 5;
 export const RESERVED = 0xff;
 export const IMPORT_MODULE = "mm_host";
-/** What the deadline import is compared against when no deadline is set. */
-export const ARMED = (1n << 63n) - 2n;
 export const MAX_DEPTH = 1000;
 export const U64_MAX = (1n << 64n) - 1n;
 const U32_MAX = 0xffffffff;
+
+/** Canonical `HostValue` wire tags shared with `mm-wasm-abi` and snapshots. */
+export const valueTag = {
+	NONE: 0,
+	FALSE: 1,
+	TRUE: 2,
+	INT: 3,
+	BIGINT: 4,
+	FLOAT: 5,
+	STR: 6,
+	BYTES: 7,
+	LIST: 8,
+	TUPLE: 9,
+	DICT: 10,
+	RECORD: 11,
+	OBJECT: 12,
+	OPAQUE: 13,
+	KEY_NOT_STR: 14,
+	TOO_DEEP: 15,
+	TOO_LARGE: 16,
+} as const;
 
 /** Validates a wire length before a buffer allocation or i32 conversion. */
 export function transferLength(n: number): number {
@@ -92,15 +111,15 @@ export const exportName = {
 	PENDING: "mm_pending",
 } as const;
 
-/** Every export a host may rely on (all but the optional `mm_set_gc_yield` and `mm_test_panic`). */
+/** Every export a host may rely on (all but the optional `mm_test_panic`). */
 export const REQUIRED_EXPORTS: readonly string[] = [
-	...Object.values(exportName).filter((n) => n !== exportName.TEST_PANIC && n !== exportName.SET_GC_YIELD),
+	...Object.values(exportName).filter((n) => n !== exportName.TEST_PANIC),
 	"memory",
 ];
 
 export const importName = {
 	NOW_NS: "now_ns",
-	PARK: "park",
+	PARK_POLL: "park_poll",
 	WALL_CLOCK: "wall_clock",
 	ENTROPY: "entropy",
 	OUTPUT: "output",
@@ -339,10 +358,10 @@ const I64_MAX = (1n << 63n) - 1n;
 
 function putInt(w: Writer, i: bigint): void {
 	if (i >= I64_MIN && i <= I64_MAX) {
-		w.u8(3);
+		w.u8(valueTag.INT);
 		w.i64(i);
 	} else {
-		w.u8(4);
+		w.u8(valueTag.BIGINT);
 		w.str(i.toString());
 	}
 }
@@ -362,15 +381,15 @@ export function putValue(w: Writer, v: HostValue): void {
 }
 
 function putValueAt(w: Writer, v: HostValue, depth: number): void {
-	if (depth > MAX_DEPTH) throw new Bad("value nested too deep");
+	if (depth > MAX_DEPTH + 1) throw new Bad("value nested too deep");
 	switch (typeof v) {
 		case "boolean":
-			w.u8(v ? 2 : 1);
+			w.u8(v ? valueTag.TRUE : valueTag.FALSE);
 			return;
 		case "number":
 			if (Number.isSafeInteger(v) && !Object.is(v, -0)) putInt(w, BigInt(v));
 			else {
-				w.u8(5);
+				w.u8(valueTag.FLOAT);
 				w.f64(v);
 			}
 			return;
@@ -378,7 +397,7 @@ function putValueAt(w: Writer, v: HostValue, depth: number): void {
 			putInt(w, v);
 			return;
 		case "string":
-			w.u8(6);
+			w.u8(valueTag.STR);
 			w.str(v);
 			return;
 		case "object":
@@ -386,31 +405,31 @@ function putValueAt(w: Writer, v: HostValue, depth: number): void {
 		default:
 			throw new Bad(`not a host value: ${typeof v}`);
 	}
-	if (v === null) return w.u8(0);
+	if (v === null) return w.u8(valueTag.NONE);
 	if (Array.isArray(v) || v instanceof Tuple) {
 		const items = Array.isArray(v) ? v : v.items;
-		w.u8(Array.isArray(v) ? 8 : 9);
+		w.u8(Array.isArray(v) ? valueTag.LIST : valueTag.TUPLE);
 		w.u32(items.length);
 		for (const x of items) putValueAt(w, x, depth + 1);
 		return;
 	}
 	if (v instanceof Float) {
-		w.u8(5);
+		w.u8(valueTag.FLOAT);
 		w.f64(v.value);
 		return;
 	}
 	if (v instanceof Uint8Array) {
-		w.u8(7);
+		w.u8(valueTag.BYTES);
 		w.byteString(v);
 		return;
 	}
 	if (v instanceof Map) {
-		w.u8(10);
+		w.u8(valueTag.DICT);
 		putFields(w, v, depth + 1);
 		return;
 	}
 	if (v instanceof PyRecord || v instanceof PyObject) {
-		w.u8(v instanceof PyRecord ? 11 : 12);
+		w.u8(v instanceof PyRecord ? valueTag.RECORD : valueTag.OBJECT);
 		w.str(v instanceof PyRecord ? v.name : v.cls);
 		putFields(w, v.fields, depth + 1);
 		return;
@@ -418,23 +437,23 @@ function putValueAt(w: Writer, v: HostValue, depth: number): void {
 	if (v instanceof Unconverted) {
 		switch (v.kind) {
 			case "opaque":
-				w.u8(13);
+				w.u8(valueTag.OPAQUE);
 				w.str(v.typeName);
 				w.str(v.repr);
 				return;
 			case "key-not-str":
-				return w.u8(14);
+				return w.u8(valueTag.KEY_NOT_STR);
 			case "too-deep":
-				return w.u8(15);
+				return w.u8(valueTag.TOO_DEEP);
 			case "too-large":
-				w.u8(16);
+				w.u8(valueTag.TOO_LARGE);
 				w.str(v.typeName);
 				return;
 		}
 	}
 	const proto = Object.getPrototypeOf(v);
 	if (proto === Object.prototype || proto === null) {
-		w.u8(10);
+		w.u8(valueTag.DICT);
 		putFields(w, v as { [key: string]: HostValue }, depth + 1);
 		return;
 	}
@@ -550,15 +569,15 @@ function getValueAt(r: Reader, depth: number): HostValue {
 	if (depth > MAX_DEPTH + 1) throw new Bad("value nested too deep");
 	const tag = r.u8();
 	switch (tag) {
-		case 0:
+		case valueTag.NONE:
 			return null;
-		case 1:
+		case valueTag.FALSE:
 			return false;
-		case 2:
+		case valueTag.TRUE:
 			return true;
-		case 3:
+		case valueTag.INT:
 			return intValue(r.i64());
-		case 4: {
+		case valueTag.BIGINT: {
 			const text = r.string();
 			try {
 				return intValue(BigInt(text));
@@ -566,38 +585,38 @@ function getValueAt(r: Reader, depth: number): HostValue {
 				throw new Bad("big int");
 			}
 		}
-		case 5: {
+		case valueTag.FLOAT: {
 			const f = r.f64();
 			return Number.isInteger(f) ? new Float(f) : f;
 		}
-		case 6:
+		case valueTag.STR:
 			return r.string();
-		case 7:
+		case valueTag.BYTES:
 			return r.byteString().slice();
-		case 8:
-		case 9: {
+		case valueTag.LIST:
+		case valueTag.TUPLE: {
 			const n = r.count(1);
 			const items: HostValue[] = new Array(n);
 			for (let i = 0; i < n; i++) items[i] = getValueAt(r, depth + 1);
-			return tag === 8 ? items : new Tuple(items);
+			return tag === valueTag.LIST ? items : new Tuple(items);
 		}
-		case 10:
+		case valueTag.DICT:
 			return getFields(r, depth + 1);
-		case 11:
-		case 12: {
+		case valueTag.RECORD:
+		case valueTag.OBJECT: {
 			const name = r.string();
 			const fields = getFields(r, depth + 1);
-			return tag === 11 ? new PyRecord(name, fields) : new PyObject(name, fields);
+			return tag === valueTag.RECORD ? new PyRecord(name, fields) : new PyObject(name, fields);
 		}
-		case 13: {
+		case valueTag.OPAQUE: {
 			const typeName = r.string();
 			return new Unconverted("opaque", typeName, r.string());
 		}
-		case 14:
+		case valueTag.KEY_NOT_STR:
 			return new Unconverted("key-not-str");
-		case 15:
+		case valueTag.TOO_DEEP:
 			return new Unconverted("too-deep");
-		case 16:
+		case valueTag.TOO_LARGE:
 			return new Unconverted("too-large", r.string());
 		default:
 			throw new Bad("value tag");
@@ -653,6 +672,8 @@ export interface SessionOptions {
 	intBitsText: boolean;
 	/** `Session::set_gc_stress` (engine testing). */
 	gcStress: boolean;
+	/** Install `mm_host.park_poll` for cooperative safepoint and mid-native parking. */
+	parkPoll: boolean;
 }
 
 export const defaultLimits = (): Limits => ({ memory: 256 << 20, recursionDepth: 1000, fuel: null });
@@ -672,6 +693,7 @@ export function sessionOptions(o: Partial<Omit<SessionOptions, "limits" | "hostA
 		textCut: o.textCut ?? "head",
 		intBitsText: o.intBitsText ?? false,
 		gcStress: o.gcStress ?? false,
+		parkPoll: o.parkPoll ?? true,
 	};
 }
 
@@ -696,6 +718,7 @@ export const option = {
 	TEXT_CUT: 0x0c,
 	INT_BITS_TEXT: 0x0d,
 	GC_STRESS: 0x0e,
+	PARK_POLL: 0x0f,
 } as const;
 
 /**
@@ -729,6 +752,7 @@ export function putOptions(w: Writer, o: SessionOptions): void {
 	if (o.textCut !== d.textCut) entry(option.TEXT_CUT, (p) => p.u8(textCutCode(o.textCut)));
 	if (o.intBitsText !== d.intBitsText) entry(option.INT_BITS_TEXT, (p) => p.bool(o.intBitsText));
 	if (o.gcStress !== d.gcStress) entry(option.GC_STRESS, (p) => p.bool(o.gcStress));
+	if (o.parkPoll !== d.parkPoll) entry(option.PARK_POLL, (p) => p.bool(o.parkPoll));
 	w.byteString(e.bytes());
 }
 

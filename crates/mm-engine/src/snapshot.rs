@@ -329,35 +329,33 @@ pub(crate) fn put_host(out: &mut Vec<u8>, v: &HostValue) {
         };
         match v {
             HostValue::None => tag(out, 0),
-            HostValue::Bool(b) => {
-                tag(out, 1);
-                tag(out, u8::from(*b));
-            }
+            HostValue::Bool(false) => tag(out, 1),
+            HostValue::Bool(true) => tag(out, 2),
             HostValue::Int(i) => {
-                word(out, 2, i.cast_unsigned());
+                word(out, 3, i.cast_unsigned());
             }
             HostValue::BigInt(s) => {
-                tag(out, 3);
+                tag(out, 4);
                 text(out, s.as_bytes());
             }
             HostValue::Float(f) => {
-                word(out, 4, f.to_bits());
+                word(out, 5, f.to_bits());
             }
             HostValue::Str(s) => {
-                tag(out, 5);
+                tag(out, 6);
                 text(out, s.as_bytes());
             }
             HostValue::Bytes(b) => {
-                tag(out, 6);
+                tag(out, 7);
                 text(out, b);
             }
             HostValue::List(items) | HostValue::Tuple(items) => {
                 tag(
                     out,
                     if matches!(v, HostValue::Tuple(_)) {
-                        15
+                        9
                     } else {
-                        7
+                        8
                     },
                 );
                 len(out, items.len());
@@ -368,14 +366,14 @@ pub(crate) fn put_host(out: &mut Vec<u8>, v: &HostValue) {
             | HostValue::Object { fields, .. } => {
                 match v {
                     HostValue::Record { name, .. } => {
-                        tag(out, 9);
+                        tag(out, 11);
                         text(out, name.as_bytes());
                     }
                     HostValue::Object { class, .. } => {
-                        tag(out, 14);
+                        tag(out, 12);
                         text(out, class.as_bytes());
                     }
-                    _ => tag(out, 8),
+                    _ => tag(out, 10),
                 }
                 len(out, fields.len());
                 for (k, v) in fields.iter().rev() {
@@ -385,14 +383,14 @@ pub(crate) fn put_host(out: &mut Vec<u8>, v: &HostValue) {
             }
             HostValue::Unconverted(u) => match u {
                 Unconverted::Opaque { type_name, repr } => {
-                    tag(out, 10);
+                    tag(out, 13);
                     text(out, type_name.as_bytes());
                     text(out, repr.as_bytes());
                 }
-                Unconverted::KeyNotStr => tag(out, 11),
-                Unconverted::TooDeep => tag(out, 12),
+                Unconverted::KeyNotStr => tag(out, 14),
+                Unconverted::TooDeep => tag(out, 15),
                 Unconverted::TooLarge { type_name } => {
-                    tag(out, 13);
+                    tag(out, 16);
                     text(out, type_name.as_bytes());
                 }
             },
@@ -1298,7 +1296,7 @@ fn read_sigs(
             let annotation = read_host_string(r, budget)?;
             let kind = need(r.u8().and_then(ParamKind::from_code), "host modules")?;
             let default = if need(r.bool(), "host modules")? {
-                let (v, ws) = read_host(r, budget, host_scratch)?;
+                let (v, ws) = read_host(r, budget, host_scratch, false)?;
                 *scratch = (*scratch).max(ws);
                 Some(v)
             } else {
@@ -1366,7 +1364,7 @@ fn read_host_module(
     let mut constants = Vec::with_capacity(nc);
     for _ in 0..nc {
         let k = read_host_string(r, budget)?;
-        let (value, ws) = read_host(r, budget, host_scratch)?;
+        let (value, ws) = read_host(r, budget, host_scratch, false)?;
         scratch = scratch.max(ws);
         constants.push((k, value));
     }
@@ -1577,7 +1575,7 @@ struct HostFrame {
     key: Option<String>,
     /// `Some(name)` for a record or host object, `None` for a list or dict.
     record: Option<String>,
-    /// The container's tag: 7 list, 8 dict, 9 record, 14 object, 15 tuple.
+    /// The container's tag: 8 list, 9 tuple, 10 dict, 11 record, 12 object.
     tag: u8,
     map: bool,
     items: Vec<HostValue>,
@@ -1592,7 +1590,12 @@ pub(crate) const HOST_FRAME_BYTES: u64 = size_of::<HostFrame>() as u64;
 /// marker it returns when it runs out of room; the restore builds that
 /// name here, so it charges it like any string.
 #[cfg_attr(mm_shipped, optimize(size))]
-fn read_host(r: &mut Reader<'_>, budget: &mut u64, scratch: &mut u64) -> Res<(HostValue, u64)> {
+fn read_host(
+    r: &mut Reader<'_>,
+    budget: &mut u64,
+    scratch: &mut u64,
+    allow_lenient_leaf: bool,
+) -> Res<(HostValue, u64)> {
     let mut stack: Vec<HostFrame> = Vec::new();
     let value = 'read: loop {
         let mut key = match stack.last() {
@@ -1602,27 +1605,31 @@ fn read_host(r: &mut Reader<'_>, budget: &mut u64, scratch: &mut u64) -> Res<(Ho
         let tag = need(r.u8(), "host value")?;
         let mut done = match tag {
             0 => HostValue::None,
-            1 => HostValue::Bool(need(r.bool(), "host value")?),
-            2 => HostValue::Int(need(r.u64(), "host value")?.cast_signed()),
-            3 => HostValue::BigInt(read_host_string(r, budget)?),
-            4 => HostValue::Float(f64::from_bits(need(r.u64(), "host value")?)),
-            5 => HostValue::Str(read_host_string(r, budget)?),
-            6 => {
+            1 => HostValue::Bool(false),
+            2 => HostValue::Bool(true),
+            3 => HostValue::Int(need(r.u64(), "host value")?.cast_signed()),
+            4 => HostValue::BigInt(read_host_string(r, budget)?),
+            5 => HostValue::Float(f64::from_bits(need(r.u64(), "host value")?)),
+            6 => HostValue::Str(read_host_string(r, budget)?),
+            7 => {
                 let bytes = need(r.bytes(), "host value")?;
                 charge(budget, bytes.len() as u64)?;
                 HostValue::Bytes(bytes.to_vec())
             }
-            7..=9 | 14 | 15 => {
-                let seq = tag == 7 || tag == 15;
-                if stack.len() >= MAX_HOST_DEPTH_CEILING as usize {
+            8..=12 => {
+                let seq = tag == 8 || tag == 9;
+                if !allow_lenient_leaf && stack.len() >= MAX_HOST_DEPTH_CEILING as usize {
                     return Err(SnapError::Corrupt("host value"));
                 }
-                let record = if tag == 9 || tag == 14 {
+                let record = if tag == 11 || tag == 12 {
                     Some(read_host_string(r, budget)?)
                 } else {
                     None
                 };
                 let n = need(r.count(if seq { 1 } else { 5 }), "host value")?;
+                if allow_lenient_leaf && n > 0 && stack.len() > MAX_HOST_DEPTH_CEILING as usize {
+                    return Err(SnapError::Corrupt("value nested too deep"));
+                }
                 if stack.len() == stack.capacity() {
                     let bytes = (stack.len() + 1) as u64 * HOST_FRAME_BYTES;
                     charge(budget, bytes.saturating_sub(*scratch))?;
@@ -1640,13 +1647,14 @@ fn read_host(r: &mut Reader<'_>, budget: &mut u64, scratch: &mut u64) -> Res<(Ho
                             size_of::<(String, HostValue)>()
                         } as u64,
                 )?;
+                let pre = n.min(1024);
                 stack.push(HostFrame {
                     key,
                     record,
                     tag,
                     map: !seq,
-                    items: Vec::with_capacity(if seq { n } else { 0 }),
-                    fields: Vec::with_capacity(if seq { 0 } else { n }),
+                    items: Vec::with_capacity(if seq { pre } else { 0 }),
+                    fields: Vec::with_capacity(if seq { 0 } else { pre }),
                     left: n,
                 });
                 if n > 0 {
@@ -1660,13 +1668,13 @@ fn read_host(r: &mut Reader<'_>, budget: &mut u64, scratch: &mut u64) -> Res<(Ho
                 key = k;
                 v
             }
-            10 => HostValue::Unconverted(Unconverted::Opaque {
+            13 => HostValue::Unconverted(Unconverted::Opaque {
                 type_name: read_host_string(r, budget)?,
                 repr: read_host_string(r, budget)?,
             }),
-            11 => HostValue::Unconverted(Unconverted::KeyNotStr),
-            12 => HostValue::Unconverted(Unconverted::TooDeep),
-            13 => HostValue::Unconverted(Unconverted::TooLarge {
+            14 => HostValue::Unconverted(Unconverted::KeyNotStr),
+            15 => HostValue::Unconverted(Unconverted::TooDeep),
+            16 => HostValue::Unconverted(Unconverted::TooLarge {
                 type_name: read_host_string(r, budget)?,
             }),
             _ => return Err(SnapError::Corrupt("host value")),
@@ -1704,15 +1712,30 @@ pub fn put_host_value(out: &mut Vec<u8>, v: &HostValue) {
 #[cfg_attr(mm_shipped, optimize(size))]
 pub fn read_host_value(r: &mut Reader<'_>, budget: &mut u64) -> Res<HostValue> {
     let mut scratch = 0;
-    let (v, _) = read_host(r, budget, &mut scratch)?;
+    let (v, _) = read_host(r, budget, &mut scratch, false)?;
     *budget = budget.saturating_add(scratch);
     Ok(v)
+}
+
+/// Decodes a canonical `HostValue` from `input` without an arena memory
+/// budget, allowing lenient-conversion `Unconverted::TooDeep` leaves one
+/// level below `MAX_HOST_DEPTH_CEILING`. Returns the value and bytes read.
+#[doc(hidden)]
+pub fn decode_host_value_wire(input: &[u8]) -> Result<(HostValue, usize), &'static str> {
+    let mut r = Reader::new(input);
+    let mut budget = u64::MAX;
+    let mut scratch = 0;
+    let (v, _) = read_host(&mut r, &mut budget, &mut scratch, true).map_err(|e| match e {
+        SnapError::Corrupt(msg) => msg,
+        SnapError::TooLarge => "value too large",
+    })?;
+    Ok((v, input.len() - r.rest_mut().len()))
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
 fn finish_host(f: HostFrame) -> (Option<String>, HostValue) {
     let v = match (f.record, f.map) {
-        (Some(class), _) if f.tag == 14 => HostValue::Object {
+        (Some(class), _) if f.tag == 12 => HostValue::Object {
             class,
             fields: f.fields,
         },
@@ -1721,7 +1744,7 @@ fn finish_host(f: HostFrame) -> (Option<String>, HostValue) {
             fields: f.fields,
         },
         (None, true) => HostValue::Dict(f.fields),
-        (None, false) if f.tag == 15 => HostValue::Tuple(f.items),
+        (None, false) if f.tag == 9 => HostValue::Tuple(f.items),
         (None, false) => HostValue::List(f.items),
     };
     (f.key, v)
@@ -2936,6 +2959,8 @@ impl Vm {
                 call_log,
                 output: None,
                 park: Arc::new(AtomicBool::new(false)),
+                park_poll: None,
+                last_park_poll: core::cell::Cell::new(0),
                 clock: None,
                 deadline: None,
                 wall_clock: None,

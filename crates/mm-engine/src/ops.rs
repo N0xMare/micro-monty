@@ -1655,7 +1655,7 @@ impl Vm {
         let mut moved = 0u64;
         loop {
             let spent = units + self.limits.work.get().wrapping_sub(start);
-            if spent >= crate::nstep::STEP_WORK || moved >= crate::nstep::STEP_WORK {
+            if self.step_should_yield(spent.max(moved)) {
                 self.burn(units);
                 w[1..5].copy_from_slice(&[seg, pos, rep, at]);
                 return Ok(None);

@@ -5,10 +5,10 @@
 //! of that instance. Calls into a shared instance must not overlap.
 //!
 //! Stopping a running cell from another thread ([`ParkHandle::request`])
-//! does not trap: the guest polls `mm_host.park` at every engine safepoint
-//! check (every 256 safepoints) and parks there, as the native facade's
-//! park flag does. The epoch deadline callback is the last resort: when a
-//! requested park has not happened within the grace period (by default
+//! does not trap: the guest polls `mm_host.park_poll` at every engine safepoint
+//! check (every 256 safepoints) and at mid-native step boundaries, parking
+//! cleanly as `ParkReason::Requested`. The epoch deadline callback is the last
+//! resort: when a requested park has not happened within the grace period (by default
 //! 100 ms plus 0.75 ms per MiB of the session's memory limit: the cell is
 //! inside one long native operation or collection), measured in wall time
 //! and in epoch ticks the guest runs through: one stretch it does not run
@@ -20,7 +20,7 @@
 //! [`Session::start`] and [`Session::resume`] run a cell, so only their
 //! calls can park. A request pending during any other call waits for the
 //! next of those instead, whatever that call does: a snapshot, which
-//! writes the whole image in one call (about 1 ms per MiB [E], past the
+//! writes the whole image in one call (about 1 ms per MiB \[E\], past the
 //! grace for an image of a few hundred MiB), a definition, a reset, or
 //! [`Session::setup_done`]'s collection; only `call_budget` bounds them.
 //! A restore runs before the session's [`ParkHandle`] exists.
@@ -49,7 +49,7 @@ pub use micro_monty::{
 };
 pub use mm_wasm_abi::SessionOptions;
 use mm_wasm_abi::{
-    ABI_VERSION, ARMED, Reader, event, export, get_call_log, get_compile_error, get_define_error,
+    ABI_VERSION, Reader, event, export, get_call_log, get_compile_error, get_define_error,
     get_exception, get_function_refs, get_modules, get_progress, get_resume_error,
     get_snapshot_error, get_stubs, import, phase_from_code, put_module, put_opt_bytes, put_opt_str,
     put_options, put_resume, put_str, status, text_cut_code,
@@ -163,7 +163,7 @@ pub struct RuntimeConfig {
     /// Grace added per MiB of the session's memory limit, because a
     /// garbage collection cannot park and its pause grows with the live
     /// heap: about 0.55 ms per live MiB of small containers on the guest
-    /// [M]. Default 0.75 ms: 292 ms at the default 256 MiB limit.
+    /// \[M\]. Default 0.75 ms: 292 ms at the default 256 MiB limit.
     pub park_grace_per_mib: Duration,
     /// Longest single export call before the instance is interrupted;
     /// `None` (the default) is unlimited. An opt-in backstop: fuel slices
@@ -186,7 +186,7 @@ pub struct RuntimeConfig {
     /// per instance. For hosts that swap many sessions per process
     /// (snapshot, then restore into a new instance): over 10 minutes at 64
     /// sessions, a 128-slot pool took 15 ms per swap instead of 144, at a
-    /// peak RSS of 1.15 GB instead of 0.80 [M]. Size it near the most
+    /// peak RSS of 1.15 GB instead of 0.80 \[M\]. Size it near the most
     /// instances alive at once, counting a restore's new instance before
     /// the old one is dropped (two per swapping session): more than that
     /// fail to start or restore, and a much larger pool keeps more slots
@@ -202,7 +202,7 @@ pub struct RuntimeConfig {
     /// kernel. Without it a pooled slot's pages are faulted in again as on
     /// demand, at the same cost. Every slot used keeps this much resident,
     /// touched or not. Default 4 MiB; over a minute at 64 sessions, 2 MiB
-    /// took 8.1 ms per swap and 8 MiB 4.2 ms at a peak RSS of 1.5 GB [M].
+    /// took 8.1 ms per swap and 8 MiB 4.2 ms at a peak RSS of 1.5 GB \[M\].
     pub pool_keep_resident: u64,
 }
 
@@ -280,7 +280,9 @@ impl Grace {
 impl RuntimeConfig {
     fn grace(&self, memory: u64) -> Grace {
         let wall = self.park_grace.as_nanos().saturating_add(
-            self.park_grace_per_mib.as_nanos().saturating_mul(u128::from(memory >> 20)),
+            self.park_grace_per_mib
+                .as_nanos()
+                .saturating_mul(u128::from(memory >> 20)),
         );
         Grace::new(wall, self.epoch_tick.as_nanos())
     }
@@ -338,6 +340,10 @@ pub struct Ctx {
     /// (and the input and output transfers around those two) does not
     /// interrupt it.
     parkable: bool,
+    /// Timestamp observed by `mm_host.park_poll` during the current `start`
+    /// or `resume` call; cleared via CAS only when that call returns
+    /// `Progress::Parked { reason: ParkReason::Requested }`.
+    park_seen: u64,
     rng: (RandomState, u64),
     /// The bundle guest's custom sections, served to
     /// `mm_host.bundle_read` (empty for the default guest).
@@ -433,8 +439,8 @@ fn guest(data: &[u8], ptr: u32, len: u32) -> Option<&[u8]> {
     data.get(ptr as usize..(ptr as usize).checked_add(len as usize)?)
 }
 
-// The imported clock is signed and stays below the guest's no-deadline marker.
-const MAX_CLOCK_NS: u64 = ARMED - 1;
+// The imported clock is signed (`i64`) and `u64::MAX` clears a deadline.
+const MAX_CLOCK_NS: u64 = i64::MAX.cast_unsigned();
 
 fn deadline_ns(elapsed: Duration, after: Duration) -> u64 {
     (elapsed.as_nanos() + after.as_nanos()).min(u128::from(MAX_CLOCK_NS)) as u64
@@ -490,15 +496,15 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
     .map_err(abi)?;
     l.func_wrap(
         m,
-        import::PARK,
-        |c: Caller<'_, Ctx>, _s: u32, clear: u32| -> u32 {
-            let r = &c.data().active.park.0.requested;
-            let v = if clear != 0 {
-                r.swap(0, Ordering::SeqCst)
+        import::PARK_POLL,
+        |mut c: Caller<'_, Ctx>, _s: u32| -> u32 {
+            let ts = c.data().active.park.0.requested.load(Ordering::SeqCst);
+            if ts != 0 {
+                c.data_mut().park_seen = ts;
+                1
             } else {
-                r.load(Ordering::SeqCst)
-            };
-            u32::from(v != 0)
+                0
+            }
         },
     )
     .map_err(abi)?;
@@ -874,6 +880,7 @@ impl Runtime {
             active: HostState::new(self.config.grace(memory)),
             clock: ParkClock::default(),
             parkable: false,
+            park_seen: 0,
             rng: (RandomState::new(), 0),
             bundle: Arc::clone(bundle),
         };
@@ -969,10 +976,8 @@ impl Runtime {
             set_module_dunders: f!(export::SET_MODULE_DUNDERS),
             set_int_bits_text: f!(export::SET_INT_BITS_TEXT),
             set_gc_stress: f!(export::SET_GC_STRESS),
+            set_gc_yield: f!(export::SET_GC_YIELD),
             pending: f!(export::PENDING),
-            set_gc_yield: instance
-                .get_typed_func(&mut store, export::SET_GC_YIELD)
-                .ok(),
             test_panic: instance.get_typed_func(&mut store, export::TEST_PANIC).ok(),
         };
         let memory = instance
@@ -1024,8 +1029,8 @@ struct Funcs {
     set_module_dunders: TypedFunc<u32, u32>,
     set_int_bits_text: TypedFunc<(u32, u32), u32>,
     set_gc_stress: TypedFunc<(u32, u32), u32>,
+    set_gc_yield: TypedFunc<(u32, u32), u32>,
     pending: TypedFunc<u32, u32>,
-    set_gc_yield: Option<TypedFunc<(u32, u32), u32>>,
     test_panic: Option<TypedFunc<u32, u32>>,
 }
 
@@ -1080,16 +1085,35 @@ impl Instance {
     /// Calls `export`, a `start` or `resume` of session `id`, with a
     /// pending park request counted toward its grace (`Ctx::parkable`):
     /// the cell it runs parks at its next park check. No other call can
-    /// park, so none counts a request.
+    /// park, so none counts a request. Clears the observed park request
+    /// via CAS only when the cell actually returns `Parked { Requested }`.
     fn parkable(
         &mut self,
         export: impl Fn(&Funcs) -> &TypedFunc<u32, u32>,
         id: u32,
-    ) -> Result<u32, Error> {
+    ) -> Result<Progress, Error> {
         self.store.data_mut().parkable = true;
-        let result = self.call(|s| export(&s.f).call(&mut s.store, id));
+        self.store.data_mut().park_seen = 0;
+        let code = self.call(|s| export(&s.f).call(&mut s.store, id));
         self.store.data_mut().parkable = false;
-        result
+        let progress = self.progress(code?)?;
+        if matches!(
+            progress,
+            Progress::Parked {
+                reason: ParkReason::Requested
+            }
+        ) {
+            let seen = self.store.data().park_seen;
+            if seen != 0 {
+                let _ = self.store.data().active.park.0.requested.compare_exchange(
+                    seen,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
+            }
+        }
+        Ok(progress)
     }
 
     fn read(&mut self) -> Result<Vec<u8>, Error> {
@@ -1192,7 +1216,10 @@ impl Shared {
     }
 
     fn collect(&self, inst: &mut Instance) {
-        let mut dropped = self.dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut dropped = self
+            .dropped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for handle in dropped.drain(..) {
             let _ = inst.call(|s| match handle {
                 Dropped::Session(id) => s.f.session_drop.call(&mut s.store, id),
@@ -1203,7 +1230,10 @@ impl Shared {
 
     fn release(&self, handle: Dropped) {
         // A host callback may drop another handle of the active instance.
-        self.dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle);
+        self.dropped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(handle);
         if let Ok(mut inst) = self.instance.try_lock() {
             self.collect(&mut inst);
         }
@@ -1329,8 +1359,7 @@ impl Session {
             put_str(&mut input, filename);
             put_str(&mut input, source);
             inst.write(&input)?;
-            let code = inst.parkable(|f| &f.start, id)?;
-            inst.progress(code)
+            inst.parkable(|f| &f.start, id)
         })
     }
 
@@ -1340,8 +1369,7 @@ impl Session {
             let mut input = Vec::new();
             put_resume(&mut input, resume);
             inst.write(&input)?;
-            let code = inst.parkable(|f| &f.resume, id)?;
-            inst.progress(code)
+            inst.parkable(|f| &f.resume, id)
         })
     }
 
@@ -1600,17 +1628,12 @@ impl Session {
         })
     }
 
-    /// `Session::set_gc_yield`, when the guest has the optional export;
-    /// whether it has it.
-    pub fn set_gc_yield(&mut self, on: bool) -> Result<bool, Error> {
+    /// `Session::set_gc_yield`.
+    pub fn set_gc_yield(&mut self, on: bool) -> Result<(), Error> {
         self.with(|inst, sid| {
-            let Some(f) = inst.f.set_gc_yield.clone() else {
-                return Ok(false);
-            };
             let (id, on) = (sid, u32::from(on));
-            let code = inst.call(|s| f.call(&mut s.store, (id, on)))?;
-            inst.check_status(code)?;
-            Ok(true)
+            let code = inst.call(|s| s.f.set_gc_yield.call(&mut s.store, (id, on)))?;
+            inst.check_status(code)
         })
     }
 

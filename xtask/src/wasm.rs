@@ -230,9 +230,49 @@ pub(crate) fn host(size_head_built: bool) -> Result<(), String> {
     } else {
         crate::shipped::shipped_codemode_guest_in(&root, &root.join("target"))?
     };
-    // A second build for the upgrade test (tests/upgrade.rs): the same
-    // source with the opt-in `uuid` module, so its build id differs. Its
-    // own target directory keeps the main build cached.
+    let codemode_bundle = shipped_codemode_bundle_guest("wasm32-unknown-unknown")?;
+    println!(
+        "wasm-host: wasm32-unknown-unknown mm_wasm_guest_codemode_bundle.wasm {} bytes",
+        file_size(&codemode_bundle)?
+    );
+    let old = shipped_alt_guest(&root)?;
+    let default_plain = guests
+        .iter()
+        .find(|(t, _)| *t == "wasm32-unknown-unknown")
+        .map(|(_, p)| p.clone());
+    let codemode_plain = codemode.clone();
+    let guests = guests
+        .into_iter()
+        .map(|(target, guest)| {
+            let pair = if target == "wasm32-unknown-unknown (bundle guest)" {
+                default_plain.clone()
+            } else {
+                None
+            };
+            (target, guest, &[][..], pair)
+        })
+        .chain([
+            (
+                "wasm32-unknown-unknown (code-mode guest)",
+                codemode,
+                &CODEMODE[..],
+                None,
+            ),
+            (
+                "wasm32-unknown-unknown (code-mode bundle guest)",
+                codemode_bundle,
+                &CODEMODE[..],
+                Some(codemode_plain),
+            ),
+        ])
+        .collect();
+    host_tests(guests, &old)
+}
+
+/// A second build for the upgrade test (`tests/upgrade.rs`): the same source
+/// with the opt-in `uuid` module so its build id differs, in its own target
+/// directory to keep the main build cached.
+fn shipped_alt_guest(root: &Path) -> Result<PathBuf, String> {
     let alt = root.join("target/mm-wasm-alt");
     let status = crate::shipped_build("wasm32-unknown-unknown")
         .args(["--package", "mm-wasm-guest", "--features", "mod-uuid"])
@@ -242,20 +282,10 @@ pub(crate) fn host(size_head_built: bool) -> Result<(), String> {
     if !status.success() {
         return Err("shipped build of mm-wasm-guest with mod-uuid failed".to_owned());
     }
-    let old = optimize(
+    optimize(
         "wasm32-unknown-unknown",
         &alt.join("wasm32-unknown-unknown/release/mm_wasm_guest.wasm"),
-    )?;
-    let guests = guests
-        .into_iter()
-        .map(|(target, guest)| (target, guest, &[][..]))
-        .chain([(
-            "wasm32-unknown-unknown (code-mode guest)",
-            codemode,
-            &CODEMODE[..],
-        )])
-        .collect();
-    host_tests(guests, &old)
+    )
 }
 
 /// The host's native facade with the code-mode guest's modules.
@@ -265,7 +295,10 @@ const CODEMODE: [&str; 3] = ["--no-default-features", "--features", "codemode"];
 /// tests against each guest, its native facade built with the cargo
 /// features arguments given beside it, and `old` as the upgrade test's
 /// second build.
-fn host_tests(guests: Vec<(&str, PathBuf, &[&str])>, old: &Path) -> Result<(), String> {
+fn host_tests(
+    guests: Vec<(&str, PathBuf, &[&str], Option<PathBuf>)>,
+    old: &Path,
+) -> Result<(), String> {
     for features in [&[][..], &CODEMODE] {
         let status = host_cargo(&["clippy", "--release", "--locked", "--all-targets"])
             .args(features)
@@ -279,11 +312,17 @@ fn host_tests(guests: Vec<(&str, PathBuf, &[&str])>, old: &Path) -> Result<(), S
             ));
         }
     }
-    for (target, guest, features) in guests {
-        let status = host_cargo(&["test", "--release", "--locked"])
-            .args(features)
+    for (target, guest, features, pair) in guests {
+        let mut cmd = host_cargo(&["test", "--release", "--locked"]);
+        cmd.args(features)
             .env("MM_WASM_GUEST", &guest)
-            .env("MM_WASM_GUEST_OLD", old)
+            .env("MM_WASM_GUEST_OLD", old);
+        if let Some(pair) = pair {
+            cmd.env("MM_WASM_GUEST_PAIR", pair);
+        } else {
+            cmd.env_remove("MM_WASM_GUEST_PAIR");
+        }
+        let status = cmd
             .status()
             .map_err(|error| format!("cannot run cargo: {error}"))?;
         if !status.success() {
@@ -396,20 +435,60 @@ pub(crate) fn js_host() -> Result<(), String> {
 /// `shipped/mm_wasm_guest_bundle.wasm` beside the optimized module.
 pub(crate) fn shipped_bundle_guest(target: &str) -> Result<PathBuf, String> {
     let root = workspace_root();
-    bundle_guest_in(&root, &root.join("target/mm-wasm-bundle"), target)
+    bundle_guest_in(
+        &root,
+        &root.join("target/mm-wasm-bundle"),
+        target,
+        &["--features", "host-bundle"],
+        "mm_wasm_guest_bundle.wasm",
+    )
 }
 
-/// [`shipped_bundle_guest`] for the tree at `src`, built into `dir`.
-pub(crate) fn bundle_guest_in(src: &Path, dir: &Path, target: &str) -> Result<PathBuf, String> {
+/// Builds the code-mode bundle guest (`crates/mm-wasm-guest` with
+/// `--no-default-features --features codemode,host-bundle`) as shipped for
+/// `target`, in its own target directory so the default and plain code-mode
+/// builds stay cached and `stdlib_bundle.bin` packs only the code-mode
+/// modules. Returns `shipped/mm_wasm_guest_codemode_bundle.wasm`.
+pub(crate) fn shipped_codemode_bundle_guest(target: &str) -> Result<PathBuf, String> {
+    let root = workspace_root();
+    bundle_guest_in(
+        &root,
+        &root.join("target/mm-wasm-codemode-bundle"),
+        target,
+        &[
+            "--no-default-features",
+            "--features",
+            "codemode,host-bundle",
+        ],
+        "mm_wasm_guest_codemode_bundle.wasm",
+    )
+}
+
+/// `cargo xtask wasm-codemode-bundle`: builds the shipped code-mode bundle
+/// guest for `wasm32-unknown-unknown` and prints its path and size.
+pub(crate) fn codemode_bundle_command() -> Result<(), String> {
+    let path = shipped_codemode_bundle_guest("wasm32-unknown-unknown")?;
+    println!("{} ({} bytes)", path.display(), file_size(&path)?);
+    Ok(())
+}
+
+/// Builds a `host-bundle` guest for the tree at `src`, into `dir`, with the
+/// given cargo feature arguments and output file name.
+pub(crate) fn bundle_guest_in(
+    src: &Path,
+    dir: &Path,
+    target: &str,
+    features: &[&str],
+    out_name: &str,
+) -> Result<PathBuf, String> {
     let status = crate::shipped::shipped_build_in(target, src)
-        .args(["--package", "mm-wasm-guest", "--features", "host-bundle"])
+        .args(["--package", "mm-wasm-guest"])
+        .args(features)
         .env("CARGO_TARGET_DIR", dir)
         .status()
         .map_err(|error| format!("cannot run cargo: {error}"))?;
     if !status.success() {
-        return Err(format!(
-            "shipped build of the mm-wasm bundle guest for {target} failed"
-        ));
+        return Err(format!("shipped build of {out_name} for {target} failed"));
     }
     let release = dir.join(format!("{target}/release"));
     let optimized = optimize(target, &release.join("mm_wasm_guest.wasm"))?;
@@ -428,7 +507,7 @@ pub(crate) fn bundle_guest_in(src: &Path, dir: &Path, target: &str) -> Result<Pa
         leb(&mut module, body.len());
         module.extend_from_slice(&body);
     }
-    let out = optimized.with_file_name("mm_wasm_guest_bundle.wasm");
+    let out = optimized.with_file_name(out_name);
     fs::write(&out, module).map_err(|error| format!("cannot write {}: {error}", out.display()))?;
     Ok(out)
 }

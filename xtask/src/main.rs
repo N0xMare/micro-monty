@@ -332,6 +332,7 @@ fn main() -> ExitCode {
         Some("shipped-mm") => shipped_mm(&rest),
         Some("shipped-build") => shipped::shipped_build_cli(&rest),
         Some("wasm") => wasm::run(&rest),
+        Some("wasm-codemode-bundle") if rest.is_empty() => wasm::codemode_bundle_command(),
         Some("wasm-host") if rest.is_empty() || rest == ["--size-head-built"] => {
             wasm::host(!rest.is_empty())
         }

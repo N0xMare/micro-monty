@@ -183,9 +183,9 @@ pub use host::{
 pub use prelude::{PRELUDE_CHUNKS, PRELUDE_UNITS, prelude_programs};
 pub use snapshot::{NotAtSafepoint, SnapError, build_fingerprint, put_host_value, read_host_value};
 pub use vm::{
-    CallArgs, Clock, DecodedModule, Entropy, Exit, ModuleCache, Output, Packing, ParkReason,
-    PreludeChunk, Raised, StdModule, Stopped, Stream, Vm, VmConfig, WallClock, ZoneSource,
-    decoder_headers,
+    CallArgs, Clock, DecodedModule, Entropy, Exit, ModuleCache, Output, Packing, ParkPoll,
+    ParkReason, PreludeChunk, Raised, StdModule, Stopped, Stream, Vm, VmConfig, WallClock,
+    ZoneSource, decoder_headers,
 };
 #[doc(hidden)]
 pub use vm::{ColdHooks, NativeBundle};

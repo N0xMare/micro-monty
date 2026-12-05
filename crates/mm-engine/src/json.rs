@@ -953,7 +953,7 @@ fn encode(
         () => {
             vm.burn(work - paid + (out.len() - charged) as u64 / 64);
             (paid, charged) = (work, out.len());
-            if vm.limits.work.get().wrapping_sub(w0) >= STEP_WORK && !stack.is_empty() {
+            if vm.step_should_yield(vm.limits.work.get().wrapping_sub(w0)) && !stack.is_empty() {
                 end!(Ended::More);
             }
         };
@@ -1955,7 +1955,7 @@ fn scan_go(
     let idx = wd[w::FLAGS] & IDX != 0;
     loop {
         let spent = vm.limits.work.get().wrapping_sub(w0);
-        if spent >= STEP_WORK {
+        if vm.step_should_yield(spent) {
             return Ok(None);
         }
         // A big table about to fill grows in the next steps ([`grow_step`]).
@@ -2132,7 +2132,9 @@ fn run(
                     count += 1;
                     if count.is_multiple_of(1024) {
                         vm.burn(1024);
-                        if vm.limits.work.get().wrapping_sub(w0) >= STEP_WORK || count > room {
+                        if count > room
+                            || vm.step_should_yield(vm.limits.work.get().wrapping_sub(w0))
+                        {
                             stop!(Ran::More, j);
                         }
                     }

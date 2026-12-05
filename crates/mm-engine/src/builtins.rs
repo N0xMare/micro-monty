@@ -4483,7 +4483,7 @@ fn fold_run(
     let kind = raw[0];
     let mut n = 0u64;
     loop {
-        if n + vm.limits.work.get().wrapping_sub(start) >= nstep::STEP_WORK {
+        if vm.step_should_yield(n + vm.limits.work.get().wrapping_sub(start)) {
             vm.burn(n);
             return Ok(None);
         }
