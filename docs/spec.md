@@ -2663,15 +2663,9 @@ anything is read. It hashes:
   so a build that does not link those bytes (`host-bundle`) has the same
   id; and the enabled `mod-*` features;
 - samples of the value, header, string-hash, int-hash and float-hash
-  encodings;
-- `CODEGEN_PROBE`, a recorded hash of what `Session::define` makes of a
-  probe definition that uses every feature of the generator: the spec an
-  image stores, the source generated from it and the compiled program. A
-  facade unit test recomputes it and fails, printing the new value, when
-  the spec codec, the generator or the compiler change it, so `build_id()`
-  compiles nothing at run time (its first call takes about 60 µs natively
-  [M]). A restore also checks each host program it builds again against
-  the key and code hash the image stored.
+  encodings.
+  Host module definitions (`put_host_module` / `read_host_module`) live in
+  `mm-engine/src/snapshot.rs` and are hashed directly into `LAYOUT_HASH`.
 
 **The epoch rule.** Bump `SNAPSHOT_EPOCH` in the same commit whenever a
 function body changes what an image holds or how it is read while none of
@@ -2955,7 +2949,7 @@ Session::reset() -> Result<(), PyException>                       // a new sessi
 Session::reset_to(&SessionTemplate) -> Result<(), SnapshotError> // takes the template's guest state; keeps host settings and continues counters
 Session::setup_done()                                             // the code so far is the setup; between cells, a full uncharged collection as capture runs
 SessionTemplate::capture(&Engine, &mut Session) / instantiate() / image() / from_image(..)
-Engine::with_module_cache(bytes) / with_host_code_in_snapshots(bool)
+Engine::with_module_cache(bytes)
 
 enum Progress {
     Complete(Option<Completion { repr, str, type_name, value: Option<HostValue>, *_truncated }>),
@@ -3004,12 +2998,14 @@ snapshot-safe and the boundary small.
 
 **The host surface is one declarative value per module.** `HostModule` is
 plain data; `define` replaces the module whole (`Vm::define_host_module`),
-and the engine keeps the definition as a `HostValue` for `host_modules()` and
-`stubs()`. Each host function has a `u32` id, stable per call name for the
+and the engine keeps the `HostModule` directly for `host_modules()`,
+`stubs()`, `help()` and `__doc__` (rendering `.pyi` stubs lazily on demand).
+Each host function has a `u32` id, stable per call name for the
 session's lifetime (`Vm::host_id`, a table in the snapshot); `HOSTFN` objects
 carry it in a raw slot, so `HostCall` reports it without a lookup.
-A define is all or nothing: `Vm::define_host_module` adds the module's
-classes and typed functions to a copy of the prelude's `_host_defs`
+A define is all or nothing: `Vm::define_host_module` builds the module's
+classes and exception classes directly as engine `ty::CLASS` objects, adds
+them and the typed functions to a copy of the prelude's `_host_defs`
 without the module's old entries, and makes its builtins, before it
 changes anything a cell reads, and puts the old table back on an error.
 Only what nothing reads stays (ids given to new call names, interned
@@ -3033,44 +3029,27 @@ kept until the next define or collection step (`Vm::host_class_of`), in
 no image, and run out of line (`Vm::host_class_check`), so
 `Vm::call_value`, which inlines the binder, is as it was without them.
 
-**Definition code is the host's, not a cell's.** The Python generated for a
-module's typed functions, classes and exceptions runs between cells
-(`Vm::define_host_module`) on the one dispatch loop, to its end: without the
-session's fuel, deadline, clock and park flag, which come back as they were
-(fuel, overdraft and the fuel total unchanged), so no park is due in it and a
-park request, pending or made meanwhile, stays for the next cell. A park there would leave a half-made module
-and a stopped run that is no cell. It stays bounded without them: the code
-has no loop of its own (a few calls per function, class and field), so its
-work grows with the definition the host gave and with nothing a cell did:
-charged as a cell's would be, 61 fuel units for one typed function, 556 for
-100, 3,244 for 100 with 20 checked parameters each, 6,982 for 100 classes
-of 10 fields and 3 methods, 1,384 for 100 exceptions [M]. It calls only the prelude's globals and natives
-(`_mm.signature`, `property`, the class builder with `tuple` or a built-in
-exception as base), which no cell can rebind: user code has no handle on the
-prelude's globals (no `__globals__`, `__builtins__` or `builtins` module),
-and built-in types and the prelude's functions and classes are immutable.
-Collections it makes due still run at its safepoints.
-
-**Typed host functions bind natively; host classes are generated
-Python.** A typed function or method is a host function whose binding
-table (`HostBinding`: parameter names, defaults, keyword-only split,
-annotation checks, `dict_as_kwargs`) is a tuple in its own heap object, so
-images hold it as any other object. Its call binds the arguments with the
-binder of Python functions (`Vm::bind_params`, CPython's rules and
-messages), checks them, and reports every parameter in order, in the
-`CALL` that made it: no Python runs and no fuel is charged beyond an
-untyped call's. For host classes and exception classes the facade
-generates one program per module and the engine runs it once, between
-cells, in the prelude's globals (`Vm::define_host_module`). The program is
-compiled once per Engine and shared (`HostProgram`, kept by the Engine's
-cache under a 128-bit hash of its source); snapshots refer to it by that
-key and carry the module's definition, from which a restoring Engine
-without it generates and compiles it again, refusing an image whose key it
-does not reproduce. They are hidden from tracebacks, survive `reset` and
-ride in snapshots, and the host-call path gains only a `_host_defs` lookup
-when a host function is built. Annotation checks raise `TypeError` at
-the call; there is no static checker (§1).
-`Session::stubs()` renders `.pyi` text. `SessionTemplate` is a snapshot
+**Typed host functions, host classes and host exceptions are all native
+(zero generated Python).** A typed function or method is a host function
+whose binding table (`HostBinding`: parameter names, defaults,
+keyword-only split, annotation checks, `dict_as_kwargs`) is a tuple in its
+own heap object, so images hold it as any other object. Its call binds the
+arguments with the binder of Python functions (`Vm::bind_params`, CPython's
+rules and messages), checks them, and reports every parameter in order, in
+the `CALL` that made it: no Python runs and no fuel is charged beyond an
+untyped call's. Each host class is built directly via `Vm::new_class` as a
+`tuple` subclass with native `__new__` (`_mm.rec_new`) and field properties
+(`_mm.host_field`) plus three shared prelude helpers (`_host_repr`,
+`_host_setattr`, `_host_delattr`), and each host exception class is built
+directly via `Vm::new_class` with `tool = None` and `data = None`. Neither
+generates or compiles Python source; snapshots store the typed `HostModule`
+records directly and restore on any Engine of the build without recompiling.
+They are hidden from tracebacks, survive `reset` and ride in snapshots, and
+the host-call path gains only a `_host_defs` lookup when a host function is
+built. Annotation checks raise `TypeError` at the call; there is no static
+checker (§1).
+`Session::stubs()` and `help()` render `.pyi` text lazily on demand.
+`SessionTemplate` is a snapshot
 taken after setup that instantiates by restore. Its image is read trusted:
 without the checksum and without the validation walks. `capture` wrote it
 from a live session in this process, `from_image` restores it checked

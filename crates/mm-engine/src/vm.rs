@@ -1,6 +1,6 @@
 //! The VM: session state, code loading, errors and object helpers.
 
-use crate::host::{HostCall, HostModule};
+use crate::host::{HostCall, RegisteredHostModule};
 use crate::types::{NTYPES, T, ty};
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::AtomicBool;
@@ -400,8 +400,6 @@ pub trait ModuleCache: Send + Sync {
     fn offer_decoders(&self, k: usize, tables: &Arc<mm_compile::pack::Tables>) {
         let _ = (k, tables);
     }
-    /// The host-module code compiled under `key`, if the cache holds it.
-    fn host_program(&self, key: &[u8; 16]) -> Option<Arc<crate::HostProgram>>;
     /// Fills `out` from `offset` of the host's bundle `region` (0: the
     /// prelude's chunks after their header, 1: the bundled modules' code),
     /// for a build with the `host-bundle` feature. Whether it could.
@@ -410,8 +408,6 @@ pub trait ModuleCache: Send + Sync {
         let _ = (region, offset, out);
         false
     }
-    /// Host-module code a session compiled; the cache may keep it or not.
-    fn offer_host_program(&self, program: &Arc<crate::HostProgram>);
 }
 
 /// Cold hooks supplied by `mm-natives` for reverse edges from `mm-engine`.
@@ -644,9 +640,6 @@ pub enum Stream {
 pub(crate) struct Source {
     pub name: String,
     pub text: String,
-    /// The shared host-module code its codes were loaded from
-    /// ([`Vm::define_host_module`]); snapshots refer to it by key.
-    pub host: Option<Arc<crate::HostProgram>>,
     /// The prelude unit its codes were built from: its chunk and record
     /// offset ([`Vm::prelude_unit`]); snapshots refer to the code by that.
     pub unit: Option<[u16; 2]>,
@@ -1402,7 +1395,7 @@ pub(crate) struct HostState {
     pub(crate) next_call: u64,
     /// The pending host call: its id and the pc of the calling instruction.
     pub(crate) host_call: Option<(u64, u32)>,
-    pub(crate) host_modules: Vec<Arc<HostModule>>,
+    pub(crate) host_modules: Vec<Arc<RegisteredHostModule>>,
     /// Host function call names by id (`Vm::host_id`); never shrinks.
     pub(crate) host_ids: Vec<String>,
     /// Each host-class alternative of a binding's check met since the last
@@ -1416,9 +1409,6 @@ pub(crate) struct HostState {
     /// The host calls of the current (or last) cell, by id
     /// ([`Vm::call_log`]).
     pub(crate) call_log: Vec<crate::host::CallEntry>,
-    /// Snapshots store host-module code instead of referring to it by key
-    /// ([`Vm::set_host_code_in_snapshots`]); not saved.
-    pub(crate) host_code_in_snapshots: bool,
     pub(crate) output: Option<Output>,
     pub(crate) park: Arc<AtomicBool>,
     pub(crate) clock: Option<Clock>,
@@ -1735,7 +1725,6 @@ impl Vm {
                 host_classes: Vec::new(),
                 host_args: crate::host::HostArgs::default(),
                 call_log: Vec::new(),
-                host_code_in_snapshots: false,
                 output: None,
                 park: Arc::new(AtomicBool::new(false)),
                 clock: None,
@@ -1915,7 +1904,6 @@ impl Vm {
                     host_classes: _,
                     host_args,
                     call_log,
-                    host_code_in_snapshots,
                     output,
                     park: _,
                     clock,
@@ -2106,7 +2094,6 @@ impl Vm {
                 host_classes: Vec::new(),
                 host_args: *host_args,
                 call_log: copy_vec(call_log),
-                host_code_in_snapshots: *host_code_in_snapshots,
                 output: {
                     debug_assert!(output.is_none());
                     None
@@ -3159,14 +3146,6 @@ impl Vm {
         self.host.module_cache = cache;
     }
 
-    /// Whether snapshots store the code of host modules' current
-    /// definitions (as they store user code) instead of referring to it by
-    /// key, for images restored where the embedder cannot give it back
-    /// cheaply. Not saved.
-    pub fn set_host_code_in_snapshots(&mut self, on: bool) {
-        self.host.host_code_in_snapshots = on;
-    }
-
     /// The cache [`Vm::set_module_cache`] set.
     #[must_use]
     pub fn module_cache(&self) -> Option<&Arc<dyn ModuleCache>> {
@@ -3337,7 +3316,6 @@ impl Vm {
             self.code.sources.push(Source {
                 name: filename.into(),
                 text: source.into(),
-                host: None,
                 unit: None,
                 reclaim_index: 0,
             });

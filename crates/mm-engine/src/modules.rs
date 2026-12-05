@@ -241,7 +241,12 @@ impl Vm {
             }
             return Ok(Some(m));
         }
-        let Some(i) = self.host.host_modules.iter().position(|m| m.name == dotted) else {
+        let Some(i) = self
+            .host
+            .host_modules
+            .iter()
+            .position(|m| m.def.name == dotted)
+        else {
             return Ok(None);
         };
         let m = self.build_host(i)?;
@@ -343,12 +348,12 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn build_host(&mut self, i: usize) -> Result<Value, Raised> {
         let module = Arc::clone(&self.host.host_modules[i]);
-        let m = self.new_module(&module.name)?;
-        for f in &module.functions {
-            let v = self.new_hostfn(f, &format!("{}.{f}", module.name))?;
+        let m = self.new_module(&module.def.name)?;
+        for f in module.def.attr_names() {
+            let v = self.new_hostfn(f, &format!("{}.{f}", module.def.name))?;
             self.module_set(m, f, v)?;
         }
-        for (k, h) in &module.constants {
+        for (k, h) in &module.def.constants {
             let v = self.py_value(h)?;
             self.module_set(m, k, v)?;
         }
@@ -356,14 +361,15 @@ impl Vm {
         for i in 0..self.host.host_modules.len() {
             let child = Arc::clone(&self.host.host_modules[i]);
             let Some(attr) = child
+                .def
                 .name
-                .strip_prefix(&module.name)
+                .strip_prefix(&module.def.name)
                 .and_then(|rest| rest.strip_prefix('.'))
                 .filter(|rest| !rest.contains('.'))
             else {
                 continue;
             };
-            if let Some(c) = self.find_module(&child.name, Value::NONE, false, true)? {
+            if let Some(c) = self.find_module(&child.def.name, Value::NONE, false, true)? {
                 self.module_set(m, attr, c)?;
             }
         }
@@ -375,7 +381,7 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn is_package(&self, name: &str) -> bool {
         matches!(name, "collections" | "json" | "asyncio" | "urllib" | "html")
-            || self.host.host_modules.iter().any(|h| h.name == name)
+            || self.host.host_modules.iter().any(|h| h.def.name == name)
     }
 
     /// `import dotted`: the leaf module, or the top-level one if `top`.

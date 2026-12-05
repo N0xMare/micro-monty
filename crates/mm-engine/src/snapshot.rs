@@ -35,7 +35,10 @@
 
 use crate::class::Shape;
 use crate::cont::Cont;
-use crate::host::{HostArgs, HostModule, HostValue, MAX_HOST_DEPTH_CEILING, Unconverted};
+use crate::host::{
+    HostArgs, HostClass, HostErrorKind, HostException, HostModule, HostParam, HostSignature,
+    HostValue, MAX_HOST_DEPTH_CEILING, ParamKind, RegisteredHostModule, Unconverted,
+};
 use crate::interp::walk_frames;
 use crate::types::{NTYPES, ty};
 use crate::vm::{CodeObj, Frame, HDR, Post, Ready, Source, State, Task, Vm};
@@ -61,7 +64,6 @@ pub struct NotAtSafepoint;
 const CODE_TRAMPOLINE: u8 = 0;
 const CODE_ENCODED: u8 = 2;
 const CODE_STDLIB: u8 = 3;
-const CODE_HOST: u8 = 4;
 const CODE_PRELUDE: u8 = 5;
 
 /// The engine's layout epoch, part of the snapshot build id
@@ -79,7 +81,7 @@ const CODE_PRELUDE: u8 = 5;
 ///   set tables;
 /// - what an opcode's operands mean, with the same format;
 /// - how frames, generators or coroutines keep their state.
-pub(crate) const SNAPSHOT_EPOCH: u32 = 28;
+pub(crate) const SNAPSHOT_EPOCH: u32 = 29;
 
 /// This build's engine fingerprint for snapshot build ids: what an image
 /// written by this engine means. The layout epoch; the codecs and every
@@ -141,28 +143,6 @@ pub fn build_fingerprint() -> Vec<u8> {
         put_u64(&mut out, crate::dict::hash_float(f).cast_unsigned());
     }
     bytes
-}
-
-impl crate::HostProgram {
-    /// A hash of `program`'s code: FNV-1a over its entry and each code
-    /// object as an image encodes it. Images keep it beside a keyed host
-    /// module's key ([`crate::HostProgram::code`]); computed here, with the
-    /// codec, so the build id covers how.
-    #[must_use]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub fn code_hash(program: &mm_compile::bytecode::Program) -> u64 {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        let mut eat = |bytes: &[u8]| {
-            for &b in bytes {
-                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-            }
-        };
-        eat(&program.entry.to_le_bytes());
-        for c in &program.codes {
-            c.encode_to(&mut eat);
-        }
-        hash
-    }
 }
 
 // ------------------------------------------------------------- writing
@@ -420,6 +400,57 @@ pub(crate) fn put_host(out: &mut Vec<u8>, v: &HostValue) {
     }
 }
 
+fn put_sigs(out: &mut Sink<'_>, sigs: &[HostSignature], host: &mut Vec<u8>) {
+    put_len(out, sigs.len());
+    for f in sigs {
+        put_str(out, &f.name);
+        put_len(out, f.params.len());
+        for p in &f.params {
+            put_str(out, &p.name);
+            put_str(out, &p.annotation);
+            put_u8(out, p.kind.code());
+            put_bool(out, p.default.is_some());
+            if let Some(d) = &p.default {
+                host.clear();
+                put_host(host, d);
+                out.put(host);
+            }
+        }
+        put_str(out, &f.returns);
+        put_str(out, &f.doc);
+        put_bool(out, f.dict_as_kwargs);
+    }
+}
+
+fn put_host_module(out: &mut Sink<'_>, m: &HostModule, host: &mut Vec<u8>) {
+    put_str(out, &m.name);
+    put_sigs(out, &m.functions, host);
+    put_len(out, m.classes.len());
+    for c in &m.classes {
+        put_str(out, &c.name);
+        put_len(out, c.fields.len());
+        for (f, a) in &c.fields {
+            put_str(out, f);
+            put_str(out, a);
+        }
+        put_sigs(out, &c.methods, host);
+        put_str(out, &c.doc);
+    }
+    put_len(out, m.constants.len());
+    for (k, v) in &m.constants {
+        put_str(out, k);
+        host.clear();
+        put_host(host, v);
+        out.put(host);
+    }
+    put_len(out, m.exceptions.len());
+    for e in &m.exceptions {
+        put_str(out, &e.name);
+        put_u8(out, e.base.code());
+        put_str(out, &e.doc);
+    }
+}
+
 impl Vm {
     /// Appends the session's FULL image to `out`, collecting nothing.
     /// Call it while the session is stopped: between cells, parked, at a
@@ -501,52 +532,10 @@ impl Vm {
             put_str(out, &s.name);
             put_str(out, &s.text);
         }
-        // Host modules come before the code table, which refers to the
-        // shared code of their definitions (`CODE_HOST`): the code the
-        // embedder's cache holds, unless the embedder asked for it stored.
-        let keyed: Vec<Option<&Arc<crate::HostProgram>>> = self
-            .host
-            .host_modules
-            .iter()
-            .map(|m| {
-                m.program.as_ref().filter(|p| {
-                    !self.host.host_code_in_snapshots
-                        && self
-                            .host
-                            .module_cache
-                            .as_ref()
-                            .and_then(|c| c.host_program(&p.key))
-                            .is_some_and(|q| Arc::ptr_eq(p, &q))
-                })
-            })
-            .collect();
         put_len(out, self.host.host_modules.len());
-        for (m, program) in self.host.host_modules.iter().zip(&keyed) {
-            put_str(out, &m.name);
-            put_len(out, m.functions.len());
-            for f in &m.functions {
-                put_str(out, f);
-            }
-            put_len(out, m.constants.len());
-            let mut host = Vec::new();
-            for (k, v) in &m.constants {
-                put_str(out, k);
-                host.clear();
-                put_host(&mut host, v);
-                out.put(&host);
-            }
-            host.clear();
-            put_host(&mut host, &m.spec);
-            out.put(&host);
-            put_bool(out, program.is_some());
-            if let Some(p) = program {
-                out.put(&p.key);
-                put_u64(out, p.code);
-                put_len(out, p.recipe.len());
-                for r in &p.recipe {
-                    put_str(out, r);
-                }
-            }
+        let mut host = Vec::new();
+        for m in &self.host.host_modules {
+            put_host_module(out, &m.def, &mut host);
         }
         put_u32(out, self.exec.tramp);
         put_u64(out, self.modules.prelude_unpack);
@@ -584,24 +573,8 @@ impl Vm {
                     }
                     _ => None,
                 });
-            // Code of a host module's current definition is the Engine's;
-            // an earlier definition's (still referenced) is stored.
-            let host = self
-                .code
-                .sources
-                .get(c.source as usize)
-                .and_then(|s| s.host.as_ref())
-                .and_then(|p| {
-                    keyed
-                        .iter()
-                        .position(|q| q.is_some_and(|q| Arc::ptr_eq(p, q)))
-                });
             if i == self.exec.tramp {
                 put_u8(out, CODE_TRAMPOLINE);
-            } else if let Some(m) = host {
-                put_u8(out, CODE_HOST);
-                put_u32(out, u32::try_from(m).unwrap_or(u32::MAX));
-                put_u32(out, i - c.module_base);
             } else if let Some((k, at)) = std {
                 put_u8(out, CODE_STDLIB);
                 put_u32(out, u32::try_from(k).unwrap_or(u32::MAX));
@@ -1306,21 +1279,121 @@ fn read_host_string(r: &mut Reader<'_>, budget: &mut u64) -> Res<String> {
     Ok(String::from(s))
 }
 
-/// A host module's recipe, for the lookup of its code: its table and
-/// its strings are charged as they are built, and the bytes charged
-/// returned, for the caller to give back once it drops the recipe.
-fn read_recipe(r: &mut Reader<'_>, budget: &mut u64) -> Res<(Vec<String>, u64)> {
-    let n = need(r.count(1), "host code")?;
-    let mut held = n as u64 * size_of::<String>() as u64;
-    charge(budget, held)?;
-    let mut recipe = Vec::with_capacity(n);
+fn read_sigs(
+    r: &mut Reader<'_>,
+    budget: &mut u64,
+    host_scratch: &mut u64,
+    scratch: &mut u64,
+) -> Res<Vec<HostSignature>> {
+    let n = need(r.count(17), "host modules")?;
+    charge(budget, n as u64 * size_of::<HostSignature>() as u64)?;
+    let mut sigs = Vec::with_capacity(n);
     for _ in 0..n {
-        let line = need(r.str(), "host code")?;
-        charge(budget, line.len() as u64)?;
-        held += line.len() as u64;
-        recipe.push(String::from(line));
+        let name = read_host_string(r, budget)?;
+        let np = need(r.count(10), "host modules")?;
+        charge(budget, np as u64 * size_of::<HostParam>() as u64)?;
+        let mut params = Vec::with_capacity(np);
+        for _ in 0..np {
+            let pname = read_host_string(r, budget)?;
+            let annotation = read_host_string(r, budget)?;
+            let kind = need(r.u8().and_then(ParamKind::from_code), "host modules")?;
+            let default = if need(r.bool(), "host modules")? {
+                let (v, ws) = read_host(r, budget, host_scratch)?;
+                *scratch = (*scratch).max(ws);
+                Some(v)
+            } else {
+                None
+            };
+            params.push(HostParam {
+                name: pname,
+                annotation,
+                default,
+                kind,
+            });
+        }
+        let returns = read_host_string(r, budget)?;
+        let doc = read_host_string(r, budget)?;
+        let dict_as_kwargs = need(r.bool(), "host modules")?;
+        sigs.push(HostSignature {
+            name,
+            params,
+            returns,
+            doc,
+            dict_as_kwargs,
+        });
     }
-    Ok((recipe, held))
+    Ok(sigs)
+}
+
+fn read_host_module(
+    r: &mut Reader<'_>,
+    budget: &mut u64,
+    host_scratch: &mut u64,
+) -> Res<Arc<RegisteredHostModule>> {
+    let before = *budget;
+    charge(
+        budget,
+        (size_of::<RegisteredHostModule>() + 2 * size_of::<usize>()) as u64,
+    )?;
+    let scratch_before = *host_scratch;
+    let mut scratch = 0;
+    let name = read_host_string(r, budget)?;
+    let functions = read_sigs(r, budget, host_scratch, &mut scratch)?;
+    let ncls = need(r.count(16), "host modules")?;
+    charge(budget, ncls as u64 * size_of::<HostClass>() as u64)?;
+    let mut classes = Vec::with_capacity(ncls);
+    for _ in 0..ncls {
+        let cname = read_host_string(r, budget)?;
+        let nf = need(r.count(8), "host modules")?;
+        charge(budget, nf as u64 * size_of::<(String, String)>() as u64)?;
+        let mut fields = Vec::with_capacity(nf);
+        for _ in 0..nf {
+            let f = read_host_string(r, budget)?;
+            let a = read_host_string(r, budget)?;
+            fields.push((f, a));
+        }
+        let methods = read_sigs(r, budget, host_scratch, &mut scratch)?;
+        let doc = read_host_string(r, budget)?;
+        classes.push(HostClass {
+            name: cname,
+            fields,
+            methods,
+            doc,
+        });
+    }
+    let nc = need(r.count(5), "host modules")?;
+    charge(budget, nc as u64 * size_of::<(String, HostValue)>() as u64)?;
+    let mut constants = Vec::with_capacity(nc);
+    for _ in 0..nc {
+        let k = read_host_string(r, budget)?;
+        let (value, ws) = read_host(r, budget, host_scratch)?;
+        scratch = scratch.max(ws);
+        constants.push((k, value));
+    }
+    let ne = need(r.count(9), "host modules")?;
+    charge(budget, ne as u64 * size_of::<HostException>() as u64)?;
+    let mut exceptions = Vec::with_capacity(ne);
+    for _ in 0..ne {
+        let ename = read_host_string(r, budget)?;
+        let base = need(r.u8().and_then(HostErrorKind::from_code), "host modules")?;
+        let doc = read_host_string(r, budget)?;
+        exceptions.push(HostException {
+            name: ename,
+            base,
+            doc,
+        });
+    }
+    Ok(Arc::new(RegisteredHostModule {
+        def: HostModule {
+            name,
+            functions,
+            classes,
+            constants,
+            exceptions,
+        },
+        bytes: before - *budget - (*host_scratch - scratch_before),
+        scratch,
+    }))
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -1878,16 +1951,6 @@ fn check_frames(
     Ok(())
 }
 
-/// What [`Vm::read_snapshot`] asks the embedder for each host module whose
-/// code the image refers to, unless the module cache holds a program under
-/// the image's key built from the image's definition
-/// ([`crate::HostProgram::definition`]): the code built again for the
-/// module (its name, spec and the program's recipe), which must have the
-/// key (the last argument). `None` (or another key's code) refuses the
-/// image.
-pub type HostCode<'a> =
-    &'a mut dyn FnMut(&str, &HostValue, &[String], &[u8; 16]) -> Option<Arc<crate::HostProgram>>;
-
 impl Vm {
     /// Rebuilds a session from [`Vm::write_snapshot`]'s output (the part
     /// after any header the facade adds). Arena, retained code, frame storage and scheduler tables share
@@ -1898,9 +1961,8 @@ impl Vm {
     ///
     /// # Errors
     ///
-    /// [`SnapError::Corrupt`] for anything truncated or inconsistent, or a
-    /// host module whose code `host_code` cannot give under the image's
-    /// key; [`SnapError::TooLarge`] if accounted storage does not fit
+    /// [`SnapError::Corrupt`] for anything truncated or inconsistent;
+    /// [`SnapError::TooLarge`] if accounted storage does not fit
     /// `max_commit`.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn read_snapshot(
@@ -1908,18 +1970,9 @@ impl Vm {
         stdlib: &'static [crate::vm::StdModule],
         natives: &'static crate::vm::NativeBundle,
         module_cache: Option<Arc<dyn crate::vm::ModuleCache>>,
-        host_code: HostCode<'_>,
         max_commit: u64,
     ) -> Res<Vm> {
-        Self::read_snapshot_as(
-            r,
-            stdlib,
-            natives,
-            module_cache,
-            host_code,
-            max_commit,
-            true,
-        )
+        Self::read_snapshot_as(r, stdlib, natives, module_cache, max_commit, true)
     }
 
     /// Caps a restored session's recursion ceiling, and the limit
@@ -1937,12 +1990,12 @@ impl Vm {
 
     /// [`Vm::read_snapshot`] of an image this process already read with it
     /// under the same module cache (a session template's): the same
-    /// session, built and admitted the same way, with every count, index
-    /// and host-code key still checked as it is read, but without the
-    /// validation walks ([`Heap::read_snapshot_trusted`], the reference,
-    /// dict, bytecode, generator and native-step checks). Only for bytes
-    /// that passed the checked read and have not changed since: what the
-    /// walks would find there, a later run trusts.
+    /// session, built and admitted the same way, with every count and index
+    /// still checked as it is read, but without the validation walks
+    /// ([`Heap::read_snapshot_trusted`], the reference, dict, bytecode,
+    /// generator and native-step checks). Only for bytes that passed the
+    /// checked read and have not changed since: what the walks would find
+    /// there, a later run trusts.
     ///
     /// # Errors
     ///
@@ -1954,18 +2007,9 @@ impl Vm {
         stdlib: &'static [crate::vm::StdModule],
         natives: &'static crate::vm::NativeBundle,
         module_cache: Option<Arc<dyn crate::vm::ModuleCache>>,
-        host_code: HostCode<'_>,
         max_commit: u64,
     ) -> Res<Vm> {
-        Self::read_snapshot_as(
-            r,
-            stdlib,
-            natives,
-            module_cache,
-            host_code,
-            max_commit,
-            false,
-        )
+        Self::read_snapshot_as(r, stdlib, natives, module_cache, max_commit, false)
     }
 
     /// [`Vm::read_snapshot`], with the validation walks only if `check`.
@@ -1976,7 +2020,6 @@ impl Vm {
         stdlib: &'static [crate::vm::StdModule],
         natives: &'static crate::vm::NativeBundle,
         module_cache: Option<Arc<dyn crate::vm::ModuleCache>>,
-        host_code: HostCode<'_>,
         max_commit: u64,
         check: bool,
     ) -> Res<Vm> {
@@ -2017,84 +2060,19 @@ impl Vm {
             sources.push(Source {
                 name: name.into(),
                 text: text.into(),
-                host: None,
                 unit: None,
                 reclaim_index: 0,
             });
         }
-        let nmods = need(r.count(12), "host modules")?;
+        let nmods = need(r.count(20), "host modules")?;
         charge(
             &mut budget,
-            nmods as u64 * size_of::<Arc<HostModule>>() as u64,
+            nmods as u64 * size_of::<Arc<RegisteredHostModule>>() as u64,
         )?;
         let mut host_modules = Vec::with_capacity(nmods);
         let mut host_scratch = 0;
         for _ in 0..nmods {
-            let before = budget;
-            charge(
-                &mut budget,
-                (size_of::<HostModule>() + 2 * size_of::<usize>()) as u64,
-            )?;
-            let scratch_before = host_scratch;
-            let mut scratch = 0;
-            let name = read_host_string(r, &mut budget)?;
-            let nf = need(r.count(4), "host modules")?;
-            charge(&mut budget, nf as u64 * size_of::<String>() as u64)?;
-            let mut functions = Vec::with_capacity(nf);
-            for _ in 0..nf {
-                functions.push(read_host_string(r, &mut budget)?);
-            }
-            let nc = need(r.count(5), "host modules")?;
-            charge(
-                &mut budget,
-                nc as u64 * size_of::<(String, HostValue)>() as u64,
-            )?;
-            let mut constants = Vec::with_capacity(nc);
-            for _ in 0..nc {
-                let k = read_host_string(r, &mut budget)?;
-                let (value, workspace) = read_host(r, &mut budget, &mut host_scratch)?;
-                scratch = scratch.max(workspace);
-                constants.push((k, value));
-            }
-            let encoded = *r.rest_mut();
-            let (spec, workspace) = read_host(r, &mut budget, &mut host_scratch)?;
-            let encoded = &encoded[..encoded.len() - r.remaining()];
-            scratch = scratch.max(workspace);
-            // Its shared code: the cached program, if it was built from
-            // this definition, else built again by the embedder from the
-            // spec and recipe. Never another key's.
-            let program = if need(r.bool(), "host modules")? {
-                let key: [u8; 16] = need(r.take(16).and_then(|k| k.try_into().ok()), "host code")?;
-                let code = need(r.u64(), "host code")?;
-                let (recipe, held) = read_recipe(r, &mut budget)?;
-                let definition = crate::host::definition_hash_of(&name, encoded, &recipe);
-                let p = need(
-                    module_cache
-                        .as_ref()
-                        .and_then(|c| c.host_program(&key))
-                        .filter(|p| p.definition == definition)
-                        .or_else(|| host_code(&name, &spec, &recipe, &key))
-                        .filter(|p| p.key == key && p.code == code),
-                    "host code",
-                )?;
-                // The recipe is dropped here, so the room it took is the
-                // lookup's and not the module's: `bytes` is then what
-                // `Vm::define_host_module` counts for the same definition.
-                drop(recipe);
-                budget += held;
-                Some(p)
-            } else {
-                None
-            };
-            host_modules.push(Arc::new(HostModule {
-                name,
-                functions,
-                constants,
-                spec,
-                program,
-                bytes: before - budget - (host_scratch - scratch_before),
-                scratch,
-            }));
+            host_modules.push(read_host_module(r, &mut budget, &mut host_scratch)?);
         }
         let tramp = need(r.u32(), "code table")?;
         let prelude_unpack = need(r.u64(), "prelude unpacking workspace")?;
@@ -2134,8 +2112,7 @@ impl Vm {
             n as u64 * (size_of::<CodeObj>() + 3 * size_of::<usize>()) as u64,
         )?;
         let mut codes: Vec<Arc<CodeObj>> = Vec::with_capacity(n);
-        // Codes read by reference: a bundled module's, and a prelude
-        // unit's or a host program's (counted once every source is read).
+        // Codes read by reference: a bundled module's, and a prelude unit's.
         let mut std_refs = 0u64;
         let mut refs = 0usize;
         let mut n_ics = 0u32;
@@ -2147,7 +2124,6 @@ impl Vm {
             if (kind == CODE_TRAMPOLINE) != (ci == tramp) {
                 return Err(SnapError::Corrupt("code"));
             }
-            let mut host_at = None;
             let mut unit_at = None;
             let mut std_at = None;
             let code = match kind {
@@ -2207,20 +2183,6 @@ impl Vm {
                     charge(&mut budget, c.buffer_bytes())?;
                     std_refs += 1;
                     std_at = Some((k, first));
-                    c.clone()
-                }
-                CODE_HOST => {
-                    let m = need(r.u32(), "code")? as usize;
-                    let at = need(r.u32(), "code")?;
-                    let c = need(
-                        host_modules
-                            .get(m)
-                            .and_then(|m| m.program.as_ref())
-                            .and_then(|p| p.program.codes.get(at as usize)),
-                        "host code",
-                    )?;
-                    charge(&mut budget, c.buffer_bytes())?;
-                    host_at = Some((m, at));
                     c.clone()
                 }
                 CODE_PRELUDE => {
@@ -2341,8 +2303,7 @@ impl Vm {
             if let Some((unit, at)) = unit_at {
                 // A unit's codes sit together, under its own source.
                 let s = sources.get_mut(source as usize);
-                let Some(s) = s.filter(|s| s.unit.is_none_or(|u| u == unit) && s.host.is_none())
-                else {
+                let Some(s) = s.filter(|s| s.unit.is_none_or(|u| u == unit)) else {
                     return Err(SnapError::Corrupt("prelude code"));
                 };
                 if ci.checked_sub(at) != Some(module_base)
@@ -2352,23 +2313,6 @@ impl Vm {
                     return Err(SnapError::Corrupt("prelude code"));
                 }
                 s.unit = Some(unit);
-                refs += 1;
-            }
-            if let Some((m, at)) = host_at {
-                // A host program's codes sit together, under one source.
-                let p = host_modules.get(m).and_then(|m| m.program.as_ref());
-                let s = sources.get_mut(source as usize);
-                let (Some(p), Some(s)) = (p, s) else {
-                    return Err(SnapError::Corrupt("host code"));
-                };
-                // `at` comes from the image and may exceed `ci`.
-                if ci.checked_sub(at) != Some(module_base)
-                    || s.host.as_ref().is_some_and(|q| !Arc::ptr_eq(p, q))
-                    || s.unit.is_some()
-                {
-                    return Err(SnapError::Corrupt("host code"));
-                }
-                s.host = Some(Arc::clone(p));
                 refs += 1;
             }
             // Keyword-name tuples are read for their length.
@@ -2432,7 +2376,7 @@ impl Vm {
         let flagged = codes.iter().filter(|c| {
             sources
                 .get(c.source as usize)
-                .is_some_and(|s| s.unit.is_some() || s.host.is_some())
+                .is_some_and(|s| s.unit.is_some())
         });
         if flagged.count() != refs {
             return Err(SnapError::Corrupt("code table"));
@@ -2990,7 +2934,6 @@ impl Vm {
                 host_classes: Vec::new(),
                 host_args,
                 call_log,
-                host_code_in_snapshots: false,
                 output: None,
                 park: Arc::new(AtomicBool::new(false)),
                 clock: None,

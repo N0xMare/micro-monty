@@ -272,15 +272,8 @@ fn code_loading_leaves_room_to_verify_its_snapshot() {
     let mut snapshot = Vec::new();
     vm.write_snapshot(&mut snapshot).expect("snapshot");
     let mut reader = mm_core::Reader::new(&snapshot);
-    Vm::read_snapshot(
-        &mut reader,
-        &[],
-        &mm_natives::BUNDLE,
-        None,
-        &mut |_, _, _, _| None,
-        limit,
-    )
-    .expect("same-budget restore");
+    Vm::read_snapshot(&mut reader, &[], &mm_natives::BUNDLE, None, limit)
+        .expect("same-budget restore");
 }
 
 #[test]
@@ -347,7 +340,6 @@ fn bundled_code_loading_reserves_decoder_workspace_for_restore() {
         modules,
         &mm_natives::BUNDLE,
         None,
-        &mut |_, _, _, _| None,
         limit,
     )
     .expect("same-budget restore");
@@ -358,7 +350,6 @@ fn bundled_code_loading_reserves_decoder_workspace_for_restore() {
         modules,
         &mm_natives::BUNDLE,
         None,
-        &mut |_, _, _, _| None,
         limit,
     )
     .expect("second restore");
@@ -566,7 +557,6 @@ fn a_refused_live_table_runs_as_in_a_shipped_build() {
         mm_stdlib::MODULES,
         &mm_natives::BUNDLE,
         None,
-        &mut |_, _, _, _| None,
         1 << 30,
     )
     .expect("restores");

@@ -1622,9 +1622,10 @@ const DEFS: &[Def] = &[
     #[cfg(feature = "re")]
     cn!("__deepcopy__", MA, 2, 2, NO, NO),
     p!("_dict_probe", 5, 5, pl_dict_probe),
-    // Not `_prelude`, which a session start binds: a host record class
-    // holds it by its index (`REC_NEW`).
+    // Not `_prelude`, which a session start binds: host classes and record
+    // classes hold them by index (`REC_NEW`, `HOST_FIELD`).
     m!("_mm", "rec_new", 1, VAR, NO, &["**"], crate::host::rec_new),
+    m!("_mm", "host_field", 2, 2, NO, NO, crate::host::host_field),
     p!("_pct", 3, 3, crate::percent::pl_pct),
     #[cfg(feature = "json")]
     p!("_json_encode", 10, 10, crate::json::pl_json_encode),
@@ -1937,9 +1938,13 @@ const fn builtin_index(name: &str) -> u32 {
     idx
 }
 
-/// `_mm.rec_new`, a host record class's `__new__` (`Vm::record_class`).
+/// `_mm.rec_new`, a host class or record class's `__new__` (`Vm::build_host_class`, `Vm::record_class`).
 pub(crate) const REC_NEW: u32 = function_index("_mm", "rec_new");
 const _: () = assert!(REC_NEW != u32::MAX, "no native _mm.rec_new");
+
+/// `_mm.host_field`, a host class field property getter (`Vm::build_host_class`).
+pub(crate) const HOST_FIELD: u32 = function_index("_mm", "host_field");
+const _: () = assert!(HOST_FIELD != u32::MAX, "no native _mm.host_field");
 
 pub(crate) const SIGNATURE: u32 = function_index("_mm", "signature");
 const _: () = assert!(SIGNATURE != u32::MAX, "no native _mm.signature");

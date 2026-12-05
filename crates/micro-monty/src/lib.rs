@@ -177,9 +177,6 @@ impl EngineConfig {
 pub struct Engine {
     config: EngineConfig,
     modules: Option<Arc<ModuleCache>>,
-    /// Its sessions' snapshots store their host-module code
-    /// ([`Engine::with_host_code_in_snapshots`]).
-    host_code_in_snapshots: bool,
 }
 
 /// Whether engines keep and copy a new-session VM ([`FreshVm`]).
@@ -276,8 +273,6 @@ struct ModuleCache {
     /// on the first offer, so an engine whose sessions unpack no bundled
     /// code pays nothing.
     decoders: std::sync::OnceLock<Vec<std::sync::OnceLock<Arc<mm_compile::pack::Tables>>>>,
-    /// Host-module code compiled once ([`Session::define`]), by key.
-    host: std::sync::Mutex<Vec<Arc<mm_engine::HostProgram>>>,
     /// Bytes still free under the limit.
     free: AtomicU64,
     /// The new-session VM its engines copy ([`FreshVm`]); outside the
@@ -416,31 +411,6 @@ impl mm_engine::ModuleCache for ModuleCache {
                 .collect()
         });
         ModuleCache::offer(self, decoders.get(k), tables, tables.bytes());
-    }
-
-    fn host_program(&self, key: &[u8; 16]) -> Option<Arc<mm_engine::HostProgram>> {
-        let host = self
-            .host
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        host.iter().find(|p| p.key == *key).cloned()
-    }
-
-    fn offer_host_program(&self, program: &Arc<mm_engine::HostProgram>) {
-        let mut host = self
-            .host
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !host.iter().any(|p| p.key == program.key)
-            && self
-                .free
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |free| {
-                    free.checked_sub(program.bytes())
-                })
-                .is_ok()
-        {
-            host.push(Arc::clone(program));
-        }
     }
 }
 
@@ -970,10 +940,7 @@ const LAYOUT_HASH: u64 = include!(concat!(env!("OUT_DIR"), "/layout_hash.rs"));
 /// - the prelude's and every enabled bundled module's bytecode (hashed at
 ///   build time), and the enabled `mod-*` features;
 /// - the encodings of values, object headers and string, int and float
-///   hashes;
-/// - a recorded hash of the code [`Session::define`] generates and
-///   compiles for a definition that uses every kind of parameter, a class
-///   and an exception (a unit test checks it).
+///   hashes.
 ///
 /// Nothing in it depends on the target or on how the crates were fetched:
 /// native and wasm builds of the same source and features share it, and a
@@ -992,9 +959,6 @@ pub fn build_id() -> &'static [u8; 32] {
         // the prelude is, so a build that links no stdlib bytes has the
         // same id.
         mm_core::put_u64(&mut out, mm_stdlib::CODE_HASH);
-        // A restored host module's code is generated and compiled again
-        // (unless the image holds it), and its frames resume in it.
-        mm_core::put_u64(&mut out, host_defs::CODEGEN_PROBE);
         mm_core::put_u64(&mut out, mm_natives::LAYOUT_HASH);
         ingredients.extend_from_slice(&mm_engine::build_fingerprint());
         let mut id = [0u8; 32];
@@ -1313,16 +1277,11 @@ impl Engine {
                 chunks: (0..chunks).map(|_| std::sync::OnceLock::new()).collect(),
                 units: std::sync::OnceLock::new(),
                 decoders: std::sync::OnceLock::new(),
-                host: std::sync::Mutex::new(Vec::new()),
                 free: max_bytes.into(),
                 fresh: FreshVm::new(),
             })
         });
-        Engine {
-            config,
-            modules,
-            host_code_in_snapshots: false,
-        }
+        Engine { config, modules }
     }
 
     /// An engine with other limits that shares this one's module cache:
@@ -1333,25 +1292,6 @@ impl Engine {
         Engine {
             config: EngineConfig { limits },
             modules: self.modules.clone(),
-            host_code_in_snapshots: self.host_code_in_snapshots,
-        }
-    }
-
-    /// An engine that shares this one's module cache and limits, and whose
-    /// sessions' snapshots and templates store the code generated for
-    /// their typed host functions and classes (`on`), as they store user
-    /// code, instead of referring to the Engine's copy by key. For hosts
-    /// that restore images on a new Engine every time (one session per
-    /// process or wasm instance): restoring a keyed image there compiles
-    /// the code again, which costs what [`Session::define`] did, while a
-    /// stored copy only decodes ([Host functions and host
-    /// modules](crate#host-functions-and-host-modules)). Either kind of
-    /// image restores on any Engine of the build.
-    #[must_use]
-    pub fn with_host_code_in_snapshots(&self, on: bool) -> Engine {
-        Engine {
-            host_code_in_snapshots: on,
-            ..self.clone()
         }
     }
 
@@ -1361,9 +1301,8 @@ impl Engine {
         self.config.limits
     }
 
-    /// Bytes of decoded modules and prelude units, unpacked prelude chunks,
-    /// the bundled code's decoder tables and compiled host-module code the
-    /// engine's cache holds now.
+    /// Bytes of decoded modules and prelude units, unpacked prelude chunks
+    /// and the bundled code's decoder tables the engine's cache holds now.
     #[must_use]
     pub fn module_cache_bytes(&self) -> u64 {
         self.modules.as_ref().map_or(0, |c| {
@@ -1382,13 +1321,6 @@ impl Engine {
                 .filter_map(|s| s.get())
                 .map(|m| m.bytes())
                 .sum();
-            let host: u64 = c
-                .host
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .map(|p| p.bytes())
-                .sum();
             let decoders: u64 = c
                 .decoders
                 .get()
@@ -1397,7 +1329,7 @@ impl Engine {
                 .filter_map(|s| s.get())
                 .map(|t| t.bytes())
                 .sum();
-            modules + chunks + host + decoders
+            modules + chunks + decoders
         })
     }
 
@@ -1485,7 +1417,6 @@ impl Engine {
             fuel_total,
             next_fuel,
         } = image::read(self, bytes, trusted)?;
-        vm.set_host_code_in_snapshots(self.host_code_in_snapshots);
         vm.set_known_modules(mm_stdlib::ALL_MODULES);
         test_hooks::point("restore");
         let stop_charge = vm.heap.reserve_scratch(stop.len()).ok();
@@ -1760,14 +1691,11 @@ impl Session {
     fn copied(engine: &Engine, vm: Box<Vm>, settings: SessionSettings) -> Session {
         let limits = engine.config.limits;
         // The kept VM was kept with its known modules set, and the copy
-        // took the engine's module cache; only whether images store host
-        // code differs between engines ([`Engine::with_host_code_in_snapshots`]).
-        // Calling the other setters here too un-inlined them on the build
-        // path, one more move of the `Vm` there, +3k startup Ir [M].
-        let mut vm = *vm;
-        vm.set_host_code_in_snapshots(engine.host_code_in_snapshots);
+        // took the engine's module cache. Calling the other setters here too
+        // un-inlined them on the build path, one more move of the `Vm`
+        // there, +3k startup Ir [M].
         let mut session = Session {
-            vm,
+            vm: *vm,
             returns_last_expr: false,
             want_value: true,
             stop: Vec::new(),
@@ -1829,7 +1757,6 @@ impl Session {
             Ok(mut vm) => {
                 vm.set_known_modules(mm_stdlib::ALL_MODULES);
                 vm.set_module_cache(engine.module_cache());
-                vm.set_host_code_in_snapshots(engine.host_code_in_snapshots);
                 let mut session = Session {
                     vm,
                     returns_last_expr: false,
@@ -2520,13 +2447,6 @@ impl Session {
         self.snapshot_with_limit(self.vm.heap.memory_limit())
     }
 
-    /// The wasm guest stores compiled host code in exported snapshots,
-    /// but can refer to its own engine's cache in instance-local templates.
-    #[doc(hidden)]
-    pub fn set_host_code_in_snapshots(&mut self, on: bool) {
-        self.vm.set_host_code_in_snapshots(on);
-    }
-
     /// Like [`Session::snapshot`], with an explicit output-buffer capacity cap
     /// including the header and checksum. Growth checks before allocating.
     /// A failed snapshot leaves the session unchanged.
@@ -2591,7 +2511,6 @@ impl Session {
             let engine = Engine {
                 config: EngineConfig::new().with_limits(s.limits()),
                 modules: s.modules.clone(),
-                host_code_in_snapshots: false,
             };
             // Everything that can fail runs on the new session; the swap
             // comes after it.

@@ -950,18 +950,45 @@ tools.check(files.Entry('a', 1))
 ";
 
 #[test]
-fn host_code_is_compiled_once_per_engine_and_images_refer_to_it_by_key() {
+#[allow(clippy::too_many_lines, reason = "end-to-end host snapshot probe")]
+fn host_classes_and_exceptions_compile_zero_code_and_restore_anywhere() {
     let engine = Engine::new(EngineConfig::default());
     let out = Arc::new(Mutex::new(String::new()));
     let cached = engine.module_cache_bytes();
+    // Typed functions and host exceptions need neither compiled host code nor
+    // any prelude unpack.
+    let mut exc_only = session(&engine, &out);
+    exc_only
+        .define(&HostModule {
+            name: "errs".into(),
+            functions: vec![read_sig("read")],
+            exceptions: vec![micro_monty::HostException {
+                name: "Boom".into(),
+                base: micro_monty::HostErrorKind::RuntimeError,
+                doc: "Boom.".into(),
+            }],
+            ..HostModule::default()
+        })
+        .expect("defines");
+    assert_eq!(
+        engine.module_cache_bytes(),
+        cached,
+        "typed functions and exceptions add zero cached code"
+    );
+
+    // Host classes share the three prelude helpers (`_host_repr`/`__setattr__`/
+    // `__delattr__`), unpacking that prelude chunk once across ALL modules and
+    // compiling zero per-module Python code.
     let mut s = checked_tools(&engine, &out);
     let after_first = engine.module_cache_bytes();
-    assert!(after_first > cached);
-    drop(checked_tools(&engine, &out));
+    let mut other = session(&engine, &out);
+    other
+        .define(&module("other", vec![], vec![point_class()]))
+        .expect("other");
     assert_eq!(
         engine.module_cache_bytes(),
         after_first,
-        "a hit compiles nothing"
+        "another module's HostClass compiles zero code"
     );
     let expected = (
         "check() argument 'e' must be files.Entry, not str\n".to_owned(),
@@ -969,12 +996,11 @@ fn host_code_is_compiled_once_per_engine_and_images_refer_to_it_by_key() {
     );
     assert_eq!(checked_run(&engine, &mut s, &out, CHECKED), expected);
 
-    // Images carry no generated source or code; any Engine of the build
-    // restores them, building the code again when its cache lacks it.
+    // Images carry no generated source or host code; any Engine of the build
+    // restores them directly without compiling anything.
     let image = s.snapshot().expect("snapshot");
     assert!(!image.windows(15).any(|w| w == b"def _host_make("));
     let cold = Engine::new(EngineConfig::default());
-    let before = cold.module_cache_bytes();
     for e in [
         &engine,
         &cold,
@@ -983,10 +1009,9 @@ fn host_code_is_compiled_once_per_engine_and_images_refer_to_it_by_key() {
         let mut r = e.restore(&image).expect("restores");
         assert_eq!(checked_run(e, &mut r, &out, CHECKED), expected);
     }
-    assert_eq!(cold.module_cache_bytes() - before, after_first - cached);
 
-    // Parked at a typed function's host call, inside the generated code:
-    // the call returns through it after a restore on another Engine.
+    // Parked at a typed function's host call: resumes cleanly after restore on
+    // any fresh or uncached Engine.
     let call = engine
         .compile(
             "import tools, files\nprint(tools.check(files.Entry('a', 1)) + 1)\n",
@@ -1012,7 +1037,8 @@ fn host_code_is_compiled_once_per_engine_and_images_refer_to_it_by_key() {
     let p = s.resume(Resume::Value(HostValue::Int(7))).expect("resumes");
     assert!(matches!(p, Progress::Complete(_)), "{p:?}");
 
-    // An earlier definition's code a cell still holds is stored instead.
+    // An earlier definition's typed function a cell still holds survives
+    // redefinition and snapshot restore intact.
     let old = engine
         .compile("from tools import check as old", "c.py")
         .expect("compiles");
@@ -1031,94 +1057,134 @@ fn host_code_is_compiled_once_per_engine_and_images_refer_to_it_by_key() {
         checked_run(&fresh, &mut r, &out, src).0,
         "check() argument 'e' must be files.Entry, not int\n"
     );
-}
 
-#[test]
-fn images_store_host_code_on_request_and_never_bind_to_other_code() {
-    let out = Arc::new(Mutex::new(String::new()));
-    let engine = Engine::new(EngineConfig::default());
-    let keyed = checked_tools(&engine, &out).snapshot().expect("snapshot");
+    // Template reset and docstrings work across fresh engines.
+    let mut theirs = checked_tools(&engine, &out);
+    let template = SessionTemplate::capture(&engine, &mut theirs).expect("captures");
+    let mut s2 = checked_tools(&engine, &out);
+    s2.reset_to(&template).expect("resets to the template");
+    assert_eq!(checked_run(&engine, &mut s2, &out, CHECKED), expected);
 
-    // Code the Engine does not share (on request, or with no cache) is
-    // stored, and restores on a new Engine without compiling it again.
-    for storing in [
-        engine.with_host_code_in_snapshots(true),
-        Engine::with_module_cache(EngineConfig::default(), 0),
-    ] {
-        let mut s = checked_tools(&storing, &out);
-        let image = s.snapshot().expect("snapshot");
-        assert!(image.len() > keyed.len());
-        let cold = Engine::new(EngineConfig::default());
-        let before = cold.module_cache_bytes();
-        let mut r = cold.restore(&image).expect("restores");
-        assert_eq!(cold.module_cache_bytes(), before);
-        assert_eq!(
-            checked_run(&cold, &mut r, &out, CHECKED),
-            (
-                "check() argument 'e' must be files.Entry, not str\n".to_owned(),
-                1
-            )
-        );
-        // After `reset_to` a template on `engine`, the session still stores
-        // the code as its own engine does.
-        let mut theirs = checked_tools(&engine, &out);
-        let template = SessionTemplate::capture(&engine, &mut theirs).expect("captures");
-        let mut s = checked_tools(&storing, &out);
-        s.reset_to(&template).expect("resets to the template");
-        assert!(s.snapshot().expect("snapshot").len() > keyed.len());
-    }
-
-    // A definition that differs only where the generated code does not (a
-    // docstring) shares the code; a restore checks that the image's
-    // definition still builds it, and takes it.
-    let cached = engine.module_cache_bytes();
-    let mut s = session(&engine, &out);
+    let mut s3 = session(&engine, &out);
     let mut read = read_sig("read");
     read.doc = "Reads a file.".to_owned();
-    s.define(&module("files", vec![read], vec![entry_class()]))
+    s3.define(&module("files", vec![read], vec![entry_class()]))
         .expect("files");
-    let image = s.snapshot().expect("snapshot");
-    assert_eq!(engine.module_cache_bytes(), cached, "the same code");
+    let image = s3.snapshot().expect("snapshot");
     let mut r = engine.restore(&image).expect("restores");
     let doc = "import files\nprint(files.read.__doc__)\n";
     assert_eq!(
         checked_run(&engine, &mut r, &out, doc),
         ("Reads a file.\n".to_owned(), 0)
     );
-    assert_eq!(engine.module_cache_bytes(), cached);
+}
 
-    // A spec that no longer generates the image's code, under the image's
-    // key, is refused: on an Engine that builds the code again, and on one
-    // whose cache holds the key (for another definition).
-    let mut image = keyed;
-    let at = image
-        .windows(9)
-        .position(|w| w == b"Read a fi")
-        .expect("the spec is in the image");
-    image[at..at + 4].copy_from_slice(b"READ");
-    // `Entry`'s field `path: str`, as the spec encodes it (after `read`'s
-    // parameter of the same name and type). A typed function's binding is
-    // heap data, as any other object; the class is generated code.
-    let param = b"\x04\0\0\0path\x05\x03\0\0\0str";
-    let at = image
-        .windows(param.len())
-        .rposition(|w| w == param)
-        .expect("a field in the spec")
-        + 4;
-    image[at..at + 4].copy_from_slice(b"pxth");
-    let n = image.len() - 8;
-    let sum = mm_core::xxh64(&image[..n], 0).to_le_bytes();
-    image[n..].copy_from_slice(&sum);
-    for e in [
+#[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end native HostClass probe")]
+fn native_host_class_edge_cases() {
+    let engine = Engine::new(EngineConfig::default());
+    let out = Arc::new(Mutex::new(String::new()));
+    let mut s = session(&engine, &out);
+    let wide_fields: Vec<(String, String)> =
+        (0..140).map(|i| (format!("f{i}"), "int".into())).collect();
+    let m = HostModule {
+        name: "edge".into(),
+        functions: Vec::new(),
+        classes: vec![
+            HostClass {
+                name: "Empty".into(),
+                fields: Vec::new(),
+                methods: Vec::new(),
+                doc: "Zero fields.".into(),
+            },
+            HostClass {
+                name: "Wide".into(),
+                fields: wide_fields,
+                methods: Vec::new(),
+                doc: String::new(),
+            },
+            HostClass {
+                name: "WithCls".into(),
+                fields: vec![
+                    ("_cls".into(), "str".into()),
+                    ("count".into(), "int".into()),
+                ],
+                methods: Vec::new(),
+                doc: String::new(),
+            },
+        ],
+        constants: Vec::new(),
+        exceptions: Vec::new(),
+    };
+    s.define(&m).expect("defines");
+    let cell = "\
+import edge
+e = edge.Empty()
+print(repr(e), len(e), e._fields, edge.Empty.__doc__)
+w = edge.Wide(*range(140))
+print(w.f0, w.f139, len(w))
+c = edge.WithCls(_cls='hi', count=9)
+print(c._cls, c.count, repr(c), edge.WithCls.count.fget(c), edge.WithCls.count.__get__(c))
+class Sub(edge.WithCls):
+    def __new__(cls, a, b):
+        return super().__new__(cls, a, b * 2)
+    def __getitem__(self, i):
+        return 'shadowed'
+    def __iter__(self):
+        return iter(('bad', 'iter'))
+sub = Sub('k', 5)
+print(sub._cls, sub.count, repr(sub))
+for op in (
+    lambda: setattr(c, 'count', 1),
+    lambda: delattr(c, 'count'),
+    lambda: object.__setattr__(c, 'count', 1),
+):
+    try:
+        op()
+    except AttributeError as err:
+        print(type(err).__name__, err)
+match c:
+    case edge.WithCls(a, b):
+        print('matched', a, b)
+help(edge.Empty)
+pass
+";
+    let (text, calls, end) = shown(&engine, &mut s, &out, cell);
+    assert_eq!(end, "ok None");
+    assert_eq!(calls.len(), 0);
+    assert!(
+        text.starts_with(
+            "Empty() 0 () Zero fields.\n\
+             0 139 140\n\
+             hi 9 WithCls(_cls='hi', count=9) 9 9\n\
+             k 10 Sub(_cls='k', count=10)\n\
+             AttributeError cannot assign to field 'count'\n\
+             AttributeError cannot delete field 'count'\n\
+             AttributeError property of 'WithCls' object has no setter\n\
+             matched hi 9\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "class Empty:\n    \"\"\"Zero fields.\"\"\"\n    def __init__(self) -> None: ..."
+        ),
+        "{text}"
+    );
+    let image = s.snapshot().expect("snapshot");
+    let mut restored = engine.restore(&image).expect("restores");
+    let sink = Arc::clone(&out);
+    restored.set_output(Box::new(move |t: &str| {
+        sink.lock().expect("output lock").push_str(t);
+    }));
+    let (text2, _, end2) = shown(
         &engine,
-        &Engine::new(EngineConfig::default()),
-        &Engine::with_module_cache(EngineConfig::default(), 0),
-    ] {
-        match e.restore(&image) {
-            Err(SnapshotError::Corrupt { what }) => assert_eq!(what, "host code"),
-            other => panic!("{:?}", other.err()),
-        }
-    }
+        &mut restored,
+        &out,
+        "print(w.f139, sub.count)\npass\n",
+    );
+    assert_eq!(end2, "ok None");
+    assert_eq!(text2, "139 10\n");
 }
 
 /// `Point(x: int, y: int)` with `norm(self, k: int = 1)`.
@@ -1222,11 +1288,11 @@ print(seen)
         let want = shown(&engine, &mut fresh(), &out, &check);
         assert!(want.2.starts_with("ok"), "{want:?}");
         let mut refused = 0;
-        for kb in (0..1200).step_by(24) {
+        for kb in (0..1200).step_by(12) {
             let mut s = fresh();
             // Every other time imported first, so the refusal finds an
             // imported copy.
-            if kb % 48 == 0 {
+            if kb % 24 == 0 {
                 shown(&engine, &mut s, &out, &check);
             }
             let fill = format!("x = bytearray({})", LIMIT - 1_400_000 + kb * 1024);

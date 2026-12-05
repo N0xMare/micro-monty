@@ -8,13 +8,10 @@
 //! [`Exit::HostCall`](crate::Exit::HostCall); every frame stays where it is,
 //! so the call can happen at any depth.
 
-use crate::Exit;
-use crate::cont::Cont;
 use crate::types::{T, ty};
-use crate::vm::{CallArgs, Raised, Request, Vm, exc_slot};
+use crate::vm::{CallArgs, Raised, Vm, exc_slot};
 use alloc::{format, string::String, sync::Arc, vec::Vec};
-use core::sync::atomic::AtomicBool;
-use mm_compile::bytecode::Code;
+use core::fmt::Write as _;
 use mm_core::Value;
 
 /// Deepest nesting a host value may have in either direction, by default.
@@ -279,6 +276,18 @@ impl HostErrorKind {
             .find(|(k, _)| *k == self)
             .map_or(T::Exception, |(_, t)| *t)
     }
+
+    pub(crate) fn code(self) -> u8 {
+        KINDS
+            .iter()
+            .position(|(k, _)| *k == self)
+            .and_then(|i| u8::try_from(i).ok())
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn from_code(c: u8) -> Option<HostErrorKind> {
+        KINDS.get(c as usize).map(|(k, _)| *k)
+    }
 }
 
 /// A failed host call: raised in Python as `kind(message)`, or as an
@@ -375,53 +384,199 @@ pub struct HostCall {
     pub kwargs: Vec<(String, HostValue)>,
 }
 
-/// Host-module code compiled once and shared by sessions: what
-/// [`Vm::define_host_module`] runs, kept by the embedder's [`crate::ModuleCache`]
-/// under `key`. A snapshot refers to the code of a module's current
-/// definition by `key` instead of storing it, and its restore asks the
-/// embedder for it again (with the module's spec and `recipe`).
-pub struct HostProgram {
-    /// Identifies the program: the embedder's hash of its source.
-    pub key: [u8; 16],
-    /// The compiled program.
-    pub program: mm_compile::bytecode::Program,
-    /// [`HostProgram::code_hash`] of `program`. A snapshot keeps it beside
-    /// the key, and a restore refuses a program built again from the same
-    /// source that compiled to other code (the build id is meant to rule
-    /// that out; this checks it).
-    pub code: u64,
-    /// What else, besides the module's spec, the embedder needs to build
-    /// it again; saved with snapshots.
-    pub recipe: Vec<String>,
-    /// [`HostProgram::definition_hash`] of the definition it was built
-    /// from. A restore takes the cached program for an image's key only
-    /// when the image's definition has this hash; otherwise the embedder
-    /// builds it again from the image's definition, which must give the
-    /// key. (Definitions that differ only where the generated source does
-    /// not, such as docstrings, share a key.)
-    pub definition: u64,
+/// How a parameter of a host function is passed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParamKind {
+    /// By position or by keyword (the default).
+    #[default]
+    PositionalOrKeyword,
+    /// By keyword only (after `*`).
+    KeywordOnly,
+    /// `*args`: only in the untyped form `(*args, **kwargs)`
+    /// ([`HostSignature::any`]).
+    VarPositional,
+    /// `**kwargs`: only in the untyped form `(*args, **kwargs)`.
+    VarKeyword,
 }
 
-impl HostProgram {
-    /// A hash of module `name`'s definition (`spec`, `recipe`) as a
-    /// snapshot stores it.
-    #[must_use]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub fn definition_hash(name: &str, spec: &HostValue, recipe: &[String]) -> u64 {
-        let mut bytes = Vec::new();
-        crate::snapshot::put_host(&mut bytes, spec);
-        definition_hash_of(name, &bytes, recipe)
+impl ParamKind {
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            ParamKind::PositionalOrKeyword => 0,
+            ParamKind::KeywordOnly => 1,
+            ParamKind::VarPositional => 2,
+            ParamKind::VarKeyword => 3,
+        }
     }
-    /// The bytes it keeps alive.
+
+    pub(crate) fn from_code(c: u8) -> Option<ParamKind> {
+        match c {
+            0 => Some(ParamKind::PositionalOrKeyword),
+            1 => Some(ParamKind::KeywordOnly),
+            2 => Some(ParamKind::VarPositional),
+            3 => Some(ParamKind::VarKeyword),
+            _ => None,
+        }
+    }
+}
+
+/// A parameter of a [`HostSignature`]. Build it with
+/// `..HostParam::default()` for the fields you leave out, so later fields
+/// do not break your code.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostParam {
+    /// The name: an ASCII identifier, not a Python keyword, not starting
+    /// with `_host`.
+    pub name: String,
+    /// A type annotation as Python text (`str`, `int | None`,
+    /// `list[str]`, a host class name), or empty for `Any`. It is checked
+    /// at the call when every `|` part is one of `None`, `str`, `bytes`,
+    /// `bool`, `int`, `float` (also accepts `int`), `list`/`tuple`
+    /// (either), `dict` or a defined host class; otherwise it only appears
+    /// in the stubs.
+    pub annotation: String,
+    /// The default value; positional parameters with defaults come last.
+    pub default: Option<HostValue>,
+    /// How it is passed.
+    pub kind: ParamKind,
+}
+
+/// A host function or host class method.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostSignature {
+    /// The bare name (the module comes from [`HostModule::name`]). Untyped
+    /// functions of the builtins module may also use the dotted names of
+    /// the OS hooks (`os.getenv`, `Path.read_text`).
+    pub name: String,
+    /// The parameters, keyword-only ones last (a method's `self` is
+    /// implicit). Exactly `*args, **kwargs` makes the function untyped
+    /// ([`HostSignature::any`]).
+    pub params: Vec<HostParam>,
+    /// The return annotation for the stubs (not checked); empty for `Any`.
+    pub returns: String,
+    /// The docstring: `__doc__`, `help()` and the stubs.
+    pub doc: String,
+    /// Whether a typed function also accepts one positional `dict` as its
+    /// keyword arguments: `f({'path': 'a', 'limit': 3})` binds as
+    /// `f(path='a', limit=3)`, then checks the annotations as usual.
+    /// Off by default: it is ambiguous for a function whose only
+    /// parameter is itself a dict. Untyped functions ignore it (they
+    /// report a dict as given).
+    pub dict_as_kwargs: bool,
+}
+
+impl HostSignature {
+    /// An untyped host function, `name(*args: Any, **kwargs: Any) -> Any`:
+    /// its call reports the arguments as given, keyword arguments in
+    /// `kwargs`.
     #[must_use]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub fn bytes(&self) -> u64 {
-        self.program
-            .codes
+    pub fn any(name: &str) -> Self {
+        let param = |name: &str, kind| HostParam {
+            name: String::from(name),
+            annotation: String::new(),
+            default: None,
+            kind,
+        };
+        HostSignature {
+            name: String::from(name),
+            params: alloc::vec![
+                param("args", ParamKind::VarPositional),
+                param("kwargs", ParamKind::VarKeyword),
+            ],
+            returns: String::new(),
+            doc: String::new(),
+            dict_as_kwargs: false,
+        }
+    }
+
+    /// Whether this is the untyped form `(*args, **kwargs)`.
+    #[must_use]
+    pub fn is_untyped(&self) -> bool {
+        matches!(
+            self.params.as_slice(),
+            [a, k] if a.kind == ParamKind::VarPositional && k.kind == ParamKind::VarKeyword
+        )
+    }
+}
+
+/// A host class: plain data with named fields whose methods are host
+/// functions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostClass {
+    /// The bare class name.
+    pub name: String,
+    /// Field names and annotations (for the stubs), in order.
+    pub fields: Vec<(String, String)>,
+    /// Methods, all typed: a call reports `<class>.<method>` (with the
+    /// module prefix) with the instance (as [`HostValue::Object`]) as the
+    /// first argument, then the parameters.
+    pub methods: Vec<HostSignature>,
+    /// The docstring.
+    pub doc: String,
+}
+
+/// A host exception class: a subclass of `base` that cells can catch by
+/// name (`except ToolError as e:`). A [`HostError`] whose `class` names it
+/// raises an instance whose `tool` attribute is the call name and `data`
+/// the error's payload; both are `None` on instances built in Python.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostException {
+    /// The bare class name.
+    pub name: String,
+    /// The built-in exception class it derives from (default
+    /// `Exception`).
+    pub base: HostErrorKind,
+    /// The docstring.
+    pub doc: String,
+}
+
+/// Everything the host defines in one module, given to `Session::define`
+/// as a whole. Plain data: build it once and define it in every session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostModule {
+    /// `""` for the builtins (visible in every cell, shadowable by
+    /// globals), else the module name for `import`; a dotted name is a
+    /// submodule, also an attribute of its parent.
+    pub name: String,
+    /// Host functions: typed, or untyped ([`HostSignature::any`]).
+    pub functions: Vec<HostSignature>,
+    /// Host classes.
+    pub classes: Vec<HostClass>,
+    /// Constant attributes.
+    pub constants: Vec<(String, HostValue)>,
+    /// Exception classes for [`HostError::class`].
+    pub exceptions: Vec<HostException>,
+}
+
+impl HostModule {
+    /// Module `name` (`""` for the builtins) of untyped functions.
+    #[must_use]
+    pub fn untyped(name: &str, functions: &[&str]) -> Self {
+        HostModule {
+            name: String::from(name),
+            functions: functions.iter().map(|f| HostSignature::any(f)).collect(),
+            ..HostModule::default()
+        }
+    }
+
+    /// Non-constant attribute names in definition order: functions,
+    /// classes, exceptions.
+    pub(crate) fn attr_names(&self) -> impl Iterator<Item = &str> {
+        self.functions
             .iter()
-            .map(|c| c.buffer_bytes() + size_of::<Code>() as u64)
-            .sum::<u64>()
-            + self.recipe.iter().map(|r| r.len() as u64).sum::<u64>()
+            .map(|f| f.name.as_str())
+            .chain(self.classes.iter().map(|c| c.name.as_str()))
+            .chain(self.exceptions.iter().map(|e| e.name.as_str()))
+    }
+}
+
+/// `module.attr`, or `attr` for the builtins module.
+fn host_key(module: &str, attr: &str) -> String {
+    if module.is_empty() {
+        String::from(attr)
+    } else {
+        format!("{module}.{attr}")
     }
 }
 
@@ -491,53 +646,71 @@ pub struct HostBinding {
 }
 
 /// A host module as [`Vm::define_host_module`] defines it.
+#[derive(Clone, Copy)]
 pub struct HostDefinition<'a> {
-    /// `""` for the builtins, else the module's name (dotted for a
-    /// submodule).
-    pub name: &'a str,
-    /// Its attributes: host functions, or what `program` and `typed`
-    /// define under `name.attr`.
-    pub attrs: &'a [&'a str],
-    /// Its constants.
-    pub constants: &'a [(&'a str, HostValue)],
-    /// The embedder's definition, kept for it (the facade's stubs).
-    pub spec: HostValue,
-    /// The code that makes its classes and exception classes, if any.
-    pub program: Option<&'a Arc<HostProgram>>,
-    /// What `program` reads as `_host_data`.
-    pub data: &'a HostValue,
+    /// The module definition.
+    pub module: &'a HostModule,
     /// Its typed functions and methods, in the order their ids follow.
     pub typed: &'a [HostBinding],
     /// The call names whose ids the definition returns, in order.
     pub calls: &'a [String],
 }
 
-/// [`HostProgram::definition_hash`] of a spec already encoded (`spec`, as
-/// a snapshot stores it).
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn definition_hash_of(name: &str, spec: &[u8], recipe: &[String]) -> u64 {
-    // XXH64's four lanes hash a long spec several times faster than
-    // `hash_bytes`' one chain.
-    let mut h = mm_core::xxh64(spec, mm_core::xxh64(name.as_bytes(), 0));
-    for r in recipe {
-        h = mm_core::xxh64(r.as_bytes(), h);
-    }
-    h
-}
-
 /// A host module registered by the embedder.
-pub(crate) struct HostModule {
-    pub name: String,
-    pub functions: Vec<String>,
-    pub constants: Vec<(String, HostValue)>,
-    /// The embedder's definition, kept for it (the facade's stubs).
-    pub spec: HostValue,
-    /// The code its definition ran, if any.
-    pub program: Option<Arc<HostProgram>>,
+pub(crate) struct RegisteredHostModule {
+    pub def: HostModule,
     /// Arc allocation and exact-sized, immutable child buffers.
     pub bytes: u64,
     /// Reserve enough traversal workspace to restore at the same limit.
     pub scratch: u64,
+}
+
+/// Exact owned bytes and max `HostValue` nesting depth of a cloned
+/// [`RegisteredHostModule`], matching `snapshot::read_host_module`.
+fn sig_bytes(f: &HostSignature, max_depth: &mut u32) -> Option<u64> {
+    let mut bytes =
+        (f.name.len() + f.returns.len() + f.doc.len() + f.params.len() * size_of::<HostParam>())
+            as u64;
+    for p in &f.params {
+        bytes += (p.name.len() + p.annotation.len()) as u64;
+        if let Some(d) = &p.default {
+            bytes += d.clone_bytes(0, max_depth)?;
+        }
+    }
+    Some(bytes)
+}
+
+fn host_module_bytes(m: &HostModule) -> Option<(u64, u32)> {
+    let mut max_depth = 0;
+    let mut bytes = (size_of::<RegisteredHostModule>()
+        + 2 * size_of::<usize>()
+        + m.name.len()
+        + m.functions.len() * size_of::<HostSignature>()
+        + m.classes.len() * size_of::<HostClass>()
+        + m.constants.len() * size_of::<(String, HostValue)>()
+        + m.exceptions.len() * size_of::<HostException>()) as u64;
+    for f in &m.functions {
+        bytes += sig_bytes(f, &mut max_depth)?;
+    }
+    for c in &m.classes {
+        bytes += (c.name.len()
+            + c.doc.len()
+            + c.fields.len() * size_of::<(String, String)>()
+            + c.methods.len() * size_of::<HostSignature>()) as u64;
+        for (f, a) in &c.fields {
+            bytes += (f.len() + a.len()) as u64;
+        }
+        for meth in &c.methods {
+            bytes += sig_bytes(meth, &mut max_depth)?;
+        }
+    }
+    for (k, v) in &m.constants {
+        bytes += k.len() as u64 + v.clone_bytes(0, &mut max_depth)?;
+    }
+    for e in &m.exceptions {
+        bytes += (e.name.len() + e.doc.len()) as u64;
+    }
+    Some((bytes, max_depth))
 }
 
 /// `HOSTFN` slots.
@@ -646,26 +819,26 @@ impl Vm {
         self.host.host_ids.get(id as usize).map(String::as_str)
     }
 
-    /// Defines host module `d.name` (dotted names are submodules, reachable
+    /// Defines host module `d.module` (dotted names are submodules, reachable
     /// as attributes of their parent; `""` is the builtins), replacing any
     /// earlier definition whole, and returns the ids of `d.calls`. Run it
-    /// between cells. `d.program`, if any, runs first (`Vm::run_host_program`);
-    /// its classes and exception classes, then the typed functions
-    /// `d.typed` describes (`Vm::typed_hostfn`, in order, so their ids
-    /// follow it; a method goes on its class), replace what the module
-    /// defined in the prelude's `_host_defs`, which the module's attributes
-    /// are then looked up in. The entries live in the heap, so they ride in
-    /// snapshots; `reset` gives the definition again.
+    /// between cells. Its classes and exception classes are built directly as
+    /// `ty::CLASS` objects, then the typed functions `d.typed` describes
+    /// (`Vm::typed_hostfn`, in order, so their ids follow it; a method goes on
+    /// its class), replacing what the module defined in the prelude's
+    /// `_host_defs`, which the module's attributes are then looked up in. The
+    /// entries live in the heap, so they ride in snapshots; `reset` gives the
+    /// definition again.
     ///
     /// All or nothing: on an error the earlier definition, its `_host_defs`
     /// entries, the builtins and imported copies stay as they were. Only
     /// what nothing reads stays: ids given to new call names (stable per
-    /// name), interned names and the program's code.
+    /// name) and interned names.
     ///
     /// # Errors
     ///
-    /// A pending exception: the program's, a `MemoryError` or a
-    /// `RecursionError` for a constant nested too deep.
+    /// A pending exception: a `MemoryError` or a `RecursionError` for a
+    /// constant or default nested too deep.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn define_host_module(&mut self, d: HostDefinition<'_>) -> Result<Vec<u32>, Raised> {
         // First, so a heap the last cell left at its wall is collected
@@ -675,10 +848,26 @@ impl Vm {
         self.prepare_cell();
         self.heap.idle_collected = false;
         self.host.host_classes.clear();
-        let made = match d.program {
-            Some(prog) => self.run_host_program(prog, d.data)?,
-            None => Vec::new(),
-        };
+        let module = d.module.name.as_str();
+        let mut made = Vec::with_capacity(d.module.classes.len() + d.module.exceptions.len());
+        if !d.module.classes.is_empty() {
+            // Fetch shared prelude helpers once per define, only when classes exist.
+            let helpers = [
+                self.prelude_fn("_host_repr")?,
+                self.prelude_fn("_host_setattr")?,
+                self.prelude_fn("_host_delattr")?,
+            ];
+            for c in &d.module.classes {
+                let k = self.intern(&host_key(module, &c.name))?;
+                let cls = self.build_host_class(module, c, helpers)?;
+                made.push((k, cls));
+            }
+        }
+        for e in &d.module.exceptions {
+            let k = self.intern(&host_key(module, &e.name))?;
+            let cls = self.build_host_exception(module, e)?;
+            made.push((k, cls));
+        }
         let pg = self.code.prelude_globals;
         let dk = self.intern("_host_defs")?;
         let live = if let Some(defs) = self.dict_get_str(pg, dk) {
@@ -688,7 +877,6 @@ impl Vm {
             self.dict_set(pg, dk, defs)?;
             defs
         };
-        let module = d.name;
         let stale = |vm: &Vm, k: Value| {
             Vm::is_str(k) && vm.str_ref(k).rsplit_once('.').map_or("", |(m, _)| m) == module
         };
@@ -717,11 +905,105 @@ impl Vm {
         done
     }
 
+    /// Builds a host class (`HostModule::classes`) directly as a `tuple`
+    /// subclass with native `__new__` (`REC_NEW`) and field properties
+    /// (`HOST_FIELD`), plus the three shared prelude helpers (`__repr__`,
+    /// `__setattr__`, `__delattr__`).
+    fn build_host_class(
+        &mut self,
+        module: &str,
+        c: &HostClass,
+        helpers: [Value; 3],
+    ) -> Result<Value, Raised> {
+        let name = self.intern(&c.name)?;
+        let ns = self.new_dict()?;
+        let shown_mod = self.intern(if module.is_empty() {
+            "builtins"
+        } else {
+            module
+        })?;
+        let mk = self.intern("__module__")?;
+        self.dict_set(ns, mk, shown_mod)?;
+        let qk = self.intern("__qualname__")?;
+        self.dict_set(ns, qk, name)?;
+        if !c.doc.is_empty() {
+            let dk = self.intern("__doc__")?;
+            let dv = self.new_str(&c.doc)?;
+            self.dict_set(ns, dk, dv)?;
+        }
+        let mut fvals = Vec::with_capacity(c.fields.len());
+        for (f, _) in &c.fields {
+            fvals.push(self.intern(f)?);
+        }
+        let field_names = self.alloc_tuple(&fvals)?;
+        for attr in ["_fields", "__match_args__"] {
+            let k = self.intern(attr)?;
+            self.dict_set(ns, k, field_names)?;
+        }
+        let hck = self.intern("__host_class__")?;
+        let hcv = self.intern(&host_key(module, &c.name))?;
+        self.dict_set(ns, hck, hcv)?;
+        let spec = self.alloc_tuple(&[name, field_names])?;
+        let new = self.new_bound(Value::native(crate::builtins::REC_NEW), spec)?;
+        let nk = self.intern("__new__")?;
+        self.dict_set(ns, nk, new)?;
+        let getter_fn = Value::native(crate::builtins::HOST_FIELD);
+        for (i, &fk) in fvals.iter().enumerate() {
+            let index = self.new_int(i64::try_from(i).unwrap_or(i64::MAX))?;
+            let get = self.new_bound(getter_fn, index)?;
+            let p = {
+                let res = self.heap.alloc_init(
+                    ty::PROPERTY,
+                    0,
+                    &[get, Value::NONE, Value::NONE, Value::NONE],
+                    &[],
+                );
+                self.hx(res)
+            }?;
+            self.dict_set(ns, fk, Value::from_ref(p, ty::PROPERTY as u8))?;
+        }
+        for (attr, v) in [
+            ("__repr__", helpers[0]),
+            ("__setattr__", helpers[1]),
+            ("__delattr__", helpers[2]),
+        ] {
+            let k = self.intern(attr)?;
+            self.dict_set(ns, k, v)?;
+        }
+        let tuple = self.type_obj(T::tuple);
+        self.new_class(name, &[tuple], ns)
+    }
+
+    /// Builds a host exception class (`HostModule::exceptions`) directly as a
+    /// subclass of `e.base` with `tool = None` and `data = None`.
+    fn build_host_exception(&mut self, module: &str, e: &HostException) -> Result<Value, Raised> {
+        let name = self.intern(&e.name)?;
+        let ns = self.new_dict()?;
+        let shown_mod = self.intern(if module.is_empty() {
+            "builtins"
+        } else {
+            module
+        })?;
+        let mk = self.intern("__module__")?;
+        self.dict_set(ns, mk, shown_mod)?;
+        let qk = self.intern("__qualname__")?;
+        self.dict_set(ns, qk, name)?;
+        for attr in ["tool", "data"] {
+            let k = self.intern(attr)?;
+            self.dict_set(ns, k, Value::NONE)?;
+        }
+        if !e.doc.is_empty() {
+            let dk = self.intern("__doc__")?;
+            let dv = self.new_str(&e.doc)?;
+            self.dict_set(ns, dk, dv)?;
+        }
+        let base = self.type_obj(e.base.class());
+        self.new_class(name, &[base], ns)
+    }
+
     /// [`Vm::define_host_module`] once `_host_defs` is staged as `defs`:
     /// adds the module's classes (`made`) and typed functions to it, gives
-    /// `d.calls` their ids, then registers the module, whose spec it moves
-    /// into the registry: a copy cost a session's define about nine
-    /// allocations a function [M].
+    /// `d.calls` their ids, then registers the module.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn define_staged(
         &mut self,
@@ -732,8 +1014,6 @@ impl Vm {
         // The classes first: a typed function's default may be an instance
         // of one (`Vm::host_class` finds it here).
         for &(k, v) in made {
-            // Interned: a typed function's check finds a class by its key.
-            let k = self.intern_value(k)?;
             self.dict_set(defs, k, v)?;
         }
         let mut index = self.host_id_index(d.typed.len());
@@ -756,50 +1036,26 @@ impl Vm {
             self.class_setattr(c, k, f)?;
         }
         for &(_, v) in made {
-            self.share_host_def(v);
+            self.mark_shared(v);
         }
         let ids = self.host_ids_of(d.calls)?;
-        self.register_host_module(d.name, d.attrs, d.constants, d.spec, d.program)?;
+        self.register_host_module(d.module)?;
         Ok(ids)
     }
 
-    /// Registers host module `name` with these attributes (host functions,
-    /// or what `_host_defs` holds under `name.attr`) and constants,
-    /// replacing any earlier definition whole: every step that can fail
-    /// comes before the first change, and the builtins' new entries are
-    /// taken back if one does not fit. An imported copy is rebuilt.
+    /// Registers host module `def`, replacing any earlier definition whole:
+    /// every step that can fail comes before the first change, and the
+    /// builtins' new entries are taken back if one does not fit. An imported
+    /// copy is rebuilt.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn register_host_module(
-        &mut self,
-        name: &str,
-        functions: &[&str],
-        constants: &[(&str, HostValue)],
-        spec: HostValue,
-        program: Option<&Arc<HostProgram>>,
-    ) -> Result<(), Raised> {
-        let mut bytes = (size_of::<HostModule>()
-            + 2 * size_of::<usize>()
-            + name.len()
-            + functions.len() * size_of::<String>()
-            + constants.len() * size_of::<(String, HostValue)>()) as u64
-            + functions.iter().map(|f| f.len() as u64).sum::<u64>();
-        let mut max_depth = 0;
-        for (key, value) in constants {
-            let Some(value_bytes) = value.clone_bytes(0, &mut max_depth) else {
-                return Err(self.err(
-                    T::RecursionError,
-                    "maximum recursion depth exceeded while registering a host module",
-                ));
-            };
-            bytes += key.len() as u64 + value_bytes;
-        }
-        let Some(spec_bytes) = spec.clone_bytes(0, &mut max_depth) else {
+    fn register_host_module(&mut self, def: &HostModule) -> Result<(), Raised> {
+        let name = def.name.as_str();
+        let Some((bytes, max_depth)) = host_module_bytes(def) else {
             return Err(self.err(
                 T::RecursionError,
                 "maximum recursion depth exceeded while registering a host module",
             ));
         };
-        bytes += spec_bytes;
         let scratch = u64::from(max_depth) * crate::snapshot::HOST_FRAME_BYTES;
         let reserved_scratch = self
             .host
@@ -809,14 +1065,14 @@ impl Vm {
             .max()
             .unwrap_or(0);
         let grow = self.host.host_modules.len() == self.host.host_modules.capacity()
-            && !self.host.host_modules.iter().any(|m| m.name == name);
+            && !self.host.host_modules.iter().any(|m| m.def.name == name);
         // The old definition remains live until replacement succeeds. Charge
         // the temporary new clone as well, not just the eventual size difference.
         self.reserve_code(
             bytes
                 + scratch.saturating_sub(reserved_scratch)
                 + if grow {
-                    size_of::<Arc<HostModule>>() as u64
+                    size_of::<Arc<RegisteredHostModule>>() as u64
                 } else {
                     0
                 },
@@ -839,39 +1095,37 @@ impl Vm {
                     .try_reserve_exact(1)
                     .map_err(|_| self.err(T::MemoryError, "memory limit exceeded"))?;
             }
-            let module = Arc::new(HostModule {
-                name: name.into(),
-                functions: functions.iter().map(|f| String::from(*f)).collect(),
-                constants: constants
-                    .iter()
-                    .map(|(k, v)| (String::from(*k), v.clone()))
-                    .collect(),
-                spec,
-                program: program.cloned(),
+            let module = Arc::new(RegisteredHostModule {
+                def: def.clone(),
                 bytes,
                 scratch,
             });
             // The builtins module: its attributes are builtins, made and
             // set before anything else changes.
             let b = self.code.builtins;
+            let nattrs = def.functions.len() + def.classes.len() + def.exceptions.len();
             let mut set = Vec::with_capacity(if name.is_empty() {
-                functions.len() + constants.len()
+                nattrs + def.constants.len()
             } else {
                 0
             });
             if name.is_empty() {
-                for f in functions {
+                for f in def.attr_names() {
                     let v = self.new_hostfn(f, f)?;
                     set.push((self.intern(f)?, v));
                 }
-                for (k, h) in constants {
+                for (k, h) in &def.constants {
                     let v = self.py_value(h)?;
                     set.push((self.intern(k)?, v));
                 }
                 self.dict_set_all(b, &mut set)?;
             }
             // Nothing below fails.
-            let old = self.host.host_modules.iter().position(|m| m.name == name);
+            let old = self
+                .host
+                .host_modules
+                .iter()
+                .position(|m| m.def.name == name);
             let old = old.map(|i| self.host.host_modules.remove(i));
             self.host.host_modules.push(module);
             if let Some(old) = old
@@ -880,27 +1134,20 @@ impl Vm {
                 // The old names the new definition does not set, through an
                 // index of the new ones (no scan per name: a large builtins
                 // module redefined would be quadratic).
-                // Positions past the functions are the constants'.
-                let at = |j: u32| {
-                    let j = j as usize;
-                    match functions.get(j) {
-                        Some(&f) => Some(f),
-                        None => constants.get(j - functions.len()).map(|&(k, _)| k),
-                    }
-                };
-                let new = functions
-                    .iter()
-                    .copied()
-                    .chain(constants.iter().map(|&(k, _)| k));
-                let mut index = mm_core::name_index(functions.len() + constants.len());
-                for (i, n) in new.enumerate() {
+                let new_names: Vec<&str> = def
+                    .attr_names()
+                    .chain(def.constants.iter().map(|(k, _)| k.as_str()))
+                    .collect();
+                let at = |j: u32| new_names.get(j as usize).copied();
+                let mut index = mm_core::name_index(new_names.len());
+                for (i, &n) in new_names.iter().enumerate() {
                     let slot = mm_core::name_slot(&index, n, &at);
                     index[slot] = u32::try_from(i).unwrap_or(u32::MAX);
                 }
                 for k in old
-                    .functions
-                    .iter()
-                    .chain(old.constants.iter().map(|(k, _)| k))
+                    .def
+                    .attr_names()
+                    .chain(old.def.constants.iter().map(|(k, _)| k.as_str()))
                 {
                     if index[mm_core::name_slot(&index, k, &at)] == u32::MAX
                         && let Some(k) = self.find_interned(k)
@@ -1953,7 +2200,7 @@ impl Vm {
         let cname = names.first().copied().unwrap_or(Value::NONE);
         let spec = self.alloc_tuple(&[cname, field_names])?;
         let new = Value::native(crate::builtins::REC_NEW);
-        let new = self.new_method(new, spec)?;
+        let new = self.new_bound(new, spec)?;
         let k = self.intern("__new__")?;
         self.dict_set(ns, k, new)?;
         let tuple = self.type_obj(T::tuple);
@@ -1965,97 +2212,6 @@ impl Vm {
         self.mark_shared(c);
         self.dict_set(cache, key, c)?;
         Ok(c)
-    }
-
-    /// Runs host-module code `prog` (ending in an expression that evaluates
-    /// to a dict of `key: value`: its classes and exception classes) in
-    /// the prelude's globals, hidden from tracebacks, with `_host_data`
-    /// bound to `data`, and returns its items. It changes nothing else a
-    /// cell or the session reads: [`Vm::define_host_module`] publishes them.
-    ///
-    /// # Errors
-    ///
-    /// A pending exception: the code's or a `MemoryError`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn run_host_program(
-        &mut self,
-        prog: &Arc<HostProgram>,
-        data: &HostValue,
-    ) -> Result<Vec<(Value, Value)>, Raised> {
-        let pg = self.code.prelude_globals;
-        let dk = self.intern("_host_data")?;
-        let v = self.py_value(data)?;
-        self.dict_set(pg, dk, v)?;
-        let ran = self.run_host_entry(prog);
-        let _ = self.dict_del(pg, dk);
-        match ran? {
-            Exit::Complete(v) if v.is_obj_kind(ty::DICT as u8) => Ok(self.dict_items_vec(v)),
-            Exit::Error => Err(Raised),
-            _ => Err(self.err(T::SystemError, "host definition code did not complete")),
-        }
-    }
-
-    /// Loads `prog`'s shared code and runs it to its end.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn run_host_entry(&mut self, prog: &Arc<HostProgram>) -> Result<Exit, Raised> {
-        self.set_want_completion_text(false);
-        // Shared code: its frames are hidden, so the session keeps no text.
-        let entry = self.load_in(&prog.program, "<host>", "", crate::vm::GSLOT_PRELUDE)?;
-        if let Some(s) = self
-            .code
-            .codes
-            .get(entry as usize)
-            .and_then(|c| self.code.sources.get_mut(c.source as usize))
-        {
-            s.host = Some(Arc::clone(prog));
-        }
-        // The definition is the host's, not a cell's: it runs to its end
-        // off the session's fuel, deadline, clock and park flag, which come
-        // back as they were, so no park is due in it and a request made
-        // meanwhile (the flag is shared with other threads) lands on the
-        // session's flag, for the next cell. Its length is the
-        // definition's (no loop; a few calls per class, exception and
-        // field, into the prelude's globals and natives only: no cell can
-        // rebind what it names), so nothing a cell did makes it long.
-        let (fuel, overdraft) = (self.limits.fuel, self.limits.fuel_overdraft);
-        let (deadline, clock) = (self.host.deadline.take(), self.host.clock.take());
-        let park = core::mem::replace(&mut self.host.park, Arc::new(AtomicBool::new(false)));
-        self.set_fuel(None);
-        let exit = self.run(entry);
-        self.set_fuel(fuel);
-        self.limits.fuel_overdraft = overdraft;
-        self.host.deadline = deadline;
-        self.host.clock = clock;
-        self.host.park = park;
-        Ok(exit)
-    }
-
-    /// Marks host definition `v` (a typed host function, a host class or a
-    /// host exception class) as shared by every reset of the session, with
-    /// the functions `_mm.signature` made for a class's methods, plain or
-    /// wrapped: guest code cannot change them
-    /// ([`Vm::refuse_shared_change`]). The mark is a header flag, so an
-    /// image holds it. The other functions of a class are known by their
-    /// code ([`Vm::is_host_fn`]).
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn share_host_def(&mut self, v: Value) {
-        if v.is_obj_kind(ty::FUNC as u8) {
-            self.mark_shared(v);
-        }
-        if !Vm::is_class(v) {
-            return;
-        }
-        self.mark_shared(v);
-        let d = self.vslot(v, crate::class::cls::DICT);
-        for (_, m) in self.dict_items_vec(d) {
-            let wrapped = m.is_obj_kind(ty::CLASSMETHOD as u8)
-                || m.is_obj_kind(ty::STATICMETHOD as u8)
-                || m.is_obj_kind(ty::PROPERTY as u8);
-            let f = if wrapped { self.vslot(m, 0) } else { m };
-            if f.is_obj_kind(ty::FUNC as u8) {
-                self.mark_shared(f);
-            }
-        }
     }
 
     /// Sets the shared mark on engine object `v` (a function, a class or
@@ -2072,21 +2228,15 @@ impl Vm {
         }
     }
 
-    /// Whether `other` defines the same host modules, by name, functions,
-    /// constants and the embedder's spec, in the same order.
+    /// Whether `other` defines the same host modules, in the same order.
     #[must_use]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn same_host_modules(&self, other: &Vm) -> bool {
-        fn key(
-            m: &Arc<HostModule>,
-        ) -> (&String, &Vec<String>, &Vec<(String, HostValue)>, &HostValue) {
-            (&m.name, &m.functions, &m.constants, &m.spec)
-        }
-        self.host
+        self.host.host_modules.iter().map(|m| &m.def).eq(other
+            .host
             .host_modules
             .iter()
-            .map(key)
-            .eq(other.host.host_modules.iter().map(key))
+            .map(|m| &m.def))
     }
 
     /// Every host module's name and attribute names (functions, classes,
@@ -2094,8 +2244,11 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn host_module_attrs(&self) -> impl Iterator<Item = (&str, impl Iterator<Item = &str>)> {
         self.host.host_modules.iter().map(|m| {
-            let attrs = m.functions.iter().chain(m.constants.iter().map(|(k, _)| k));
-            (m.name.as_str(), attrs.map(String::as_str))
+            let attrs = m
+                .def
+                .attr_names()
+                .chain(m.def.constants.iter().map(|(k, _)| k.as_str()));
+            (m.def.name.as_str(), attrs)
         })
     }
 
@@ -2112,18 +2265,16 @@ impl Vm {
     /// Whether host module `name` is defined.
     #[must_use]
     pub fn host_module_defined(&self, name: &str) -> bool {
-        self.host.host_modules.iter().any(|m| m.name == name)
+        self.host.host_modules.iter().any(|m| m.def.name == name)
     }
 
-    /// Every host module: its name, constants and the embedder's spec.
+    /// Every host module defined, in the order they were last defined.
     #[must_use]
-    #[allow(clippy::type_complexity, reason = "plain parts for the facade")]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub fn host_module_specs(&self) -> Vec<(String, Vec<(String, HostValue)>, HostValue)> {
+    pub fn host_modules(&self) -> Vec<HostModule> {
         self.host
             .host_modules
             .iter()
-            .map(|m| (m.name.clone(), m.constants.clone(), m.spec.clone()))
+            .map(|m| m.def.clone())
             .collect()
     }
 
@@ -2179,12 +2330,12 @@ impl Vm {
             .host_modules
             .iter()
             .filter(|m| {
-                !m.name.is_empty()
-                    && call.len() > m.name.len()
-                    && call.starts_with(m.name.as_str())
-                    && call.as_bytes()[m.name.len()] == b'.'
+                !m.def.name.is_empty()
+                    && call.len() > m.def.name.len()
+                    && call.starts_with(m.def.name.as_str())
+                    && call.as_bytes()[m.def.name.len()] == b'.'
             })
-            .map(|m| m.name.len() + 1)
+            .map(|m| m.def.name.len() + 1)
             .max()
             .unwrap_or(0);
         String::from(&call[module..])
@@ -2381,57 +2532,181 @@ fn decimal_len(i: i64) -> usize {
     n
 }
 
+/// The `.pyi` stub text of host module `m`, rendered lazily on demand.
+#[must_use]
+pub fn render_module_stub(m: &HostModule) -> String {
+    let mut text = String::from("from typing import Any\n\n");
+    for (k, v) in &m.constants {
+        let _ = writeln!(text, "{k}: {}", type_of(v));
+    }
+    for e in &m.exceptions {
+        write_exception_stub(&mut text, e);
+    }
+    for c in &m.classes {
+        write_class_stub(&mut text, c);
+    }
+    for f in m.functions.iter().filter(|f| !f.name.contains('.')) {
+        write_sig_stub(&mut text, f, None, "");
+    }
+    text
+}
+
+/// Appends `doc` as a triple-quoted Python string literal to `out`.
+fn write_docstring(out: &mut String, doc: &str) {
+    out.push_str("\"\"\"");
+    let escaped = doc.replace('\\', "\\\\").replace("\"\"\"", "\\\"\\\"\\\"");
+    out.push_str(&escaped);
+    out.push_str("\"\"\"");
+}
+
+/// Appends the stub of host exception class `e` to `out`.
+fn write_exception_stub(out: &mut String, e: &HostException) {
+    let _ = writeln!(out, "class {}({}):", e.name, e.base.name());
+    if !e.doc.is_empty() {
+        out.push_str("    ");
+        write_docstring(out, &e.doc);
+        out.push('\n');
+    }
+    out.push_str("    tool: str | None\n    data: Any\n");
+}
+
+/// Appends the stub of host class `c` to `out`.
+fn write_class_stub(out: &mut String, c: &HostClass) {
+    let _ = writeln!(out, "class {}:", c.name);
+    if !c.doc.is_empty() {
+        out.push_str("    ");
+        write_docstring(out, &c.doc);
+        out.push('\n');
+    }
+    for (f, a) in &c.fields {
+        let _ = writeln!(out, "    {f}: {}", if a.is_empty() { "Any" } else { a });
+    }
+    out.push_str("    def __init__(self");
+    for (f, a) in &c.fields {
+        let _ = write!(out, ", {f}: {}", if a.is_empty() { "Any" } else { a });
+    }
+    out.push_str(") -> None: ...\n");
+    for sig in &c.methods {
+        write_sig_stub(out, sig, Some("self"), "    ");
+    }
+}
+
+/// Appends the `def` stub of `sig` at `indent` to `out`.
+fn write_sig_stub(out: &mut String, sig: &HostSignature, receiver: Option<&str>, indent: &str) {
+    let _ = write!(out, "{indent}def {}(", sig.name);
+    let mut first = true;
+    let mut sep = |out: &mut String| {
+        if !first {
+            out.push_str(", ");
+        }
+        first = false;
+    };
+    if let Some(r) = receiver {
+        sep(out);
+        out.push_str(r);
+    }
+    let mut star = false;
+    for p in &sig.params {
+        if p.kind == ParamKind::KeywordOnly && !star {
+            sep(out);
+            out.push('*');
+            star = true;
+        }
+        sep(out);
+        let starred = matches!(p.kind, ParamKind::VarPositional | ParamKind::VarKeyword);
+        match p.kind {
+            ParamKind::VarPositional => out.push('*'),
+            ParamKind::VarKeyword => out.push_str("**"),
+            _ => {}
+        }
+        out.push_str(&p.name);
+        let annotation = if p.annotation.is_empty() && starred {
+            "Any"
+        } else {
+            &p.annotation
+        };
+        if !annotation.is_empty() {
+            let _ = write!(out, ": {annotation}");
+        }
+        if p.default.is_some() {
+            out.push_str(if annotation.is_empty() {
+                "=..."
+            } else {
+                " = ..."
+            });
+        }
+    }
+    let returns = if sig.returns.is_empty() {
+        "Any"
+    } else {
+        &sig.returns
+    };
+    let _ = write!(out, ") -> {returns}:");
+    if sig.doc.is_empty() {
+        out.push_str(" ...\n");
+    } else {
+        let _ = write!(out, "\n{indent}    ");
+        write_docstring(out, &sig.doc);
+        out.push('\n');
+    }
+}
+
+/// A host value's type for a stub.
+fn type_of(v: &HostValue) -> &str {
+    match v {
+        HostValue::None => "None",
+        HostValue::Bool(_) => "bool",
+        HostValue::Int(_) | HostValue::BigInt(_) => "int",
+        HostValue::Float(_) => "float",
+        HostValue::Str(_) => "str",
+        HostValue::Bytes(_) => "bytes",
+        HostValue::List(_) => "list[Any]",
+        HostValue::Dict(_) => "dict[str, Any]",
+        HostValue::Record { .. } | HostValue::Tuple(_) => "tuple[Any, ...]",
+        HostValue::Object { class, .. } => class,
+        _ => "Any",
+    }
+}
+
 impl Vm {
     /// The host module and attribute of call name `call` (the module whose
     /// name is its longest prefix, else the builtins `""`).
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn host_owner(&self, call: &str) -> Option<(Arc<HostModule>, String)> {
+    fn host_owner(&self, call: &str) -> Option<(Arc<RegisteredHostModule>, String)> {
         let m = self
             .host
             .host_modules
             .iter()
             .filter(|m| {
-                m.name.is_empty()
-                    || (call.len() > m.name.len()
-                        && call.starts_with(m.name.as_str())
-                        && call.as_bytes()[m.name.len()] == b'.')
+                m.def.name.is_empty()
+                    || (call.len() > m.def.name.len()
+                        && call.starts_with(m.def.name.as_str())
+                        && call.as_bytes()[m.def.name.len()] == b'.')
             })
-            .max_by_key(|m| m.name.len())?;
-        let attr = if m.name.is_empty() {
+            .max_by_key(|m| m.def.name.len())?;
+        let attr = if m.def.name.is_empty() {
             call
         } else {
-            &call[m.name.len() + 1..]
+            &call[m.def.name.len() + 1..]
         };
         Some((Arc::clone(m), String::from(attr)))
     }
 
-    /// Part `i` (0: the stub, 1: the docstring) of the help entry of
-    /// attribute `attr` (`""`: the module itself) of host module `m`. The
-    /// entries are the last item of the definition's `spec`: a dict from
-    /// attribute to `[stub, doc]`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn help_part(m: &HostModule, attr: &str, i: usize) -> Option<String> {
-        let HostValue::List(spec) = &m.spec else {
-            return None;
-        };
-        let Some(HostValue::Dict(entries)) = spec.last() else {
-            return None;
-        };
-        let (_, HostValue::List(parts)) = entries.iter().find(|(k, _)| k == attr)? else {
-            return None;
-        };
-        match parts.get(i) {
-            Some(HostValue::Str(s)) if !s.is_empty() => Some(s.clone()),
-            _ => None,
-        }
-    }
-
-    /// `__doc__` (`i == 1`) or the stub (`i == 0`) of host function `f`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn hostfn_help(&self, f: Value, i: usize) -> Option<String> {
+    /// `__doc__` of host function or method `f`, read directly from its
+    /// module definition without rendering a stub.
+    pub(crate) fn hostfn_doc(&self, f: Value) -> Option<String> {
         let call = self.str_ref(self.vslot(f, hostfn_slot::CALL_NAME));
         let (m, attr) = self.host_owner(call)?;
-        Vm::help_part(&m, &attr, i)
+        let sig = if let Some((cls, meth)) = attr.split_once('.') {
+            m.def
+                .classes
+                .iter()
+                .find(|c| c.name == cls)
+                .and_then(|c| c.methods.iter().find(|s| s.name == meth))
+        } else {
+            m.def.functions.iter().find(|s| s.name == attr)
+        }?;
+        (!sig.doc.is_empty()).then(|| sig.doc.clone())
     }
 
     /// `__module__` of host function `f`: its host module, or `builtins`.
@@ -2439,29 +2714,64 @@ impl Vm {
     pub(crate) fn hostfn_module(&self, f: Value) -> String {
         let call = self.str_ref(self.vslot(f, hostfn_slot::CALL_NAME));
         match self.host_owner(call) {
-            Some((m, _)) if !m.name.is_empty() => m.name.clone(),
+            Some((m, _)) if !m.def.name.is_empty() => m.def.name.clone(),
             _ => String::from("builtins"),
         }
     }
 }
 
+/// Renders the stub for attribute `attr` of host module `m` (a function,
+/// class, method or exception), if defined.
+fn attr_stub(m: &HostModule, attr: &str) -> Option<String> {
+    if let Some((cls, meth)) = attr.split_once('.') {
+        let sig = m
+            .classes
+            .iter()
+            .find(|c| c.name == cls)?
+            .methods
+            .iter()
+            .find(|s| s.name == meth)?;
+        let mut out = String::new();
+        write_sig_stub(&mut out, sig, Some("self"), "");
+        return Some(out);
+    }
+    if let Some(sig) = m.functions.iter().find(|s| s.name == attr) {
+        let mut out = String::new();
+        write_sig_stub(&mut out, sig, None, "");
+        return Some(out);
+    }
+    if let Some(c) = m.classes.iter().find(|c| c.name == attr) {
+        let mut out = String::new();
+        write_class_stub(&mut out, c);
+        return Some(out);
+    }
+    if let Some(e) = m.exceptions.iter().find(|e| e.name == attr) {
+        let mut out = String::new();
+        write_exception_stub(&mut out, e);
+        return Some(out);
+    }
+    None
+}
+
 /// `_mm.host_help(obj)`: the stub of a host function, class, exception or
-/// module, or `None` for anything else (`help()` prints it).
+/// module, or `None` for anything else (`help()` prints it). Rendered lazily
+/// on demand from the registered [`HostModule`].
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mm_host_help(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let obj = vm.arg(&a, 0);
     let text = if obj.is_obj_kind(ty::HOSTFN as u8) {
-        vm.hostfn_help(obj, 0)
+        let call = vm.str_ref(vm.vslot(obj, hostfn_slot::CALL_NAME));
+        vm.host_owner(call)
+            .and_then(|(m, attr)| attr_stub(&m.def, &attr))
     } else if obj.is_obj_kind(ty::MODULE as u8) {
         let name = vm.module_name(obj);
         vm.host
             .host_modules
             .iter()
-            .find(|m| m.name == name)
-            .and_then(|m| Vm::help_part(m, "", 0))
+            .find(|m| m.def.name == name)
+            .map(|m| render_module_stub(&m.def))
     } else {
-        // A typed function or a class the host defined: its key in
-        // `_host_defs`.
+        // A host class or exception class: its key in `_host_defs`.
         let defs = vm
             .find_interned("_host_defs")
             .and_then(|k| vm.dict_get_str(vm.code.prelude_globals, k));
@@ -2473,7 +2783,7 @@ pub(crate) fn mm_host_help(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         });
         key.filter(|&k| Vm::is_str(k)).and_then(|k| {
             let (m, attr) = vm.host_owner(vm.str_ref(k))?;
-            Vm::help_part(&m, &attr, 0)
+            attr_stub(&m.def, &attr)
         })
     };
     match text {
@@ -2482,28 +2792,128 @@ pub(crate) fn mm_host_help(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     }
 }
 
-/// `_mm.rec_new(spec, *args, **kwds)`, a host record class's `__new__` bound
-/// to `(name, fields)` (`Vm::record_class`): the prelude's `_rec_new_py`
-/// with the same arguments. Native, so a class needs no prelude function
-/// built: every cell that meets a record after a restore makes its class
-/// again, and a prelude `__new__` would be built again with it; the
-/// prelude's is built only when a record class is called.
+/// `_mm.rec_new(spec, *args, **kwds)`, a host class or host record class's
+/// `__new__` bound to `(name, fields)`: binds arguments by position and
+/// keyword with CPython's rules and messages, validates `cls` is `tuple` or
+/// a `tuple` subclass, and allocates the instance directly in Rust.
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn rec_new(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let func = vm.prelude_fn("_rec_new_py")?;
-    let args: Vec<Value> = (0..a.n).map(|i| vm.arg_o(&a, i)).collect();
-    let kw = match vm.kwarg(&a, 0) {
-        Value::UNDEFINED => Value::NONE,
-        d => d,
+    if a.n == 0 {
+        return Err(vm.err(T::TypeError, "rec_new() missing spec"));
+    }
+    let spec = vm.arg_o(&a, 0);
+    if !spec.is_obj_kind(ty::TUPLE as u8) || vm.tuple_len(spec) != 2 {
+        return Err(vm.err(T::TypeError, "invalid record __new__ spec"));
+    }
+    let cname = vm.vslot(spec, 0);
+    let field_names = vm.vslot(spec, 1);
+    if !Vm::is_str(cname) || !field_names.is_obj_kind(ty::TUPLE as u8) {
+        return Err(vm.err(T::TypeError, "invalid record __new__ spec"));
+    }
+    let nfields = vm.tuple_len(field_names);
+    let kw = vm.kwarg(&a, 0);
+    let (cls, vals) = if kw == Value::UNDEFINED && a.n as usize == 2 + nfields {
+        // Positional fast path: exact arity, no kwargs.
+        let cls = vm.arg_o(&a, 1);
+        let vals: Vec<Value> = (0..nfields)
+            .map(|i| vm.arg_o(&a, u32::try_from(2 + i).unwrap_or(u32::MAX)))
+            .collect();
+        (cls, vals)
+    } else {
+        let scratch = (a.base + a.n).max(if a.kw == u32::MAX { 0 } else { a.kw + 1 }) as usize;
+        // Charge stack slots before allocating `fields`/`names` (forged snapshot safety).
+        vm.ensure_stack(scratch + 1 + nfields + 1)?;
+        let mut fields = Vec::with_capacity(nfields);
+        for i in 0..nfields {
+            let f = vm.vslot(field_names, u32::try_from(i).unwrap_or(u32::MAX));
+            if !Vm::is_str(f) {
+                return Err(vm.err(T::TypeError, "invalid record __new__ spec"));
+            }
+            fields.push(String::from(vm.str_ref(f)));
+        }
+        let cls_param = if fields.iter().any(|f| f == "_cls") {
+            "_host_cls"
+        } else {
+            "_cls"
+        };
+        let mut names = Vec::with_capacity(1 + nfields);
+        names.push(String::from(cls_param));
+        names.extend(fields);
+        let pspec = mm_compile::bytecode::ParamSpec {
+            argcount: u32::try_from(1 + nfields).unwrap_or(u32::MAX),
+            ..mm_compile::bytecode::ParamSpec::default()
+        };
+        let pos: Vec<Value> = (1..a.n).map(|i| vm.arg_o(&a, i)).collect();
+        let mut kws = Vec::new();
+        if kw != Value::UNDEFINED {
+            if !kw.is_obj_kind(ty::DICT as u8) {
+                return Err(vm.err(T::TypeError, "keywords must be a mapping"));
+            }
+            for (k, v) in vm.dict_items_vec(kw) {
+                if !Vm::is_str(k) {
+                    return Err(vm.err(T::TypeError, "keywords must be strings"));
+                }
+                kws.push((k, v));
+            }
+        }
+        let qname = format!("{}.__new__", vm.str_ref(cname));
+        vm.bind_params(
+            &qname,
+            &names,
+            &pspec,
+            Value::NONE,
+            Value::NONE,
+            &pos,
+            &kws,
+            scratch,
+            None,
+        )?;
+        let cls = vm.exec.stack[scratch];
+        let vals = vm.exec.stack[scratch + 1..scratch + 1 + nfields].to_vec();
+        (cls, vals)
     };
-    vm.exec.request = Some(Request::Call {
-        func,
-        args: args.into(),
-        kw,
-        cont: Cont::None,
-        outer: Cont::None,
-    });
-    Ok(Value::UNDEFINED)
+    let tobj = vm.type_obj(T::tuple);
+    if !Vm::is_type(cls) {
+        let msg = format!(
+            "tuple.__new__(X): X is not a type object ({})",
+            vm.type_name(cls)
+        );
+        return Err(vm.err(T::TypeError, &msg));
+    }
+    if cls != tobj && !(Vm::is_class(cls) && vm.subclass_of(cls, tobj)) {
+        let name = String::from(vm.class_name(cls));
+        let msg = format!("tuple.__new__({name}): {name} is not a subtype of tuple");
+        return Err(vm.err(T::TypeError, &msg));
+    }
+    let tup = vm.alloc_tuple(&vals)?;
+    if cls == tobj {
+        Ok(tup)
+    } else {
+        vm.new_bx(cls, tup)
+    }
+}
+
+/// `_mm.host_field(index, self)`: field property getter for a host class
+/// (`Vm::build_host_class`), bound to the field's index via `ty::BOUND`.
+/// Reads the backing tuple directly (matching `tuple.__getitem__(self, i)`).
+pub(crate) fn host_field(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    let idx = vm.arg_o(&a, 0);
+    let obj = vm.arg_o(&a, 1);
+    let Some(i) = idx.as_int().and_then(|n| usize::try_from(n).ok()) else {
+        return Err(vm.err(T::TypeError, "invalid host field index"));
+    };
+    let tup = vm.unbx(obj);
+    if !tup.is_obj_kind(ty::TUPLE as u8) {
+        let msg = format!(
+            "descriptor '__getitem__' for 'tuple' objects doesn't apply to a '{}' object",
+            vm.type_name(obj)
+        );
+        return Err(vm.err(T::TypeError, &msg));
+    }
+    if i >= vm.tuple_len(tup) {
+        return Err(vm.err(T::IndexError, "tuple index out of range"));
+    }
+    Ok(vm.vslot(tup, u32::try_from(i).unwrap_or(u32::MAX)))
 }
 
 /// Why [`record_names_error`] refuses a record's names.

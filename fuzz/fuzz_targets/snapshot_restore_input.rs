@@ -6,7 +6,6 @@
 use micro_monty::{
     Engine, EngineConfig, HostClass, HostErrorKind, HostException, HostModule, HostParam,
     HostSignature, HostValue, Limits, ParamKind, Progress, Resume, Session, SessionTemplate,
-    SnapshotError,
 };
 use std::sync::OnceLock;
 
@@ -79,9 +78,7 @@ fn config() -> EngineConfig {
     EngineConfig::new().with_limits(Limits::new().with_memory(64 << 20))
 }
 
-/// The engine that takes the base images and restores most inputs: its
-/// module cache holds the host modules' compiled code, which the images
-/// refer to by key (`CODE_HOST`).
+/// The engine that takes the base images and restores most inputs.
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE.get_or_init(|| Engine::new(config()))
@@ -164,16 +161,10 @@ fn session(e: &Engine) -> Session {
 }
 
 /// Valid snapshots of the programs, taken at their first stop (after some
-/// fuel for the parked ones): `[0]` refers to the engine's host code by
-/// key, `[1]` stores it (`Engine::with_host_code_in_snapshots`).
-fn bases() -> &'static [Vec<Vec<u8>>; 2] {
-    static BASES: OnceLock<[Vec<Vec<u8>>; 2]> = OnceLock::new();
-    BASES.get_or_init(|| {
-        [
-            images(engine()),
-            images(&engine().with_host_code_in_snapshots(true)),
-        ]
-    })
+/// fuel for the parked ones).
+fn bases() -> &'static Vec<Vec<u8>> {
+    static BASES: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    BASES.get_or_init(|| images(engine()))
 }
 
 fn images(e: &Engine) -> Vec<Vec<u8>> {
@@ -442,7 +433,7 @@ pub fn run(data: &[u8]) {
         } else {
             pick as usize % (PROGRAMS.len() - 1)
         };
-        let base = &bases()[usize::from(mode & 0x10 != 0)][k];
+        let base = &bases()[k];
         let mut b = match forged.and_then(|phase| forge_stop(base, phase)) {
             Some(f) => f,
             None => base.clone(),
@@ -478,29 +469,7 @@ pub fn run(data: &[u8]) {
         }
         b
     };
-    let restored = e.restore(&bytes);
-    // Bit 5: restore on the other engine too. The cached one takes a
-    // module's code by key when the image's definition is the one it was
-    // built from, the uncached one builds it from the definition; either
-    // way an image whose definition does not build its key is refused.
-    if mode & 0x20 != 0 {
-        let host_code = |r: &Result<Session, SnapshotError>| matches!(r, Err(SnapshotError::Corrupt { what }) if what == "host code");
-        if restored.is_ok() || host_code(&restored) {
-            let other = if mode & 0x08 != 0 {
-                engine()
-            } else {
-                &uncached
-            };
-            let again = other.restore(&bytes);
-            assert!(
-                !(host_code(&restored) ^ host_code(&again)),
-                "host code verdicts differ: {:?} and {:?}",
-                restored.as_ref().err(),
-                again.as_ref().err()
-            );
-        }
-    }
-    let Ok(s) = restored else {
+    let Ok(s) = e.restore(&bytes) else {
         return;
     };
     // Bit 7: the restored session writes its own image, whose restore

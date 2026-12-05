@@ -88,16 +88,11 @@ fn session_with(
 fn restore(vm: &mut Vm) -> Res<Vm> {
     let mut image = Vec::new();
     vm.write_snapshot(&mut image).expect("at a safepoint");
-    let mut no_host_code =
-        |_: &str, _: &HostValue, _: &[String], _: &[u8; 16]| -> Option<Arc<crate::HostProgram>> {
-            None
-        };
     Vm::read_snapshot(
         &mut Reader::new(&image),
         vm.modules.stdlib,
         &crate::vm::NativeBundle::EMPTY,
         None,
-        &mut no_host_code,
         1 << 40,
     )
 }
@@ -468,23 +463,51 @@ fn a_too_large_markers_type_name_is_charged() {
     assert_eq!(read(used - 1).err(), Some(SnapError::TooLarge));
 }
 
-/// A host module's recipe is charged, its table and its strings, as it
-/// is read for the lookup of its code, which gives it back.
+/// A host module is charged its exact owned bytes and traversal workspace
+/// while it is read, matching `Vm::define_host_module`.
 #[test]
-fn a_host_modules_recipe_is_charged_while_it_is_read() {
-    let lines = ["files.Entry", &"x".repeat(1000)];
-    let mut image = Vec::new();
-    put_len(&mut Sink::Buf(&mut image), lines.len());
-    for line in lines {
-        put_bytes(&mut Sink::Buf(&mut image), line.as_bytes());
-    }
-    let held = (2 * size_of::<String>() + 1011) as u64;
-    let read = |mut budget: u64| {
-        read_recipe(&mut Reader::new(&image), &mut budget).map(|(recipe, n)| (recipe, n, budget))
+fn a_host_module_is_charged_exactly_while_it_is_read() {
+    let module = HostModule {
+        name: "files".into(),
+        functions: vec![HostSignature {
+            name: "read".into(),
+            params: vec![HostParam {
+                name: "path".into(),
+                annotation: "str".into(),
+                default: Some(HostValue::List(vec![HostValue::Str("a".into())])),
+                kind: ParamKind::PositionalOrKeyword,
+            }],
+            returns: "str".into(),
+            doc: "Read a file.".into(),
+            dict_as_kwargs: true,
+        }],
+        classes: vec![HostClass {
+            name: "Entry".into(),
+            fields: vec![("path".into(), "str".into())],
+            methods: vec![HostSignature::any("stat")],
+            doc: "An entry.".into(),
+        }],
+        constants: vec![("ROOT".into(), HostValue::Str("/".into()))],
+        exceptions: vec![HostException {
+            name: "Gone".into(),
+            base: HostErrorKind::FileNotFoundError,
+            doc: "Missing.".into(),
+        }],
     };
-    let (recipe, n, left) = read(held).expect("reads");
-    assert_eq!((recipe.len(), n, left), (2, held, 0));
-    assert_eq!(read(held - 1).err(), Some(SnapError::TooLarge));
+    let mut image = Vec::new();
+    let mut host = Vec::new();
+    put_host_module(&mut Sink::Buf(&mut image), &module, &mut host);
+    let read = |mut budget: u64| {
+        let mut host_scratch = 0;
+        read_host_module(&mut Reader::new(&image), &mut budget, &mut host_scratch)
+            .map(|m| (m, budget, host_scratch))
+    };
+    let (m, _, scratch) = read(1 << 20).expect("reads");
+    assert_eq!(m.def, module);
+    let exact = m.bytes + scratch;
+    let (m2, left, _) = read(exact).expect("fits exact budget");
+    assert_eq!((m2.bytes, left), (m.bytes, 0));
+    assert_eq!(read(exact - 1).err(), Some(SnapError::TooLarge));
 }
 
 #[test]
@@ -544,7 +567,6 @@ fn reset_keeps_the_images_scheduler_phase() {
             old.modules.stdlib,
             &crate::vm::NativeBundle::EMPTY,
             None,
-            &mut |_, _, _, _| None,
             1 << 40,
             check,
         )
@@ -582,7 +604,6 @@ fn a_restore_charges_at_least_what_it_rebuilt() {
             vm.modules.stdlib,
             &crate::vm::NativeBundle::EMPTY,
             None,
-            &mut |_, _, _, _| None,
             1 << 40,
             check,
         )
@@ -641,7 +662,6 @@ fn a_stored_code_is_not_under_a_prelude_units_source() {
     vm.code.sources.push(Source {
         name: "other.py".into(),
         text: String::new(),
-        host: None,
         unit: None,
         reclaim_index: 0,
     });
@@ -654,16 +674,11 @@ fn a_stored_code_is_not_under_a_prelude_units_source() {
         .find(|&i| image[i] != moved[i])
         .expect("the source field");
     image[at..at + 4].copy_from_slice(&unit.to_le_bytes());
-    let mut no_host_code =
-        |_: &str, _: &HostValue, _: &[String], _: &[u8; 16]| -> Option<Arc<crate::HostProgram>> {
-            None
-        };
     let read = Vm::read_snapshot(
         &mut Reader::new(&image),
         vm.modules.stdlib,
         &crate::vm::NativeBundle::EMPTY,
         None,
-        &mut no_host_code,
         1 << 40,
     );
     assert_eq!(read.err(), Some(SnapError::Corrupt("code table")));
@@ -893,13 +908,9 @@ fn a_bundled_module_enters_inside_its_codes() {
 #[test]
 fn the_next_call_id_is_above_every_id_handed_out() {
     let mut vm = Vm::new(VmConfig::default()).expect("vm");
+    let module = HostModule::untyped("", &["ask"]);
     vm.define_host_module(crate::HostDefinition {
-        name: "",
-        attrs: &["ask"],
-        constants: &[],
-        spec: HostValue::None,
-        program: None,
-        data: &HostValue::None,
+        module: &module,
         typed: &[],
         calls: &[],
     })
@@ -2211,16 +2222,11 @@ fn cancel_images(src: &str) -> [Vec<u8>; 3] {
 /// `image` restored.
 #[cfg(feature = "asyncio")]
 fn restore_image(image: &[u8]) -> Vm {
-    let mut no_host_code =
-        |_: &str, _: &HostValue, _: &[String], _: &[u8; 16]| -> Option<Arc<crate::HostProgram>> {
-            None
-        };
     Vm::read_snapshot(
         &mut Reader::new(image),
         bundled(),
         &crate::vm::NativeBundle::EMPTY,
         None,
-        &mut no_host_code,
         1 << 40,
     )
     .expect("the image restores")
@@ -2905,16 +2911,11 @@ fn forged_gather(forge: impl Fn(&mut Vm, usize, Value, Value)) -> Vm {
 fn finish_unchecked(vm: &mut Vm) {
     let mut image = Vec::new();
     vm.write_snapshot(&mut image).expect("at a safepoint");
-    let mut no_host_code =
-        |_: &str, _: &HostValue, _: &[String], _: &[u8; 16]| -> Option<Arc<crate::HostProgram>> {
-            None
-        };
     let mut vm = Vm::read_snapshot_trusted(
         &mut Reader::new(&image),
         bundled(),
         &crate::vm::NativeBundle::EMPTY,
         None,
-        &mut no_host_code,
         1 << 40,
     )
     .expect("reads");
@@ -3302,13 +3303,9 @@ fn an_object_keeps_its_types_layout() {
 #[test]
 fn a_host_functions_binding_fits_its_parameters() {
     let mut vm = Vm::new(VmConfig::default()).expect("vm");
+    let module = HostModule::untyped("", &["ask"]);
     vm.define_host_module(crate::HostDefinition {
-        name: "",
-        attrs: &["ask"],
-        constants: &[],
-        spec: HostValue::None,
-        program: None,
-        data: &HostValue::None,
+        module: &module,
         typed: &[],
         calls: &[],
     })

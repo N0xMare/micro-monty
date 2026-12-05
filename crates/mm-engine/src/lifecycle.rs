@@ -9,7 +9,7 @@ use mm_core::{ObjectCursor, Ref, Value, copy_vec};
 
 use crate::class::{Shape, inst};
 use crate::generator::g;
-use crate::host::HostModule;
+use crate::host::RegisteredHostModule;
 use crate::types::ty;
 use crate::vm::{CodeObj, Frame, Ic, Raised, Ready, Source, TICKS, Task, Vm, exc_slot, fn_slot};
 
@@ -195,7 +195,6 @@ impl Vm {
         self.reset_ticks();
         self.host.deadline = old.host.deadline;
         self.host.park = Arc::clone(&old.host.park);
-        self.host.host_code_in_snapshots = old.host.host_code_in_snapshots;
         self.modules.known_modules = old.modules.known_modules;
         self.host.host_args = old.host.host_args;
         Ok(())
@@ -261,7 +260,7 @@ impl Vm {
             + self.code.ics.capacity() * size_of::<Ic>()
             + self.code.synth.capacity() * size_of::<u32>()
             + self.code.shapes.capacity() * size_of::<Shape>()
-            + self.host.host_modules.capacity() * size_of::<Arc<HostModule>>()) as u64
+            + self.host.host_modules.capacity() * size_of::<Arc<RegisteredHostModule>>()) as u64
             + Self::fixed_bytes(self.modules.stdlib.len())
             + self.modules.std_scratch
             + self.host.host_modules.iter().map(|m| m.bytes).sum::<u64>()

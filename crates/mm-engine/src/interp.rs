@@ -4106,31 +4106,50 @@ impl Vm {
                     op::STA_GLOBAL => {
                         let slot = icb + (wx!() & 0xffff);
                         // A deleted global's entry has an `UNDEFINED` key.
-                        let hit = match self.code.ics[slot] {
-                            Ic::Global {
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            if let Ic::Global {
                                 version,
                                 entries,
                                 idx,
-                            } if version == self.code.gver => {
-                                self.heap.set_guarded_live(entries, 2 * idx, acc)
-                            }
-                            _ => false,
-                        };
-                        if !hit {
-                            let name = code.names[wu1!()];
-                            let g = self.globals_of(code);
-                            tri!(self.dict_set(g, name, acc));
-                            if let Some(e) = tri!(self.dict_find_entry(g, name))
-                                && let Some(entries) = self.dict_entries(g)
+                            } = self.code.ics[slot]
+                                && version == self.code.gver
+                                && self.heap.set_guarded_live(entries, 2 * idx, acc)
                             {
-                                self.code.ics[slot] = Ic::Global {
-                                    version: self.code.gver,
-                                    entries,
-                                    idx: e,
-                                };
+                                pc += 2;
+                                continue;
                             }
+                            tri!(self.store_global_slow(code, wu1!(), slot, acc));
+                            pc += 2;
                         }
-                        pc += 2;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let hit = match self.code.ics[slot] {
+                                Ic::Global {
+                                    version,
+                                    entries,
+                                    idx,
+                                } if version == self.code.gver => {
+                                    self.heap.set_guarded_live(entries, 2 * idx, acc)
+                                }
+                                _ => false,
+                            };
+                            if !hit {
+                                let name = code.names[wu1!()];
+                                let g = self.globals_of(code);
+                                tri!(self.dict_set(g, name, acc));
+                                if let Some(e) = tri!(self.dict_find_entry(g, name))
+                                    && let Some(entries) = self.dict_entries(g)
+                                {
+                                    self.code.ics[slot] = Ic::Global {
+                                        version: self.code.gver,
+                                        entries,
+                                        idx: e,
+                                    };
+                                }
+                            }
+                            pc += 2;
+                        }
                     }
                     // A deref of anything but a cell (only bytecode the
                     // compiler never emits) raises in `dispatch_rare`.
@@ -4640,23 +4659,45 @@ impl Vm {
                     }
                     op::FORMAT => {
                         let conv = u8::try_from(wa!()).unwrap_or(u8::MAX);
-                        let r = self.convert(acc, conv).and_then(|v| {
-                            if Vm::is_str(v) {
-                                Ok(v)
-                            } else if let Some(i) = v.as_int() {
-                                self.int_str(i)
-                            } else {
-                                let s = self.format(v, FormatSpec::Text(""))?;
-                                self.new_str(&s)
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            let r = self.format_op(acc, conv);
+                            match r {
+                                Ok(v) if v != Value::UNDEFINED => {
+                                    acc = v;
+                                    pc += 1;
+                                }
+                                r => {
+                                    let empty = tri!(self.intern_hot(""));
+                                    op_result!(
+                                        r,
+                                        2,
+                                        Cont::None,
+                                        ("_op_fmt", &[acc, smi(conv as usize), empty])
+                                    );
+                                }
                             }
-                        });
-                        let empty = tri!(self.intern_hot(""));
-                        op_result!(
-                            r,
-                            2,
-                            Cont::None,
-                            ("_op_fmt", &[acc, smi(conv as usize), empty])
-                        );
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let r = self.convert(acc, conv).and_then(|v| {
+                                if Vm::is_str(v) {
+                                    Ok(v)
+                                } else if let Some(i) = v.as_int() {
+                                    self.int_str(i)
+                                } else {
+                                    let s = self.format(v, FormatSpec::Text(""))?;
+                                    self.new_str(&s)
+                                }
+                            });
+                            let empty = tri!(self.intern_hot(""));
+                            op_result!(
+                                r,
+                                2,
+                                Cont::None,
+                                ("_op_fmt", &[acc, smi(conv as usize), empty])
+                            );
+                        }
                     }
                     op::GET_ATTR => {
                         let slot = icb + (wx!() & 0xffff);
@@ -4714,7 +4755,7 @@ impl Vm {
                                 r => op_unit!(r.map(|_| ()), 6, ("_unreachable", &[])),
                             }
                         } else {
-                            let set = if self.writes_shared(code) {
+                            let set = if Vm::writes_shared(code) {
                                 self.setattr(o, name, acc)
                             } else {
                                 self.guest_setattr(o, name, acc)
@@ -5040,6 +5081,49 @@ impl Vm {
                     }
                 }
             }
+        }
+    }
+
+    /// Slow path of `op::STA_GLOBAL` on IC miss, kept out of [`Self::dispatch`]
+    /// on wasm32 so Cranelift keeps the linear-memory base in a register.
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn store_global_slow(
+        &mut self,
+        code: &CodeObj,
+        name_idx: usize,
+        slot: usize,
+        acc: Value,
+    ) -> Result<(), Raised> {
+        let name = code.names[name_idx];
+        let g = self.globals_of(code);
+        self.dict_set(g, name, acc)?;
+        if let Some(e) = self.dict_find_entry(g, name)?
+            && let Some(entries) = self.dict_entries(g)
+        {
+            self.code.ics[slot] = Ic::Global {
+                version: self.code.gver,
+                entries,
+                idx: e,
+            };
+        }
+        Ok(())
+    }
+
+    /// Body of `op::FORMAT`, kept out of [`Self::dispatch`] on wasm32 so its
+    /// temporary `String` does not push the dispatch frame over Cranelift's
+    /// register-pressure threshold.
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn format_op(&mut self, acc: Value, conv: u8) -> Result<Value, Raised> {
+        let v = self.convert(acc, conv)?;
+        if Vm::is_str(v) {
+            Ok(v)
+        } else if let Some(i) = v.as_int() {
+            self.int_str(i)
+        } else {
+            let s = self.format(v, FormatSpec::Text(""))?;
+            self.new_str(&s)
         }
     }
 
@@ -5472,7 +5556,7 @@ impl Vm {
             }
             op::DEL_ATTR => {
                 let name = code.names[opd!(0)];
-                let del = if self.writes_shared(code) {
+                let del = if Vm::writes_shared(code) {
                     self.delattr(acc, name)
                 } else {
                     self.guest_delattr(acc, name)

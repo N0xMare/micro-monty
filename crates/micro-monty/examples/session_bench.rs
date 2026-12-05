@@ -288,9 +288,8 @@ fn sdk() -> HostModule {
     }
 }
 
-fn engine(code_in_images: bool) -> Engine {
+fn engine() -> Engine {
     Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(256 << 20)))
-        .with_host_code_in_snapshots(code_in_images)
 }
 
 fn median_ms(mut v: Vec<f64>) -> f64 {
@@ -310,12 +309,12 @@ fn define() -> Result<(), String> {
     for (name, module, reps) in shapes {
         let mut cold = Vec::new();
         for _ in 0..reps {
-            let mut s = Session::new(&engine(true)).map_err(|e| e.traceback)?;
+            let mut s = Session::new(&engine()).map_err(|e| e.traceback)?;
             let start = Instant::now();
             s.define(&module).map_err(|e| e.to_string())?;
             cold.push(start.elapsed().as_secs_f64() * 1e3);
         }
-        let warm_engine = engine(true);
+        let warm_engine = engine();
         let mut warm = Vec::new();
         for _ in 0..=reps {
             let mut s = Session::new(&warm_engine).map_err(|e| e.traceback)?;
@@ -324,30 +323,23 @@ fn define() -> Result<(), String> {
             warm.push(start.elapsed().as_secs_f64() * 1e3);
         }
         warm.remove(0);
-        let mut bytes = Vec::new();
+        let e = engine();
+        let mut s = Session::new(&e).map_err(|e| e.traceback)?;
+        let empty = s.snapshot().map_err(|e| e.to_string())?.len();
+        s.define(&module).map_err(|e| e.to_string())?;
+        let image = s.snapshot().map_err(|e| e.to_string())?;
+        let bytes = image.len() - empty;
         let mut restore = Vec::new();
-        for stored in [true, false] {
-            let e = engine(stored);
-            let mut s = Session::new(&e).map_err(|e| e.traceback)?;
-            let empty = s.snapshot().map_err(|e| e.to_string())?.len();
-            s.define(&module).map_err(|e| e.to_string())?;
-            let image = s.snapshot().map_err(|e| e.to_string())?;
-            bytes.push(image.len() - empty);
-            if stored {
-                for _ in 0..reps {
-                    let fresh = engine(true);
-                    let start = Instant::now();
-                    black_box(fresh.restore(&image).map_err(|e| e.to_string())?);
-                    restore.push(start.elapsed().as_secs_f64() * 1e3);
-                }
-            }
+        for _ in 0..reps {
+            let fresh = engine();
+            let start = Instant::now();
+            black_box(fresh.restore(&image).map_err(|e| e.to_string())?);
+            restore.push(start.elapsed().as_secs_f64() * 1e3);
         }
         println!(
-            "[M] define {name}: cold_ms={:.3} warm_ms={:.3} image_added_bytes stored={} keyed={} restore_ms={:.3}",
+            "[M] define {name}: cold_ms={:.3} warm_ms={:.3} image_added_bytes={bytes} restore_ms={:.3}",
             median_ms(cold),
             median_ms(warm),
-            bytes[0],
-            bytes[1],
             median_ms(restore)
         );
     }
@@ -375,7 +367,7 @@ fn calls() -> Result<(), String> {
         ..HostModule::default()
     };
     let run = |call: &str| -> Result<(u64, f64), String> {
-        let mut s = Session::new(&engine(true)).map_err(|e| e.traceback)?;
+        let mut s = Session::new(&engine()).map_err(|e| e.traceback)?;
         s.define(&module).map_err(|e| e.to_string())?;
         let code = s
             .compile(&format!("for i in range({N}):\n    {call}\n"), "calls.py")

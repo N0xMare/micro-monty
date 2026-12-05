@@ -17,9 +17,9 @@ use std::{
 };
 
 use micro_monty::{
-    DefineError, Engine, EngineConfig, HintGroup, HostError, HostErrorKind, HostException,
-    HostModule, HostParam, HostSignature, HostValue, Limits, ParamKind, ParkReason, Phase,
-    Progress, Resume, ResumeError, SessionSettings, SnapshotError, TextCut,
+    DefineError, Engine, EngineConfig, HintGroup, HostClass, HostError, HostErrorKind,
+    HostException, HostModule, HostParam, HostSignature, HostValue, Limits, ParamKind, ParkReason,
+    Phase, Progress, Resume, ResumeError, SessionSettings, SnapshotError, TextCut,
 };
 use mm_wasm_host::{Error, Runtime, RuntimeConfig, SessionOptions, SessionTemplate};
 
@@ -52,7 +52,18 @@ fn module() -> HostModule {
             },
             HostSignature::any("fetch"),
         ],
-        classes: Vec::new(),
+        classes: vec![HostClass {
+            name: "Item".into(),
+            fields: vec![("path".into(), "str".into()), ("size".into(), "int".into())],
+            methods: vec![HostSignature {
+                name: "head".into(),
+                params: vec![param("n", "int")],
+                returns: "str".into(),
+                doc: "Read head.".into(),
+                dict_as_kwargs: false,
+            }],
+            doc: "An item.".into(),
+        }],
         constants: vec![("VERSION".into(), HostValue::Int(3))],
         exceptions: vec![HostException {
             name: "ToolError".into(),
@@ -65,6 +76,8 @@ fn module() -> HostModule {
 const CELL: &str = "\
 import tools
 r = tools.search({'query': 'q', 'limit': 2})
+it = tools.Item('a', 3)
+print('item', it.path, it.size, repr(it), it.head(2))
 try:
     tools.fetch('x')
 except tools.ToolError as e:
@@ -98,6 +111,9 @@ fn transcript(steps: &mut Vec<String>, p: &Progress) -> Option<Resume> {
     match p {
         Progress::HostCall { name, .. } if name == "tools.search" => {
             Some(Resume::Value(HostValue::List(vec![HostValue::Int(1)])))
+        }
+        Progress::HostCall { name, .. } if name == "tools.Item.head" => {
+            Some(Resume::Value(HostValue::Str("ab".into())))
         }
         Progress::HostCall { .. } => Some(Resume::Error(HostError {
             kind: HostErrorKind::Exception,
@@ -316,7 +332,7 @@ fn the_guest_matches_the_native_facade() {
         native_wanted.iter().any(|w| *w > 5_000),
         "the big int parked before starting: {native_wanted:?}"
     );
-    assert_eq!(native_log.len(), 2);
+    assert_eq!(native_log.len(), 3);
     assert!(
         native_stubs
             .iter()

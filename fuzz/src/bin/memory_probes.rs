@@ -18,8 +18,8 @@
 mod memory_meter;
 
 use micro_monty::{
-    Engine, EngineConfig, HostClass, HostModule, HostParam, HostSignature, HostValue, Limits,
-    ParamKind, Progress, Resume, Session, SnapshotError,
+    Engine, EngineConfig, HostClass, HostErrorKind, HostException, HostModule, HostParam,
+    HostSignature, HostValue, Limits, ParamKind, Progress, Resume, Session, SnapshotError,
 };
 
 #[global_allocator]
@@ -134,10 +134,8 @@ fn restore_heaps() -> usize {
 /// Sessions under `COUNT_LIMIT`, stopped where their images hold
 /// frames, stacks, continuations, shapes, tasks, host futures, host
 /// values and bundled code. The last also defines a typed host module
-/// with a class, whose image keeps its program's key and recipe (typed
-/// functions alone compile none): restored without the engine that built
-/// that program, it is refused at the host code, so its sweep covers the
-/// host modules.
+/// with a class and exception, so its sweep covers the typed host-module
+/// decoder (`read_host_module`).
 const SESSIONS: [&str; 7] = [
     // Idle, with classes, closures, bundled modules and host constants.
     "import bisect, h\n\
@@ -173,17 +171,12 @@ const SESSIONS: [&str; 7] = [
 const TYPED: usize = 6;
 
 /// The engine part of a facade image: what follows the facade's header,
-/// without the checksum. It restores, or with `typed` is refused only at
-/// the host code (`SESSIONS`).
-fn engine_part(image: &[u8], typed: bool) -> &[u8] {
+/// without the checksum.
+fn engine_part(image: &[u8]) -> &[u8] {
     let body = &image[..image.len() - 8];
-    let expected = |r: Result<(), mm_engine::SnapError>| match r {
-        Ok(()) => !typed,
-        Err(e) => typed && e == mm_engine::SnapError::Corrupt("host code"),
-    };
     (44..body.len())
         .map(|o| &body[o..])
-        .find(|vm| expected(restore_vm(vm)))
+        .find(|vm| restore_vm(vm).is_ok())
         .expect("an engine image")
 }
 
@@ -193,7 +186,6 @@ fn restore_vm(image: &[u8]) -> Result<(), mm_engine::SnapError> {
         mm_stdlib::MODULES,
         &mm_natives::BUNDLE,
         None,
-        &mut |_, _, _, _| None,
         COUNT_LIMIT,
     )
     .map(drop)
@@ -269,6 +261,11 @@ fn restore_counts() -> usize {
                     methods: Vec::new(),
                     doc: String::new(),
                 }],
+                exceptions: vec![HostException {
+                    name: "Gone".into(),
+                    base: HostErrorKind::FileNotFoundError,
+                    doc: String::new(),
+                }],
                 ..HostModule::untyped("files", &[])
             })
             .expect("typed host module");
@@ -287,7 +284,7 @@ fn restore_counts() -> usize {
         }
         let image = s.snapshot().expect("snapshot");
         drop(s);
-        let vm = engine_part(&image, k == TYPED);
+        let vm = engine_part(&image);
         let mut r = mm_core::Reader::new(vm);
         let heap = mm_core::Heap::read_snapshot(&mut r, COUNT_LIMIT).expect("heap");
         let state = vm.len() - r.remaining();

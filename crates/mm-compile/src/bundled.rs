@@ -34,6 +34,7 @@ const CORE: &[&str] = &[
     "host_help",
     "os_function",
     "rec_new",
+    "host_field",
     "locals",
     "nest",
 ];

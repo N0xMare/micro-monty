@@ -3752,7 +3752,7 @@ impl Vm {
                 Some(self.new_str(&m)?)
             }
             (T::function, "__doc__") if obj.is_obj_kind(ty::HOSTFN as u8) => {
-                Some(match self.hostfn_help(obj, 1) {
+                Some(match self.hostfn_doc(obj) {
                     Some(d) => self.new_str(&d)?,
                     None => Value::NONE,
                 })
@@ -3916,7 +3916,7 @@ impl Vm {
     }
 
     /// Whether class `c` is one every reset shares: it carries the mark,
-    /// set when a host definition makes it ([`Vm::share_host_def`]), when
+    /// set when a host definition makes it (`Vm::define_host_module`), when
     /// a host record's class is made (`Vm::record_class`) and when the
     /// prelude's unit builds it (`Vm::build_unit`).
     #[inline]
@@ -3940,22 +3940,19 @@ impl Vm {
     }
 
     /// Whether function `f`'s code is the prelude's: loaded from its
-    /// source. Two kinds run in the prelude's globals and are not: a typed
-    /// host module's (`Vm::define_host_module`) and what `_mm.signature` made
-    /// (`Vm::add_code`: a typed host function, a dataclass's `__init__`,
-    /// a namedtuple's `__new__`).
+    /// source. Functions `_mm.signature` made (`Vm::add_code`: a dataclass's
+    /// `__init__`, a namedtuple's `__new__`) run in the prelude's globals
+    /// without a source.
     pub(crate) fn is_prelude_fn(&self, f: Value) -> bool {
-        self.fn_source(f).is_some_and(|s| s.host.is_none())
+        self.fn_source(f).is_some()
     }
 
-    /// Whether function `f` is a host definition's: its code is a typed
-    /// host module's, or it is one `_mm.signature` made for it (marked,
-    /// [`Vm::share_host_def`]). A dataclass's `__init__` and a
-    /// namedtuple's `__new__` are neither: they are the guest's own.
+    /// Whether function `f` is a host definition's (marked shared).
+    /// A dataclass's `__init__` and a namedtuple's `__new__` are the
+    /// guest's own.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn is_host_fn(&self, f: Value) -> bool {
-        f.is_obj_kind(ty::FUNC as u8)
-            && (self.is_marked_shared(f) || self.fn_source(f).is_some_and(|s| s.host.is_some()))
+        f.is_obj_kind(ty::FUNC as u8) && self.is_marked_shared(f)
     }
 
     /// Whether every reset of the session shares function `f`.
@@ -3975,8 +3972,7 @@ impl Vm {
         self.code.sources.get(c.source as usize)
     }
 
-    /// Whether `v` carries the mark of a host definition
-    /// ([`Vm::share_host_def`]).
+    /// Whether `v` carries the mark of a host definition (`Vm::mark_shared`).
     pub(crate) fn is_marked_shared(&self, v: Value) -> bool {
         v.as_obj()
             .and_then(|r| self.heap.header(r).ok())
@@ -3984,19 +3980,12 @@ impl Vm {
     }
 
     /// Whether `code`'s attribute writes may change what every reset
-    /// shares: a prelude unit's top level (`_StructSeq.__name__ = ...`)
-    /// and a host module's definitions, which name and document what they
-    /// make. A prelude function's may not: its `self.x = v` is the
-    /// guest's write when the guest chose `self`
+    /// shares: a prelude unit's top level (`_StructSeq.__name__ = ...`).
+    /// A prelude function's may not: its `self.x = v` is the guest's write
+    /// when the guest chose `self`
     /// (`json.JSONEncoder.__init__(read, default=f)`).
-    pub(crate) fn writes_shared(&self, code: &crate::vm::CodeObj) -> bool {
-        code.gslot == GSLOT_PRELUDE
-            && (code.name == Value::NONE
-                || self
-                    .code
-                    .sources
-                    .get(code.source as usize)
-                    .is_some_and(|s| s.host.is_some()))
+    pub(crate) fn writes_shared(code: &crate::vm::CodeObj) -> bool {
+        code.gslot == GSLOT_PRELUDE && code.name == Value::NONE
     }
 
     /// `obj.name = v` by guest code ([`Vm::refuse_shared_change`]).

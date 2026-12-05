@@ -6,8 +6,7 @@
 //! [`SnapshotError::Incompatible`] instead of misreading them.
 
 use crate::{
-    Engine, HostValue, ParkReason, Progress, Session, SnapshotError, build_id, host_defs,
-    test_hooks,
+    Engine, HostValue, ParkReason, Progress, Session, SnapshotError, build_id, test_hooks,
 };
 use mm_engine::{FutureStatus, SnapError, Stopped, Vm};
 
@@ -30,18 +29,6 @@ pub fn image_build_id(image: &[u8]) -> Option<[u8; 32]> {
         return None;
     }
     image.get(10..42)?.try_into().ok()
-}
-
-/// What identifies a host module's generated source `src`: two independent
-/// 64-bit hashes of it. Images store it for each host module whose code the
-/// Engine shares, and a restore takes or rebuilds that code by it (with the
-/// code hash the image also stores, `HostProgram::code`).
-pub(crate) fn host_key(src: &str) -> [u8; 16] {
-    let b = src.as_bytes();
-    let mut k = [0; 16];
-    k[..8].copy_from_slice(&mm_core::hash_bytes(b).to_le_bytes());
-    k[8..].copy_from_slice(&mm_core::xxh64(b, b.len() as u64).to_le_bytes());
-    k
 }
 
 /// A session as an image holds it: the engine's state, and what the
@@ -180,8 +167,7 @@ pub(crate) fn read(engine: &Engine, bytes: &[u8], trusted: bool) -> Result<Image
         &mut r,
         mm_stdlib::MODULES,
         &mm_natives::BUNDLE,
-        cache.clone(),
-        &mut |name, spec, _, _| host_defs::rebuild_host_program(cache.as_ref(), name, spec),
+        cache,
         engine.config.limits.memory,
     )
     .map_err(snap_error)?;

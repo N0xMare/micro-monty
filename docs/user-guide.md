@@ -319,26 +319,15 @@ session.define(&HostModule::untyped("fs.meta", &["stat"]))?;      // also the at
   functions or 90 classes on the wasm guest \[E\]) splits its surface
   into modules and checks its own deadline between `define` calls.
 - **Size.** A module may have any number of functions, classes and
-  exceptions that fit the memory limit and, for classes and exceptions,
-  the compiler's 65,535 code objects a program: at the default limits,
-  100,000 typed functions define (in 6.8 s; 150,000 raise `MemoryError`)
-  and 4,095 such classes \[M\]. The Python that classes and exceptions
-  are made of is compiled once per `Engine` and reused by later sessions
-  of that Engine and its clones: `Session::new` plus `define` of 100 such
-  classes takes about 5.9 ms warm, against 39 ms cold \[M\].
+  exceptions that fit the memory limit. Host functions, classes and
+  exceptions are built natively in the engine with zero generated Python
+  source and zero compilation overhead, and `.pyi` stubs are rendered
+  lazily only when `stubs()` or `help()` is called.
 - **Persistence.** Definitions survive `reset` and are part of snapshots and
-  templates; `session.host_modules()` returns them. A typed function's
-  table is part of the image. An image refers to the compiled code of
-  host classes and exceptions by a hash of its source, and a restore
-  takes it from the Engine's cache or regenerates it from the definition, refusing the
-  image (`SnapshotError::Corrupt`) if the result differs: a restored session
-  never runs other host code than it was saved with. Hosts that restore
-  every image on a new Engine (one session per process or wasm instance)
-  should use `engine.with_host_code_in_snapshots(true)`, which stores the
-  code in the image (restoring 100 such classes: 7.8 ms stored, 37 ms
-  recompiled; 100 typed functions have no code to store and restore in
-  0.2 ms \[M\]). The mm-wasm guest and `mm-cell-worker` (a worker
-  process for the cell protocol of the plak agent harness, spec §10.2) do.
+  templates; `session.host_modules()` returns them. Typed function binding
+  tables, host classes and host exceptions live directly in the snapshot
+  heap and typed `HostModule` records, so images restore on any `Engine` of
+  the build with zero host-code recompilation.
 
 A call from any frame (a loop, a comprehension, a sort key, a dunder, a
 generator) converts its arguments to `HostValue`s and stops the cell with

@@ -570,13 +570,11 @@ pub mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn mm_snapshot(s: u32, max_bytes: u64) -> u32 {
         with_slot(s, |slot| {
-            slot.session.set_host_code_in_snapshots(true);
             let result = if max_bytes == u64::MAX {
                 slot.session.snapshot()
             } else {
                 slot.session.snapshot_with_limit(max_bytes)
             };
-            slot.session.set_host_code_in_snapshots(false);
             match result {
                 Ok(image) => {
                     // Freed by the next call that writes output.

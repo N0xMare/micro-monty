@@ -125,14 +125,10 @@ fn serve() -> ExitCode {
         }),
         ..Options::default()
     };
-    // One session per process: images store their host code, so one
-    // restored in a new process need not compile it again. (plak's
-    // bootstrap sends untyped tool names, which generate no code, and the
-    // worker takes no snapshots yet, so this changes nothing today.)
     match mm_cell_worker::serve(
         Box::new(io::stdin()),
         Box::new(io::stdout()),
-        &NativeEngine::default().with_host_code_in_snapshots(true),
+        &NativeEngine::default(),
         options,
     ) {
         Ok(()) => ExitCode::SUCCESS,

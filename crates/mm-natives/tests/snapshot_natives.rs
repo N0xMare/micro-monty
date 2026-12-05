@@ -93,7 +93,6 @@ mod native_snapshots {
             stdlib,
             &mm_natives::BUNDLE,
             None,
-            &mut |_, _, _, _| None,
             1 << 40,
         )
     }

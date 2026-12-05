@@ -93,8 +93,6 @@ pub trait CellSession {
 pub struct NativeEngine {
     engine: Mutex<Option<(Limits, Engine)>>,
     setup: Option<SessionSetup>,
-    /// [`NativeEngine::with_host_code_in_snapshots`].
-    host_code_in_snapshots: bool,
 }
 
 /// Adjusts each new session after the worker's own settings.
@@ -109,21 +107,7 @@ impl NativeEngine {
         Self {
             engine: Mutex::default(),
             setup: Some(Box::new(setup)),
-            host_code_in_snapshots: false,
         }
-    }
-
-    /// This `NativeEngine`, whose sessions' snapshots store the code
-    /// generated for typed host functions instead of referring to the
-    /// Engine's copy by key (`Engine::with_host_code_in_snapshots`). For a
-    /// process that holds one session, as the `mm-cell-worker` binary
-    /// does: a keyed image restored in a new process compiles the code
-    /// again. An in-process host with many sessions keeps the default
-    /// (`false`).
-    #[must_use]
-    pub fn with_host_code_in_snapshots(mut self, on: bool) -> Self {
-        self.host_code_in_snapshots = on;
-        self
     }
 }
 
@@ -140,8 +124,7 @@ impl CellEngine for NativeEngine {
                     engine
                 }
                 None => {
-                    let engine = Engine::new(EngineConfig::new().with_limits(settings.limits))
-                        .with_host_code_in_snapshots(self.host_code_in_snapshots);
+                    let engine = Engine::new(EngineConfig::new().with_limits(settings.limits));
                     *shared = Some((settings.limits, engine.clone()));
                     engine
                 }
@@ -291,21 +274,17 @@ mod tests {
         s.snapshot().expect("snapshot")
     }
 
-    /// With host code stored (the binary's setting), an image restores on
-    /// a new Engine without compiling the code again, also from an engine
-    /// made for other limits; by default it is keyed and compiles.
+    /// A snapshot with typed host functions and host exceptions restores on
+    /// a new Engine without compiling any host code.
     #[test]
-    fn host_code_in_snapshots_reaches_every_engine_it_makes() {
-        let stored = NativeEngine::default().with_host_code_in_snapshots(true);
-        let keyed = NativeEngine::default();
-        for (native, compiles) in [(&stored, false), (&keyed, true)] {
-            for memory in [64 << 20, 32 << 20] {
-                let image = typed_image(native, memory);
-                let fresh = Engine::new(EngineConfig::default());
-                let before = fresh.module_cache_bytes();
-                fresh.restore(&image).expect("restores");
-                assert_eq!(fresh.module_cache_bytes() > before, compiles, "{memory}");
-            }
+    fn typed_host_snapshot_restores_without_host_code_compilation() {
+        let native = NativeEngine::default();
+        for memory in [64 << 20, 32 << 20] {
+            let image = typed_image(&native, memory);
+            let fresh = Engine::new(EngineConfig::default());
+            let before = fresh.module_cache_bytes();
+            fresh.restore(&image).expect("restores");
+            assert_eq!(fresh.module_cache_bytes(), before, "{memory}");
         }
     }
 }

@@ -176,13 +176,12 @@ pub use modules::{BUNDLED, is_bundled};
 pub use builtins::{COLD_MASK, HOT_FUNCS, NATIVE_COUNT, NativeFn, native_index};
 pub use builtins::{Native, find_method, method_names, native};
 pub use host::{
-    CallStatus, HostArgs, HostBindParam, HostBinding, HostCall, HostCheck, HostDefinition,
-    HostError, HostErrorKind, HostProgram, HostValue, MAX_HOST_DEPTH, Unconverted,
+    CallStatus, HostArgs, HostBindParam, HostBinding, HostCall, HostCheck, HostClass,
+    HostDefinition, HostError, HostErrorKind, HostException, HostModule, HostParam, HostSignature,
+    HostValue, MAX_HOST_DEPTH, ParamKind, Unconverted, render_module_stub,
 };
 pub use prelude::{PRELUDE_CHUNKS, PRELUDE_UNITS, prelude_programs};
-pub use snapshot::{
-    HostCode, NotAtSafepoint, SnapError, build_fingerprint, put_host_value, read_host_value,
-};
+pub use snapshot::{NotAtSafepoint, SnapError, build_fingerprint, put_host_value, read_host_value};
 pub use vm::{
     CallArgs, Clock, DecodedModule, Entropy, Exit, ModuleCache, Output, Packing, ParkReason,
     PreludeChunk, Raised, StdModule, Stopped, Stream, Vm, VmConfig, WallClock, ZoneSource,
