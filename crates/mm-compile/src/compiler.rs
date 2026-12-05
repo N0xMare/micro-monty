@@ -2303,13 +2303,13 @@ impl<'a> Compiler<'a> {
             .posonly
             .iter()
             .chain(&f.params.args)
-            .filter_map(|p| p.default.as_ref())
+            .filter_map(|p| p.default.as_deref())
             .collect();
         let kwdefaults: Vec<(&'a str, &'a Expr)> = f
             .params
             .kwonly
             .iter()
-            .filter_map(|p| p.default.as_ref().map(|d| (p.name.as_str(), d)))
+            .filter_map(|p| p.default.as_deref().map(|d| (p.name.as_str(), d)))
             .collect();
         // Keyed by the parameter's name as bound: mangled, like CPython's.
         let private = self.st.scopes[self.ur().scope].private.clone();
@@ -3607,7 +3607,7 @@ fn has_walrus(e: &Expr) -> bool {
             ExprKind::Lambda(f) => {
                 let p = &f.params;
                 for ps in [&p.posonly, &p.args, &p.kwonly] {
-                    stack.extend(ps.iter().filter_map(|p| p.default.as_ref()));
+                    stack.extend(ps.iter().filter_map(|p| p.default.as_deref()));
                 }
             }
             ExprKind::BinOp(a, _, b) | ExprKind::Subscript(a, b) => {

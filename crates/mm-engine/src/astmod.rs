@@ -621,7 +621,7 @@ impl Build<'_> {
         let kwonly = self.args(&p.kwonly)?;
         let mut kwd = Vec::with_capacity(p.kwonly.len());
         for a in &p.kwonly {
-            kwd.push(self.opt(a.default.as_ref(), Ctx::Load)?);
+            kwd.push(self.opt(a.default.as_deref(), Ctx::Load)?);
         }
         let kwd = self.list(&kwd)?;
         let kwarg = star(1).map_or(Ok(Value::NONE), |a| self.arg(a))?;

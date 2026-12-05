@@ -44,6 +44,7 @@ const P_AND: u8 = 2;
 const P_NOT: u8 = 3;
 const P_CMP: u8 = 4;
 const P_BITOR: u8 = 5;
+const P_POWER: u8 = 11;
 
 /// Does `k` (followed by `next`) start a comparison operator?
 fn cmp_start(k: T, next: T) -> bool {
@@ -322,11 +323,17 @@ impl<'s, 'a> Parser<'s, 'a> {
 
     /// A parameter named `name` from byte `start` to the last token,
     /// with its annotation kept only when building the `ast` tree.
-    fn param(&self, name: String, ann: Option<Expr>, start: u32, default: Option<Expr>) -> Param {
+    fn param(
+        &self,
+        name: String,
+        ann: Option<Box<Expr>>,
+        start: u32,
+        default: Option<Box<Expr>>,
+    ) -> Param {
         Param {
             name,
             default,
-            ann: ann.filter(|_| self.tree).map(Box::new),
+            ann: ann.filter(|_| self.tree),
             pos: self.tree_pos(self.span(start)),
         }
     }
@@ -1556,15 +1563,12 @@ impl<'s, 'a> Parser<'s, 'a> {
     }
 
     /// A parameter list up to `close` (`)` for `def`, `:` for `lambda`).
-    #[allow(clippy::too_many_lines, reason = "CPython's parameter rules")]
-    fn params(&mut self, close: T, annotations: bool) -> R<Params> {
-        let mut p = Params::default();
+    fn params(&mut self, close: T, annotations: bool) -> R<Box<Params>> {
+        let mut p = Box::<Params>::default();
         let mut seen_default = false;
         let mut star = false;
         let mut slash = false;
         let mut bare_star: Option<Tok> = None;
-        // `*args` and `**kwargs` as parameters, for the `ast` tree.
-        let mut stars: [Option<Param>; 2] = [None, None];
         while self.cur() != close {
             let t = self.tok();
             if p.kwarg.is_some() {
@@ -1589,68 +1593,28 @@ impl<'s, 'a> Parser<'s, 'a> {
                     if star {
                         return Err(self.err_at("* argument may appear only once", t.s, t.e));
                     }
-                    self.bump();
                     star = true;
-                    if self.cur() == T::Name {
-                        let ns = self.start();
-                        let name = self.name()?;
-                        let mut ann = None;
-                        if annotations && self.eat(T::Colon) {
-                            ann = Some(if self.cur() == T::Star {
-                                self.starred(false)?
-                            } else {
-                                self.expression()?
-                            });
-                        }
-                        if self.tree {
-                            stars[0] = Some(self.param(name.clone(), ann, ns, None));
-                        }
-                        p.vararg = Some(name);
-                        if self.cur() == T::Equal {
-                            let e = self.tok();
-                            return Err(self.err_at(
-                                "var-positional argument cannot have default value",
-                                e.s,
-                                e.e,
-                            ));
-                        }
+                    if self.peek(1).k == T::Name {
+                        self.params_vararg(&mut p, annotations, false)?;
                     } else {
+                        self.bump();
                         bare_star = Some(t);
                     }
                 }
-                T::DoubleStar => {
-                    self.bump();
-                    let ns = self.start();
-                    let name = self.name()?;
-                    let mut ann = None;
-                    if annotations && self.eat(T::Colon) {
-                        ann = Some(self.expression()?);
-                    }
-                    if self.tree {
-                        stars[1] = Some(self.param(name.clone(), ann, ns, None));
-                    }
-                    p.kwarg = Some(name);
-                    if self.cur() == T::Equal {
-                        let e = self.tok();
-                        return Err(self.err_at(
-                            "var-keyword argument cannot have default value",
-                            e.s,
-                            e.e,
-                        ));
-                    }
-                }
+                T::DoubleStar => self.params_vararg(&mut p, annotations, true)?,
                 T::Name => {
                     let ns = self.start();
                     let name = self.name()?;
-                    let mut ann = None;
-                    if annotations && self.eat(T::Colon) {
-                        ann = Some(self.expression()?);
-                    }
+                    let ann = if annotations && self.eat(T::Colon) {
+                        let e = self.expression()?;
+                        self.tree.then(|| Box::new(e))
+                    } else {
+                        None
+                    };
                     // The parameter ends before its default.
                     let ppos = self.tree_pos(self.span(ns));
-                    let ann = ann.filter(|_| self.tree).map(Box::new);
                     let default = if self.eat(T::Equal) {
-                        Some(self.expression()?)
+                        Some(Box::new(self.expression()?))
                     } else {
                         None
                     };
@@ -1689,10 +1653,42 @@ impl<'s, 'a> Parser<'s, 'a> {
         if let Some(t) = bare_star {
             return Err(self.err_at("named arguments must follow bare *", t.s, t.e));
         }
-        if stars.iter().any(Option::is_some) {
-            p.star = Some(Box::new(stars));
-        }
         Ok(p)
+    }
+
+    #[inline(never)]
+    fn params_vararg(&mut self, p: &mut Params, annotations: bool, kw: bool) -> R<()> {
+        self.bump();
+        let ns = self.start();
+        let name = self.name()?;
+        let mut ann = None;
+        if annotations && self.eat(T::Colon) {
+            let e = if !kw && self.cur() == T::Star {
+                self.starred(false)?
+            } else {
+                self.expression()?
+            };
+            ann = self.tree.then(|| Box::new(e));
+        }
+        if self.tree {
+            p.star.get_or_insert_with(|| Box::new([None, None]))[usize::from(kw)] =
+                Some(self.param(name.clone(), ann, ns, None));
+        }
+        if kw {
+            p.kwarg = Some(name);
+        } else {
+            p.vararg = Some(name);
+        }
+        if self.cur() == T::Equal {
+            let e = self.tok();
+            let msg = if kw {
+                "var-keyword argument cannot have default value"
+            } else {
+                "var-positional argument cannot have default value"
+            };
+            return Err(self.err_at(msg, e.s, e.e));
+        }
+        Ok(())
     }
 
     fn class_stmt(&mut self, out: &mut Vec<Stmt>, start: u32, decorators: Vec<Expr>) -> R<()> {
@@ -2207,11 +2203,16 @@ impl<'s, 'a> Parser<'s, 'a> {
     /// `star_expressions`: one or a tuple of (starred) expressions.
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn star_expressions(&mut self) -> R<Expr> {
-        let s = self.tok();
+        let s = self.tok().s;
         let first = self.star_expression()?;
         if self.cur() != T::Comma {
             return Ok(first);
         }
+        self.star_tuple_rest(s, first)
+    }
+
+    #[inline(never)]
+    fn star_tuple_rest(&mut self, start: u32, first: Expr) -> R<Expr> {
         let mut elts = vec![first];
         while self.eat(T::Comma) {
             if !(self.at_expr_start() || self.cur() == T::Star) || self.cur() == T::Yield {
@@ -2219,7 +2220,7 @@ impl<'s, 'a> Parser<'s, 'a> {
             }
             elts.push(self.star_expression()?);
         }
-        Ok(Expr::new(ExprKind::Tuple(elts), self.span(s.s)))
+        Ok(Expr::new(ExprKind::Tuple(elts), self.span(start)))
     }
 
     fn star_expression(&mut self) -> R<Expr> {
@@ -2403,22 +2404,34 @@ impl<'s, 'a> Parser<'s, 'a> {
         self.pratt(P_BITOR)
     }
 
-    /// Operator precedence climbing from `or` (1) to the multiplicative
-    /// operators (10): `or` and `and` collect their operands into one
-    /// `BoolOp`, comparisons chain into one `Compare`, `not` is a prefix at
-    /// level 3, binary operators associate left. Every node spans from the
-    /// first token of its leftmost operand.
+    /// Operator precedence climbing from `or` (1) through `**` (11):
+    /// `or` and `and` collect their operands into one `BoolOp`, comparisons
+    /// chain into one `Compare`, `not` is a prefix at level 3, unary
+    /// `+`/`-`/`~` and `await` bind tighter than `*` and looser than `**`
+    /// (`**` associates right), and postfix `.`/`(`/ `[` live in `postfix`
+    /// so bare atoms pay no postfix stack locals.
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn pratt(&mut self, min: u8) -> R<Expr> {
         let s = self.start();
         let mut left = if min <= P_NOT && self.cur() == T::Not {
             self.not_expr()?
+        } else if matches!(self.cur(), T::Minus | T::Plus | T::Tilde) {
+            self.unary()?
+        } else if self.cur() == T::Await {
+            self.await_expr()?
         } else {
-            self.factor()?
+            let e = self.atom()?;
+            if matches!(self.cur(), T::Dot | T::LPar | T::LSqb) {
+                self.postfix(s, e)?
+            } else {
+                e
+            }
         };
         loop {
             let k = self.cur();
-            if let Some((op, prec)) = binop_of(k) {
+            if k == T::DoubleStar {
+                left = self.power_rhs(s, left)?;
+            } else if let Some((op, prec)) = binop_of(k) {
                 if prec < min {
                     break;
                 }
@@ -2509,15 +2522,6 @@ impl<'s, 'a> Parser<'s, 'a> {
         }
     }
 
-    /// `factor`: unary `+`, `-`, `~`, then `power`.
-    fn factor(&mut self) -> R<Expr> {
-        if matches!(self.cur(), T::Minus | T::Plus | T::Tilde) {
-            self.unary()
-        } else {
-            self.power()
-        }
-    }
-
     /// Unary prefixes (iterative). `-` on a numeric constant folds, as the
     /// old lowering did; each folded level is recorded in `folds` because
     /// the lowering entered it (it counts against the nesting limit).
@@ -2533,7 +2537,7 @@ impl<'s, 'a> Parser<'s, 'a> {
             };
             ops.push((op, self.bump().s));
         }
-        let mut e = self.power()?;
+        let mut e = self.pratt(P_POWER)?;
         // Positions of the nodes folded into `e`, innermost first.
         let mut chain: Vec<Pos> = Vec::new();
         while let Some((op, s)) = ops.pop() {
@@ -2567,30 +2571,31 @@ impl<'s, 'a> Parser<'s, 'a> {
         Ok(e)
     }
 
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
-    fn power(&mut self) -> R<Expr> {
-        let start = self.start();
-        let base = if self.cur() == T::Await {
-            let s = self.bump().s;
-            let v = self.primary()?;
-            Expr::new(ExprKind::Await(Box::new(v)), self.span(s))
+    #[inline(never)]
+    fn await_expr(&mut self) -> R<Expr> {
+        let s = self.bump().s;
+        let ps = self.start();
+        let e = self.atom()?;
+        let v = if matches!(self.cur(), T::Dot | T::LPar | T::LSqb) {
+            self.postfix(ps, e)?
         } else {
-            self.primary()?
+            e
         };
-        if self.cur() != T::DoubleStar {
-            return Ok(base);
-        }
+        Ok(Expr::new(ExprKind::Await(Box::new(v)), self.span(s)))
+    }
+
+    #[inline(never)]
+    fn power_rhs(&mut self, start: u32, base: Expr) -> R<Expr> {
         self.bump();
         self.enter()?;
-        let exp = self.factor();
+        let exp = self.pratt(P_POWER);
         self.leave();
         Ok(self.binop(start, base, BinOp::Pow, exp?))
     }
 
+    #[inline(never)]
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
-    fn primary(&mut self) -> R<Expr> {
-        let s = self.start();
-        let mut e = self.atom()?;
+    fn postfix(&mut self, s: u32, mut e: Expr) -> R<Expr> {
         loop {
             match self.cur() {
                 T::Dot => {
@@ -2962,7 +2967,16 @@ impl<'s, 'a> Parser<'s, 'a> {
             return Ok(y);
         }
         let fs = self.start();
-        let first = self.star_named_expression()?;
+        let first = if self.cur() == T::Star {
+            self.starred(true)?
+        } else {
+            let e = self.expression()?;
+            if self.cur() == T::ColonEqual {
+                self.walrus(fs, &e)?
+            } else {
+                e
+            }
+        };
         if matches!(self.cur(), T::For | T::Async) {
             let g = self.genexp(first, open.s, true)?;
             return Ok(g);

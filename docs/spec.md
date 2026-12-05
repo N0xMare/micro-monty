@@ -517,9 +517,9 @@ messages; copy wording where behaviour matches.
   Only the parser and compiler recurse natively, bounded by `MAX_NESTING`
   (200); at the limit they need about 650 KiB in release builds [M], also
   inside a session (`Session::compile`, `ast.parse` with `mod-ast`;
-  `docs/user-guide.md`, "Embedding guarantees"). The mm-wasm guest links an
-  832 KiB shadow stack (`crates/mm-wasm-guest/build.rs`): its deepest legal
-  input, nested lambda defaults at the limit, takes 532 KB [M], every own
+  `docs/user-guide.md`, "Embedding guarantees"). The mm-wasm guest links a
+  320 KiB shadow stack (`crates/mm-wasm-guest/build.rs`): its deepest legal
+  input, nested lambda defaults at the limit, takes ~255 KB [M], every own
   case, corpus file and bench program at most 41 KB, and
   `crates/mm-wasm-host/tests/stack.rs` keeps the deepest inputs under 90%
   of it.

@@ -369,7 +369,7 @@ pub struct Param {
     /// Its name.
     pub name: String,
     /// Its default value.
-    pub default: Option<Expr>,
+    pub default: Option<Box<Expr>>,
     /// Its annotation (only from `mm_parse::parse_tree`, for `ast`).
     pub ann: Option<Box<Expr>>,
     /// Its position, name and annotation (only from `mm_parse::parse_tree`).
@@ -400,7 +400,7 @@ pub struct FuncDef {
     /// The name (`<lambda>` for lambdas).
     pub name: String,
     /// Parameters.
-    pub params: Params,
+    pub params: Box<Params>,
     /// Body statements.
     pub body: Vec<Stmt>,
     /// Decorators, outermost first.

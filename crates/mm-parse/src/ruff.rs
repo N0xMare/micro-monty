@@ -664,13 +664,13 @@ impl Lower<'_> {
         Ok(Pattern { kind, pos })
     }
 
-    fn params(&mut self, p: &ra::Parameters) -> R<Params> {
-        let mut out = Params::default();
+    fn params(&mut self, p: &ra::Parameters) -> R<Box<Params>> {
+        let mut out = Box::<Params>::default();
         let conv = |this: &mut Self, list: &[ra::ParameterWithDefault]| -> R<Vec<Param>> {
             let mut v = Vec::new();
             for a in list {
                 let default = match &a.default {
-                    Some(d) => Some(this.expr(d)?),
+                    Some(d) => Some(Box::new(this.expr(d)?)),
                     None => None,
                 };
                 v.push(Param {
@@ -831,7 +831,7 @@ impl Lower<'_> {
             ra::Expr::Lambda(l) => {
                 let params = match &l.parameters {
                     Some(p) => self.params(p)?,
-                    None => Params::default(),
+                    None => Box::default(),
                 };
                 let body = self.expr(&l.body)?;
                 let bpos = body.pos;
