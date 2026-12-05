@@ -21,3 +21,4 @@ v0.0.3 hello.wasm +36500 owner, 2026-11-26: as hello; struct +5,925 B [M]
 v0.0.3 mm_wasm_guest.wasm +36500 owner, 2026-11-26: as hello; struct +5,877 B [M]
 v0.0.3 mm_wasm_guest_bundle.wasm +36500 owner, 2026-11-26: as hello; struct +5,873 B [M], the tightest artifact
 v0.0.3 mm_wasm_guest_codemode.wasm +2187734 owner, 2026-12-01: the code-mode guest, new in 0.0.4 (the default guest with the codemode preset), 2,160,240 B [M]; headroom 27,494 B, the default guest's left this cycle
+v0.0.4 mm_wasm_guest_codemode_bundle.wasm +2150000 owner, 2026-12-05: the code-mode bundle guest, new in 0.0.5 (codemode preset + host-bundle custom sections), 2,121,974 B [M]; headroom 28,026 B
