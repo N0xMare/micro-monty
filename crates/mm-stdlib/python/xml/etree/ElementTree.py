@@ -100,13 +100,17 @@ class Element:
         return len(self._children)
 
     def __bool__(self):
-        import warnings
-        warnings.warn(
-            "Testing an element's truth value will always return True in "
-            "future versions.  "
-            "Use specific 'len(elem)' or 'elem is not None' test instead.",
-            DeprecationWarning, stacklevel=2
-            )
+        try:
+            import warnings
+        except ImportError:
+            pass
+        else:
+            warnings.warn(
+                "Testing an element's truth value will always return True in "
+                "future versions.  "
+                "Use specific 'len(elem)' or 'elem is not None' test instead.",
+                DeprecationWarning, stacklevel=2
+                )
         return len(self._children) != 0
 
     def __iter__(self):
@@ -264,14 +268,18 @@ class QName:
 
 
 def _broken_path(path):
-    import warnings
     path = "." + path
-    warnings.warn(
-        "This search is broken in 1.3 and earlier, and will be "
-        "fixed in a future version.  If you rely on the current "
-        "behaviour, change it to %r" % path,
-        FutureWarning, stacklevel=3
-        )
+    try:
+        import warnings
+    except ImportError:
+        pass
+    else:
+        warnings.warn(
+            "This search is broken in 1.3 and earlier, and will be "
+            "fixed in a future version.  If you rely on the current "
+            "behaviour, change it to %r" % path,
+            FutureWarning, stacklevel=3
+            )
     return path
 
 

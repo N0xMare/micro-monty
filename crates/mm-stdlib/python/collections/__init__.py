@@ -926,7 +926,10 @@ class Counter(dict):
     def most_common(self, n=None):
         if n is None:
             return sorted(self.items(), key=_second, reverse=True)
-        import heapq
+        try:
+            import heapq
+        except ImportError:
+            return [] if n <= 0 else sorted(self.items(), key=_second, reverse=True)[:n]
         return heapq.nlargest(n, self.items(), key=_second)
 
     def elements(self):

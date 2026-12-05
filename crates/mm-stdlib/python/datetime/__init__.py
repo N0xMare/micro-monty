@@ -9,7 +9,10 @@ __all__ = ("date", "datetime", "time", "timedelta", "timezone", "tzinfo",
 
 import time as _time
 import math as _math
-from operator import index as _index
+try:
+    from operator import index as _index
+except ImportError:
+    from _mm import index as _index
 from _mm import dt_iso as _dt_iso, dt_ord as _dt_ord, dt_ymd as _dt_ymd
 
 _MISSING = object()
@@ -2065,13 +2068,17 @@ class datetime(date):
     @classmethod
     def utcfromtimestamp(cls, t):
         """Construct a naive UTC datetime from a POSIX timestamp."""
-        import warnings
-        warnings.warn("datetime.datetime.utcfromtimestamp() is deprecated and scheduled "
-                      "for removal in a future version. Use timezone-aware "
-                      "objects to represent datetimes in UTC: "
-                      "datetime.datetime.fromtimestamp(timestamp, datetime.UTC).",
-                      DeprecationWarning,
-                      stacklevel=2)
+        try:
+            import warnings
+        except ImportError:
+            pass
+        else:
+            warnings.warn("datetime.datetime.utcfromtimestamp() is deprecated and scheduled "
+                          "for removal in a future version. Use timezone-aware "
+                          "objects to represent datetimes in UTC: "
+                          "datetime.datetime.fromtimestamp(timestamp, datetime.UTC).",
+                          DeprecationWarning,
+                          stacklevel=2)
         return cls._fromtimestamp(t, True, None)
 
     @classmethod
@@ -2085,13 +2092,17 @@ class datetime(date):
     @__mm_clinic__
     def utcnow(cls):
         "Construct a UTC datetime from time.time()."
-        import warnings
-        warnings.warn("datetime.datetime.utcnow() is deprecated and scheduled for "
-                      "removal in a future version. Use timezone-aware "
-                      "objects to represent datetimes in UTC: "
-                      "datetime.datetime.now(datetime.UTC).",
-                      DeprecationWarning,
-                      stacklevel=2)
+        try:
+            import warnings
+        except ImportError:
+            pass
+        else:
+            warnings.warn("datetime.datetime.utcnow() is deprecated and scheduled for "
+                          "removal in a future version. Use timezone-aware "
+                          "objects to represent datetimes in UTC: "
+                          "datetime.datetime.now(datetime.UTC).",
+                          DeprecationWarning,
+                          stacklevel=2)
         t = _time.time()
         return cls._fromtimestamp(t, True, None)
 

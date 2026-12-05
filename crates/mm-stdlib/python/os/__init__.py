@@ -8,7 +8,10 @@
 # CPython's posixmodule.c.
 
 from _mm import hint as _hint, os_function as _os_function, urandom as _urandom
-from operator import index as _index
+try:
+    from operator import index as _index
+except ImportError:
+    from _mm import index as _index
 
 name = 'posix'
 sep = '/'

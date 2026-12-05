@@ -4,7 +4,10 @@
 # depend on where a snapshot resumes. pack_into writes into a bytearray
 # (micro-monty has no memoryview) through slice assignment.
 
-from operator import index as _index
+try:
+    from operator import index as _index
+except ImportError:
+    from _mm import index as _index
 
 __all__ = ['calcsize', 'pack', 'pack_into', 'unpack', 'unpack_from', 'iter_unpack', 'Struct', 'error']
 

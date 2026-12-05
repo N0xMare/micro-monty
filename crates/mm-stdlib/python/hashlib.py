@@ -3,7 +3,10 @@
 # `_blake2.blake2b/2s`) and its argument checks and messages
 # (docs/spec.md §12).
 
-from operator import index as _index
+try:
+    from operator import index as _index
+except ImportError:
+    from _mm import index as _index
 
 _MISSING = object()
 

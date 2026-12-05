@@ -1819,6 +1819,27 @@ with it.
 micro-monty = { version = "0.0.4", default-features = false, features = ["codemode"] }
 ```
 
+**The `codemode-shell` preset** (12 features, zero transitive drag): the minimal
+shell/filesystem code-mode set (`asyncio`, `base64`, `binascii`, `collections`,
+`fnmatch`, `io`, `json`, `os`, `pathlib`, `re`, `textwrap`, `time`, plus `math`
+and `sys`). `collections` no longer pulls `collections.abc` (`mod-collections-abc`),
+`abc`, or `heapq`, and `os`/`time` use `_mm.index` when `operator` is absent.
+
+```toml
+micro-monty = { version = "0.0.4", default-features = false, features = ["codemode-shell"] }
+```
+
+**The `codemode-ptc` preset** (27 root modules; 37 with transitive dependencies):
+passes all 1,793 synthetic programmatic-tool-calling solutions
+(`conformance/codemode`) while leaving out 20 unused default modules (`cmath`,
+`codecs`, `collections-abc`, `contextlib`, `copy`, `dataclasses`, `difflib`,
+`fnmatch`, `gc`, `heapq`, `logging`, `pathlib`, `platform`, `posixpath`,
+`pprint`, `string`, `tempfile`, `tokenize`, `traceback`, `typing`, `warnings`).
+
+```toml
+micro-monty = { version = "0.0.4", default-features = false, features = ["codemode-ptc"] }
+```
+
 **Code mode** (37 features): every module that at least 2% of either corpus
 imports, every module a recorded real cell imports, the modules those
 import, and `textwrap`, `hmac` and `zlib`. It saves about 90 KB of

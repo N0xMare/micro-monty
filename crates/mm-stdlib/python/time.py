@@ -6,7 +6,10 @@
 # CPython's Modules/timemodule.c (checks and messages) with C-locale names.
 
 from _mm import clock as _clock, local_zone as _local_zone, os_function as _os_function
-from operator import index as _index
+try:
+    from operator import index as _index
+except ImportError:
+    from _mm import index as _index
 
 _MISSING = object()
 

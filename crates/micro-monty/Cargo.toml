@@ -39,6 +39,7 @@ default = [
     "mod-json",
     "mod-re",
     "mod-collections",
+    "mod-collections-abc",
     "mod-itertools",
     "mod-functools",
     "mod-datetime",
@@ -110,6 +111,7 @@ codemode = [
     "mod-binascii",
     "mod-bisect",
     "mod-collections",
+    "mod-collections-abc",
     "mod-contextlib",
     "mod-contextvars",
     "mod-fnmatch",
@@ -131,6 +133,58 @@ codemode = [
     "mod-typing",
     "mod-warnings",
 ]
+# Minimal shell/filesystem code-mode preset (12 features, zero transitive drag):
+# covers interactive agent cells that drive host tools (`json`, `asyncio`, `re`,
+# `collections`, `base64`, `os`, `pathlib`, `fnmatch`, `io`, `textwrap`, `time`).
+codemode-shell = [
+    "mod-asyncio",
+    "mod-base64",
+    "mod-binascii",
+    "mod-collections",
+    "mod-fnmatch",
+    "mod-io",
+    "mod-json",
+    "mod-os",
+    "mod-pathlib",
+    "mod-re",
+    "mod-textwrap",
+    "mod-time",
+]
+# Programmatic Tool Calling (PTC) preset (27 root modules; 37 with transitive
+# deps): passes 100% of all 1,793 synthetic PTC solutions (`conformance/codemode`)
+# while omitting 20 unused default modules (`cmath`, `codecs`, `collections-abc`,
+# `contextlib`, `copy`, `dataclasses`, `difflib`, `fnmatch`, `gc`, `heapq`,
+# `logging`, `pathlib`, `platform`, `posixpath`, `pprint`, `string`, `tempfile`,
+# `tokenize`, `traceback`, `typing`, `warnings`).
+codemode-ptc = [
+    "mod-asyncio",
+    "mod-base64",
+    "mod-binascii",
+    "mod-calendar",
+    "mod-collections",
+    "mod-csv",
+    "mod-datetime",
+    "mod-decimal",
+    "mod-email",
+    "mod-functools",
+    "mod-hashlib",
+    "mod-hmac",
+    "mod-html",
+    "mod-io",
+    "mod-itertools",
+    "mod-json",
+    "mod-operator",
+    "mod-re",
+    "mod-shlex",
+    "mod-statistics",
+    "mod-textwrap",
+    "mod-time",
+    "mod-tomllib",
+    "mod-urllib",
+    "mod-xml",
+    "mod-zlib",
+    "mod-zoneinfo",
+]
 mod-abc = ["mm-stdlib/mod-abc"]
 mod-ast = ["mm-stdlib/mod-ast"]
 mod-asyncio = ["mm-stdlib/mod-asyncio"]
@@ -141,6 +195,7 @@ mod-calendar = ["mm-stdlib/mod-calendar"]
 mod-cmath = ["mm-stdlib/mod-cmath"]
 mod-codecs = ["mm-stdlib/mod-codecs"]
 mod-collections = ["mm-stdlib/mod-collections"]
+mod-collections-abc = ["mm-stdlib/mod-collections-abc"]
 mod-contextlib = ["mm-stdlib/mod-contextlib"]
 mod-contextvars = ["mm-stdlib/mod-contextvars"]
 mod-copy = ["mm-stdlib/mod-copy"]

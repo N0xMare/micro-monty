@@ -97,14 +97,17 @@ class TOMLDecodeError(ValueError):
             or not isinstance(doc, str)
             or not isinstance(pos, int)
         ):
-            import warnings
-
-            warnings.warn(
-                "Free-form arguments for TOMLDecodeError are deprecated. "
-                "Please set 'msg' (str), 'doc' (str) and 'pos' (int) arguments only.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+            try:
+                import warnings
+            except ImportError:
+                pass
+            else:
+                warnings.warn(
+                    "Free-form arguments for TOMLDecodeError are deprecated. "
+                    "Please set 'msg' (str), 'doc' (str) and 'pos' (int) arguments only.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
             if pos is not DEPRECATED_DEFAULT:  # type: ignore[comparison-overlap]
                 args = pos, *args
             if doc is not DEPRECATED_DEFAULT:  # type: ignore[comparison-overlap]

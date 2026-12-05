@@ -76,7 +76,10 @@ class HMAC:
         self._init_old(key, msg, digestmod)
 
     def _init_old(self, key, msg, digestmod):
-        import warnings
+        try:
+            import warnings
+        except ImportError:
+            warnings = None
 
         digest_cons = _get_digest_constructor(digestmod)
         key = _b(key)
@@ -89,14 +92,16 @@ class HMAC:
         if hasattr(self._inner, 'block_size'):
             blocksize = self._inner.block_size
             if blocksize < 16:
-                warnings.warn(f"block_size of {blocksize} seems too small; "
-                              f"using our default of {self.blocksize}.",
-                              RuntimeWarning, 2)
+                if warnings is not None:
+                    warnings.warn(f"block_size of {blocksize} seems too small; "
+                                  f"using our default of {self.blocksize}.",
+                                  RuntimeWarning, 2)
                 blocksize = self.blocksize  # pragma: no cover
         else:
-            warnings.warn("No block_size attribute on given digest object; "
-                          f"Assuming {self.blocksize}.",
-                          RuntimeWarning, 2)
+            if warnings is not None:
+                warnings.warn("No block_size attribute on given digest object; "
+                              f"Assuming {self.blocksize}.",
+                              RuntimeWarning, 2)
             blocksize = self.blocksize  # pragma: no cover
 
         if len(key) > blocksize:

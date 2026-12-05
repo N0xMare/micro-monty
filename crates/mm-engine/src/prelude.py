@@ -4510,10 +4510,14 @@ def _aio_unretrieved():
 
 def _aio_report(t):
     import sys
-    import traceback
     exc = t.exception()
+    try:
+        import traceback
+        tb = ''.join(traceback.format_exception(exc))
+    except ImportError:
+        tb = f'{type(exc).__name__}: {exc}\n'
     sys.stderr.write('unhandled exception during asyncio.run() shutdown\ntask: ' + repr(t) + '\n'
-                     + ''.join(traceback.format_exception(exc)))
+                     + tb)
 
 
 __name__ = 'asyncio.tasks'
@@ -4947,7 +4951,6 @@ def _aio_callback(f, args, h):
 
 def _aio_exc_handler(context):
     import sys
-    import traceback
     lines = [context.get('message') or 'Unhandled exception in event loop']
     for key in sorted(context):
         if key not in ('message', 'exception'):
@@ -4955,7 +4958,11 @@ def _aio_exc_handler(context):
     exc = context.get('exception')
     text = '\n'.join(lines) + '\n'
     if exc is not None:
-        text += ''.join(traceback.format_exception(exc))
+        try:
+            import traceback
+            text += ''.join(traceback.format_exception(exc))
+        except ImportError:
+            text += f'{type(exc).__name__}: {exc}\n'
     sys.stderr.write(text)
 
 

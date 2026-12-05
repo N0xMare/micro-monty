@@ -18,6 +18,8 @@ crate-type = ["cdylib"]
 # --features codemode` its code-mode preset.
 default = ["micro-monty/default"]
 codemode = ["micro-monty/codemode"]
+codemode-shell = ["micro-monty/codemode-shell"]
+codemode-ptc = ["micro-monty/codemode-ptc"]
 # The bundle guest: the prelude and bundled modules' bytecode travel as the
 # module's `mm.prelude` and `mm.stdlib` custom sections (appended by
 # `cargo xtask size`) and are read through `mm_host.bundle_read`.

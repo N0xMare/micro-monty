@@ -385,6 +385,7 @@ fn import_time_imports(body: &[Stmt], out: &mut Vec<String>) {
 fn feature(name: &str) -> &str {
     // A submodule large enough to need its own feature.
     match name {
+        "collections.abc" => "collections-abc",
         "html.entities" => "html-entities",
         "_markupbase" => "html",
         "token" => "tokenize",

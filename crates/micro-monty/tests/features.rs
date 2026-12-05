@@ -158,3 +158,33 @@ fn a_module_imports_exactly_when_its_feature_is_on() {
         }
     }
 }
+
+#[test]
+fn collections_works_without_heapq_or_collections_abc() {
+    let engine = Engine::new(EngineConfig::default());
+    let mut s = Session::new(&engine).expect("session");
+    if cfg!(feature = "mod-collections") {
+        assert_eq!(
+            run_to_end(
+                &engine,
+                &mut s,
+                "from collections import Counter, deque, defaultdict\n\
+                 c = Counter('abracadabra')\n\
+                 d = defaultdict(list)\n\
+                 d['k'].append(1)\n\
+                 [c.most_common(2), list(deque([1, 2, 3], maxlen=2)), dict(d)]"
+            ),
+            "[[('a', 5), ('b', 2)], [2, 3], {'k': [1]}]"
+        );
+        if !cfg!(feature = "mod-collections-abc") {
+            assert_eq!(
+                run_to_end(
+                    &engine,
+                    &mut s,
+                    "try:\n    import collections.abc\n    r = 'ok'\nexcept ModuleNotFoundError:\n    r = 'missing'\nr"
+                ),
+                "'missing'"
+            );
+        }
+    }
+}

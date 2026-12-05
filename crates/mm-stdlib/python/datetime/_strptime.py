@@ -79,15 +79,19 @@ def _pattern(format):
         return _MAPPING[m[1]]
     format = re_sub(r'%[-_0^#]*[0-9]*([OE]?\\?.?)', repl, format)
     if 'd' in seen and not seen & {'Y', 'y', 'G'}:
-        import warnings
-        warnings.warn("""\
+        try:
+            import warnings
+        except ImportError:
+            pass
+        else:
+            warnings.warn("""\
 Parsing dates involving a day of month without a year specified is ambiguous
 and fails to parse leap day. The default behavior will change in Python 3.15
 to either always raise an exception or to use a different default year (TBD).
 To avoid trouble, add a specific year to the input & format.
 See https://github.com/python/cpython/issues/70647.""",
-                      DeprecationWarning,
-                      skip_file_prefixes=("<datetime",))
+                          DeprecationWarning,
+                          skip_file_prefixes=("<datetime",))
     return format
 
 

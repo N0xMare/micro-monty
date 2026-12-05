@@ -49,9 +49,13 @@ class IllegalWeekdayError(ValueError):
 
 def __getattr__(name):
     if name in ('January', 'February'):
-        import warnings
-        warnings.warn(f"The '{name}' attribute is deprecated, use '{name.upper()}' instead",
-                      DeprecationWarning, stacklevel=2)
+        try:
+            import warnings
+        except ImportError:
+            pass
+        else:
+            warnings.warn(f"The '{name}' attribute is deprecated, use '{name.upper()}' instead",
+                          DeprecationWarning, stacklevel=2)
         if name == 'January':
             return 1
         else:
