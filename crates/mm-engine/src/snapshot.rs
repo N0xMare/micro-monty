@@ -111,10 +111,10 @@ pub fn build_fingerprint() -> Vec<u8> {
     for t in crate::types::ALL {
         put_bytes(&mut out, t.name().as_bytes());
     }
-    for (name, nvals, nraw) in crate::nstep::STEPS {
-        put_bytes(&mut out, name.as_bytes());
-        put_len(&mut out, nvals as usize);
-        put_len(&mut out, nraw as usize);
+    for s in crate::nstep::STEPS {
+        put_bytes(&mut out, s.name.as_bytes());
+        put_len(&mut out, usize::from(s.nvals));
+        put_len(&mut out, usize::from(s.nraw));
     }
     for v in [
         Value::NONE,
@@ -1091,16 +1091,36 @@ fn own_list_buffers(heap: &mut Heap, tag: bool) -> bool {
     once
 }
 
-/// The layout every object of a type the engine reads by fixed slot
-/// numbers keeps, as its constructor makes it: value-slot and raw-word
-/// counts, the kinds of the objects it keeps its data in, and the words
-/// a native trusts as a divisor, a count or a size (spec §9.3). `w` is
-/// the object's slots; `version` takes the largest class version, which
-/// the VM part's next one must pass.
+/// Mutable accumulators carried across the single-pass [`check_refs`] heap walk.
+struct CheckCtx {
+    version: u64,
+    waiters_ok: bool,
+    dict_err: Option<SnapError>,
+    bits: Vec<u64>,
+}
+
+/// Validates one arena object against its declarative [`crate::types::ObjSchema`]
+/// (`16..=59`, rejecting any unknown tag): value-slot and raw-word counts,
+/// per-type structural invariants, inline/indexed dict checks (`ctx.dict_err`),
+/// awaitable waiters (`ctx.waiters_ok`), and max class `ctx.version`.
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn layout_ok(heap: &Heap, h: mm_core::Header, w: &[u64], version: &mut u64) -> bool {
-    use crate::class::{cls, inst};
+fn layout_ok(
+    heap: &Heap,
+    r: mm_core::Ref,
+    h: mm_core::Header,
+    w: &[u64],
+    ctx: &mut CheckCtx,
+) -> bool {
+    use crate::class::cls;
+    use crate::types::{ExtraCheck, NTYPES, schema_of};
+    let Some(schema) = schema_of(h.type_id()) else {
+        return false;
+    };
     let n = h.nvals() as usize;
+    if !schema.layout_matches(n, w) {
+        return false;
+    }
     let obj = |b: u64, kind: u16| {
         Value::from_bits(b)
             .filter(|v| v.is_obj_kind(kind as u8))
@@ -1114,21 +1134,44 @@ fn layout_ok(heap: &Heap, h: mm_core::Header, w: &[u64], version: &mut u64) -> b
             .map(|(_, w)| w)
     };
     let int = |b: u64| Value::from_bits(b).and_then(Value::as_int);
-    let len = w.len();
-    match h.type_id() {
-        // `[buffer of items], [length]`: the items are the buffer's first
-        // `length` slots.
-        ty::LIST => {
-            n == 1 && len == 2 && items(w[0], ty::BUF).is_some_and(|b| w[1] <= b.len() as u64)
+    match schema.extra {
+        ExtraCheck::None => true,
+        ExtraCheck::List => items(w[0], ty::BUF).is_some_and(|b| w[1] <= b.len() as u64),
+        ExtraCheck::Dict => {
+            if ctx.dict_err.is_none() {
+                match crate::dict::check_dict_one(heap, w, n, &mut ctx.bits) {
+                    None => ctx.dict_err = Some(SnapError::TooLarge),
+                    Some(false) => ctx.dict_err = Some(SnapError::Corrupt("dict index")),
+                    Some(true) => {}
+                }
+            }
+            true
         }
-        // `start, stop, step`, a step never 0.
-        ty::RANGE => n == 0 && len == 3 && w[2] != 0,
-        // `re, string, pos, endpos, lastindex, groups`, then four words a
-        // group, group 0 the match.
-        ty::MATCH => n == 2 && len > 6 && (w[5].checked_mul(4)) == Some(len as u64 - 6),
-        // `[magnitude], [negative]`: whole little-endian limbs, the top one
-        // nonzero, past a small int and within `MAX_BITS`.
-        ty::INT if n == 1 && len == 2 => {
+        ExtraCheck::Range => w[2] != 0,
+        ExtraCheck::TypeObj => w[1] < NTYPES as u64,
+        ExtraCheck::Stream => w[0] == 1 || w[0] == 2,
+        ExtraCheck::Bytes => Value::from_bits(w[0])
+            .and_then(Value::as_byte_ref)
+            .is_some(),
+        ExtraCheck::ByteArray => Value::from_bits(w[0])
+            .and_then(Value::as_byte_ref)
+            .and_then(|b| heap.bytes(b).ok())
+            .is_some_and(|b| w[1] <= b.len() as u64),
+        ExtraCheck::Waiters => {
+            if let Ok(v) = heap.get(r, crate::aio::aw::WAITERS)
+                && v.is_obj_kind(ty::BUF as u8)
+                && let Some(b) = v.as_obj()
+            {
+                ctx.waiters_ok &= heap
+                    .get(b, 0)
+                    .ok()
+                    .and_then(Value::as_int)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .is_some_and(|n| n >= 2 && heap.header(b).is_ok_and(|h| n < h.nvals()));
+            }
+            true
+        }
+        ExtraCheck::Int => {
             let mag = Value::from_bits(w[0])
                 .and_then(Value::as_byte_ref)
                 .and_then(|b| heap.bytes(b).ok())
@@ -1148,26 +1191,14 @@ fn layout_ok(heap: &Heap, h: mm_core::Header, w: &[u64], version: &mut u64) -> b
                     .is_some_and(|t| t != [0; 4])
                 && !small
         }
-        // Only value slots, which an inline cache writes unchecked
-        // (`Vm::attr_ic_set`), as many as `Vm::new_instance` gives.
-        ty::INST => {
-            n == len
-                && (inst::FIRST as usize..=(inst::FIRST + crate::class::MAX_INLINE as u32) as usize)
-                    .contains(&len)
-        }
-        // A class's version is below the next one handed out, so a change
-        // gives it and its subclasses new ones (`Vm::class_changed`), and
-        // it lists only classes as its subclasses, whose versions it
-        // writes.
-        ty::CLASS if n == cls::VERSION as usize && len == cls::HINT as usize + 1 => {
-            // The list's items (its own layout is checked as any list's).
+        ExtraCheck::Class => {
             let subs = obj(w[cls::SUBS as usize], ty::LIST)
                 .and_then(|l| heap.slot_words(l).ok())
                 .and_then(|l| {
                     let k = usize::try_from(*l.get(1)?).ok()?;
                     items(*l.first()?, ty::BUF)?.get(..k)
                 });
-            *version = (*version).max(w[cls::VERSION as usize]);
+            ctx.version = ctx.version.max(w[cls::VERSION as usize]);
             obj(w[cls::MRO as usize], ty::TUPLE).is_some()
                 && subs.is_some_and(|s| {
                     s.iter().all(|&c| {
@@ -1175,21 +1206,13 @@ fn layout_ok(heap: &Heap, h: mm_core::Header, w: &[u64], version: &mut u64) -> b
                     })
                 })
         }
-        // `[keys, hashes], [fill, used, frozen, finger]`: a power-of-two
-        // table of live, deleted and empty slots, with an empty one where
-        // a probe ends, and `fill` and `used` within it. They are not
-        // matched to the slots: a stepped copy fills a table before it
-        // counts it (`Vm::bulk_slots`), and an insert into a table they
-        // understate finds no room the way a forged one does
-        // (`Vm::insert_clean`'s bound, the prelude's probe).
-        ty::SET if n == 2 && len == 6 => {
+        ExtraCheck::Set => {
             let (Some(keys), Some(hashes)) = (
                 items(w[0], ty::BUF),
                 obj(w[1], ty::RAW).and_then(|r| heap.raw_words(r).ok()),
             ) else {
                 return false;
             };
-            // A free slot's hash is 0 (empty) or -1 (deleted).
             let undefined = Value::UNDEFINED.to_bits();
             let pairs = || keys.iter().zip(hashes);
             pairs().all(|(&k, &x)| k != undefined || x == 0 || x == u64::MAX)
@@ -1199,12 +1222,7 @@ fn layout_ok(heap: &Heap, h: mm_core::Header, w: &[u64], version: &mut u64) -> b
                 && w[2].max(w[3]) <= keys.len() as u64
                 && w[4] <= 1
         }
-        // A typed host function's binding (`Vm::typed_hostfn`):
-        // `(names, argc, defaults, kwdefaults, checks, flags)`, its
-        // positional parameters within its names and its defaults within
-        // those, which the binder subtracts unchecked. The rest it reads
-        // by kind (`Vm::vslot`, `Vm::tuple_len`), any value falling back.
-        ty::HOSTFN if n == 4 && len == 5 => {
+        ExtraCheck::HostFn => {
             let b = w[crate::host::hostfn_slot::BINDING as usize];
             let none = Value::NONE.to_bits();
             b == none
@@ -1222,28 +1240,22 @@ fn layout_ok(heap: &Heap, h: mm_core::Header, w: &[u64], version: &mut u64) -> b
                         && (kwdefaults == none || obj(kwdefaults, ty::DICT).is_some())
                 })
         }
-        ty::CLASS | ty::INT | ty::SET | ty::HOSTFN => false,
-        _ => true,
     }
 }
 
-/// Every word in the arena's value slots is a valid value, and every
-/// reference among them names an object of its kind: the engine reads
-/// value slots as values without decoding them again. Only value slots
-/// are values. Raw slots (past `nvals`: lengths, counts, a range's
-/// bounds, a sleep's wake time) and `RAW` buffers (a dict's index, a
-/// set's hashes) hold any words, and byte blocks are bytes; the intern
-/// table's entries are weak, and mm-core checks each when it reads the
-/// heap. Each object keeps its type's layout ([`layout_ok`]), and a
-/// list's item buffer, tagged [`OWNED`], is that list's alone. A finished
-/// native step's state (`nstep::op::DONE`), which nothing reads again,
-/// may keep a block its last step made a `str` in place. The largest
-/// class version, for the VM part's check.
+/// Single-pass arena validator: checks every word-space engine object against
+/// [`crate::types::SCHEMAS`] (`16..=59`, rejecting unknown tags), validates all
+/// value-slot references (`ref_in`), dict hash indexes and linear bounds, and
+/// awaitable waiters. Returns the largest class version for the VM check.
 #[cfg_attr(mm_shipped, optimize(size))]
 fn check_refs(heap: &Heap) -> Res<u64> {
     let mut ok = true;
-    let mut waiters_ok = true;
-    let mut version = 0;
+    let mut ctx = CheckCtx {
+        version: 0,
+        waiters_ok: true,
+        dict_err: None,
+        bits: Vec::new(),
+    };
     heap.for_each_object(&mut |r, h| {
         if !ok || h.type_id() == mm_core::types::INTERN_TABLE {
             return;
@@ -1255,72 +1267,25 @@ fn check_refs(heap: &Heap) -> Res<u64> {
         let n = (h.nvals() as usize).min(w.len());
         let done =
             h.type_id() == ty::NSTATE && w.get(n) == Some(&u64::from(crate::nstep::op::DONE));
-        // A list's own buffer ([`OWNED`]), which a chunked native's state
-        // also names while it builds or sorts the list.
         let list = h.type_id() == ty::LIST;
         let step = h.type_id() == ty::NSTATE;
-        ok = layout_ok(heap, h, w, &mut version)
+        ok = layout_ok(heap, r, h, w, &mut ctx)
             && w[..n].iter().enumerate().all(|(i, &b)| {
                 Value::from_bits(b).is_some_and(|v| {
                     ref_in(heap, v, if list && i == 0 || step { OWNED } else { 0 })
                         || (done && v.as_byte_ref().is_some() && heap.snapshot_ref_live(v))
                 })
             });
-        if matches!(h.type_id(), ty::TASK | ty::GATHER | ty::FUTURE | ty::SLEEP)
-            && let Ok(v) = heap.get(r, crate::aio::aw::WAITERS)
-            && v.is_obj_kind(ty::BUF as u8)
-            && let Some(b) = v.as_obj()
-        {
-            waiters_ok &= heap
-                .get(b, 0)
-                .ok()
-                .and_then(Value::as_int)
-                .and_then(|n| u32::try_from(n).ok())
-                .is_some_and(|n| n >= 2 && heap.header(b).is_ok_and(|h| n < h.nvals()));
-        }
     });
-    if !waiters_ok {
+    if !ctx.waiters_ok {
         Err(SnapError::Corrupt("waiters"))
-    } else if ok {
-        Ok(version)
-    } else {
+    } else if !ok {
         Err(SnapError::Corrupt("references"))
+    } else if let Some(err) = ctx.dict_err {
+        Err(err)
+    } else {
+        Ok(ctx.version)
     }
-}
-
-/// A dict without an index table (a linear one, which `check_indexes`
-/// leaves) has no more entries in use than its entries hold: iterators
-/// and lookups walk them all.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn linear_dicts_ok(heap: &Heap) -> bool {
-    let mut ok = true;
-    heap.for_each_object(&mut |r, h| {
-        if !ok || h.type_id() != ty::DICT {
-            return;
-        }
-        let Ok((_, w)) = heap.object_words(r) else {
-            return;
-        };
-        let vals = &w[..(h.nvals() as usize).min(w.len())];
-        let buf = |i: usize, kind: u16| {
-            vals.get(i)
-                .and_then(|&b| Value::from_bits(b))
-                .filter(|v| v.is_obj_kind(kind as u8))
-                .and_then(Value::as_obj)
-        };
-        let (Some(&c), None) = (w.last(), buf(1, ty::RAW)) else {
-            return;
-        };
-        let used = (c >> 32) as usize;
-        // The entries are a buffer's, or the dict's own value slots.
-        ok = match buf(0, ty::BUF) {
-            Some(entries) => heap
-                .slot_words(entries)
-                .is_ok_and(|kvs| used <= kvs.len() / 2),
-            None => used <= vals.len() / 2,
-        };
-    });
-    ok
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -2033,10 +1998,6 @@ impl Vm {
                 return Err(SnapError::Corrupt("references"));
             }
             version = check_refs(&heap)?;
-            let indexes = crate::dict::check_indexes(&heap).ok_or(SnapError::TooLarge)?;
-            if !indexes || !linear_dicts_ok(&heap) {
-                return Err(SnapError::Corrupt("dict index"));
-            }
         }
         let r = &mut Rd {
             r,
@@ -3195,13 +3156,8 @@ fn read_synth(r: &mut Reader<'_>, codes: &[Arc<CodeObj>]) -> Res<Vec<u32>> {
     Ok(synth)
 }
 
-/// A chunked native's state (`NSTATE`, `nstep.rs`) holds the progress its
-/// next step trusts as an index, a loop's stride or a slice's bounds in
-/// range for the data it names, as every state the step writes does: the
-/// words whose forged values crashed or hung a release build. A state that
-/// does not name its own operation's layout is left to the step
-/// (`bad_step`), and the bytes a build has written are not compared with
-/// its sources.
+/// Validates every live `NSTATE` object by dispatching to its declarative
+/// [`crate::nstep::STEPS`] validator in the owning module.
 #[cfg_attr(mm_shipped, optimize(size))]
 fn check_steps(vm: &Vm) -> Res<()> {
     use crate::nstep::STEPS;
@@ -3215,19 +3171,19 @@ fn check_steps(vm: &Vm) -> Res<()> {
             return;
         };
         let (vals, raw) = words.split_at((h.nvals() as usize).min(words.len()));
-        let Some(o) = raw.first().and_then(|&o| u8::try_from(o).ok()) else {
+        let Some((&op_word, rest)) = raw.split_first() else {
             return;
         };
-        let layout = STEPS.get(o as usize).map(|s| (s.1 as usize, s.2 as usize));
-        if layout != Some((vals.len(), raw.len())) {
+        let Some(o) = u8::try_from(op_word).ok() else {
+            return;
+        };
+        let Some(spec) = STEPS.get(o as usize) else {
+            return;
+        };
+        if (usize::from(spec.nvals), usize::from(spec.nraw)) != (vals.len(), raw.len()) {
             return;
         }
-        let v = |i: usize| {
-            vals.get(i)
-                .and_then(|&b| Value::from_bits(b))
-                .unwrap_or(Value::NONE)
-        };
-        ok = step_ok(vm, o, &v, &raw[1..]);
+        ok = step_ok(vm, o, vals, rest);
     });
     if ok {
         Ok(())
@@ -3286,363 +3242,12 @@ pub fn text_chars(t: &[u8], whole: bool) -> Option<(u64, usize)> {
     Some((chars as u64 + u64::from(end < t.len()), end))
 }
 
-/// [`check_steps`] for one state of chunked native `o`: its value slots
-/// `v` and its raw words after the operation word, `w`.
+/// Dispatches to the owning module's `NSTATE` validator out of line from
+/// `check_steps`'s closure so the inlined checks keep size codegen.
+#[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn step_ok(vm: &Vm, o: u8, v: &dyn Fn(usize) -> Value, w: &[u64]) -> bool {
-    use crate::nstep::op;
-    let w = |i: usize| w.get(i).copied().unwrap_or(u64::MAX);
-    let n = |x: Value| vm.job_data(x).len() as u64;
-    // Positions and counts in an object, which a step takes as a `usize`
-    // without a check: within the largest object, as every state the steps
-    // write, so a step indexes alike on 32- and 64-bit targets.
-    let small = |i: &[usize]| i.iter().all(|&i| w(i) <= mm_core::MAX_OBJECT_BYTES);
-    // The chars in the first `o` bytes of a str build's block `out`, if
-    // it has `o` bytes and they are UTF-8, its last char begun (counted)
-    // but cut unless `whole`: a copy goes on from it ([`crate::strmeth`]
-    // checks each seam) and the `str` it becomes counts them.
-    let built = |out: Value, o: u64, whole: bool| {
-        let o = usize::try_from(o).ok()?;
-        let t = vm.heap.bytes(out.as_byte_ref()?).ok()?.get(..o)?;
-        Some(text_chars(t, whole)?.0)
-    };
-    match o {
-        // A sort's list for `list.sort` (or `None`): its items go back
-        // there, a list's buffer and length.
-        op::SORT_KEYS | op::SORT_DONE => v(3) == Value::NONE || v(3).is_obj_kind(ty::LIST as u8),
-        // A bulk operation (`prog, pc, i, j, n, res`) whose new table has
-        // no hashes or index yet (`nv` `None`, after its keys or entries
-        // `nk`) has put nothing in it: a set's keys are marked empty a
-        // slice at a time (`j` so far), a dict's entries come with the
-        // index (`j` and `n` 0). The rebuild that follows fills it, and a
-        // full table is probed for ever.
-        op::BULK if v(7) == Value::NONE && v(6).is_obj_kind(ty::BUF as u8) => {
-            let p = w(0).checked_shr(16 * (w(1) & 7) as u32).unwrap_or(0);
-            if Vm::is_set(v(((p >> 4) & 7) as usize)) {
-                let keys = v(6).as_obj().and_then(|k| vm.heap.slot_words(k).ok());
-                let done = usize::try_from(w(3)).unwrap_or(usize::MAX);
-                keys.and_then(|k| k.get(..done))
-                    .is_some_and(|k| k.iter().all(|&x| x == Value::UNDEFINED.to_bits()))
-            } else {
-                w(3) == 0 && w(4) == 0
-            }
-        }
-        // One with hashes or an index: what it moved is in them.
-        op::BULK if v(6).is_obj_kind(ty::BUF as u8) && v(7).is_obj_kind(ty::RAW as u8) => {
-            let p = w(0).checked_shr(16 * (w(1) & 7) as u32).unwrap_or(0);
-            rebuild_ok(vm, v(((p >> 4) & 7) as usize), v(6), v(7), w(3), w(4))
-        }
-        op::SEQ_BUILD => {
-            // `total, seg, pos, rep, at, dstep`, a spare, then five words a
-            // segment, its `count` and `reps` last: item `pos` of segment
-            // `seg` is next (`pos` wraps to 0 at `count`), and counts and
-            // repeats fit an object.
-            let word = |k: u64, i: usize| w(7 + 5 * usize::try_from(k).unwrap_or(3) + i);
-            let fit = |k| u32::try_from(word(k, 3)).is_ok() && u32::try_from(word(k, 4)).is_ok();
-            (0..3).all(fit) && (w(1) >= 3 || w(2) == 0 || w(2) < word(w(1), 3))
-        }
-        // `kind, i, stop, c`: the items counted were passed.
-        op::SEQ_SCAN => w(3) <= w(1),
-        // `sv, ctxs, aux`, then a growing object's new entries and index.
-        #[cfg(feature = "json")]
-        op::JSON_SCAN => {
-            crate::json::grow_tables_ok(vm, v(1), (v(3), v(4)), &w)
-                && crate::json::long_ok(vm, v(0), v(2), &w)
-        }
-        // `levels, text, indent, keys, items, next` and `flags, chars, ..`.
-        #[cfg(feature = "json")]
-        op::JSON_DUMP => crate::json::dump_text_ok(vm, v(1), v(5), w(1)),
-        #[cfg(feature = "unicodedata")]
-        op::UNI_NORM => (vm.modules.natives.hooks.norm_text_ok)(vm, [v(0), v(1), v(2)], &w),
-        // `kind, i, partials`: an `fsum`'s partials, as many as a step
-        // keeps (each item's addition walks them all).
-        op::MATH_FOLD => {
-            w(0) != crate::nstep::MATH_FSUM || w(2) <= crate::nstep::MATH_PARTIALS as u64
-        }
-        op::STR_FILL | op::STR_JOIN => {
-            // `part, its bytes done, out, chars`: what is done of a part
-            // was written, and a str's chars are those written. A join
-            // sizes (`phase` 0, items counted in `w[6]`, nothing built),
-            // then builds its parts, a separator between two items; its
-            // slot 2 is `None` for a str, a fill's `False`.
-            let (j, parts) = (w(0), vm.seq_words(v(1)).len() as u64);
-            let (parts_ok, text) = if o == op::STR_FILL {
-                (j <= parts / 3, v(2) != Value::TRUE)
-            } else if w(4) == 0 {
-                (w(6) <= parts && j == 0 && w(2) == 0 && w(3) == 0, false)
-            } else {
-                (j <= 2 * parts, v(2) == Value::NONE)
-            };
-            parts_ok
-                && w(1) <= w(2)
-                && w(3) <= w(2)
-                && (!text || built(v(3), w(2), false) == Some(w(3)))
-        }
-        op::STR_REPLACE => {
-            // `phase, at, out, matches, most, all matches, chars`: the
-            // matches counted fit the text before `at` (an empty pattern's
-            // are counted before the text is, to `at` = its end).
-            let (s, old) = (v(0), v(1));
-            let (len, pl, cs) = (n(s), n(old), vm.str_len(s) as u64);
-            let fits = |m: u64, upto: u64| {
-                m.checked_mul(pl).is_some_and(|b| b <= upto)
-                    && m.checked_mul(vm.str_len(old) as u64)
-                        .is_some_and(|c| c <= cs)
-            };
-            let (at, left, all) = (w(1), w(3), w(5));
-            // The result's chars, known when the build starts.
-            let times = |x: Value| (vm.str_len(x) as u64).checked_mul(all);
-            let chars = times(v(2))
-                .and_then(|a| a.checked_add(cs))
-                .and_then(|c| c.checked_sub(times(old)?));
-            at <= len
-                && if w(0) == 0 {
-                    fits(left, at) && (pl > 0 || (at == len && left <= cs + 1))
-                } else {
-                    left <= all
-                        && (fits(all, len) || (pl == 0 && all <= cs + 1))
-                        && chars == Some(w(6))
-                        && built(v(3), w(2), false).is_some()
-                }
-        }
-        op::STR_SPLIT => {
-            // `piece start, search position, splits left, mode, inside,
-            // items reversed, long piece copied`: both in the text, a
-            // piece's start before the search (from the right, its end
-            // after the search, or less than a separator before: a match
-            // may end past the window searched), the position `u64::MAX` (the end) only while a long
-            // piece is copied into slot 2 (`w[6]` its bytes and, past bit
-            // 32, its chars); a reversal at most half the list along. A
-            // piece between spaces was found with a split left.
-            use crate::strmeth::sm;
-            let (len, rev) = (n(v(0)), w(3) >= sm::RSEP);
-            let (i, j, mode) = (w(0), w(1), w(3));
-            let piece =
-                v(2) == Value::NONE || built(v(2), w(6) & 0xFFFF_FFFF, false) == Some(w(6) >> 32);
-            mode <= sm::RSPACE
-                && i <= len
-                && (j == u64::MAX && v(2) != Value::NONE
-                    || j <= len
-                        && if rev {
-                            j <= i.saturating_add(n(v(1)))
-                        } else {
-                            i <= j
-                        })
-                && piece
-                && w(5) <= vm.list_len(v(3)) as u64 / 2 + 1
-                && (!matches!(mode, sm::SPACE | sm::RSPACE) || w(4) == 0 || w(2) > 0)
-        }
-        // A map (`phase, at, out, chars, state, bytes, part`) reads the
-        // text from a char's start, `at`; it sizes (`phase` 0, nothing
-        // written) or builds, `w[2]` bytes and `w[3]` chars (whole ones) of
-        // its block (slot 3) written, and its byte counts stay counts. A
-        // lowering's pending `σ` (`part`, its offset plus one) was written
-        // (a `translate` or `expandtabs` keeps the part of a char's
-        // replacement written there). An extended slice `(step, first,
-        // picks)`: two picks are a step apart in the text, so a step passes
-        // no more chars than it has. While sizing, `part` is only a flag.
-        op::STR_MAP => {
-            use crate::strmeth::mk;
-            let kind = v(2).as_int();
-            let lowering = matches!(
-                kind,
-                Some(mk::LOWER | mk::SWAPCASE | mk::TITLE | mk::CAPITALIZE)
-            );
-            let ok = if kind == Some(mk::SLICE) {
-                vm.seq_words(v(1))
-                    .first()
-                    .and_then(|&b| Value::from_bits(b))
-                    .and_then(Value::as_int)
-                    .is_some_and(|step| step.unsigned_abs() <= n(v(0)))
-            } else {
-                let b = v(3).as_byte_ref().and_then(|b| vm.heap.bytes(b).ok());
-                let at = usize::try_from(w(6)).ok().and_then(|p| p.checked_sub(1));
-                let sigma = at.and_then(|a| b?.get(a..a.checked_add(2)?));
-                !lowering
-                    || w(0) == 0
-                    || w(6) == 0
-                    || (w(6) < w(2) && sigma == Some("σ".as_bytes()))
-            };
-            let made = if w(0) == 0 {
-                w(2) == 0 && w(3) == 0
-            } else {
-                built(v(3), w(2), true) == Some(w(3))
-            };
-            let at = usize::try_from(w(1)).unwrap_or(usize::MAX);
-            let start =
-                !Vm::is_str(v(0)) || vm.job_data(v(0)).get(at).is_none_or(|&c| c & 0xC0 != 0x80);
-            ok && made && start && w(1) <= n(v(0)) && w(5) <= 1 << 40
-        }
-        // A strip (`at, end, ends to go, chars read`): its window and its
-        // cursor in `chars` at char boundaries, and its bitmap (slot 3,
-        // none for no `chars`) of the size the operands give it, neither
-        // operand's own block.
-        op::STR_SCAN if v(2).as_int() == Some(crate::strmeth::sk::STRIP) => {
-            let (s, chars) = (v(0), v(1));
-            let len = n(chars);
-            let boundary = |s, at| {
-                vm.job_data(s)
-                    .get(at as usize)
-                    .is_none_or(|b| b & 0xc0 != 0x80)
-            };
-            let bitmap = || {
-                let b = v(3).as_byte_ref()?;
-                let size = crate::strmeth::strip_bitmap(vm, s, chars).0;
-                let own = [vm.data_block(s), vm.data_block(chars)];
-                (vm.heap.bytes(b).ok()?.len() == size && !own.contains(&Some(b))).then_some(())
-            };
-            Vm::is_str(s)
-                && (chars == Value::NONE || Vm::is_str(chars))
-                && w(0) <= w(1)
-                && w(1) <= n(s)
-                && boundary(s, w(0))
-                && boundary(s, w(1))
-                && w(2) <= 3
-                && w(3) <= len
-                && boundary(chars, w(3))
-                && w(4) == 0
-                && if len == 0 {
-                    v(3) == Value::NONE
-                } else {
-                    bitmap().is_some()
-                }
-        }
-        // A fold (`kind, stage, totals`): a `sum`'s stage is one of its
-        // four (`stage + 1` is the next).
-        op::FOLD => w(1) <= 3,
-        // An `int()` text (`kind` its base plus one; then `at` and the
-        // scan's words `flags, digits, significant, start, end`, then the
-        // conversion's `idx, len`): its digits counted in the text, the
-        // significant and converted ones among them.
-        // A power-of-two digit text (`kind` `DIGITS`, then `at, done`)
-        // becomes a `str` of its whole block, which holds ASCII digits and
-        // zeros; it writes down from `at` in it, and has read `done` of the
-        // int's bytes.
-        op::NUM_TEXT if w(0) == crate::builtins::DIGITS => {
-            v(1).as_byte_ref()
-                .and_then(|b| vm.heap.bytes(b).ok())
-                .is_some_and(|b| b.is_ascii() && w(1) <= b.len() as u64)
-                && small(&[2])
-        }
-        op::NUM_TEXT => w(0) == 0 || (w(3) <= 1 << 40 && w(4) <= w(3) && w(7) <= w(3)),
-        #[cfg(feature = "datetime")]
-        op::STRPTIME => (vm.modules.natives.hooks.strptime_state)(vm, [v(0), v(1), v(2)], w(0)),
-        op::BYTES => {
-            // Any byte job (its kind, then its words): a pass starts at or
-            // before its position and its end, the output's bytes counted
-            // or written stay a count, a char takes a byte, and a `str`
-            // result's chars are those written (`W_PASS` 1).
-            use crate::bytes::{R_STR, W_CH, W_END, W_I, W_I0, W_O, W_PASS, W_RES};
-            let j = |i: usize| w(i + 1);
-            let text = j(W_RES) == R_STR && j(W_PASS) != 0;
-            small(&[W_I + 1, W_END + 1, W_I0 + 1])
-                && j(W_I0) <= j(W_I)
-                && j(W_I0) <= j(W_END)
-                && j(W_O) <= 1 << 40
-                && j(W_CH) <= j(W_O)
-                && (!text || built(v(2), j(W_O), true) == Some(j(W_CH)))
-                && byte_job_ok(vm, v, &w)
-        }
-        _ => true,
-    }
-}
-
-/// [`step_ok`] for a byte job (`crate::bytes::Job`): `w` from its kind.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn byte_job_ok(vm: &Vm, v: &dyn Fn(usize) -> Value, w: &dyn Fn(usize) -> u64) -> bool {
-    use crate::bytearray::fin;
-    use crate::bytes::{S_POS, W_A, W_C, W_I, W_S, cut, job};
-    let kind = w(0);
-    let w = |i: usize| w(i + 1);
-    match u8::try_from(kind).unwrap_or(u8::MAX) {
-        // Copies of the source, doubling: a copy has a byte.
-        job::REPEAT => !vm.job_data(v(0)).is_empty(),
-        job::DEL_STRIDE => {
-            // `first, step, len, write`: the bytes kept move down, to
-            // before the one read, from the first deleted, and a count of
-            // bytes deleted. Not against the bytearray's length: a state
-            // its cell's cancel left in the heap names a bytearray later
-            // cells may shrink, and its step is safe for any count.
-            let (first, step, i) = (w(W_A), w(W_A + 1), w(W_I));
-            step >= 1
-                && i64::try_from(step).is_ok()
-                && first <= i
-                && w(W_A + 3) <= i
-                && w(W_A + 2) <= mm_core::MAX_OBJECT_BYTES
-        }
-        // A SHAKE digest's output: what is written of it.
-        #[cfg(feature = "hashlib")]
-        job::SQUEEZE => w(crate::bytes::W_O) <= w(crate::bytes::W_END),
-        // `[lo:hi] = src` after the growth: `lo` in the bytearray.
-        job::GROW if w(W_A) == fin::SPLICE => w(W_A + 1) <= vm.bytearray_data(v(3)).len() as u64,
-        // Tuple affixes: the fixed window, and the compared bytes of its
-        // current candidate. A discarded job can still name a bytearray
-        // a later cell resized; the step checks its actual slice on use.
-        job::AFFIX => {
-            use crate::bytes::{NO_AFFIX_WINDOW, W_END, W_I0, W_O};
-            let (src, pats) = (v(0), v(1));
-            let (lo, hi, done) = (w(W_I), w(W_END), w(W_O));
-            let i = w(W_C);
-            let p = vm.unbx(vm.vslot(pats, i as u32));
-            let len = |s| {
-                if Vm::is_bytearray(s) {
-                    mm_core::MAX_OBJECT_BYTES
-                } else {
-                    vm.job_data(s).len() as u64
-                }
-            };
-            (Vm::is_str(src) || Vm::is_bytes_like(src))
-                && pats.is_obj_kind(ty::TUPLE as u8)
-                && i < vm.tuple_len(pats) as u64
-                && w(W_A) <= 1
-                && w(W_I0) == 0
-                && ((lo as usize, hi as usize) == NO_AFFIX_WINDOW || lo <= hi && hi <= len(src))
-                && (done == 0 || done < len(p) && done <= hi.saturating_sub(lo))
-        }
-        #[cfg(feature = "struct")]
-        job::STRUCT => (vm.modules.natives.hooks.struct_job_ok)(vm, v, &w),
-        #[cfg(feature = "struct")]
-        job::STRIDE if w(W_A + 1) == 1 => {
-            use crate::bytes::{R_BYTES, W_O, W_RES};
-            Vm::is_bytes_like(v(0))
-                && w(W_A) <= mm_core::MAX_OBJECT_BYTES
-                && w(W_A + 2) <= 1
-                && w(W_RES) == R_BYTES
-                && v(2)
-                    .as_byte_ref()
-                    .and_then(|b| vm.heap.bytes(b).ok())
-                    .is_some_and(|b| w(W_O) <= b.len() as u64)
-        }
-        // A strict decode's error (`job::DECODE_ERR`): its source read to
-        // its end from `W_I0`, its copy not yet allocated (nothing written)
-        // or a block of that many bytes, its reason a `str`, and the bytes
-        // it names inside what the copy holds.
-        job::DECODE_ERR => {
-            use crate::bytes::{W_END, W_I0, W_O};
-            let len = w(W_END).saturating_sub(w(W_I0));
-            let block = match v(2) {
-                Value::NONE => w(W_O) == 0,
-                b => b
-                    .as_byte_ref()
-                    .and_then(|b| vm.heap.bytes(b).ok())
-                    .is_some_and(|b| b.len() as u64 == len && w(W_O) <= len),
-            };
-            w(W_END) == vm.job_data(v(0)).len() as u64
-                && block
-                && Vm::is_str(v(1))
-                && w(W_A + 1) <= w(W_A + 2)
-                && w(W_A + 2) <= len
-                && w(W_C) <= 1
-        }
-        // A split's pieces counted (`W_C`) are a count; at whitespace, a
-        // piece found starts at or before where the search for its end
-        // goes on.
-        job::SPLIT => {
-            w(W_C) <= 1 << 40
-                && (w(W_A) != cut::SPACE || w(W_C + 2) == 0 || w(W_I) <= w(W_S + S_POS))
-        }
-        _ => true,
-    }
+fn step_ok(vm: &Vm, o: u8, vals: &[u64], raw: &[u64]) -> bool {
+    crate::nstep::check_step(vm, o, vals, raw)
 }
 
 /// The code index of function `f`, if it is a function.

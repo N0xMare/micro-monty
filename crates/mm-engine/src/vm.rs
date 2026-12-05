@@ -452,7 +452,7 @@ pub struct ColdHooks {
     pub uni_norm_step: fn(&mut Vm, Value) -> Result<crate::nstep::Step, Raised>,
     /// `unicodedata` normalization snapshot validator.
     #[cfg(feature = "unicodedata")]
-    pub norm_text_ok: fn(&Vm, [Value; 3], &dyn Fn(usize) -> u64) -> bool,
+    pub norm_text_ok: fn(&Vm, [Value; 3], &[u64]) -> bool,
     /// `unicodedata::category_of(cp)` for `str.isalpha`/`isalnum`.
     #[cfg(feature = "unicodedata")]
     pub ucd_category: fn(u32) -> &'static str,
@@ -486,7 +486,7 @@ pub struct ColdHooks {
     pub struct_job: fn(&mut Vm, &mut crate::bytes::Job, u64) -> Result<Option<Value>, Raised>,
     /// `struct` job snapshot validator.
     #[cfg(feature = "struct")]
-    pub struct_job_ok: fn(&Vm, &dyn Fn(usize) -> Value, &dyn Fn(usize) -> u64) -> bool,
+    pub struct_job_ok: fn(&Vm, &[u64], &[u64]) -> bool,
 }
 
 impl ColdHooks {

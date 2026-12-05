@@ -109,6 +109,160 @@ pub mod ty {
     pub const MATCH: u16 = 59;
 }
 
+/// Compact encoding for [`ObjSchema::vals`]: `0..=249` means exact count.
+mod vs {
+    pub const ALL: u8 = 250;
+    pub const EVEN_GE2: u8 = 251;
+    pub const INST: u8 = 252;
+    pub const NSTATE: u8 = 253;
+}
+
+/// Compact encoding for [`ObjSchema::raw`]: `0..=249` means exact count.
+mod rw {
+    pub const ANY: u8 = 250;
+    pub const MATCH: u8 = 251;
+}
+
+/// Extra per-type invariant checked during restore after header counts match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum ExtraCheck {
+    None,
+    List,
+    Dict,
+    Set,
+    Range,
+    TypeObj,
+    Int,
+    Waiters,
+    Stream,
+    HostFn,
+    Class,
+    Bytes,
+    ByteArray,
+}
+
+/// Compact 3-byte arena object schema for one engine [`ty`] (`16..=59`),
+/// indexed by `type_id - mm_core::types::FIRST_ENGINE`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ObjSchema {
+    /// Value-slot count (`0..=249` exact, or `vs::*`).
+    pub(crate) vals: u8,
+    /// Raw-word count (`0..=249` exact, or `rw::*`).
+    pub(crate) raw: u8,
+    /// Additional structural invariant beyond header counts.
+    pub(crate) extra: ExtraCheck,
+}
+
+const fn s(vals: u8, raw: u8, extra: ExtraCheck) -> ObjSchema {
+    ObjSchema { vals, raw, extra }
+}
+
+/// Complete schema table for all 44 word-space engine tags (`16..=59`),
+/// indexed by `type_id - mm_core::types::FIRST_ENGINE`.
+pub(crate) const SCHEMAS: [ObjSchema; 44] = {
+    use ExtraCheck as E;
+    const fn entry(expected_ty: u16, idx: usize, schema: ObjSchema) -> ObjSchema {
+        assert!(expected_ty == mm_core::types::FIRST_ENGINE + idx as u16);
+        schema
+    }
+    let table = [
+        entry(ty::TUPLE, 0, s(vs::ALL, 0, E::None)),
+        entry(ty::LIST, 1, s(1, 1, E::List)),
+        entry(ty::BUF, 2, s(vs::ALL, 0, E::None)),
+        entry(ty::DICT, 3, s(vs::EVEN_GE2, 1, E::Dict)),
+        entry(ty::RAW, 4, s(0, rw::ANY, E::None)),
+        entry(ty::SET, 5, s(2, 4, E::Set)),
+        entry(ty::FUNC, 6, s(7, 1, E::None)),
+        entry(ty::CELL, 7, s(1, 0, E::None)),
+        entry(ty::RANGE, 8, s(0, 3, E::Range)),
+        entry(ty::ITER, 9, s(1, 4, E::None)),
+        entry(ty::TYPE, 10, s(1, 1, E::TypeObj)),
+        entry(ty::EXC, 11, s(8, 1, E::None)),
+        entry(ty::BOUND, 12, s(2, 0, E::None)),
+        entry(ty::INT, 13, s(1, 1, E::Int)),
+        entry(ty::SLICE, 14, s(3, 0, E::None)),
+        entry(ty::VIEW, 15, s(1, 1, E::None)),
+        entry(ty::ENUMERATE, 16, s(2, 1, E::None)),
+        entry(ty::ZIP, 17, s(1, 0, E::None)),
+        entry(ty::REVERSED, 18, s(1, 1, E::None)),
+        entry(ty::MODULE, 19, s(2, 0, E::None)),
+        entry(ty::CORO, 20, s(7, 3, E::None)),
+        entry(ty::TASK, 21, s(3, 5, E::Waiters)),
+        entry(ty::FUTURE, 22, s(3, 5, E::Waiters)),
+        entry(ty::GATHER, 23, s(3, 5, E::Waiters)),
+        entry(ty::SLEEP, 24, s(3, 5, E::Waiters)),
+        entry(ty::STREAM, 25, s(0, 1, E::Stream)),
+        entry(ty::HOSTFN, 26, s(4, 1, E::HostFn)),
+        entry(ty::CLASS, 27, s(7, 4, E::Class)),
+        entry(ty::INST, 28, s(vs::INST, 0, E::None)),
+        entry(ty::METHOD, 29, s(2, 0, E::None)),
+        entry(ty::GEN, 30, s(4, 3, E::None)),
+        entry(ty::PROPERTY, 31, s(4, 0, E::None)),
+        entry(ty::STATICMETHOD, 32, s(1, 0, E::None)),
+        entry(ty::CLASSMETHOD, 33, s(1, 0, E::None)),
+        entry(ty::SUPER, 34, s(3, 0, E::None)),
+        entry(ty::CALLITER, 35, s(2, 0, E::None)),
+        entry(ty::BYTES, 36, s(1, 0, E::Bytes)),
+        entry(ty::COMPLEX, 37, s(0, 2, E::None)),
+        entry(ty::NSTATE, 38, s(vs::NSTATE, rw::ANY, E::None)),
+        entry(ty::TRACEBACK, 39, s(1, 1, E::None)),
+        entry(ty::AGEN, 40, s(4, 3, E::None)),
+        entry(ty::AGENOP, 41, s(2, 2, E::None)),
+        entry(ty::BYTEARRAY, 42, s(1, 1, E::ByteArray)),
+        entry(ty::MATCH, 43, s(2, rw::MATCH, E::None)),
+    ];
+    assert!(table.len() == (ty::MATCH - mm_core::types::FIRST_ENGINE + 1) as usize);
+    table
+};
+
+/// Looks up the schema for an arena object `type_id`; `None` for any unknown tag.
+pub(crate) const fn schema_of(type_id: u16) -> Option<ObjSchema> {
+    let Some(i) = type_id.checked_sub(mm_core::types::FIRST_ENGINE) else {
+        return None;
+    };
+    if (i as usize) < SCHEMAS.len() {
+        Some(SCHEMAS[i as usize])
+    } else {
+        None
+    }
+}
+
+impl ObjSchema {
+    /// Whether `(nvals, w)` matches this schema's slot/raw count rules.
+    #[allow(
+        clippy::inline_always,
+        reason = "single restore-only caller in layout_ok, inherits caller size codegen"
+    )]
+    #[inline(always)]
+    pub(crate) fn layout_matches(self, nvals: usize, w: &[u64]) -> bool {
+        use crate::class::{MAX_INLINE, inst};
+        let len = w.len();
+        let Some(nraw) = len.checked_sub(nvals) else {
+            return false;
+        };
+        let vals_ok = match self.vals {
+            vs::ALL => nvals == len,
+            vs::EVEN_GE2 => nvals >= 2 && nvals.is_multiple_of(2),
+            vs::INST => {
+                nvals == len
+                    && (inst::FIRST as usize..=(inst::FIRST + MAX_INLINE as u32) as usize)
+                        .contains(&len)
+            }
+            vs::NSTATE => nraw >= 1,
+            exact => nvals == usize::from(exact),
+        };
+        if !vals_ok {
+            return false;
+        }
+        match self.raw {
+            rw::ANY => true,
+            rw::MATCH => len > 6 && w[5].checked_mul(4) == Some(len as u64 - 6),
+            exact => nraw == usize::from(exact),
+        }
+    }
+}
+
 macro_rules! types {
     ($($id:ident = $name:literal, $base:ident;)*) => {
         /// Every Python-visible builtin type, exceptions included.

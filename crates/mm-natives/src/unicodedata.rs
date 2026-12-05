@@ -837,11 +837,8 @@ fn norm_ok(vm: &Vm, vals: &[Value; 3], wd: &[u64; nw::N]) -> bool {
 /// bytes it counts, and while joining, block `blk` holds what was copied
 /// of it, up to the part and offset `word(i)` (raw word `wd[i]`) names.
 /// The last step makes a `str` of the block as it is (docs/spec.md §9.3).
-pub(crate) fn norm_text_ok(
-    vm: &Vm,
-    [sv, parts, blk]: [Value; 3],
-    word: &dyn Fn(usize) -> u64,
-) -> bool {
+pub(crate) fn norm_text_ok(vm: &Vm, [sv, parts, blk]: [Value; 3], raw: &[u64]) -> bool {
+    let word = |i: usize| mm_engine::nstep::step_word(raw, i);
     let at = |i: usize| usize::try_from(word(i)).unwrap_or(usize::MAX);
     let (same, part, off, pos) = (at(nw::SAME), at(nw::PART), at(nw::OFF), at(nw::POS));
     let out = blk

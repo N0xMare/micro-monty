@@ -4356,3 +4356,27 @@ impl Seg {
         })
     }
 }
+
+/// Snapshot validator for `op::SEQ_BUILD`: segment counts/repeats fit `u32`
+/// and active segment position stays below its count.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn seq_build_step_ok(_: &Vm, _: &[u64], raw: &[u64]) -> bool {
+    let w = |i: usize| crate::nstep::step_word(raw, i);
+    let word = |k: u64, i: usize| w(7 + 5 * usize::try_from(k).unwrap_or(3) + i);
+    let fit = |k| u32::try_from(word(k, 3)).is_ok() && u32::try_from(word(k, 4)).is_ok();
+    (0..3).all(fit) && (w(1) >= 3 || w(2) == 0 || w(2) < word(w(1), 3))
+}
+
+/// Snapshot validator for `op::SEQ_SCAN`: counted hits do not exceed items passed.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn seq_scan_step_ok(_: &Vm, _: &[u64], raw: &[u64]) -> bool {
+    crate::nstep::step_word(raw, 3) <= crate::nstep::step_word(raw, 1)
+}

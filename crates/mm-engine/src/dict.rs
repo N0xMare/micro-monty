@@ -243,141 +243,126 @@ impl Geo {
     }
 }
 
-/// Whether every indexed dict in `heap` has a consistent index (a restored
-/// image is checked once): a power-of-two table, counts within it, and
-/// slots that each name a different live entry of at most `used` whose
-/// hash they are tagged with, every live entry found on its own probe
-/// sequence. Lookups rely on all of it (an entry of 0 would underflow).
-/// The work is linear in the tables, however long the probes: an entry's
-/// probe is followed while its hash still perturbs it (at most 13 steps),
-/// then it walks the `5i + 1` cycle, which reaches its slot first exactly
-/// when both lie in one run of nonzero slots, the slot later along it.
-/// The scratch is a bit per entry and per slot of the largest index, and
-/// the session's budget does not meter it, so a checked restore needs no
-/// more room than a trusted one: an index fits in `MAX_OBJECT_BYTES`, so
-/// it has at most 2^21 slots and the scratch at most 768 KiB, under 1/42
-/// of the index it checks, which the budget charges. `None` when it cannot
-/// be allocated.
-pub(crate) fn check_indexes(heap: &mm_core::Heap) -> Option<bool> {
-    let (mut ok, mut room) = (true, true);
-    // A bit for each entry, set once a slot names it, then one for each
-    // slot whose entry's probe is past its perturbed steps without it.
-    let mut bits: Vec<u64> = Vec::new();
-    heap.for_each_object(&mut |r, h| {
-        if !ok || h.type_id() != ty::DICT {
-            return;
+/// Validates one `ty::DICT` object (`w` its words, `nvals` its value-slot count):
+///
+/// - If it has an index table (`v[0]: BUF`, `v[1]: RAW`), validates a power-of-two
+///   table, counts within it, and slots that each name a different live entry of
+///   at most `used` whose hash they are tagged with, every live entry found on
+///   its own probe sequence. The scratch is a bit per entry and per slot of the
+///   largest index (at most 768 KiB for `MAX_OBJECT_BYTES`).
+/// - Otherwise (linear/inline dict), validates `used <= entries_capacity`.
+///
+/// Returns `None` if `bits` cannot be allocated (`SnapError::TooLarge`).
+#[inline(never)]
+pub(crate) fn check_dict_one(
+    heap: &mm_core::Heap,
+    w: &[u64],
+    nvals: usize,
+    bits: &mut Vec<u64>,
+) -> Option<bool> {
+    let vals = &w[..nvals.min(w.len())];
+    let Some(&c) = w.last() else {
+        return Some(false);
+    };
+    let entries = vals.first().and_then(|&b| ref_of_kind(b, ty::BUF));
+    let index = vals.get(1).and_then(|&b| ref_of_kind(b, ty::RAW));
+    #[allow(clippy::cast_possible_truncation, reason = "the two halves")]
+    let (len, used) = (c as u32 as usize, (c >> 32) as usize);
+    let (Some(entries), Some(index)) = (entries, index) else {
+        // Linear or inline dict: `used` must fit in the entry buffer or inline slots.
+        let ok = match entries {
+            Some(e) => heap.slot_words(e).is_ok_and(|kvs| used <= kvs.len() / 2),
+            None => used <= vals.len() / 2,
+        };
+        return Some(ok);
+    };
+    let (Ok(words), Ok(kvs)) = (heap.raw_words(index), heap.slot_words(entries)) else {
+        return Some(false);
+    };
+    let cap = words.len() / 2;
+    let Ok(cap32) = u32::try_from(cap) else {
+        return Some(false);
+    };
+    if !cap.is_power_of_two() || words.len() != 2 * cap + 1 || used > cap || kvs.len() < 2 * used {
+        return Some(false);
+    }
+    let g = Geo::new(cap32);
+    let hash = |e: usize| words[cap + e];
+    let undefined = Value::UNDEFINED.to_bits();
+    // Where the probe of `h` stops before or at slot `s`: at `s`, at a
+    // zero slot or where its hash no longer perturbs it.
+    let perturbed = |h: u64, s: u32| {
+        let (mut i, mut perturb) = (g.start(h), h);
+        while i != s && perturb != 0 && islot(words, i) != 0 {
+            i = g.next(i, &mut perturb);
         }
-        let Ok((_, w)) = heap.object_words(r) else {
-            ok = false;
-            return;
-        };
-        let vals = &w[..(h.nvals() as usize).min(w.len())];
-        let (Some(&c), Some(entries), Some(index)) = (
-            w.last(),
-            vals.first().and_then(|&b| ref_of_kind(b, ty::BUF)),
-            vals.get(1).and_then(|&b| ref_of_kind(b, ty::RAW)),
-        ) else {
-            return;
-        };
-        #[allow(clippy::cast_possible_truncation, reason = "the two halves")]
-        let (len, used) = (c as u32 as usize, (c >> 32) as usize);
-        let (Ok(words), Ok(kvs)) = (heap.raw_words(index), heap.slot_words(entries)) else {
-            ok = false;
-            return;
-        };
-        let cap = words.len() / 2;
-        let Ok(cap32) = u32::try_from(cap) else {
-            ok = false;
-            return;
-        };
-        if !cap.is_power_of_two()
-            || words.len() != 2 * cap + 1
-            || used > cap
-            || kvs.len() < 2 * used
+        i
+    };
+    bits.clear();
+    let n = used.div_ceil(64) + cap.div_ceil(32);
+    if bits.try_reserve_exact(n).is_err() {
+        return None;
+    }
+    bits.resize(n, 0);
+    let (seen, far) = bits.split_at_mut(used.div_ceil(64));
+    let (mut zero, mut named, mut walk) = (None, 0, false);
+    for i in 0..2 * cap32 {
+        let w = islot(words, i);
+        if w == 0 {
+            zero = zero.or(Some(i));
+        }
+        if w == 0 || w == DELETED {
+            continue;
+        }
+        let e = (w & g.emask) as usize;
+        if e == 0
+            || e > used
+            || seen[(e - 1) / 64] >> ((e - 1) % 64) & 1 != 0
+            || kvs[2 * (e - 1)] == undefined
+            || w & !g.emask != g.tag(hash(e - 1))
         {
-            ok = false;
-            return;
+            return Some(false);
         }
-        let g = Geo::new(cap32);
-        let hash = |e: usize| words[cap + e];
-        let undefined = Value::UNDEFINED.to_bits();
-        // Where the probe of `h` stops before or at slot `s`: at `s`, at a
-        // zero slot or where its hash no longer perturbs it.
-        let perturbed = |h: u64, s: u32| {
-            let (mut i, mut perturb) = (g.start(h), h);
-            while i != s && perturb != 0 && islot(words, i) != 0 {
-                i = g.next(i, &mut perturb);
+        seen[(e - 1) / 64] |= 1 << ((e - 1) % 64);
+        named += 1;
+        let at = perturbed(hash(e - 1), i);
+        if at != i {
+            if islot(words, at) == 0 {
+                return Some(false);
             }
-            i
-        };
-        bits.clear();
-        let n = used.div_ceil(64) + cap.div_ceil(32);
-        if bits.try_reserve_exact(n).is_err() {
-            (ok, room) = (false, false);
-            return;
+            far[(i / 64) as usize] |= 1 << (i % 64);
+            walk = true;
         }
-        bits.resize(n, 0);
-        let (seen, far) = bits.split_at_mut(used.div_ceil(64));
-        let (mut zero, mut named, mut walk) = (None, 0, false);
-        for i in 0..2 * cap32 {
-            let w = islot(words, i);
-            if w == 0 {
-                zero = zero.or(Some(i));
-            }
-            if w == 0 || w == DELETED {
-                continue;
-            }
-            let e = (w & g.emask) as usize;
-            if e == 0
-                || e > used
-                || seen[(e - 1) / 64] >> ((e - 1) % 64) & 1 != 0
-                || kvs[2 * (e - 1)] == undefined
-                || w & !g.emask != g.tag(hash(e - 1))
-            {
-                ok = false;
-                return;
-            }
-            seen[(e - 1) / 64] |= 1 << ((e - 1) % 64);
-            named += 1;
-            let at = perturbed(hash(e - 1), i);
-            if at != i {
-                if islot(words, at) == 0 {
-                    ok = false;
-                    return;
-                }
-                far[(i / 64) as usize] |= 1 << (i % 64);
-                walk = true;
+    }
+    // Each slot names a different live entry: every live one is named
+    // when they are as many.
+    let live = (0..used).filter(|&e| kvs[2 * e] != undefined).count();
+    if named != live || live != len {
+        return Some(false);
+    }
+    // A table without a zero slot a lookup walks whole within `steps()`.
+    let Some(z) = zero.filter(|_| walk) else {
+        return Some(true);
+    };
+    // Along the cycle from `z`: at slot place `k`, the run of nonzero
+    // slots started after place `run`, and a far entry's probe joins
+    // the cycle in it, at or before its slot.
+    let (from, mask) = (g.place(z), u64::from(g.mask));
+    let (mut s, mut none, mut run) = (z, 0, 0);
+    for k in 0..=mask {
+        let w = islot(words, s);
+        if w == 0 {
+            run = k;
+        } else if far[(s / 64) as usize] >> (s % 64) & 1 != 0 {
+            let at = perturbed(hash((w & g.emask) as usize - 1), s);
+            let p = g.place(at).wrapping_sub(from) & mask;
+            if p <= run || p > k {
+                return Some(false);
             }
         }
-        // Each slot names a different live entry: every live one is named
-        // when they are as many.
-        let live = (0..used).filter(|&e| kvs[2 * e] != undefined).count();
-        ok = named == live && live == len;
-        // A table without a zero slot a lookup walks whole within `steps()`.
-        let Some(z) = zero.filter(|_| ok && walk) else {
-            return;
-        };
-        // Along the cycle from `z`: at slot place `k`, the run of nonzero
-        // slots started after place `run`, and a far entry's probe joins
-        // the cycle in it, at or before its slot.
-        let (from, mask) = (g.place(z), u64::from(g.mask));
-        let (mut s, mut none, mut run) = (z, 0, 0);
-        for k in 0..=mask {
-            let w = islot(words, s);
-            if w == 0 {
-                run = k;
-            } else if far[(s / 64) as usize] >> (s % 64) & 1 != 0 {
-                let at = perturbed(hash((w & g.emask) as usize - 1), s);
-                let p = g.place(at).wrapping_sub(from) & mask;
-                if p <= run || p > k {
-                    ok = false;
-                    return;
-                }
-            }
-            s = g.next(s, &mut none);
-        }
-    });
-    room.then_some(ok)
+        s = g.next(s, &mut none);
+    }
+    Some(true)
 }
 
 /// Index slot `i`.

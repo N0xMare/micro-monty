@@ -2529,3 +2529,32 @@ impl Vm {
         Ok(Item::Next)
     }
 }
+
+/// Snapshot validator for `op::BULK` (`prog, pc, i, j, n, res`): validates any
+/// in-progress set/dict rebuild tables (`v[6] = nk`, `v[7] = nv`).
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn bulk_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
+    use crate::nstep::{step_val, step_word};
+    let v = |i: usize| step_val(vals, i);
+    let w = |i: usize| step_word(raw, i);
+    if v(7) == Value::NONE && v(6).is_obj_kind(ty::BUF as u8) {
+        let p = w(0).checked_shr(16 * (w(1) & 7) as u32).unwrap_or(0);
+        if Vm::is_set(v(((p >> 4) & 7) as usize)) {
+            let keys = v(6).as_obj().and_then(|k| vm.heap.slot_words(k).ok());
+            let done = usize::try_from(w(3)).unwrap_or(usize::MAX);
+            keys.and_then(|k| k.get(..done))
+                .is_some_and(|k| k.iter().all(|&x| x == Value::UNDEFINED.to_bits()))
+        } else {
+            w(3) == 0 && w(4) == 0
+        }
+    } else if v(6).is_obj_kind(ty::BUF as u8) && v(7).is_obj_kind(ty::RAW as u8) {
+        let p = w(0).checked_shr(16 * (w(1) & 7) as u32).unwrap_or(0);
+        crate::snapshot::rebuild_ok(vm, v(((p >> 4) & 7) as usize), v(6), v(7), w(3), w(4))
+    } else {
+        true
+    }
+}

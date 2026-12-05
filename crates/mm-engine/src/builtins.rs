@@ -9805,6 +9805,49 @@ fn set_clear(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::NONE)
 }
 
+/// Snapshot validator for `op::SORT_KEYS` and `op::SORT_DONE`: slot 3 is the
+/// target list for `list.sort` (or `None`).
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn sort_step_ok(_: &Vm, vals: &[u64], _: &[u64]) -> bool {
+    let t = nstep::step_val(vals, 3);
+    t == Value::NONE || t.is_obj_kind(ty::LIST as u8)
+}
+
+/// Snapshot validator for `op::FOLD`: a `sum` stage is one of `0..=3`.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn fold_step_ok(_: &Vm, _: &[u64], raw: &[u64]) -> bool {
+    nstep::step_word(raw, 1) <= 3
+}
+
+/// Snapshot validator for `op::NUM_TEXT` (numeric string scan or power-of-two
+/// `DIGITS` formatting).
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn num_text_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
+    use nstep::{step_small, step_val, step_word};
+    let w = |i: usize| step_word(raw, i);
+    if w(0) == DIGITS {
+        step_val(vals, 1)
+            .as_byte_ref()
+            .and_then(|b| vm.heap.bytes(b).ok())
+            .is_some_and(|b| b.is_ascii() && w(1) <= b.len() as u64)
+            && step_small(raw, &[2])
+    } else {
+        w(0) == 0 || (w(3) <= 1 << 40 && w(4) <= w(3) && w(7) <= w(3))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4310,6 +4310,101 @@ impl Vm {
     }
 }
 
+/// Snapshot validator for `op::BYTES` (`crate::bytes::Job`).
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn bytes_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
+    use crate::nstep::{step_built, step_small, step_val, step_word};
+    let v = |i: usize| step_val(vals, i);
+    let j = |i: usize| step_word(raw, i + 1);
+    let text = j(W_RES) == R_STR && j(W_PASS) != 0;
+    if !(step_small(raw, &[W_I + 1, W_END + 1, W_I0 + 1])
+        && j(W_I0) <= j(W_I)
+        && j(W_I0) <= j(W_END)
+        && j(W_O) <= 1 << 40
+        && j(W_CH) <= j(W_O)
+        && (!text || step_built(vm, v(2), j(W_O), true) == Some(j(W_CH))))
+    {
+        return false;
+    }
+    let kind = step_word(raw, 0);
+    let job_raw = raw.get(1..).unwrap_or(&[]);
+    let w = |i: usize| step_word(job_raw, i);
+    match u8::try_from(kind).unwrap_or(u8::MAX) {
+        job::REPEAT => !vm.job_data(v(0)).is_empty(),
+        job::DEL_STRIDE => {
+            let (first, step, i) = (w(W_A), w(W_A + 1), w(W_I));
+            step >= 1
+                && i64::try_from(step).is_ok()
+                && first <= i
+                && w(W_A + 3) <= i
+                && w(W_A + 2) <= mm_core::MAX_OBJECT_BYTES
+        }
+        #[cfg(feature = "hashlib")]
+        job::SQUEEZE => w(W_O) <= w(W_END),
+        job::GROW if w(W_A) == crate::bytearray::fin::SPLICE => {
+            w(W_A + 1) <= vm.bytearray_data(v(3)).len() as u64
+        }
+        job::AFFIX => {
+            let (src, pats) = (v(0), v(1));
+            let (lo, hi, done) = (w(W_I), w(W_END), w(W_O));
+            let i = w(W_C);
+            let p = vm.unbx(vm.vslot(pats, i as u32));
+            let len = |s| {
+                if Vm::is_bytearray(s) {
+                    mm_core::MAX_OBJECT_BYTES
+                } else {
+                    vm.job_data(s).len() as u64
+                }
+            };
+            (Vm::is_str(src) || Vm::is_bytes_like(src))
+                && pats.is_obj_kind(ty::TUPLE as u8)
+                && i < vm.tuple_len(pats) as u64
+                && w(W_A) <= 1
+                && w(W_I0) == 0
+                && ((lo as usize, hi as usize) == NO_AFFIX_WINDOW || lo <= hi && hi <= len(src))
+                && (done == 0 || done < len(p) && done <= hi.saturating_sub(lo))
+        }
+        #[cfg(feature = "struct")]
+        job::STRUCT => (vm.modules.natives.hooks.struct_job_ok)(vm, vals, job_raw),
+        #[cfg(feature = "struct")]
+        job::STRIDE if w(W_A + 1) == 1 => {
+            Vm::is_bytes_like(v(0))
+                && w(W_A) <= mm_core::MAX_OBJECT_BYTES
+                && w(W_A + 2) <= 1
+                && w(W_RES) == R_BYTES
+                && v(2)
+                    .as_byte_ref()
+                    .and_then(|b| vm.heap.bytes(b).ok())
+                    .is_some_and(|b| w(W_O) <= b.len() as u64)
+        }
+        job::DECODE_ERR => {
+            let len = w(W_END).saturating_sub(w(W_I0));
+            let block = match v(2) {
+                Value::NONE => w(W_O) == 0,
+                b => b
+                    .as_byte_ref()
+                    .and_then(|b| vm.heap.bytes(b).ok())
+                    .is_some_and(|b| b.len() as u64 == len && w(W_O) <= len),
+            };
+            w(W_END) == vm.job_data(v(0)).len() as u64
+                && block
+                && Vm::is_str(v(1))
+                && w(W_A + 1) <= w(W_A + 2)
+                && w(W_A + 2) <= len
+                && w(W_C) <= 1
+        }
+        job::SPLIT => {
+            w(W_C) <= 1 << 40
+                && (w(W_A) != cut::SPACE || w(W_C + 2) == 0 || w(W_I) <= w(W_S + S_POS))
+        }
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::panic, clippy::cast_possible_truncation, reason = "tests")]
 mod tests {

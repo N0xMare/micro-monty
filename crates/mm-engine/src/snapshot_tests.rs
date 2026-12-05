@@ -1046,7 +1046,7 @@ fn a_forged_search_or_digit_word_never_panics() {
         let phase = n + 2 + u32::try_from(W_S + S_PH).expect("small");
         raw(vm, r, n + 1) == u64::from(job::FIND) && raw(vm, r, phase) == 3
     };
-    let vals = crate::nstep::STEPS[op::BYTES as usize].1;
+    let vals = u32::from(crate::nstep::STEPS[op::BYTES as usize].nvals);
     let mem = vals + 2 + u32::try_from(W_S + S_MEM).expect("small");
     resume_forged(src, op::BYTES, find, mem, u64::MAX - 1);
     // A power-of-two digit text with separators whose int bytes read
@@ -1130,7 +1130,13 @@ fn a_live_state_forged_finished_raises() {
     ]);
     for (o, src) in cases {
         let done = u64::from(op::DONE);
-        a_forged_state_raises(src, o, |_, _| true, STEPS[o as usize].1, done);
+        a_forged_state_raises(
+            src,
+            o,
+            |_, _| true,
+            u32::from(STEPS[o as usize].nvals),
+            done,
+        );
     }
     // A sort's state keeps no operation word (its first raw word is the
     // order, which `DONE` would only reverse): a list to put its items
@@ -1425,7 +1431,7 @@ fn step_state(vm: &Vm, op: u8) -> Option<mm_core::Ref> {
         if h.type_id() == ty::NSTATE
             && let Ok((h, w)) = vm.heap.object_words(r)
             && w.get(h.nvals() as usize) == Some(&u64::from(op))
-            && crate::nstep::STEPS[op as usize].2 as usize + h.nvals() as usize == w.len()
+            && usize::from(crate::nstep::STEPS[op as usize].nraw) + h.nvals() as usize == w.len()
         {
             found = Some(r);
         }
@@ -3396,4 +3402,141 @@ fn a_stored_codes_positions_lie_in_its_source() {
             p.pos.end_col = u32::MAX;
         },
     );
+}
+
+/// Every word-space engine tag `16..=59` has a schema in `types::SCHEMAS`,
+/// every live object in a rich session matches its schema, and any unknown
+/// `type_id >= 60` is refused at restore time.
+#[test]
+fn every_engine_tag_has_a_schema_and_unknown_tags_are_refused() {
+    use crate::types::{SCHEMAS, schema_of};
+    assert_eq!(
+        SCHEMAS.len(),
+        (ty::MATCH - mm_core::types::FIRST_ENGINE + 1) as usize
+    );
+    assert!(schema_of(ty::MATCH + 1).is_none());
+    assert!(schema_of(mm_core::types::FIRST_ENGINE - 1).is_none());
+
+    let src = "\
+import sys
+class C:
+    @property
+    def p(self): return 1
+    @staticmethod
+    def s(): return 2
+    @classmethod
+    def cm(cls): return cls
+    def m(self): return super()
+def f(x):
+    y = x
+    def g(): return y
+    return g
+def gen(): yield 1
+async def coro(): return 1
+async def agen(): yield 1
+a = [1, 2]
+t = (1, b'ab', bytearray(b'cd'), 1+2j, 1 << 80, range(1, 5, 2), slice(1, 3, 1))
+d = {f'k{i}': i for i in range(20)}
+v = (d.keys(), enumerate(a), zip(a, a), reversed(a), iter(a), iter(lambda: 0, 1))
+s = {1, 2, 3}
+c = C()
+m = (c.m, f(1), gen(), coro(), agen(), sys.stdout)
+try:
+    1 / 0
+except ZeroDivisionError as e:
+    tb = e.__traceback__
+";
+    let mut vm = session(src, |_| false);
+    vm.heap.for_each_object(&mut |r, h| {
+        if h.type_id() == mm_core::types::INTERN_TABLE {
+            return;
+        }
+        let schema = schema_of(h.type_id()).expect("known engine tag");
+        let w = vm.heap.slot_words(r).expect("words");
+        assert!(
+            schema.layout_matches(h.nvals() as usize, w),
+            "object of tag {} violated ObjSchema",
+            h.type_id()
+        );
+    });
+    assert!(restore(&mut vm).is_ok());
+
+    // Forge an object with unknown type_id = ty::MATCH + 1 (60).
+    let _ = vm
+        .heap
+        .alloc_init(ty::MATCH + 1, 0, &[], &[0])
+        .expect("alloc");
+    assert_eq!(
+        restore(&mut vm).err(),
+        Some(SnapError::Corrupt("references"))
+    );
+}
+
+/// Newly schema-validated tags refuse malformed slot counts, out-of-range
+/// type/stream indices, non-ByteRef bytes objects, and over-length bytearrays.
+#[test]
+fn newly_validated_object_layouts_refuse_corrupt_slots_and_words() {
+    use crate::types::NTYPES;
+
+    // ty::TYPE with raw[1] >= NTYPES
+    refuses(
+        "x = int\n",
+        |_| false,
+        "references",
+        |vm| {
+            let r = objects(vm, ty::TYPE)[0];
+            vm.heap.set_raw(r, 1, NTYPES as u64).expect("raw");
+        },
+    );
+
+    // ty::STREAM with raw[0] outside 1..=2
+    refuses(
+        "import sys\ns = sys.stdout\n",
+        |_| false,
+        "references",
+        |vm| {
+            let r = objects(vm, ty::STREAM)[0];
+            vm.heap.set_raw(r, 0, 3).expect("raw");
+        },
+    );
+
+    // ty::BYTES whose slot 0 is not a ByteRef
+    refuses(
+        "b = b'hello'\n",
+        |_| false,
+        "references",
+        |vm| {
+            let r = objects(vm, ty::BYTES)[0];
+            vm.heap.set(r, 0, Value::NONE).expect("slot");
+        },
+    );
+
+    // ty::BYTEARRAY with length > backing capacity
+    refuses(
+        "ba = bytearray(b'abc')\n",
+        |_| false,
+        "references",
+        |vm| {
+            let r = objects(vm, ty::BYTEARRAY)[0];
+            vm.heap.set_raw(r, 1, 999).expect("raw");
+        },
+    );
+
+    // Truncated ty::FUNC / ty::COMPLEX / empty ty::NSTATE
+    for (tag, nvals, nraw) in [
+        (ty::FUNC, 2usize, 1usize),
+        (ty::COMPLEX, 0, 1),
+        (ty::NSTATE, 2, 0),
+        (ty::EXC, 3, 1),
+    ] {
+        let mut vm = session("x = 1\n", |_| false);
+        let vals = vec![Value::NONE; nvals];
+        let raw = vec![0u64; nraw];
+        let _ = vm.heap.alloc_init(tag, 0, &vals, &raw).expect("alloc");
+        assert_eq!(
+            restore(&mut vm).err(),
+            Some(SnapError::Corrupt("references")),
+            "forged tag {tag} ({nvals} vals, {nraw} raw) must be refused"
+        );
+    }
 }

@@ -4390,6 +4390,170 @@ fn scan_big(
     walk(vm, op::STR_SCAN, [s, sub, kv, Value::NONE], w)
 }
 
+/// Snapshot validator for `op::STR_FILL` and `op::STR_JOIN`.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn str_fill_join_step_ok(vm: &Vm, vals: &[u64], raw: &[u64], is_fill: bool) -> bool {
+    use crate::nstep::{step_built, step_val, step_word};
+    let (v, w) = (|i| step_val(vals, i), |i| step_word(raw, i));
+    let (j, parts) = (w(0), vm.seq_words(v(1)).len() as u64);
+    let (parts_ok, text) = if is_fill {
+        (j <= parts / 3, v(2) != Value::TRUE)
+    } else if w(4) == 0 {
+        (w(6) <= parts && j == 0 && w(2) == 0 && w(3) == 0, false)
+    } else {
+        (j <= 2 * parts, v(2) == Value::NONE)
+    };
+    parts_ok
+        && w(1) <= w(2)
+        && w(3) <= w(2)
+        && (!text || step_built(vm, v(3), w(2), false) == Some(w(3)))
+}
+
+/// Snapshot validator for `op::STR_REPLACE`.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn str_replace_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
+    use crate::nstep::{step_built, step_val, step_word};
+    let (v, w) = (|i| step_val(vals, i), |i| step_word(raw, i));
+    let (s, old) = (v(0), v(1));
+    let (len, pl, cs) = (
+        vm.job_data(s).len() as u64,
+        vm.job_data(old).len() as u64,
+        vm.str_len(s) as u64,
+    );
+    let fits = |m: u64, upto: u64| {
+        m.checked_mul(pl).is_some_and(|b| b <= upto)
+            && m.checked_mul(vm.str_len(old) as u64)
+                .is_some_and(|c| c <= cs)
+    };
+    let (at, left, all) = (w(1), w(3), w(5));
+    let times = |x: Value| (vm.str_len(x) as u64).checked_mul(all);
+    let chars = times(v(2))
+        .and_then(|a| a.checked_add(cs))
+        .and_then(|c| c.checked_sub(times(old)?));
+    at <= len
+        && if w(0) == 0 {
+            fits(left, at) && (pl > 0 || (at == len && left <= cs + 1))
+        } else {
+            left <= all
+                && (fits(all, len) || (pl == 0 && all <= cs + 1))
+                && chars == Some(w(6))
+                && step_built(vm, v(3), w(2), false).is_some()
+        }
+}
+
+/// Snapshot validator for `op::STR_SPLIT`.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn str_split_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
+    use crate::nstep::{step_built, step_val, step_word};
+    let (v, w) = (|i| step_val(vals, i), |i| step_word(raw, i));
+    let (len, rev) = (vm.job_data(v(0)).len() as u64, w(3) >= sm::RSEP);
+    let (i, j, mode) = (w(0), w(1), w(3));
+    let piece =
+        v(2) == Value::NONE || step_built(vm, v(2), w(6) & 0xFFFF_FFFF, false) == Some(w(6) >> 32);
+    mode <= sm::RSPACE
+        && i <= len
+        && (j == u64::MAX && v(2) != Value::NONE
+            || j <= len
+                && if rev {
+                    j <= i.saturating_add(vm.job_data(v(1)).len() as u64)
+                } else {
+                    i <= j
+                })
+        && piece
+        && w(5) <= vm.list_len(v(3)) as u64 / 2 + 1
+        && (!matches!(mode, sm::SPACE | sm::RSPACE) || w(4) == 0 || w(2) > 0)
+}
+
+/// Snapshot validator for `op::STR_MAP`.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn str_map_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
+    use crate::nstep::{step_built, step_val, step_word};
+    let (v, w) = (|i| step_val(vals, i), |i| step_word(raw, i));
+    let kind = v(2).as_int();
+    let lowering = matches!(
+        kind,
+        Some(mk::LOWER | mk::SWAPCASE | mk::TITLE | mk::CAPITALIZE)
+    );
+    let ok = if kind == Some(mk::SLICE) {
+        vm.seq_words(v(1))
+            .first()
+            .and_then(|&b| Value::from_bits(b))
+            .and_then(Value::as_int)
+            .is_some_and(|step| step.unsigned_abs() <= vm.job_data(v(0)).len() as u64)
+    } else {
+        let b = v(3).as_byte_ref().and_then(|b| vm.heap.bytes(b).ok());
+        let at = usize::try_from(w(6)).ok().and_then(|p| p.checked_sub(1));
+        let sigma = at.and_then(|a| b?.get(a..a.checked_add(2)?));
+        !lowering || w(0) == 0 || w(6) == 0 || (w(6) < w(2) && sigma == Some("σ".as_bytes()))
+    };
+    let made = if w(0) == 0 {
+        w(2) == 0 && w(3) == 0
+    } else {
+        step_built(vm, v(3), w(2), true) == Some(w(3))
+    };
+    let at = usize::try_from(w(1)).unwrap_or(usize::MAX);
+    let start = !Vm::is_str(v(0)) || vm.job_data(v(0)).get(at).is_none_or(|&c| c & 0xC0 != 0x80);
+    ok && made && start && w(1) <= vm.job_data(v(0)).len() as u64 && w(5) <= 1 << 40
+}
+
+/// Snapshot validator for `op::STR_SCAN` (currently `sk::STRIP` bitmap/window invariants).
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn str_scan_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
+    use crate::nstep::{step_val, step_word};
+    let (v, w) = (|i| step_val(vals, i), |i| step_word(raw, i));
+    if v(2).as_int() != Some(sk::STRIP) {
+        return true;
+    }
+    let (s, chars) = (v(0), v(1));
+    let len = vm.job_data(chars).len() as u64;
+    let boundary = |s, at| {
+        vm.job_data(s)
+            .get(at as usize)
+            .is_none_or(|b| b & 0xc0 != 0x80)
+    };
+    let bitmap = || {
+        let b = v(3).as_byte_ref()?;
+        let size = strip_bitmap(vm, s, chars).0;
+        let own = [vm.data_block(s), vm.data_block(chars)];
+        (vm.heap.bytes(b).ok()?.len() == size && !own.contains(&Some(b))).then_some(())
+    };
+    Vm::is_str(s)
+        && (chars == Value::NONE || Vm::is_str(chars))
+        && w(0) <= w(1)
+        && w(1) <= vm.job_data(s).len() as u64
+        && boundary(s, w(0))
+        && boundary(s, w(1))
+        && w(2) <= 3
+        && w(3) <= len
+        && boundary(chars, w(3))
+        && w(4) == 0
+        && if len == 0 {
+            v(3) == Value::NONE
+        } else {
+            bitmap().is_some()
+        }
+}
+
 #[cfg(feature = "unicodedata")]
 #[doc(hidden)]
 pub mod unicode_16_test {

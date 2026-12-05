@@ -739,8 +739,36 @@ pub(crate) fn dump_text_ok(vm: &Vm, text: Value, next: Value, chars: u64) -> boo
 /// UTF-8, decoded from the read position on as the fill decodes it. The
 /// last step makes a `str` of the block as it is (docs/spec.md §9.3); the
 /// start is not matched to the input, as a forged image may hold any text.
+/// Snapshot validator for `op::JSON_DUMP`.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn json_dump_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
+    use crate::nstep::{step_val, step_word};
+    dump_text_ok(vm, step_val(vals, 1), step_val(vals, 5), step_word(raw, 1))
+}
+
+/// Snapshot validator for `op::JSON_SCAN`.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn json_scan_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
+    use crate::nstep::step_val;
+    grow_tables_ok(
+        vm,
+        step_val(vals, 1),
+        (step_val(vals, 3), step_val(vals, 4)),
+        raw,
+    ) && long_ok(vm, step_val(vals, 0), step_val(vals, 2), raw)
+}
+
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn long_ok(vm: &Vm, sv: Value, aux: Value, word: &dyn Fn(usize) -> u64) -> bool {
+pub(crate) fn long_ok(vm: &Vm, sv: Value, aux: Value, raw: &[u64]) -> bool {
+    let word = |i: usize| crate::nstep::step_word(raw, i);
     let at = |i: usize| usize::try_from(word(i)).unwrap_or(usize::MAX);
     let b = vm.str_bytes(sv);
     let blk = aux
@@ -1709,12 +1737,8 @@ fn grow_target(vm: &mut Vm, ctxs: Value, up: bool) -> Result<Option<(Value, usiz
 /// ([`crate::snapshot::rebuild_ok`]). A count forged back put entries in
 /// again: a dict of 606,784 entries for 1,000,000 [M, reviewer].
 /// `word(i)` is the state's raw word `wd[i]`.
-pub(crate) fn grow_tables_ok(
-    vm: &Vm,
-    ctxs: Value,
-    (ne, ni): (Value, Value),
-    word: &dyn Fn(usize) -> u64,
-) -> bool {
+pub(crate) fn grow_tables_ok(vm: &Vm, ctxs: Value, (ne, ni): (Value, Value), raw: &[u64]) -> bool {
+    let word = |i: usize| crate::nstep::step_word(raw, i);
     if !ni.is_obj_kind(ty::RAW as u8) {
         return true;
     }

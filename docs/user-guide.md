@@ -1128,6 +1128,17 @@ An image's build id is its bytes 10..42 (after the 8-byte magic and the
 decoded with the wrong base \[M\]; without it, `Engine::restore` refuses
 the wrong bytes on the image's own checksum (`SnapshotError::Corrupt`).
 
+**Authenticating persisted snapshots.** The image's built-in checksum catches
+accidental corruption, and `Engine::restore` performs full structural
+validation as defense in depth, but the engine has no crypto dependency and
+does not carry keys. If snapshots leave trusted process memory (disk, object
+storage, cache, or network), wrap the compressed blob in an AEAD cipher
+(AES-256-GCM / ChaCha20-Poly1305) or HMAC-SHA256 using
+`micro_monty::build_id()` (plus session/tenant id and base-image hash) as
+associated data, and verify the tag before decompressing or calling
+`Engine::restore`. Reserve trusted/template restoration strictly for images
+kept in trusted memory or verified by such a host MAC.
+
 ### Compatibility: the build id
 
 A snapshot carries a 32-byte **build id**: a hash of what the image's

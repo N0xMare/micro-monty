@@ -2817,7 +2817,24 @@ live bytes, bytes allocated since the last collection) are at most 2^62,
 so later additions cannot overflow (a trusted restore checks them too),
 and its cumulative statistics saturate; char positions name strs of their length.
 Every arena access is also bounds- and start-bitmap-checked and fails with
-an error.
+an error. In the engine's checked restore, a single pass validates every
+word-space object against a declarative schema table covering all 44 engine
+tags (`16..=59`, refusing any unknown tag), dict indexes and linear dict
+bounds, and awaitable waiters; a second pass dispatches each `NSTATE` to the
+validator registered beside its operation in `nstep::STEPS`.
+
+**Storage integrity (recommended at the host boundary).** The image carries an
+unkeyed checksum for accidental corruption, and `Engine::restore` validates the
+full object graph, bytecode and collector invariants as defense in depth.
+Hosts that persist snapshots outside trusted memory (disk, object store,
+network or multi-tenant queues) SHOULD authenticate them at the storage
+boundary with an AEAD cipher (such as AES-256-GCM or ChaCha20-Poly1305) or a
+keyed MAC (such as HMAC-SHA256) using `micro_monty::build_id()` (and, when
+relevant, tenant/session id and template base hash) as associated data, and
+reject authentication failures before decompressing or calling `restore`.
+`Engine::restore_trusted` MUST ONLY be called on images held in trusted
+process memory or verified by a host MAC/AEAD under a key the guest cannot
+reach.
 
 Not saved: what `SessionSettings` gives a new or restored session (the
 output callback, the wall clock, entropy, the zone source, the text cut,

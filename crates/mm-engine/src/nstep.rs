@@ -155,32 +155,122 @@ pub enum Step {
 /// Keys a sort computes between two safepoints (about 1 ms with `key=len`).
 const KEY_CHUNK: usize = 1 << 12;
 
-/// Each operation's name and state layout (value slots, raw words), in
-/// [`op`] order; part of the build fingerprint.
-pub(crate) const STEPS: [(&str, u32, u32); 23] = [
-    ("sort_keys", 4, 1),
-    ("sort_done", 4, 1),
-    ("seq_in", 2, 3),
-    ("bulk", 8, 7),
-    ("seq_build", 6, 23),
-    ("seq_scan", 2, 6),
-    ("str_fill", 4, 8),
-    ("str_join", 4, 8),
-    ("str_replace", 4, 8),
-    ("str_split", 4, 8),
-    ("str_map", 4, 8),
-    ("str_scan", 4, 8),
-    ("num_text", 2, 10),
-    ("math_fold", 3, 11),
-    ("bytes", 4, 2 + crate::bytes::JOB_WORDS as u32),
-    ("json_scan", 5, 16),
-    ("json_dump", 6, 6),
-    ("uni_norm", 3, 10),
-    ("str_pct", 5, 6),
-    ("fold", 3, 7),
-    ("dv_in", 2, 3),
-    ("cancel", 4, 6),
-    ("strptime", 3, 2),
+/// Declarative layout specification for one `NSTATE` operation, in [`op`] order.
+#[derive(Clone, Copy)]
+pub(crate) struct StepSpec {
+    pub(crate) name: &'static str,
+    pub(crate) nvals: u8,
+    pub(crate) nraw: u8,
+}
+
+const fn step(name: &'static str, nvals: u8, nraw: u8) -> StepSpec {
+    StepSpec { name, nvals, nraw }
+}
+
+/// Decodes value slot `i` from a step state's value words (`Value::NONE` if out of range).
+#[inline(never)]
+#[doc(hidden)]
+pub fn step_val(vals: &[u64], i: usize) -> Value {
+    vals.get(i)
+        .and_then(|&b| Value::from_bits(b))
+        .unwrap_or(Value::NONE)
+}
+
+/// Reads raw word `i` after the op word (`u64::MAX` if out of range).
+#[inline(never)]
+#[doc(hidden)]
+pub fn step_word(raw: &[u64], i: usize) -> u64 {
+    raw.get(i).copied().unwrap_or(u64::MAX)
+}
+
+/// Whether raw words at `idxs` each fit `mm_core::MAX_OBJECT_BYTES`.
+#[inline(never)]
+pub(crate) fn step_small(raw: &[u64], idxs: &[usize]) -> bool {
+    idxs.iter()
+        .all(|&i| step_word(raw, i) <= mm_core::MAX_OBJECT_BYTES)
+}
+
+/// Character count of the first `o` bytes of byte block `out` if UTF-8
+/// (allowing a cut trailing char unless `whole`).
+#[inline(never)]
+pub(crate) fn step_built(vm: &Vm, out: Value, o: u64, whole: bool) -> Option<u64> {
+    let o = usize::try_from(o).ok()?;
+    let t = vm.heap.bytes(out.as_byte_ref()?).ok()?.get(..o)?;
+    Some(crate::snapshot::text_chars(t, whole)?.0)
+}
+
+/// Dispatches snapshot validation for `NSTATE` operation `o` to the validator
+/// co-located in the operation's owning module.
+#[allow(
+    clippy::inline_always,
+    reason = "single restore-only caller in check_steps, inherits caller size codegen"
+)]
+#[inline(always)]
+pub(crate) fn check_step(vm: &Vm, o: u8, vals: &[u64], raw: &[u64]) -> bool {
+    match o {
+        op::SORT_KEYS | op::SORT_DONE => crate::builtins::sort_step_ok(vm, vals, raw),
+        op::BULK => crate::set::bulk_step_ok(vm, vals, raw),
+        op::SEQ_BUILD => crate::ops::seq_build_step_ok(vm, vals, raw),
+        op::SEQ_SCAN => crate::ops::seq_scan_step_ok(vm, vals, raw),
+        op::STR_FILL | op::STR_JOIN => {
+            crate::strmeth::str_fill_join_step_ok(vm, vals, raw, o == op::STR_FILL)
+        }
+        op::STR_REPLACE => crate::strmeth::str_replace_step_ok(vm, vals, raw),
+        op::STR_SPLIT => crate::strmeth::str_split_step_ok(vm, vals, raw),
+        op::STR_MAP => crate::strmeth::str_map_step_ok(vm, vals, raw),
+        op::STR_SCAN => crate::strmeth::str_scan_step_ok(vm, vals, raw),
+        op::NUM_TEXT => crate::builtins::num_text_step_ok(vm, vals, raw),
+        op::MATH_FOLD => {
+            step_word(raw, 0) != MATH_FSUM || step_word(raw, 2) <= MATH_PARTIALS as u64
+        }
+        op::BYTES => crate::bytes::bytes_step_ok(vm, vals, raw),
+        #[cfg(feature = "json")]
+        op::JSON_SCAN => crate::json::json_scan_step_ok(vm, vals, raw),
+        #[cfg(feature = "json")]
+        op::JSON_DUMP => crate::json::json_dump_step_ok(vm, vals, raw),
+        #[cfg(feature = "unicodedata")]
+        op::UNI_NORM => (vm.modules.natives.hooks.norm_text_ok)(
+            vm,
+            [step_val(vals, 0), step_val(vals, 1), step_val(vals, 2)],
+            raw,
+        ),
+        op::FOLD => crate::builtins::fold_step_ok(vm, vals, raw),
+        #[cfg(feature = "datetime")]
+        op::STRPTIME => (vm.modules.natives.hooks.strptime_state)(
+            vm,
+            [step_val(vals, 0), step_val(vals, 1), step_val(vals, 2)],
+            step_word(raw, 0),
+        ),
+        _ => true,
+    }
+}
+
+/// Each operation's name and state layout (value slots, raw words), in [`op`]
+/// order; part of the build fingerprint.
+pub(crate) const STEPS: [StepSpec; 23] = [
+    step("sort_keys", 4, 1),
+    step("sort_done", 4, 1),
+    step("seq_in", 2, 3),
+    step("bulk", 8, 7),
+    step("seq_build", 6, 23),
+    step("seq_scan", 2, 6),
+    step("str_fill", 4, 8),
+    step("str_join", 4, 8),
+    step("str_replace", 4, 8),
+    step("str_split", 4, 8),
+    step("str_map", 4, 8),
+    step("str_scan", 4, 8),
+    step("num_text", 2, 10),
+    step("math_fold", 3, 11),
+    step("bytes", 4, 2 + crate::bytes::JOB_WORDS as u8),
+    step("json_scan", 5, 16),
+    step("json_dump", 6, 6),
+    step("uni_norm", 3, 10),
+    step("str_pct", 5, 6),
+    step("fold", 3, 7),
+    step("dv_in", 2, 3),
+    step("cancel", 4, 6),
+    step("strptime", 3, 2),
 ];
 
 /// A state's value slots and raw words.
@@ -190,7 +280,10 @@ impl Vm {
     /// A new state object for `op`: its value slots, then its raw words.
     #[doc(hidden)]
     pub fn nstate(&mut self, op: u8, vals: &[Value], raw: &[u64]) -> Result<Value, Raised> {
-        if STEPS.get(op as usize).map(|s| (s.1, s.2)) != Some((vals.len() as u32, raw.len() as u32))
+        if STEPS
+            .get(op as usize)
+            .map(|s| (usize::from(s.nvals), usize::from(s.nraw)))
+            != Some((vals.len(), raw.len()))
         {
             return Err(self.bad_step());
         }
@@ -223,7 +316,8 @@ impl Vm {
     /// and inlined it cost about 160 B of wasm a call site [M].
     #[inline(never)]
     fn nstate_words(&self, op: u8, state: Value, n: usize, m: usize) -> Option<&[u64]> {
-        let &(_, nv, nw) = STEPS.get(op as usize)?;
+        let spec = STEPS.get(op as usize)?;
+        let (nv, nw) = (u32::from(spec.nvals), u32::from(spec.nraw));
         if !state.is_obj_kind(ty::NSTATE as u8) || nv as usize != n || nw as usize != m {
             return None;
         }
