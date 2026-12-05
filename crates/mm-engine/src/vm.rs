@@ -414,6 +414,149 @@ pub trait ModuleCache: Send + Sync {
     fn offer_host_program(&self, program: &Arc<crate::HostProgram>);
 }
 
+/// Cold hooks supplied by `mm-natives` for reverse edges from `mm-engine`.
+#[doc(hidden)]
+#[allow(
+    clippy::type_complexity,
+    reason = "internal function pointer table wired once by mm-natives"
+)]
+pub struct ColdHooks {
+    /// `libm::pow` for `ops::powf`.
+    pub powf: fn(f64, f64) -> f64,
+    /// `hypot(x, y)` for `abs(complex)`.
+    pub hypot2: fn(f64, f64) -> f64,
+    /// General complex power `a ** b`.
+    pub c_pow:
+        fn(crate::complex::C, crate::complex::C) -> Result<crate::complex::C, crate::complex::CErr>,
+    /// `math.hypot(*t)` chunked fold start.
+    pub math_hypot_of: fn(&mut Vm, Value) -> Result<Value, Raised>,
+    /// `math` chunked fold step (`op::MATH_FOLD`).
+    pub math_fold_step: fn(&mut Vm, Value) -> Result<crate::nstep::Step, Raised>,
+    /// `re::Match` subscript (`match[k]`).
+    #[cfg(feature = "re")]
+    pub match_item: fn(&mut Vm, Value, Value) -> Result<Value, Raised>,
+    /// `re::Match` attribute (`match.attr`).
+    #[cfg(feature = "re")]
+    pub match_attr: fn(&mut Vm, Value, &str) -> Result<Option<Value>, Raised>,
+    /// `re::Match` repr parts `(start, end, group0)`.
+    #[cfg(feature = "re")]
+    pub match_repr_parts: fn(&mut Vm, Value) -> Result<(i64, i64, Value), Raised>,
+    /// `datetime` strptime chunked step (`op::STRPTIME`).
+    #[cfg(feature = "datetime")]
+    pub strptime_step: fn(&mut Vm, Value) -> Result<crate::nstep::Step, Raised>,
+    /// `datetime` strptime snapshot validator.
+    #[cfg(feature = "datetime")]
+    pub strptime_state: fn(&Vm, [Value; 3], u64) -> bool,
+    /// `unicodedata` normalization chunked step (`op::UNI_NORM`).
+    #[cfg(feature = "unicodedata")]
+    pub uni_norm_step: fn(&mut Vm, Value) -> Result<crate::nstep::Step, Raised>,
+    /// `unicodedata` normalization snapshot validator.
+    #[cfg(feature = "unicodedata")]
+    pub norm_text_ok: fn(&Vm, [Value; 3], &dyn Fn(usize) -> u64) -> bool,
+    /// `unicodedata::category_of(cp)` for `str.isalpha`/`isalnum`.
+    #[cfg(feature = "unicodedata")]
+    pub ucd_category: fn(u32) -> &'static str,
+    /// `unicodedata::name_of(cp)` for `bytes` `namereplace`.
+    #[cfg(feature = "unicodedata")]
+    pub ucd_name: fn(u32) -> Option<String>,
+    /// `binascii` CRC/Adler incremental feed.
+    #[cfg(feature = "binascii")]
+    pub crc_feed: fn(u8, &mut u64, &[u8]),
+    /// `binascii` CRC/Adler finalize.
+    #[cfg(feature = "binascii")]
+    pub crc_end: fn(u8, u64) -> i64,
+    /// `binascii` base64 decode incremental feed.
+    #[cfg(feature = "binascii")]
+    pub b64_feed: fn(
+        &mut Vm,
+        &[u8],
+        bool,
+        bool,
+        &mut u64,
+        &mut crate::bytes::Out,
+    ) -> Result<Option<crate::bytes::Feed>, Raised>,
+    /// `hashlib` incremental feed.
+    #[cfg(feature = "hashlib")]
+    pub hash_feed: fn(&mut Vm, Value, Value, usize, usize) -> Result<(), Raised>,
+    /// `hashlib` SHAKE squeeze job step.
+    #[cfg(feature = "hashlib")]
+    pub hash_squeeze: fn(&mut Vm, &mut crate::bytes::Job, u64) -> Result<Option<Value>, Raised>,
+    /// `struct` chunked pack/unpack job step.
+    #[cfg(feature = "struct")]
+    pub struct_job: fn(&mut Vm, &mut crate::bytes::Job, u64) -> Result<Option<Value>, Raised>,
+    /// `struct` job snapshot validator.
+    #[cfg(feature = "struct")]
+    pub struct_job_ok: fn(&Vm, &dyn Fn(usize) -> Value, &dyn Fn(usize) -> u64) -> bool,
+}
+
+impl ColdHooks {
+    /// Fallback hooks when `mm-natives` is not linked (core-only `mm-engine` tests).
+    pub const EMPTY: Self = Self {
+        powf: |_, _| f64::NAN,
+        hypot2: |_, _| f64::NAN,
+        c_pow: |_, _| Err(crate::complex::CErr::Dom),
+        math_hypot_of: |vm, _| Err(vm.err(T::SystemError, "unlinked cold native")),
+        math_fold_step: |vm, _| Err(vm.bad_step()),
+        #[cfg(feature = "re")]
+        match_item: |vm, _, _| Err(vm.err(T::SystemError, "unlinked cold native")),
+        #[cfg(feature = "re")]
+        match_attr: |vm, _, _| Err(vm.err(T::SystemError, "unlinked cold native")),
+        #[cfg(feature = "re")]
+        match_repr_parts: |vm, _| Err(vm.err(T::SystemError, "unlinked cold native")),
+        #[cfg(feature = "datetime")]
+        strptime_step: |vm, _| Err(vm.bad_step()),
+        #[cfg(feature = "datetime")]
+        strptime_state: |_, _, _| false,
+        #[cfg(feature = "unicodedata")]
+        uni_norm_step: |vm, _| Err(vm.bad_step()),
+        #[cfg(feature = "unicodedata")]
+        norm_text_ok: |_, _, _| false,
+        #[cfg(feature = "unicodedata")]
+        ucd_category: |_| "Cn",
+        #[cfg(feature = "unicodedata")]
+        ucd_name: |_| None,
+        #[cfg(feature = "binascii")]
+        crc_feed: |_, _, _| {},
+        #[cfg(feature = "binascii")]
+        crc_end: |_, _| 0,
+        #[cfg(feature = "binascii")]
+        b64_feed: |vm, _, _, _, _, _| Err(vm.bad_step()),
+        #[cfg(feature = "hashlib")]
+        hash_feed: |vm, _, _, _, _| Err(vm.bad_step()),
+        #[cfg(feature = "hashlib")]
+        hash_squeeze: |vm, _, _| Err(vm.bad_step()),
+        #[cfg(feature = "struct")]
+        struct_job: |vm, _, _| Err(vm.bad_step()),
+        #[cfg(feature = "struct")]
+        struct_job_ok: |_, _, _| false,
+    };
+}
+
+/// Complete native dispatch table and cold hooks passed to [`Vm::new`] / [`Vm::read_snapshot`].
+#[doc(hidden)]
+pub struct NativeBundle {
+    /// Complete `[NativeFn; NATIVE_COUNT]` dispatch table (hot + cold).
+    pub funcs: &'static [crate::builtins::NativeFn; crate::builtins::NATIVE_COUNT],
+    /// Cold reverse-edge hooks.
+    pub hooks: &'static ColdHooks,
+}
+
+impl core::fmt::Debug for NativeBundle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NativeBundle")
+            .field("funcs", &self.funcs.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl NativeBundle {
+    /// Core-only bundle (hot builtins only; cold stdlib slots return `SystemError`).
+    pub const EMPTY: Self = Self {
+        funcs: &crate::builtins::HOT_FUNCS,
+        hooks: &ColdHooks::EMPTY,
+    };
+}
+
 /// VM settings.
 #[derive(Clone, Copy, Debug)]
 pub struct VmConfig {
@@ -425,6 +568,9 @@ pub struct VmConfig {
     pub fuel: Option<u64>,
     /// The importable bundled Python modules.
     pub stdlib: &'static [StdModule],
+    /// Native dispatch table and cold stdlib hooks (`&mm_natives::BUNDLE`).
+    #[doc(hidden)]
+    pub natives: &'static NativeBundle,
 }
 
 impl Default for VmConfig {
@@ -434,6 +580,7 @@ impl Default for VmConfig {
             recursion_limit: 1000,
             fuel: None,
             stdlib: &[],
+            natives: &NativeBundle::EMPTY,
         }
     }
 }
@@ -912,7 +1059,8 @@ pub(crate) enum Post {
 
 /// A session: heap, frames, globals, code table and limits.
 /// Execution stack, frames, exceptions, continuations, and slow-path handoff state.
-pub(crate) struct ExecState {
+#[doc(hidden)]
+pub struct ExecState {
     pub(crate) stack: Vec<Value>,
     /// Frames below the running one (each called frame has a header).
     pub(crate) depth: u32,
@@ -922,12 +1070,15 @@ pub(crate) struct ExecState {
     pub(crate) frame_base: usize,
     pub(crate) saved: Option<State>,
     pub(crate) handled: Value,
-    pub(crate) exc: Value,
+    /// Pending Python exception value.
+    #[doc(hidden)]
+    pub exc: Value,
     pub(crate) memory_error: Value,
     pub(crate) request: Option<Request>,
     /// A helper failed because the operation needs Python code (a dunder,
     /// a generator): the caller hands off to the slow path.
-    pub(crate) slow: bool,
+    #[doc(hidden)]
+    pub slow: bool,
     /// Set by the dispatch loop's `CALL` just before it calls a builtin,
     /// taken by [`Vm::call_native`]: only such a call may park before it
     /// starts (re-running the instruction), not a builtin a native calls.
@@ -998,12 +1149,15 @@ pub(crate) struct CodeState {
     clippy::struct_excessive_bools,
     reason = "independent mode flags, not a state machine"
 )]
-pub(crate) struct FuelState {
+#[doc(hidden)]
+pub struct FuelState {
     pub(crate) recursion_limit: u32,
     /// The configured recursion limit: `sys.setrecursionlimit` may lower
     /// the limit but not raise it past this.
     pub(crate) recursion_ceiling: u32,
-    pub(crate) fuel: Option<u64>,
+    /// Remaining fuel budget, or `None` when unlimited.
+    #[doc(hidden)]
+    pub fuel: Option<u64>,
     /// Safepoints left before the next fuel, deadline and GC check.
     pub(crate) ticks: i32,
     /// What `ticks` was reset to: the safepoints the next check charges are
@@ -1056,7 +1210,8 @@ pub(crate) struct FuelState {
     /// (`Vm::binop_in`, and a comparison's in `Vm::start_ord`, which a
     /// comparison walk runs with `&self`, hence the cell), wrapping: a
     /// chunked native's step stops after [`crate::nstep::STEP_WORK`] of it.
-    pub(crate) work: core::cell::Cell<u64>,
+    #[doc(hidden)]
+    pub work: core::cell::Cell<u64>,
 }
 
 /// Garbage collection scheduling, OOM retry guards, and weak generator tracking.
@@ -1310,6 +1465,8 @@ pub(crate) struct ModuleState {
     /// Every bundled module name, enabled in this build or not
     /// ([`Vm::set_known_modules`]).
     pub(crate) known_modules: &'static [&'static str],
+    /// Native function table and cold stdlib hooks (`&mm_natives::BUNDLE`).
+    pub(crate) natives: &'static NativeBundle,
 }
 
 /// Shared singletons, string scratch buffer, post-mortem text, and report rendering.
@@ -1362,9 +1519,13 @@ pub(crate) struct RenderState {
 pub struct Vm {
     /// The arena.
     pub heap: Heap,
-    pub(crate) exec: ExecState,
+    /// Execution stack, frames, exceptions, and slow-path state.
+    #[doc(hidden)]
+    pub exec: ExecState,
     pub(crate) code: CodeState,
-    pub(crate) limits: FuelState,
+    /// Recursion limits, fuel accounting, and native work counters.
+    #[doc(hidden)]
+    pub limits: FuelState,
     pub(crate) gc: GcState,
     pub(crate) sched: Scheduler,
     pub(crate) host: HostState,
@@ -1595,6 +1756,7 @@ impl Vm {
                 std_scratch: crate::prelude::unpack_bound(),
                 unpackers: None,
                 known_modules: &[],
+                natives: config.natives,
             },
             render: RenderState {
                 missing: Value::NONE,
@@ -1775,6 +1937,7 @@ impl Vm {
                     std_scratch,
                     unpackers,
                     known_modules,
+                    natives,
                 },
             render:
                 RenderState {
@@ -1979,6 +2142,7 @@ impl Vm {
                 std_scratch: *std_scratch,
                 unpackers: unpackers.clone(),
                 known_modules,
+                natives,
             },
             render: RenderState {
                 missing: *missing,
@@ -3296,7 +3460,8 @@ impl Vm {
     /// Leaves a request to call prelude function `name` with `args` and
     /// finish with `cont`; returns `UNDEFINED` (the request marker).
     #[cold]
-    pub(crate) fn prelude_request(
+    #[doc(hidden)]
+    pub fn prelude_request(
         &mut self,
         name: &str,
         args: Vec<Value>,
@@ -3307,7 +3472,8 @@ impl Vm {
     }
 
     /// Requests a call of `func` with `args`, as [`Vm::prelude_request`].
-    pub(crate) fn request_call(
+    #[doc(hidden)]
+    pub fn request_call(
         &mut self,
         func: Value,
         args: Vec<Value>,
@@ -3326,7 +3492,8 @@ impl Vm {
     /// Marks the pending failure as "needs Python code": the caller hands
     /// the whole operation to its prelude twin. If nothing does, the
     /// exception left pending says so.
-    pub(crate) fn need_py(&mut self) -> Raised {
+    #[doc(hidden)]
+    pub fn need_py(&mut self) -> Raised {
         let _ = self.err(
             T::SystemError,
             "micro-monty: this operation needs Python code here",
@@ -3337,7 +3504,8 @@ impl Vm {
 
     /// A str-keyed dict lookup that never raises (`None` if absent or `d`
     /// is not a dict).
-    pub(crate) fn dict_get_str(&self, d: Value, k: Value) -> Option<Value> {
+    #[doc(hidden)]
+    pub fn dict_get_str(&self, d: Value, k: Value) -> Option<Value> {
         if !d.is_obj_kind(ty::DICT as u8) {
             return None;
         }
@@ -3370,7 +3538,8 @@ impl Vm {
     /// and `list(range(8_000_000))` beside garbage raised [M, reviewer]),
     /// and each is raised as a fresh `MemoryError()` with empty args, as
     /// CPython's (`Vm::raise_no_memory`).
-    pub(crate) fn err(&mut self, t: T, msg: &str) -> Raised {
+    #[doc(hidden)]
+    pub fn err(&mut self, t: T, msg: &str) -> Raised {
         if t == T::MemoryError && msg.is_empty() {
             self.exec.exc = self.exec.memory_error;
             return Raised;
@@ -3389,7 +3558,8 @@ impl Vm {
     }
 
     /// Raises `t(arg)` with a non-string argument (`KeyError(key)`).
-    pub(crate) fn err_value(&mut self, t: T, arg: Value) -> Raised {
+    #[doc(hidden)]
+    pub fn err_value(&mut self, t: T, arg: Value) -> Raised {
         let tv = self.code.types[t as usize];
         let exc = (|| {
             let args = self.alloc_tuple_hot(&[arg])?;
@@ -3497,7 +3667,8 @@ impl Vm {
 
     /// Value slot `i` of the object `v` refers to.
     #[inline(never)]
-    pub(crate) fn vslot(&self, v: Value, i: u32) -> Value {
+    #[doc(hidden)]
+    pub fn vslot(&self, v: Value, i: u32) -> Value {
         match v.as_obj() {
             Some(r) => self.heap.get(r, i).unwrap_or(Value::UNDEFINED),
             None => Value::UNDEFINED,
@@ -3506,13 +3677,15 @@ impl Vm {
 
     /// Raw slot `i` of `r` (0 if out of range).
     #[inline(never)]
-    pub(crate) fn raw(&self, r: Ref, i: u32) -> u64 {
+    #[doc(hidden)]
+    pub fn raw(&self, r: Ref, i: u32) -> u64 {
         self.heap.get_raw(r, i).unwrap_or(0)
     }
 
     /// Sets value slot `i` of `r`; nothing if out of range.
     #[inline(never)]
-    pub(crate) fn set_slot(&mut self, r: Ref, i: u32, v: Value) {
+    #[doc(hidden)]
+    pub fn set_slot(&mut self, r: Ref, i: u32, v: Value) {
         let _ = self.heap.set(r, i, v);
     }
 
@@ -3524,7 +3697,8 @@ impl Vm {
 
     /// The text of a `str` value (empty for non-strings).
     #[inline(never)]
-    pub(crate) fn str_ref(&self, v: Value) -> &str {
+    #[doc(hidden)]
+    pub fn str_ref(&self, v: Value) -> &str {
         v.as_str_ref()
             .and_then(|r| self.heap.as_str(r).ok())
             .unwrap_or("")
@@ -3533,7 +3707,8 @@ impl Vm {
     /// Maps a heap error to a pending `MemoryError` or `SystemError`, with
     /// the error path out of line.
     #[inline]
-    pub(crate) fn hx<X>(&mut self, r: Result<X, mm_core::Error>) -> Result<X, Raised> {
+    #[doc(hidden)]
+    pub fn hx<X>(&mut self, r: Result<X, mm_core::Error>) -> Result<X, Raised> {
         match r {
             Ok(x) => Ok(x),
             Err(e) => Err(self.hx_err(e)),
@@ -3587,7 +3762,8 @@ impl Vm {
 
     /// [`Vm::int_of`] with everything past a small int out of line.
     #[inline]
-    pub(crate) fn int_of_o(&self, v: Value) -> Option<i64> {
+    #[doc(hidden)]
+    pub fn int_of_o(&self, v: Value) -> Option<i64> {
         if let Some(i) = v.as_int() {
             return Some(i);
         }
@@ -3630,7 +3806,8 @@ impl Vm {
 
     /// [`Vm::intern_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
-    pub(crate) fn intern(&mut self, s: &str) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn intern(&mut self, s: &str) -> Result<Value, Raised> {
         self.intern_hot(s)
     }
 
@@ -3689,7 +3866,8 @@ impl Vm {
     /// is short now that the shared ones are found elsewhere, and a copy
     /// in each of its callers cost 7 KB of `hello` [M].
     #[inline(never)]
-    pub(crate) fn new_str(&mut self, s: &str) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_str(&mut self, s: &str) -> Result<Value, Raised> {
         if shared_char(s.as_bytes()) {
             return self.shared_str(s);
         }
@@ -3734,7 +3912,8 @@ impl Vm {
     /// Build exactly `bytes` UTF-8 bytes without mutating the VM. Reserve the
     /// native buffer before growing it and keep it charged while copying into
     /// the arena. Reconcile cached capacity on both success and failure.
-    pub(crate) fn build_text(
+    #[doc(hidden)]
+    pub fn build_text(
         &mut self,
         bytes: usize,
         build: impl FnOnce(&Self, &mut StrBuf) -> Result<(), mm_core::Error>,
@@ -3813,7 +3992,8 @@ impl Vm {
 
     /// [`Vm::alloc_tuple_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
-    pub(crate) fn alloc_tuple(&mut self, items: &[Value]) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn alloc_tuple(&mut self, items: &[Value]) -> Result<Value, Raised> {
         self.alloc_tuple_hot(items)
     }
 
@@ -3875,7 +4055,8 @@ impl Vm {
     }
 
     /// An int: a `SmallInt` or a heap int.
-    pub(crate) fn new_int(&mut self, i: i64) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_int(&mut self, i: i64) -> Result<Value, Raised> {
         if let Some(v) = Value::int(i) {
             return Ok(v);
         }
@@ -3883,13 +4064,15 @@ impl Vm {
     }
 
     /// An int from an `i128` result.
-    pub(crate) fn int_from_i128(&mut self, i: i128) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn int_from_i128(&mut self, i: i128) -> Result<Value, Raised> {
         self.new_int128(i)
     }
 
     /// The value of an int or bool, if `v` is one that fits `i64`.
     #[inline]
-    pub(crate) fn int_of(&self, v: Value) -> Option<i64> {
+    #[doc(hidden)]
+    pub fn int_of(&self, v: Value) -> Option<i64> {
         if let Some(i) = v.as_int() {
             return Some(i);
         }
@@ -4007,7 +4190,8 @@ impl Vm {
     }
 
     /// `type(v).__name__` (a user class's name for its instances).
-    pub(crate) fn type_name(&self, v: Value) -> &str {
+    #[doc(hidden)]
+    pub fn type_name(&self, v: Value) -> &str {
         if let Some(c) = self.user_class(v) {
             // A `sys` struct sequence (a prelude instance every reset
             // shares) is named as CPython's type is: `sys.version_info`.
@@ -4038,7 +4222,8 @@ impl Vm {
 
     /// Is `v` a `str`?
     #[inline]
-    pub(crate) fn is_str(v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn is_str(v: Value) -> bool {
         v.is_str()
     }
 
@@ -4051,7 +4236,8 @@ impl Vm {
 
     /// [`Vm::str_bytes_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
-    pub(crate) fn str_bytes(&self, v: Value) -> &[u8] {
+    #[doc(hidden)]
+    pub fn str_bytes(&self, v: Value) -> &[u8] {
         self.str_bytes_hot(v)
     }
 
@@ -4063,7 +4249,8 @@ impl Vm {
     }
 
     /// Code-point length of a `str`.
-    pub(crate) fn str_len(&self, v: Value) -> usize {
+    #[doc(hidden)]
+    pub fn str_len(&self, v: Value) -> usize {
         v.as_str_ref()
             .and_then(|r| self.heap.str_chars(r).ok())
             .map_or(0, |n| usize::try_from(n).unwrap_or(0))
@@ -4072,7 +4259,8 @@ impl Vm {
     /// The byte offset of char `k` of `str` `v` (its length when `k` is at
     /// or past the end), found from the nearest known position
     /// (`Heap::str_offset`); the walk is charged as the byte natives are.
-    pub(crate) fn str_offset(&mut self, v: Value, k: usize) -> usize {
+    #[doc(hidden)]
+    pub fn str_offset(&mut self, v: Value, k: usize) -> usize {
         self.str_walk(v, k, false)
     }
 
@@ -4098,14 +4286,16 @@ impl Vm {
     }
 
     /// Is the `str` pure ASCII?
-    pub(crate) fn str_ascii(&self, v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn str_ascii(&self, v: Value) -> bool {
         v.as_str_ref()
             .and_then(|r| self.heap.str_flags(r).ok())
             .is_some_and(|f| f & mm_core::flags::ASCII != 0)
     }
 
     /// Number of items of a tuple.
-    pub(crate) fn tuple_len(&self, t: Value) -> usize {
+    #[doc(hidden)]
+    pub fn tuple_len(&self, t: Value) -> usize {
         t.as_obj().map_or(0, |r| self.obj_len_hot(r) as usize)
     }
 
@@ -4119,7 +4309,8 @@ impl Vm {
 
     /// [`Vm::list_len_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
-    pub(crate) fn list_len(&self, l: Value) -> usize {
+    #[doc(hidden)]
+    pub fn list_len(&self, l: Value) -> usize {
         self.list_len_hot(l)
     }
 
@@ -4133,13 +4324,15 @@ impl Vm {
 
     /// The buffer of a list.
     #[inline]
-    pub(crate) fn list_buf(&self, l: Value) -> Option<Ref> {
+    #[doc(hidden)]
+    pub fn list_buf(&self, l: Value) -> Option<Ref> {
         l.as_obj().and_then(|r| self.slot_hot(r, 0).as_obj())
     }
 
     /// Item `i` of a list (no bounds check beyond the heap's).
     #[inline]
-    pub(crate) fn list_get(&self, l: Value, i: usize) -> Value {
+    #[doc(hidden)]
+    pub fn list_get(&self, l: Value, i: usize) -> Value {
         match self.list_buf(l) {
             Some(b) => self.slot(b, u32::try_from(i).unwrap_or(u32::MAX)),
             None => Value::UNDEFINED,
@@ -4326,7 +4519,8 @@ impl Vm {
     }
 
     /// The length of `v` if it is a list or tuple.
-    pub(crate) fn seq_items_len(&self, v: Value) -> Option<usize> {
+    #[doc(hidden)]
+    pub fn seq_items_len(&self, v: Value) -> Option<usize> {
         (v.is_obj_kind(ty::LIST as u8) || v.is_obj_kind(ty::TUPLE as u8))
             .then(|| self.seq_words(v).len())
     }
@@ -4410,7 +4604,8 @@ impl Vm {
     }
 
     /// Appends to a list, growing its buffer by doubling.
-    pub(crate) fn list_push(&mut self, l: Value, v: Value) -> Result<(), Raised> {
+    #[doc(hidden)]
+    pub fn list_push(&mut self, l: Value, v: Value) -> Result<(), Raised> {
         match self.list_try_push(l, v)? {
             Some((buf, len)) => self.list_grow(l, buf, len, v),
             None => Ok(()),
@@ -4512,7 +4707,8 @@ impl Vm {
     }
 
     /// The items of a list or tuple, if `v` is one.
-    pub(crate) fn seq_items(&self, v: Value) -> Option<Vec<Value>> {
+    #[doc(hidden)]
+    pub fn seq_items(&self, v: Value) -> Option<Vec<Value>> {
         (v.is_obj_kind(ty::LIST as u8) || v.is_obj_kind(ty::TUPLE as u8)).then(|| {
             self.seq_words(v)
                 .iter()
@@ -4523,7 +4719,8 @@ impl Vm {
 
     /// The items of a list or tuple as value words, borrowed (empty for
     /// anything else).
-    pub(crate) fn seq_words(&self, v: Value) -> &[u64] {
+    #[doc(hidden)]
+    pub fn seq_words(&self, v: Value) -> &[u64] {
         let mut r = v.as_obj();
         let mut n = usize::MAX;
         if let Some((b, len)) = self.list_parts_hot(v) {

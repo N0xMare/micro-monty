@@ -95,6 +95,7 @@ fn restore(vm: &mut Vm) -> Res<Vm> {
     Vm::read_snapshot(
         &mut Reader::new(&image),
         vm.modules.stdlib,
+        &crate::vm::NativeBundle::EMPTY,
         None,
         &mut no_host_code,
         1 << 40,
@@ -541,6 +542,7 @@ fn reset_keeps_the_images_scheduler_phase() {
         let mut restored = Vm::read_snapshot_as(
             &mut Reader::new(&image),
             old.modules.stdlib,
+            &crate::vm::NativeBundle::EMPTY,
             None,
             &mut |_, _, _, _| None,
             1 << 40,
@@ -578,6 +580,7 @@ fn a_restore_charges_at_least_what_it_rebuilt() {
         let restored = Vm::read_snapshot_as(
             &mut Reader::new(image),
             vm.modules.stdlib,
+            &crate::vm::NativeBundle::EMPTY,
             None,
             &mut |_, _, _, _| None,
             1 << 40,
@@ -658,6 +661,7 @@ fn a_stored_code_is_not_under_a_prelude_units_source() {
     let read = Vm::read_snapshot(
         &mut Reader::new(&image),
         vm.modules.stdlib,
+        &crate::vm::NativeBundle::EMPTY,
         None,
         &mut no_host_code,
         1 << 40,
@@ -2208,6 +2212,7 @@ fn restore_image(image: &[u8]) -> Vm {
     Vm::read_snapshot(
         &mut Reader::new(image),
         bundled(),
+        &crate::vm::NativeBundle::EMPTY,
         None,
         &mut no_host_code,
         1 << 40,
@@ -2901,6 +2906,7 @@ fn finish_unchecked(vm: &mut Vm) {
     let mut vm = Vm::read_snapshot_trusted(
         &mut Reader::new(&image),
         bundled(),
+        &crate::vm::NativeBundle::EMPTY,
         None,
         &mut no_host_code,
         1 << 40,
@@ -3085,42 +3091,6 @@ fn a_forged_struct_field_state_is_refused() {
     );
 }
 
-#[cfg(feature = "datetime")]
-#[test]
-fn strptime_restores_both_scans_and_refuses_a_forged_index() {
-    use crate::nstep::op::STRPTIME;
-    let src = "from bundled import strptime\n\
-               pad = ' \\t\\v\\x1c' * 70_000\n\
-               assert strptime(pad + '2024', pad + '%Y')[0][0] == 2024\n";
-    let parks = restores_where(src, 1, |vm, _| step_state(vm, STRPTIME).is_some());
-    assert!(parks >= 4, "index scans parked {parks} times");
-    let parked = |vm: &Vm| step_state(vm, STRPTIME).is_some();
-    refuses(src, parked, "native step", |vm| {
-        set_step_word(vm, STRPTIME, 1, u64::MAX);
-    });
-    // A same-sized block is not a valid index if it backs an operand: the
-    // operand is a str, which no byte reference may name.
-    let alias = "from bundled import strptime\n\
-                 assert strptime(' ' * 280_000 + '2024', ' ' * 8750 + '%Y')[0][0] == 2024\n";
-    refuses(alias, parked, "references", |vm| {
-        let r = step_state(vm, STRPTIME).expect("state");
-        let fmt = vm
-            .data_block(vm.heap.get(r, 1).expect("format"))
-            .expect("block");
-        let index = vm
-            .heap
-            .get(r, 2)
-            .expect("index")
-            .as_byte_ref()
-            .expect("block");
-        assert_eq!(
-            vm.heap.bytes(fmt).expect("bytes").len(),
-            vm.heap.bytes(index).expect("bytes").len()
-        );
-        vm.heap.set(r, 2, Value::from_byte_ref(fmt)).expect("index");
-    });
-}
-
 #[test]
 fn an_affix_with_no_window_can_park_at_max_object_size() {
     use crate::bytes::{W_I, job};
@@ -3153,170 +3123,6 @@ fn an_affix_comparison_cannot_resume_past_its_candidate() {
         restore(&mut vm).err(),
         Some(SnapError::Corrupt("native step"))
     );
-}
-
-#[cfg(feature = "struct")]
-#[test]
-fn a_forged_struct_scalar_job_is_refused() {
-    use crate::bytes::{JOB_WORDS, W_CH, W_END, W_I, W_I0, W_O, W_PASS, W_RES, job};
-    use crate::structmod::{AT, BASE, CODE, COUNT, LEN, MODE, REPEAT, SINGLE, SIZE};
-    let program = mm_compile::compile(
-        &mm_parse::parse("pass\n").expect("parses"),
-        mm_compile::Options::default(),
-    )
-    .expect("compiles");
-    let stdlib: &'static [StdModule] = Box::leak(Box::new([StdModule {
-        name: "struct",
-        code: Box::leak(mm_compile::pack::pack(&program.encode()).into_boxed_slice()),
-        packing: None,
-    }]));
-    let scan = "import struct\nv = struct._pack(b'<' + b'0' * 131072 + b'2I', (2, 3))\nassert v == b'\\x02\\x00\\x00\\x00\\x03\\x00\\x00\\x00'\n";
-    let emit = "import struct\nv = struct._unpack('<100000I', bytearray(400004), 4, False)\nassert len(v) == 100000 and v[-1] == 0\n";
-    let ticket = "import struct\nclass K: pass\nt, i, k = struct._pack('<I', (K(),))\nfor n in range(2000): pass\nassert struct._pack(t, 3) == b'\\x03\\x00\\x00\\x00'\n";
-    let state = |vm: &Vm| job_state(vm, job::STRUCT);
-    let parked = |src| session_with(src, 1361, |vm| state(vm).is_some(), stdlib);
-    for src in [scan, emit, ticket] {
-        let mut vm = parked(src);
-        assert!(state(&vm).is_some(), "{src}");
-        let mut restored = restore(&mut vm).expect("genuine state restores");
-        restored.set_fuel(None);
-        assert!(matches!(restored.resume(), Exit::Complete(_)), "{src}");
-    }
-    for (src, word, bad) in [
-        (scan, W_I, u64::MAX),
-        (scan, W_END, 1),
-        (scan, W_I0, 0),
-        (scan, W_CH, 1),
-        (scan, W_PASS, 3),
-        (scan, W_RES, 1),
-        (scan, MODE, 3),
-        (scan, COUNT, 2),
-        (scan, SINGLE, 3),
-        (emit, W_O, 100_001),
-        (emit, BASE, u64::MAX),
-        (emit, SIZE, 1),
-        (emit, LEN, 100_001),
-        (emit, AT, 400_001),
-        (emit, CODE, u64::MAX),
-        (emit, REPEAT, 100_001),
-        (ticket, REPEAT, 0),
-    ]
-    .into_iter()
-    .chain((REPEAT + 1..JOB_WORDS).map(|i| (emit, i, 1)))
-    {
-        let mut vm = parked(src);
-        let (r, n) = state(&vm).expect("struct job");
-        vm.heap.set_raw(r, n + 2 + word as u32, bad).expect("word");
-        assert_eq!(
-            restore(&mut vm).err(),
-            Some(SnapError::Corrupt("native step")),
-            "word {word} = {bad}"
-        );
-    }
-    for (src, slot, bad) in [
-        (scan, 0, Value::NONE),
-        (scan, 1, Value::NONE),
-        (scan, 2, Value::TRUE),
-        (scan, 3, Value::TRUE),
-        (emit, 1, Value::NONE),
-        (emit, 2, Value::NONE),
-        (ticket, 2, Value::NONE),
-        (ticket, 3, Value::TRUE),
-    ] {
-        let mut vm = parked(src);
-        let (r, _) = state(&vm).expect("struct job");
-        vm.heap.set(r, slot, bad).expect("value slot");
-        assert_eq!(
-            restore(&mut vm).err(),
-            Some(SnapError::Corrupt("native step")),
-            "slot {slot}"
-        );
-    }
-}
-
-#[cfg(feature = "struct")]
-#[test]
-fn a_forged_struct_mixed_field_is_refused() {
-    use crate::bytes::{W_I, W_O, W_PASS, job};
-    use crate::structmod::{AT, BASE, CODE, REPEAT, SINGLE};
-    let program = mm_compile::compile(
-        &mm_parse::parse("pass\n").expect("parses"),
-        mm_compile::Options::default(),
-    )
-    .expect("compiles");
-    let stdlib: &'static [StdModule] = Box::leak(Box::new([StdModule {
-        name: "struct",
-        code: Box::leak(mm_compile::pack::pack(&program.encode()).into_boxed_slice()),
-        packing: None,
-    }]));
-    let pack = "import struct\nb = b'ab' * 1_600_000\nv = struct._pack('3100000s100000x', (b,))\nassert len(v) == len(b) and v[3099998:3100002] == b'ab\\0\\0'\n";
-    let unpack = "import struct\nb = bytearray(b'ab' * 1_550_000)\nv = struct._unpack('3100000s0x', b, 0, False)\nassert len(v[0]) == len(b) and v[0][-2:] == b'ab'\n";
-    let state = |vm: &Vm| job_state(vm, job::STRUCT);
-    let parked = |src| {
-        session_with(
-            src,
-            1361,
-            |vm| {
-                state(vm).is_some_and(|(r, n)| {
-                    vm.raw(r, n + 2 + CODE as u32) == u64::from(b's')
-                        && vm.raw(r, n + 2 + SINGLE as u32) != 0
-                })
-            },
-            stdlib,
-        )
-    };
-    for src in [pack, unpack] {
-        let mut vm = parked(src);
-        assert!(state(&vm).is_some(), "park in wide s: {src}");
-        let mut restored = restore(&mut vm).expect("genuine partial copy restores");
-        restored.set_fuel(None);
-        assert!(matches!(restored.resume(), Exit::Complete(_)), "{src}");
-        for (word, bad) in [
-            (AT, 1),
-            (SINGLE, u64::MAX),
-            (REPEAT, 0),
-            (REPEAT, 3_200_000),
-            (W_O, 1),
-            (W_I, 2),
-            (W_PASS, 2),
-        ] {
-            let mut vm = parked(src);
-            let (r, n) = state(&vm).expect("struct job");
-            vm.heap.set_raw(r, n + 2 + word as u32, bad).expect("word");
-            assert_eq!(
-                restore(&mut vm).err(),
-                Some(SnapError::Corrupt("native step")),
-                "word {word} = {bad} of {src}"
-            );
-        }
-
-        // The source block happens to be exactly the destination's size
-        // in each fixture, so a check of lengths alone would accept it.
-        let mut vm = parked(src);
-        let (r, _) = state(&vm).expect("struct job");
-        let operand = vm.slot(r, 1);
-        let (from, to) = if src == pack {
-            (vm.vslot(operand, 0), 2)
-        } else {
-            (operand, 3)
-        };
-        vm.heap.set(r, to, vm.vslot(from, 0)).expect("alias slot");
-        assert_eq!(
-            restore(&mut vm).err(),
-            Some(SnapError::Corrupt("native step")),
-            "alias of {src}"
-        );
-    }
-    for (word, bad) in [(BASE, mm_core::MAX_OBJECT_BYTES), (REPEAT, 1_900_000)] {
-        let mut vm = parked(unpack);
-        let (r, n) = state(&vm).expect("struct job");
-        vm.heap.set_raw(r, n + 2 + word as u32, bad).expect("word");
-        assert_eq!(
-            restore(&mut vm).err(),
-            Some(SnapError::Corrupt("native step")),
-            "word {word} = {bad} of {unpack}"
-        );
-    }
 }
 
 /// The first object of type `kind` whose slots pass `pick`.

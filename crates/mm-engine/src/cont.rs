@@ -55,7 +55,8 @@ pub(crate) mod truth {
 
 /// What finishes an operation when the code it called returns.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum Cont {
+#[doc(hidden)]
+pub enum Cont {
     /// The result is the operation's value.
     None,
     /// The result is discarded (`acc = None`).
@@ -790,7 +791,8 @@ impl Vm {
     }
 
     /// Does `v` support `next()`?
-    pub(crate) fn is_iterator(&self, v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn is_iterator(&self, v: Value) -> bool {
         matches!(
             v.obj_kind().map(u16::from),
             Some(ty::ITER | ty::ENUMERATE | ty::ZIP | ty::REVERSED | ty::GEN | ty::CALLITER)

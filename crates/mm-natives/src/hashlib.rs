@@ -6,11 +6,11 @@
 
 #![allow(clippy::unreadable_literal, reason = "published constant tables")]
 
-use crate::bytes::{Job, R_BYTES, W_END, W_O, job};
-use crate::types::T;
-use crate::vm::{CallArgs, Raised, Vm};
 use alloc::vec::Vec;
 use mm_core::Value;
+use mm_engine::bytes::{Job, R_BYTES, W_END, W_O, job};
+use mm_engine::types::T;
+use mm_engine::vm::{CallArgs, Raised, Vm};
 
 const MD5_K: [u32; 64] = [
     0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
@@ -225,13 +225,11 @@ struct St {
     buf: [u8; MAX_BLOCK],
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn is_keccak(alg: u8) -> bool {
     (SHA3_224..=SHAKE256).contains(&alg)
 }
 
 /// Block size (the rate for Keccak).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn block(alg: u8) -> usize {
     match alg {
         SHA384 | SHA512 | B2B => 128,
@@ -245,7 +243,6 @@ fn block(alg: u8) -> usize {
 }
 
 /// Default digest size (0 for SHAKE).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn digest_size(alg: u8) -> u8 {
     [16, 20, 28, 32, 48, 64, 28, 32, 48, 64, 0, 0, 64, 32]
         .get(alg as usize)
@@ -254,7 +251,6 @@ fn digest_size(alg: u8) -> u8 {
 }
 
 impl St {
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn new(alg: u8) -> St {
         let mut w = [0u64; 25];
         match alg {
@@ -284,7 +280,6 @@ impl St {
         }
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn load(b: &[u8]) -> Option<St> {
         if b.len() != STATE_BYTES || b[0] > B2S {
             return None;
@@ -315,7 +310,6 @@ impl St {
         })
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn store(&self, b: &mut [u8]) {
         if b.len() != STATE_BYTES {
             return;
@@ -331,7 +325,6 @@ impl St {
         b[221..].copy_from_slice(&self.buf);
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn compress(&mut self, fin: bool) {
         let bs = block(self.alg);
         let blk = &self.buf[..bs];
@@ -357,7 +350,6 @@ impl St {
         }
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn update(&mut self, mut data: &[u8]) {
         let bs = block(self.alg);
         let blake = self.alg >= B2B;
@@ -384,7 +376,6 @@ impl St {
 
     /// Pads a Keccak state's last block and absorbs it: its words are then
     /// the first block of output.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn keccak_pad(&mut self) {
         let bs = block(self.alg);
         self.buf[self.n..].fill(0);
@@ -394,7 +385,6 @@ impl St {
     }
 
     /// The digest (`n` bytes for SHAKE), from a copy of the state.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn digest(mut self, n: usize) -> Vec<u8> {
         let alg = self.alg;
         let bs = block(alg);
@@ -456,6 +446,7 @@ impl St {
     }
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn md5(st: &mut [u64; 25], blk: &[u8]) {
     let mut m = [0u32; 16];
     for (d, c) in m.iter_mut().zip(blk.as_chunks::<4>().0) {
@@ -486,6 +477,7 @@ fn md5(st: &mut [u64; 25], blk: &[u8]) {
     }
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn sha1(st: &mut [u64; 25], blk: &[u8]) {
     let mut w = [0u32; 80];
     for (d, c) in w.iter_mut().zip(blk.as_chunks::<4>().0) {
@@ -520,6 +512,7 @@ fn sha1(st: &mut [u64; 25], blk: &[u8]) {
     }
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn sha256(st: &mut [u64; 25], blk: &[u8]) {
     let mut w = [0u32; 64];
     for (d, c) in w.iter_mut().zip(blk.as_chunks::<4>().0) {
@@ -552,6 +545,7 @@ fn sha256(st: &mut [u64; 25], blk: &[u8]) {
     }
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn sha512(st: &mut [u64; 25], blk: &[u8]) {
     let mut w = [0u64; 80];
     for (d, c) in w.iter_mut().zip(blk.as_chunks::<8>().0) {
@@ -583,6 +577,7 @@ fn sha512(st: &mut [u64; 25], blk: &[u8]) {
     }
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn keccak(a: &mut [u64; 25]) {
     for rc in KECCAK_RC {
         let mut c = [0u64; 5];
@@ -644,6 +639,7 @@ macro_rules! blake2_rounds {
     };
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn blake2b(h: &mut [u64; 25], blk: &[u8], t: u128, fin: bool, last: bool) {
     let mut m = [0u64; 16];
     for (d, c) in m.iter_mut().zip(blk.as_chunks::<8>().0) {
@@ -666,6 +662,7 @@ fn blake2b(h: &mut [u64; 25], blk: &[u8], t: u128, fin: bool, last: bool) {
     }
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn blake2s(h: &mut [u64; 25], blk: &[u8], t: u64, fin: bool, last: bool) {
     let mut m = [0u32; 16];
     for (d, c) in m.iter_mut().zip(blk.as_chunks::<4>().0) {
@@ -690,13 +687,11 @@ fn blake2s(h: &mut [u64; 25], blk: &[u8], t: u64, fin: bool, last: bool) {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn bad_state(vm: &mut Vm) -> Raised {
     vm.err(T::TypeError, "hashlib: bad hash state")
 }
 
 /// The state in `v` (a `bytes` from `_h_new`).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn load(vm: &mut Vm, v: Value) -> Result<St, Raised> {
     if !Vm::is_bytes(v) {
         return Err(bad_state(vm));
@@ -708,7 +703,6 @@ fn load(vm: &mut Vm, v: Value) -> Result<St, Raised> {
 }
 
 /// Writes `st` back into the state object `v`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn store(vm: &mut Vm, v: Value, st: &St) {
     if let Some(b) = vm.vslot(v, 0).as_byte_ref()
         && let Ok(data) = vm.heap.bytes_mut(b)
@@ -717,7 +711,6 @@ fn store(vm: &mut Vm, v: Value, st: &St) {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn new_state(vm: &mut Vm, st: &St) -> Result<Value, Raised> {
     let mut b = alloc::vec![0u8; STATE_BYTES];
     st.store(&mut b);
@@ -728,7 +721,6 @@ fn new_state(vm: &mut Vm, st: &St) -> Result<Value, Raised> {
 /// `params` is the parameter block (`hashlib.py` built and checked it;
 /// its first byte is the digest size) and the key block, if any, is fed
 /// by the caller.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn h_new(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let alg = vm.int_arg(vm.arg_o(&a, 0), "")?;
     let Ok(alg) = u8::try_from(alg) else {
@@ -763,7 +755,6 @@ pub(crate) fn h_new(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `_h_update(state, data)`: feeds `data` (bytes).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn h_update(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let sv = vm.arg_o(&a, 0);
     // A bad state fails before any work.
@@ -780,7 +771,6 @@ pub(crate) fn h_update(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// Feeds `data[i..i + n]` (bytes) to the state in `sv` (a step of
 /// `_h_update`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn feed(vm: &mut Vm, sv: Value, dv: Value, i: usize, n: usize) -> Result<(), Raised> {
     let mut st = load(vm, sv)?;
     st.update(vm.bytes_data(dv).get(i..i + n).unwrap_or(&[]));
@@ -789,14 +779,12 @@ pub(crate) fn feed(vm: &mut Vm, sv: Value, dv: Value, i: usize, n: usize) -> Res
 }
 
 /// `_h_copy(state)`: an independent copy.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn h_copy(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let st = load(vm, vm.arg_o(&a, 0))?;
     new_state(vm, &st)
 }
 
 /// `_h_digest(state, length)`: the digest (`length` bytes for SHAKE).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn h_digest(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let st = load(vm, vm.arg_o(&a, 0))?;
     let n = vm.int_arg(vm.arg_o(&a, 1), "")?;
@@ -818,52 +806,48 @@ pub(crate) fn h_digest(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.new_bytes(&d)
 }
 
-impl Vm {
-    /// A step of a SHAKE digest ([`job::SQUEEZE`]): the state in value slot
-    /// 1 is ready to give its next block of output.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn job_squeeze(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let mut st = load(self, j.v[1])?;
-        let Some(out) = j.v[2].as_byte_ref() else {
-            return Err(self.bad_step());
-        };
-        let (n, bs) = (j.w[W_END] as usize, block(st.alg));
-        let mut o = j.w[W_O] as usize;
-        let mut buf = [0u8; MAX_BLOCK];
-        while o < n {
-            if self.job_left(start) == 0 {
-                store(self, j.v[1], &st);
-                j.w[W_O] = o as u64;
-                return Ok(None);
-            }
-            for (c, l) in buf.as_chunks_mut::<8>().0.iter_mut().zip(&st.w) {
-                *c = l.to_le_bytes();
-            }
-            let k = bs.min(n - o);
-            let ok = self
-                .heap
-                .bytes_mut(out)
-                .ok()
-                .and_then(|d| d.get_mut(o..o + k))
-                .map(|d| d.copy_from_slice(&buf[..k]))
-                .is_some();
-            if !ok {
-                return Err(self.bad_step());
-            }
-            o += k;
-            self.burn(bs as u64 / 16);
-            if o < n {
-                keccak(&mut st.w);
-            }
+/// A step of a SHAKE digest ([`job::SQUEEZE`]): the state in value slot
+/// 1 is ready to give its next block of output.
+pub(crate) fn job_squeeze(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
+    let mut st = load(vm, j.v[1])?;
+    let Some(out) = j.v[2].as_byte_ref() else {
+        return Err(vm.bad_step());
+    };
+    let (n, bs) = (j.w[W_END] as usize, block(st.alg));
+    let mut o = j.w[W_O] as usize;
+    let mut buf = [0u8; MAX_BLOCK];
+    while o < n {
+        if vm.job_left(start) == 0 {
+            store(vm, j.v[1], &st);
+            j.w[W_O] = o as u64;
+            return Ok(None);
         }
-        self.job_wrap(j, out, 0).map(Some)
+        for (c, l) in buf.as_chunks_mut::<8>().0.iter_mut().zip(&st.w) {
+            *c = l.to_le_bytes();
+        }
+        let k = bs.min(n - o);
+        let ok = vm
+            .heap
+            .bytes_mut(out)
+            .ok()
+            .and_then(|d| d.get_mut(o..o + k))
+            .map(|d| d.copy_from_slice(&buf[..k]))
+            .is_some();
+        if !ok {
+            return Err(vm.bad_step());
+        }
+        o += k;
+        vm.burn(bs as u64 / 16);
+        if o < n {
+            keccak(&mut st.w);
+        }
     }
+    vm.job_wrap(j, out, 0).map(Some)
 }
 
 /// `_h_pbkdf2(inner, outer, u, acc, n)`: `n` PBKDF2 rounds, where `inner`
 /// and `outer` are the HMAC states keyed with the password; returns the
 /// new `(u, acc)`. `hashlib.py` calls it in slices, so a long run parks.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn h_pbkdf2(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let inner = load(vm, vm.arg_o(&a, 0))?;
     let outer = load(vm, vm.arg_o(&a, 1))?;

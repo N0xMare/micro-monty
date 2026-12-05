@@ -1,35 +1,35 @@
 //! The `math` module (native, docs/spec.md §12), with CPython 3.14's error
 //! messages.
 
-use crate::bigint::Big;
-use crate::class::Dn;
-use crate::cont::Cont;
 use crate::libm;
-use crate::text::float_repr;
-use crate::types::{T, ty};
-use crate::vm::{CallArgs, Raised, Vm};
 use alloc::{format, vec::Vec};
 use mm_core::Value;
+use mm_engine::bigint::Big;
+use mm_engine::class::Dn;
+use mm_engine::cont::Cont;
+use mm_engine::text::float_repr;
+use mm_engine::types::{T, ty};
+use mm_engine::vm::{CallArgs, Raised, Vm};
 
-/// Module constants.
-pub(crate) const CONSTANTS: [(&str, f64); 5] = [
-    ("pi", core::f64::consts::PI),
-    ("e", core::f64::consts::E),
-    ("tau", core::f64::consts::TAU),
-    ("inf", f64::INFINITY),
-    ("nan", f64::NAN),
-];
+use mm_engine::nstep::product_cost;
 
-impl Vm {
+pub(crate) trait MathVm {
+    fn real(&mut self, v: Value) -> Result<f64, Raised>;
+    fn integer(&mut self, v: Value) -> Result<Big, Raised>;
+    fn math_range(&mut self) -> Raised;
+    fn math_domain(&mut self) -> Raised;
+    fn math_expected(&mut self, what: &str, x: f64) -> Raised;
+}
+
+impl MathVm for Vm {
     /// A real-number argument as `f64` (`TypeError` for other types,
     /// `OverflowError` for ints too large).
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn real(&mut self, v: Value) -> Result<f64, Raised> {
+    fn real(&mut self, v: Value) -> Result<f64, Raised> {
         if let Some(f) = self.num_to_f64(v)? {
             return Ok(f);
         }
         // `__float__`, else `__index__` (the prelude's `_mcall` calls it).
-        if self.uflags(v) & (crate::class::f::FLOAT | crate::class::f::INDEX) != 0 {
+        if self.uflags(v) & (mm_engine::class::f::FLOAT | mm_engine::class::f::INDEX) != 0 {
             return Err(self.need_py());
         }
         // A float or int subclass without its own `__float__`: its value.
@@ -43,12 +43,11 @@ impl Vm {
     }
 
     /// An integer argument as `Big` (`TypeError` otherwise).
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn integer(&mut self, v: Value) -> Result<Big, Raised> {
         if let Some(b) = self.big_of(v) {
             return Ok(b);
         }
-        if self.uflags(v) & crate::class::f::INDEX != 0 {
+        if self.uflags(v) & mm_engine::class::f::INDEX != 0 {
             return Err(self.need_py());
         }
         // An int subclass without its own `__index__`: its value.
@@ -58,30 +57,25 @@ impl Vm {
         Err(self.not_integer(v))
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn math_range(&mut self) -> Raised {
         self.err(T::OverflowError, "math range error")
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn math_domain(&mut self) -> Raised {
         self.err(T::ValueError, "math domain error")
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn math_expected(&mut self, what: &str, x: f64) -> Raised {
         let msg = format!("expected {what}, got {}", float_repr(x));
         self.err(T::ValueError, &msg)
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn arg_f(vm: &mut Vm, a: &CallArgs, i: u32) -> Result<f64, Raised> {
     vm.real(vm.arg_o(a, i))
 }
 
 /// A float result: a finite input giving an infinite result overflows.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn finish(vm: &mut Vm, x: f64, r: f64) -> Result<Value, Raised> {
     if r.is_infinite() && x.is_finite() {
         return Err(vm.math_range());
@@ -114,13 +108,12 @@ unary!(m_degrees, |x: f64| x * (180.0 / core::f64::consts::PI));
 unary!(m_radians, |x: f64| x * (core::f64::consts::PI / 180.0));
 unary!(m_exp2, |x: f64| {
     if libm::rint(x) == x && libm::fabs(x) < 2000.0 {
-        crate::intops::ldexp(1.0, x as i64)
+        mm_engine::intops::ldexp(1.0, x as i64)
     } else {
         libm::pow(2.0, x)
     }
 });
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn trig(vm: &mut Vm, a: &CallArgs, f: fn(f64) -> f64) -> Result<Value, Raised> {
     let x = arg_f(vm, a, 0)?;
     if x.is_infinite() {
@@ -129,22 +122,18 @@ fn trig(vm: &mut Vm, a: &CallArgs, f: fn(f64) -> f64) -> Result<Value, Raised> {
     Ok(Value::float(f(x)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_sin(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     trig(vm, &a, libm::sin)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_cos(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     trig(vm, &a, libm::cos)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_tan(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     trig(vm, &a, libm::tan)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_asin(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     if libm::fabs(x) > 1.0 {
@@ -153,7 +142,6 @@ pub(crate) fn m_asin(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(libm::asin(x)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_acos(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     if libm::fabs(x) > 1.0 {
@@ -162,7 +150,6 @@ pub(crate) fn m_acos(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(libm::acos(x)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_acosh(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     if x < 1.0 {
@@ -171,7 +158,6 @@ pub(crate) fn m_acosh(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(libm::acosh(x)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_atanh(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     if libm::fabs(x) >= 1.0 {
@@ -180,25 +166,22 @@ pub(crate) fn m_atanh(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(libm::atanh(x)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_atan2(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let y = arg_f(vm, &a, 0)?;
     let x = arg_f(vm, &a, 1)?;
     Ok(Value::float(libm::atan2(y, x)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_sqrt(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     if x < 0.0 {
         return Err(vm.math_expected("a nonnegative input", x));
     }
-    Ok(Value::float(crate::ops::sqrt(x)))
+    Ok(Value::float(mm_engine::ops::sqrt(x)))
 }
 
 /// `log` of any int or float argument; ints too large for a float use
 /// their bit length, as CPython's `loghelper`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn log_of(vm: &mut Vm, v: Value, f: fn(f64) -> f64) -> Result<f64, Raised> {
     if Vm::is_intlike(v) {
         let b = vm.big_of(v).unwrap_or_default();
@@ -225,7 +208,6 @@ fn log_of(vm: &mut Vm, v: Value, f: fn(f64) -> f64) -> Result<f64, Raised> {
     Ok(f(x))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_log(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let num = log_of(vm, vm.arg_o(&a, 0), libm::log)?;
     let base = vm.arg_o(&a, 1);
@@ -239,19 +221,16 @@ pub(crate) fn m_log(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(num / den))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_log2(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let r = log_of(vm, vm.arg_o(&a, 0), libm::log2)?;
     Ok(Value::float(r))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_log10(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let r = log_of(vm, vm.arg_o(&a, 0), libm::log10)?;
     Ok(Value::float(r))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_log1p(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     if x <= -1.0 {
@@ -260,7 +239,6 @@ pub(crate) fn m_log1p(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(libm::log1p(x)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_pow(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     let y = arg_f(vm, &a, 1)?;
@@ -286,7 +264,7 @@ pub(crate) fn m_pow(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             0.0
         }
     } else if x.is_infinite() {
-        let odd = libm::fabs(crate::ops::float_divmod(y, 2.0).1) == 1.0;
+        let odd = libm::fabs(mm_engine::ops::float_divmod(y, 2.0).1) == 1.0;
         if y > 0.0 {
             if x < 0.0 && odd { x } else { libm::fabs(x) }
         } else if x < 0.0 && odd {
@@ -309,7 +287,6 @@ pub(crate) fn m_pow(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     )
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_fmod(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     let y = arg_f(vm, &a, 1)?;
@@ -322,7 +299,6 @@ pub(crate) fn m_fmod(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(libm::fmod(x, y)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_remainder(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     let y = arg_f(vm, &a, 1)?;
@@ -349,32 +325,27 @@ pub(crate) fn m_remainder(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(libm::copysign(1.0, x) * r))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_copysign(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     let y = arg_f(vm, &a, 1)?;
     Ok(Value::float(libm::copysign(x, y)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_isnan(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     Ok(Value::from_bool(x.is_nan()))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_isinf(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     Ok(Value::from_bool(x.is_infinite()))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_isfinite(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     Ok(Value::from_bool(x.is_finite()))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_isclose(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     let y = arg_f(vm, &a, 1)?;
@@ -401,7 +372,6 @@ pub(crate) fn m_isclose(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `floor`/`ceil`: an int; `up` selects ceil.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn round_int(vm: &mut Vm, a: &CallArgs, up: bool) -> Result<Value, Raised> {
     let v = vm.arg_o(a, 0);
     let hook = if up { Dn::Ceil } else { Dn::Floor };
@@ -422,22 +392,19 @@ fn round_int(vm: &mut Vm, a: &CallArgs, up: bool) -> Result<Value, Raised> {
     if x.is_infinite() {
         return Err(vm.err(T::OverflowError, "cannot convert float infinity to integer"));
     }
-    let f = crate::ops::floor(x);
+    let f = mm_engine::ops::floor(x);
     let r = if up && f != x { f + 1.0 } else { f };
     vm.new_big(&Big::from_f64(r))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_floor(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     round_int(vm, &a, false)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_ceil(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     round_int(vm, &a, true)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_trunc(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
     if let Some(r) = vm.dunder_call(v, Dn::Trunc, &[], Cont::None)? {
@@ -464,7 +431,6 @@ pub(crate) fn m_trunc(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Err(vm.err(T::TypeError, &msg))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_modf(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     let (frac, int) = if x.is_infinite() {
@@ -472,13 +438,12 @@ pub(crate) fn m_modf(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     } else if x.is_nan() {
         (x, x)
     } else {
-        let i = libm::copysign(x - crate::ops::fract(x), x);
-        (libm::copysign(crate::ops::fract(x), x), i)
+        let i = libm::copysign(x - mm_engine::ops::fract(x), x);
+        (libm::copysign(mm_engine::ops::fract(x), x), i)
     };
     vm.alloc_tuple(&[Value::float(frac), Value::float(int)])
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_frexp(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     let (m, e) = libm::frexp(x);
@@ -486,7 +451,6 @@ pub(crate) fn m_frexp(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.alloc_tuple(&[Value::float(m), ev])
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_ldexp(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     // An int (or subclass) only: CPython's `PyLong_Check`, no `__index__`.
@@ -498,11 +462,10 @@ pub(crate) fn m_ldexp(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let e = e
         .to_i64()
         .unwrap_or(if e.neg { i64::MIN / 2 } else { i64::MAX / 2 });
-    let r = crate::intops::ldexp(x, e);
+    let r = mm_engine::intops::ldexp(x, e);
     finish(vm, x, r)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_gamma(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     match libm::gamma(x) {
@@ -511,7 +474,6 @@ pub(crate) fn m_gamma(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_lgamma(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     match libm::lgamma(x) {
@@ -520,14 +482,12 @@ pub(crate) fn m_lgamma(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_nextafter(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     let y = arg_f(vm, &a, 1)?;
     Ok(Value::float(nextafter(x, y)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn nextafter(x: f64, y: f64) -> f64 {
     if x.is_nan() || y.is_nan() {
         return f64::NAN;
@@ -543,7 +503,6 @@ fn nextafter(x: f64, y: f64) -> f64 {
     f64::from_bits(if up { b + 1 } else { b - 1 })
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_ulp(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = libm::fabs(arg_f(vm, &a, 0)?);
     if x.is_nan() || x.is_infinite() {
@@ -558,13 +517,11 @@ pub(crate) fn m_ulp(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(r))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_factorial(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let n = vm.integer(vm.arg_o(&a, 0))?;
     factorial(vm, &n)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn factorial(vm: &mut Vm, n: &Big) -> Result<Value, Raised> {
     if n.neg {
         return Err(vm.err(T::ValueError, "factorial() not defined for negative values"));
@@ -585,25 +542,13 @@ fn factorial(vm: &mut Vm, n: &Big) -> Result<Value, Raised> {
 /// of the one above, so about three top products in all; one unit per six
 /// limb steps, measured on factorials of 50,000 to 800,000. Never less than
 /// a unit per 32 bits for building the factors.
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn product_cost(bits: u64) -> u64 {
-    let (mut s, mut m) = ((bits / 32).div_ceil(2), 1u64);
-    while s >= 80 {
-        s = s.div_ceil(2);
-        m = m.saturating_mul(3);
-    }
-    let top = m.saturating_mul(s * s);
-    (top / 2).max(bits / 32)
-}
-
 /// `n * (n-1) * ... * (n-k+1)` by pairwise products.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn falling(vm: &mut Vm, n: &Big, k: i64) -> Result<Big, Raised> {
     if k <= 0 {
         return Ok(Big::from_i64(1));
     }
     let bits = (k as u64).saturating_mul(n.bit_length().max(1));
-    if k > 1 << 22 || bits > crate::intops::MAX_BITS || !vm.heap.would_fit(bits / 4) {
+    if k > 1 << 22 || bits > mm_engine::intops::MAX_BITS || !vm.heap.would_fit(bits / 4) {
         return Err(vm.err(T::MemoryError, ""));
     }
     // About 1 ns a limb step, six per unit of `product_cost` (46 ms for
@@ -647,7 +592,6 @@ fn falling(vm: &mut Vm, n: &Big, k: i64) -> Result<Big, Raised> {
     Ok(parts.pop().unwrap_or(one))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_comb(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let n = vm.integer(vm.arg_o(&a, 0))?;
     let k = vm.integer(vm.arg_o(&a, 1))?;
@@ -681,7 +625,7 @@ pub(crate) fn m_comb(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let made = product_cost(nb).saturating_add(product_cost(kb));
     vm.work_room(
         made.saturating_mul(6)
-            .saturating_add(crate::intops::div_ns(nb / 32 + 1, kb / 32 + 1)),
+            .saturating_add(mm_engine::intops::div_ns(nb / 32 + 1, kb / 32 + 1)),
     )?;
     let num = falling(vm, &n, kk)?;
     let den = falling(vm, &Big::from_i64(kk), kk)?;
@@ -691,7 +635,6 @@ pub(crate) fn m_comb(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.new_big(&num.divmod_floor(&den).0)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_perm(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let n = vm.integer(vm.arg_o(&a, 0))?;
     let kv = vm.arg_o(&a, 1);
@@ -715,21 +658,19 @@ pub(crate) fn m_perm(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.new_big(&r)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_isqrt(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let n = vm.integer(vm.arg_o(&a, 0))?;
     if n.neg {
         return Err(vm.err(T::ValueError, "isqrt() argument must be nonnegative"));
     }
     let l = n.mag.len() as u64;
-    vm.work_room(crate::intops::isqrt_ns(l))?;
+    vm.work_room(mm_engine::intops::isqrt_ns(l))?;
     vm.burn(l * l / 4);
     vm.new_big(&n.isqrt())
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn gcd_all(vm: &mut Vm, a: &CallArgs, lcm: bool) -> Result<Value, Raised> {
-    use crate::intops::{WORK_MAX, div_ns, gcd_ns, mul_ns};
+    use mm_engine::intops::{WORK_MAX, div_ns, gcd_ns, mul_ns};
     // The estimate of one pair: `lcm(a, b)` is the longer times the
     // shorter divided by the gcd, so only a short value is divided.
     let pair_ns = |la: u64, lx: u64| {
@@ -813,18 +754,15 @@ fn gcd_all(vm: &mut Vm, a: &CallArgs, lcm: bool) -> Result<Value, Raised> {
     vm.new_big(&acc)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_gcd(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     gcd_all(vm, &a, false)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_lcm(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     gcd_all(vm, &a, true)
 }
 
 /// `math.fsum`: Shewchuk's exact partials (CPython's `math_fsum`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_fsum(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let xs = vm.fold_seq(vm.arg_o(&a, 0))?;
     vm.fold_start(FSUM, [xs, Value::NONE, Value::NONE])
@@ -832,7 +770,6 @@ pub(crate) fn m_fsum(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `math.prod(iterable, *, start=1)` over builtin numbers; other values
 /// go through the generic `*`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_prod(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let xs = vm.fold_seq(vm.arg_o(&a, 0))?;
     let start = match vm.kwarg(&a, 0) {
@@ -842,62 +779,20 @@ pub(crate) fn m_prod(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.fold_start(PROD, [xs, start, start])
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_hypot(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let items: Vec<Value> = (0..a.n).map(|i| vm.arg_o(&a, i)).collect();
     let t = vm.alloc_tuple(&items)?;
-    vm.hypot_of(t)
+    hypot_of_hook(vm, t)
 }
 
-impl Vm {
-    /// Whether the `CALL_EX` at register `f` is `math.hypot(*t)`,
-    /// `min(*t)` or `max(*t)` with a long argument list or tuple `t` and
-    /// no keywords: [`Vm::star_fold`] then folds `t` itself, a slice per
-    /// step, instead of the call laying a copy of it out on the stack in
-    /// one go and the native going over it in that step.
-    #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn is_star_fold(&self, f: usize) -> bool {
-        use crate::builtins::{HYPOT, MAX, MIN};
-        let [callee, t, kw] = [f, f + 1, f + 2].map(|i| self.exec.stack[i]);
-        (t.is_obj_kind(ty::TUPLE as u8) || t.is_obj_kind(ty::LIST as u8))
-            && self.seq_words(t).len() >= crate::ops::SEQ_LONG
-            && (kw == Value::NONE || self.dict_len(kw) == 0)
-            && matches!(callee.as_native(), Some(MIN | MAX | HYPOT))
-    }
-
-    /// The `CALL_EX` at register `f` that [`Vm::is_star_fold`] took. With
-    /// two items or more, `min(*t)` and `max(*t)` are `min(t)` and
-    /// `max(t)`: the native itself, given `t` where the register holds it,
-    /// folds `t` a step at a time (73 to 107 ms in one step for 4M when the
-    /// call laid them out [M]).
-    #[inline(never)]
-    pub(crate) fn star_fold(&mut self, f: usize) -> Result<Value, Raised> {
-        let [callee, t] = [self.exec.stack[f], self.exec.stack[f + 1]];
-        match callee.as_native().and_then(crate::builtins::native) {
-            Some(n) if callee.as_native() != Some(crate::builtins::HYPOT) => {
-                let base = u32::try_from(f + 1).unwrap_or(u32::MAX);
-                (n.f)(
-                    self,
-                    CallArgs {
-                        base,
-                        n: 1,
-                        kw: u32::MAX,
-                    },
-                )
-            }
-            _ => self.hypot_of(t),
-        }
-    }
-
-    /// `math.hypot(*t)`, the coordinates the items of list or tuple `t`.
-    #[inline(never)]
-    pub(crate) fn hypot_of(&mut self, t: Value) -> Result<Value, Raised> {
-        self.fold_start(HYPOT, [t, t, Value::NONE])
-    }
+pub(crate) fn hypot_of_hook(vm: &mut Vm, t: Value) -> Result<Value, Raised> {
+    vm.fold_start(HYPOT, [t, t, Value::NONE])
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
+pub(crate) fn fold_step_hook(vm: &mut Vm, state: Value) -> Result<mm_engine::nstep::Step, Raised> {
+    vm.fold_step(state)
+}
+
 pub(crate) fn m_dist(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let p = vm.fold_seq(vm.arg_o(&a, 0))?;
     let q = vm.fold_seq(vm.arg_o(&a, 1))?;
@@ -913,7 +808,6 @@ pub(crate) fn m_dist(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// `math.sumprod(p, q)`: CPython's three accumulators — exact machine
 /// ints, a triple-length float sum, and the generic `+`/`*` fallback,
 /// each path abandoned for good at the first pair it cannot take.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_sumprod(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let p = vm.fold_seq(vm.arg_o(&a, 0))?;
     let q = vm.fold_seq(vm.arg_o(&a, 1))?;
@@ -954,11 +848,52 @@ const INT_USED: u64 = 2;
 const FLT_ON: u64 = 4;
 const FLT_USED: u64 = 8;
 
-impl Vm {
+trait MathFoldVm {
+    fn fold_seq(&mut self, v: Value) -> Result<Value, Raised>;
+    fn fold_start(&mut self, kind: u64, vals: [Value; 3]) -> Result<Value, Raised>;
+    fn fold_step(&mut self, state: Value) -> Result<mm_engine::nstep::Step, Raised>;
+    fn fold_run(
+        &mut self,
+        kind: u64,
+        vals: &mut [Value; 3],
+        i: &mut usize,
+        raw: &mut [u64; 8],
+        partials: &mut Vec<f64>,
+        priced: bool,
+    ) -> Result<Option<Value>, Raised>;
+    #[allow(clippy::too_many_arguments, reason = "one fold step's state")]
+    fn fold_items(
+        &mut self,
+        kind: u64,
+        vals: &mut [Value; 3],
+        i: &mut usize,
+        raw: &mut [u64; 8],
+        partials: &mut Vec<f64>,
+        n: &mut u64,
+        priced: bool,
+    ) -> Result<Option<Value>, Raised>;
+    fn fold_restart(&mut self, kind: u64, vals: &[Value; 3]) -> Result<Value, Raised>;
+    fn fsum_add(
+        &mut self,
+        x: f64,
+        partials: &mut Vec<f64>,
+        raw: &mut [u64; 8],
+    ) -> Result<(), Raised>;
+    fn fsum_total(&mut self, partials: &[f64], raw: &[u64; 8]) -> Result<Value, Raised>;
+    fn sumprod_add(
+        &mut self,
+        pair: Option<(Value, Value)>,
+        vals: &mut [Value; 3],
+        raw: &mut [u64; 8],
+    ) -> Result<(), Raised>;
+    fn norm_add(&mut self, kind: u64, x: Value, y: Value, raw: &mut [u64; 8])
+    -> Result<(), Raised>;
+}
+
+impl MathFoldVm for Vm {
     /// A list or tuple as itself; any other iterable's items as a list.
     /// An iterator's are pulled an item at a time in `_mcall`, so a bad
     /// one leaves the rest in it, as in CPython.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn fold_seq(&mut self, v: Value) -> Result<Value, Raised> {
         if v.is_obj_kind(ty::LIST as u8) || v.is_obj_kind(ty::TUPLE as u8) {
             return Ok(v);
@@ -971,7 +906,6 @@ impl Vm {
     }
 
     /// A fold's first step, the rest in `_steps` when it is long.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn fold_start(&mut self, kind: u64, mut vals: [Value; 3]) -> Result<Value, Raised> {
         let mut raw = [0u64; 8];
         if kind == SUMPROD {
@@ -993,27 +927,13 @@ impl Vm {
         }
         let mut words = alloc::vec![kind, i as u64];
         words.extend_from_slice(&raw);
-        self.chunk_rest(crate::nstep::op::MATH_FOLD, &vals, &words)
-    }
-
-    /// The product so far and the next item of the `math.prod` fold in
-    /// `state` (`_more`'s argument): the first multiplication its next
-    /// step runs.
-    pub(crate) fn fold_next_product(&self, state: Value) -> Option<(Value, Value)> {
-        let (vals, w) = self.nstate_get::<3, 11>(crate::nstep::op::MATH_FOLD, state)?;
-        let i = usize::try_from(w[2]).ok()?;
-        let x = self
-            .seq_words(vals[0])
-            .get(i)
-            .and_then(|&w| Value::from_bits(w))?;
-        (w[1] == PROD).then_some((vals[1], x))
+        self.chunk_rest(mm_engine::nstep::op::MATH_FOLD, &vals, &words)
     }
 
     /// One step of a long fold.
     #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn fold_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
-        use crate::nstep::{Step, op};
+    fn fold_step(&mut self, state: Value) -> Result<mm_engine::nstep::Step, Raised> {
+        use mm_engine::nstep::{Step, op};
         let Some((mut vals, w)) = self.nstate_get::<3, 11>(op::MATH_FOLD, state) else {
             return Err(self.bad_step());
         };
@@ -1073,7 +993,6 @@ impl Vm {
     /// One unit per item,
     /// charged at the end in one go, as `Vm::seq_in_scan` does (a charge
     /// over 64 units brings the next safepoint's check forward).
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn fold_run(
         &mut self,
         kind: u64,
@@ -1090,7 +1009,6 @@ impl Vm {
     }
 
     #[allow(clippy::too_many_arguments, reason = "one fold step's state")]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn fold_items(
         &mut self,
         kind: u64,
@@ -1103,7 +1021,7 @@ impl Vm {
     ) -> Result<Option<Value>, Raised> {
         let start = self.limits.work.get();
         let r = loop {
-            if *n + self.limits.work.get().wrapping_sub(start) >= crate::nstep::STEP_WORK {
+            if *n + self.limits.work.get().wrapping_sub(start) >= mm_engine::nstep::STEP_WORK {
                 return Ok(None);
             }
             let item = |vm: &Vm, s: Value, i: usize| {
@@ -1167,10 +1085,9 @@ impl Vm {
 
     /// `_mcall` of the fold's native with its arguments (the sequences it
     /// read, iterators already as lists).
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn fold_restart(&mut self, kind: u64, vals: &[Value; 3]) -> Result<Value, Raised> {
         let name = ["fsum", "prod", "sumprod", "dist", "hypot"][kind as usize % 5];
-        let Some(idx) = crate::builtins::NATIVES
+        let Some(idx) = mm_engine::builtins::NATIVES
             .iter()
             .position(|n| n.module() == Some("math") && n.name() == name)
         else {
@@ -1193,7 +1110,6 @@ impl Vm {
 
     /// Adds `x` to fsum's partials (Shewchuk, as CPython's `math_fsum`);
     /// `raw[1]` and `raw[2]` hold its special and infinite sums.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn fsum_add(
         &mut self,
         mut x: f64,
@@ -1236,7 +1152,6 @@ impl Vm {
         Ok(())
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn fsum_total(&mut self, partials: &[f64], raw: &[u64; 8]) -> Result<Value, Raised> {
         let (special, inf_sum) = (f64::from_bits(raw[1]), f64::from_bits(raw[2]));
         if special != 0.0 {
@@ -1278,7 +1193,6 @@ impl Vm {
     /// One pair of `sumprod` (`None`: the end, flushing the paths' totals
     /// into `vals[2]`); `raw` holds the flags, the int total and the float
     /// triple.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn sumprod_add(
         &mut self,
         pair: Option<(Value, Value)>,
@@ -1361,7 +1275,6 @@ impl Vm {
     /// One coordinate of `dist` (`|x - y|`) or `hypot` (`|x|`, `x` and `y`
     /// the same): pass 0 finds the largest and any NaN (`raw[1]`,
     /// `raw[2]`), pass 1 sums the scaled squares (`libm::vector_norm`).
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn norm_add(
         &mut self,
         kind: u64,
@@ -1398,18 +1311,19 @@ impl Vm {
 /// The factors `libm::vector_norm` divides and then multiplies
 /// coordinates by for largest `max` (subnormal ones first by
 /// `f64::MIN_POSITIVE`), its result scaled back by both in turn.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn norm_scale(max: f64) -> (f64, f64) {
     let (m, pre) = if libm::frexp(max).1 < -1023 {
         (max / f64::MIN_POSITIVE, f64::MIN_POSITIVE)
     } else {
         (max, 1.0)
     };
-    (pre, crate::intops::ldexp(1.0, -i64::from(libm::frexp(m).1)))
+    (
+        pre,
+        mm_engine::intops::ldexp(1.0, -i64::from(libm::frexp(m).1)),
+    )
 }
 
 /// `libm::vector_norm`'s result from the sums `norm_add` kept.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn norm_total(raw: &[u64; 8], n: usize) -> f64 {
     let max = f64::from_bits(raw[1]);
     if max.is_infinite() {
@@ -1424,7 +1338,7 @@ fn norm_total(raw: &[u64; 8], n: usize) -> f64 {
     let mut csum = f64::from_bits(raw[3]);
     let mut frac1 = f64::from_bits(raw[4]);
     let mut frac2 = f64::from_bits(raw[5]);
-    let mut h = crate::ops::sqrt(csum - 1.0 + (frac1 + frac2));
+    let mut h = mm_engine::ops::sqrt(csum - 1.0 + (frac1 + frac2));
     let (ph, pl) = libm::two_prod(-h, h);
     let sh = csum + ph;
     let sl = (csum - sh) + ph;
@@ -1439,7 +1353,6 @@ fn norm_total(raw: &[u64; 8], n: usize) -> f64 {
 
 /// `math.fma(x, y, z)`: `x * y + z` with one rounding, computed exactly
 /// on integers scaled by a common power of two.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn m_fma(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = arg_f(vm, &a, 0)?;
     let y = arg_f(vm, &a, 1)?;
@@ -1457,7 +1370,6 @@ pub(crate) fn m_fma(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::float(r))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn fma(x: f64, y: f64, z: f64) -> f64 {
     if !(x.is_finite() && y.is_finite() && z.is_finite()) || x == 0.0 || y == 0.0 {
         return x * y + z;
@@ -1497,6 +1409,6 @@ fn fma(x: f64, y: f64, z: f64) -> f64 {
     } else {
         (mag, e)
     };
-    let f = crate::intops::ldexp(q.to_f64().unwrap_or(f64::INFINITY), e);
+    let f = mm_engine::intops::ldexp(q.to_f64().unwrap_or(f64::INFINITY), e);
     if sum.neg { -f } else { f }
 }

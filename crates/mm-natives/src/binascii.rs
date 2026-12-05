@@ -4,12 +4,9 @@
 //! the rarer codecs. A decoder that fails returns the message as a `str`
 //! for `binascii.py` to raise as `binascii.Error`.
 
-use crate::bytes::{Feed, Job, Out, R_BYTES, W_A, W_C, job};
-use crate::vm::{CallArgs, Raised, Vm};
 use mm_core::Value;
-
-pub(crate) const B64: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+use mm_engine::bytes::{Feed, Job, Out, R_BYTES, W_A, W_C, job};
+use mm_engine::vm::{CallArgs, Raised, Vm};
 
 /// The reflected CRC-32 table (polynomial 0xEDB88320).
 const CRC32: [u32; 256] = {
@@ -33,12 +30,10 @@ const CRC32: [u32; 256] = {
 };
 
 /// The data argument: `bytes` (or an ASCII `str` where the caller allows).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn data(vm: &Vm, v: Value) -> &[u8] {
     vm.job_data(v)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn b64_value(c: u8) -> Option<u8> {
     match c {
         b'A'..=b'Z' => Some(c - b'A'),
@@ -51,7 +46,6 @@ fn b64_value(c: u8) -> Option<u8> {
 }
 
 /// `_b2a_base64(data, newline)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn b2a_base64(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
     let n = data(vm, v).len();
@@ -63,7 +57,6 @@ pub(crate) fn b2a_base64(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `_a2b_base64(data, strict)`: the bytes, or the error message.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn a2b_base64(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
     let n = data(vm, v).len();
@@ -75,7 +68,6 @@ pub(crate) fn a2b_base64(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// A window `d` of a base64 decode (`first` if it starts the data): the
 /// quad position, the bits left over and the pad count carried in `st`.
 /// `Some` when it ends the decode: a message, or nothing more to read.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn b64_feed(
     vm: &mut Vm,
     d: &[u8],
@@ -135,7 +127,6 @@ pub(crate) fn b64_feed(
 }
 
 /// `_hexlify(data)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn hexlify(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
     let n = data(vm, v).len();
@@ -144,7 +135,6 @@ pub(crate) fn hexlify(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `_unhexlify(data)`: the bytes, or the error message.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn unhexlify(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
     let n = data(vm, v).len();
@@ -156,7 +146,6 @@ pub(crate) fn unhexlify(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// A checksum job over `data` from carry `acc`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn checksum(vm: &mut Vm, a: &CallArgs, kind: u8, acc: u64) -> Result<Value, Raised> {
     let v = vm.arg_o(a, 0);
     let n = data(vm, v).len();
@@ -166,7 +155,6 @@ fn checksum(vm: &mut Vm, a: &CallArgs, kind: u8, acc: u64) -> Result<Value, Rais
 }
 
 /// `_crc32(data, crc)` with `crc` already reduced modulo 2**32.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn crc32(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let crc = vm.int_arg(vm.arg_o(&a, 1), "")? as u32;
     checksum(vm, &a, job::CRC32, u64::from(!crc))
@@ -174,7 +162,6 @@ pub(crate) fn crc32(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `_adler32(data, value)` (zlib's Adler-32) with `value` already reduced
 /// modulo 2**32.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn adler32(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.int_arg(vm.arg_o(&a, 1), "")? as u32;
     // Reduced first: with no data the feed never reduces them.
@@ -184,14 +171,12 @@ pub(crate) fn adler32(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `_crc_hqx(data, crc)` (CRC-CCITT, polynomial 0x1021) with `crc` already
 /// reduced to 16 bits.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn crc_hqx(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let crc = vm.int_arg(vm.arg_o(&a, 1), "")? & 0xffff;
     checksum(vm, &a, job::HQX, crc as u64)
 }
 
 /// Feeds `d` to checksum `kind`'s carry `acc`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn crc_feed(kind: u8, acc: &mut u64, d: &[u8]) {
     match kind {
         job::CRC32 => {
@@ -232,7 +217,6 @@ pub(crate) fn crc_feed(kind: u8, acc: &mut u64, d: &[u8]) {
 }
 
 /// Checksum `kind`'s value from its carry.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn crc_end(kind: u8, acc: u64) -> i64 {
     match kind {
         job::CRC32 => i64::from(!(acc as u32)),

@@ -66,6 +66,7 @@ pub fn run(data: &[u8]) {
         recursion_limit: 200,
         fuel: Some(20_000),
         stdlib: mm_stdlib::MODULES,
+        natives: &mm_natives::BUNDLE,
     };
     let Ok(mut vm) = Vm::new(config) else {
         return;

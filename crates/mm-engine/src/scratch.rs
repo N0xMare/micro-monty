@@ -5,7 +5,8 @@ use alloc::{string::String, vec::Vec};
 use core::ops::{Deref, DerefMut};
 use mm_core::{Error, Heap, Ref, Scratch, Value};
 
-pub(crate) struct NativeVec<T> {
+#[doc(hidden)]
+pub struct NativeVec<T> {
     // Drop storage before releasing its reservation.
     items: Vec<T>,
     charge: Option<Scratch>,
@@ -46,7 +47,8 @@ impl NativeVec<u8> {
         self.reserve(heap, grown(old, needed, 0, heap.available_bytes()))
     }
 
-    pub(crate) fn extend_from_slice(&mut self, heap: &mut Heap, bytes: &[u8]) -> Result<(), Error> {
+    #[doc(hidden)]
+    pub fn extend_from_slice(&mut self, heap: &mut Heap, bytes: &[u8]) -> Result<(), Error> {
         self.reserve_bytes(heap, self.items.len().saturating_add(bytes.len()))?;
         self.items.extend_from_slice(bytes);
         Ok(())
@@ -126,7 +128,8 @@ impl<T> NativeVec<T> {
         self.items.truncate(len);
     }
 
-    pub(crate) fn reserve(&mut self, heap: &mut Heap, capacity: usize) -> Result<(), Error> {
+    #[doc(hidden)]
+    pub fn reserve(&mut self, heap: &mut Heap, capacity: usize) -> Result<(), Error> {
         self.reserve_shared(heap, capacity)
     }
 

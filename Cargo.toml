@@ -4,6 +4,7 @@ members = [
     "crates/mm-core",
     "crates/mm-compile",
     "crates/mm-engine",
+    "crates/mm-natives",
     "crates/mm-stdlib",
     "crates/mm-parse",
     "crates/micro-monty",
@@ -35,6 +36,7 @@ exclude = ["/tests/", "/benches/"]
 mm-core = { path = "crates/mm-core", version = "=0.0.4" }
 mm-compile = { path = "crates/mm-compile", version = "=0.0.4" }
 mm-engine = { path = "crates/mm-engine", version = "=0.0.4" }
+mm-natives = { path = "crates/mm-natives", version = "=0.0.4", default-features = false }
 mm-stdlib = { path = "crates/mm-stdlib", version = "=0.0.4", default-features = false }
 mm-parse = { path = "crates/mm-parse", version = "=0.0.4" }
 # Without its default module set, so that a crate can build the facade
@@ -97,6 +99,12 @@ opt-level = "z"
 
 [profile.release.package.mm-compile]
 opt-level = "s"
+
+# Cold native stdlib modules and math live in their own crate at `z`,
+# eliminating per-function `optimize(size)` attributes while keeping
+# `mm-engine` at `opt-level = 3`.
+[profile.release.package.mm-natives]
+opt-level = "z"
 
 # The facade (host-API rendering, help, snapshots' and results' plumbing) is
 # off the dispatch path: `z` takes 51.6 KB off the guest and 16.2 KB off

@@ -1425,7 +1425,7 @@ impl Vm {
                 }
                 #[cfg(feature = "re")]
                 T::Match => {
-                    let (a, b, g) = crate::re::match_repr_parts(self, v)?;
+                    let (a, b, g) = (self.modules.natives.hooks.match_repr_parts)(self, v)?;
                     let _ = write!(writer!(), "<re.Match object; span=({a}, {b}), match=");
                     if Vm::is_str(g) || self.type_of(g) == T::bytes {
                         // `%.50R`: the group's repr cut at 50 characters (the writer
@@ -2627,7 +2627,8 @@ const ND_ZEROS: &[u32] = &[
 ];
 
 /// Is `c` a Unicode decimal digit (`str.isdecimal`)?
-pub(crate) fn is_decimal(c: u32) -> bool {
+#[doc(hidden)]
+pub fn is_decimal(c: u32) -> bool {
     if c < 0x80 {
         return (0x30..=0x39).contains(&c);
     }
@@ -2636,7 +2637,8 @@ pub(crate) fn is_decimal(c: u32) -> bool {
 }
 
 /// The value of a Unicode decimal digit (`unicodedata.decimal`).
-pub(crate) fn decimal_value(c: char) -> Option<u32> {
+#[doc(hidden)]
+pub fn decimal_value(c: char) -> Option<u32> {
     let c = c as u32;
     if !is_decimal(c) {
         return None;
@@ -2841,7 +2843,8 @@ fn in_ranges(t: &[(u32, u32)], c: u32) -> bool {
 }
 
 /// `str.isdigit` of one character.
-pub(crate) fn is_digit(c: char) -> bool {
+#[doc(hidden)]
+pub fn is_digit(c: char) -> bool {
     if c.is_ascii() {
         return c.is_ascii_digit();
     }

@@ -995,6 +995,7 @@ pub fn build_id() -> &'static [u8; 32] {
         // A restored host module's code is generated and compiled again
         // (unless the image holds it), and its frames resume in it.
         mm_core::put_u64(&mut out, host_defs::CODEGEN_PROBE);
+        mm_core::put_u64(&mut out, mm_natives::LAYOUT_HASH);
         ingredients.extend_from_slice(&mm_engine::build_fingerprint());
         let mut id = [0u8; 32];
         for (seed, part) in (0u64..).zip(id.as_chunks_mut::<8>().0) {
@@ -1822,6 +1823,7 @@ impl Session {
             recursion_limit: limits.recursion_depth,
             fuel: limits.fuel,
             stdlib: mm_stdlib::MODULES,
+            natives: &mm_natives::BUNDLE,
         };
         match Vm::new(config) {
             Ok(mut vm) => {

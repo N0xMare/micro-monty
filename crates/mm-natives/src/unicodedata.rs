@@ -5,11 +5,11 @@
 //! see `THIRD_PARTY.md`). Name aliases and named sequences are not
 //! included: `lookup` finds character names only.
 
-use crate::types::T;
-use crate::vm::{CallArgs, Raised, Vm};
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write as _;
 use mm_core::{Scratch, Value};
+use mm_engine::types::T;
+use mm_engine::vm::{CallArgs, Raised, Vm};
 
 mod tables {
     include!("ucd/tables.rs");
@@ -49,14 +49,12 @@ const JAMO_T: [&str; 28] = [
     "B", "BS", "S", "SS", "NG", "J", "C", "K", "T", "P", "H",
 ];
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn u32_at(b: &[u8], i: usize) -> u32 {
     b.get(i * 4..i * 4 + 4)
         .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 /// The value of the range holding `cp` in a `start << shift | value` table.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn range_value(t: &[u8], shift: u32, cp: u32) -> u32 {
     let n = t.len() / 4;
     let (mut lo, mut hi) = (0, n);
@@ -72,7 +70,6 @@ fn range_value(t: &[u8], shift: u32, cp: u32) -> u32 {
 }
 
 /// The index of the entry whose `entry & mask == cp` in a sorted table.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn find_key(t: &[u8], mask: u32, cp: u32) -> Option<usize> {
     let n = t.len() / 4;
     let (mut lo, mut hi) = (0, n);
@@ -88,23 +85,23 @@ fn find_key(t: &[u8], mask: u32, cp: u32) -> Option<usize> {
     None
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn category_of(cp: u32) -> &'static str {
+/// General category of Unicode code point `cp`.
+#[doc(hidden)]
+#[must_use]
+pub fn category_of(cp: u32) -> &'static str {
     tables::CATEGORIES
         .get(range_value(CAT, 5, cp) as usize)
         .copied()
         .unwrap_or("Cn")
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn ccc_of(cp: u32) -> u32 {
     range_value(CCC, 8, cp)
 }
 
 /// The numeric value of `cp`, decimal digits included.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn numeric_of(c: char) -> Option<f64> {
-    if let Some(d) = crate::text::decimal_value(c) {
+    if let Some(d) = mm_engine::text::decimal_value(c) {
         return Some(f64::from(d));
     }
     let n = NUM.len() / 4;
@@ -130,7 +127,6 @@ fn numeric_of(c: char) -> Option<f64> {
 }
 
 /// The one-level decomposition of `cp`: (tag index, 0 canonical; chars).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn decomp_of(cp: u32) -> Option<(u32, Vec<char>)> {
     if (S_BASE..S_BASE + S_COUNT).contains(&cp) {
         let s = cp - S_BASE;
@@ -159,7 +155,6 @@ fn decomp_of(cp: u32) -> Option<(u32, Vec<char>)> {
 }
 
 /// The primary composite of `a` and `b`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn compose_pair(a: u32, b: u32) -> Option<u32> {
     let (l, v) = (a.wrapping_sub(L_BASE), b.wrapping_sub(V_BASE));
     if l < L_COUNT && v < V_COUNT {
@@ -184,7 +179,6 @@ fn compose_pair(a: u32, b: u32) -> Option<u32> {
 }
 
 /// Each char of `s`'s full decomposition, in order.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn decompose(s: &str, compat: bool, out: &mut dyn FnMut(char)) {
     // Depth-bounded by the explicit stack.
     let mut stack: Vec<char> = Vec::new();
@@ -201,7 +195,6 @@ fn decompose(s: &str, compat: bool, out: &mut dyn FnMut(char)) {
 
 /// `s` in normalization form `form` (`NFC`, `NFD`, `NFKC`, `NFKD`), whose
 /// full decomposition has `chars` chars.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn normalize_str(s: &str, compat: bool, compose: bool, chars: usize) -> String {
     let mut out: Vec<char> = Vec::with_capacity(chars);
     decompose(s, compat, &mut |c| out.push(c));
@@ -252,7 +245,6 @@ fn normalize_str(s: &str, compat: bool, compose: bool, chars: usize) -> String {
 }
 
 /// The word with index `id` in the lexicon.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn word(id: usize) -> &'static [u8] {
     let mut k = 0;
     let mut start = 0;
@@ -269,7 +261,6 @@ fn word(id: usize) -> &'static [u8] {
 }
 
 /// Walks the name records: `f(cp, word ids)` until it returns true.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn walk_names(mut f: impl FnMut(u32, &[usize]) -> bool) {
     let mut i = 0;
     let mut cp: i64 = -1;
@@ -314,7 +305,6 @@ fn walk_names(mut f: impl FnMut(u32, &[usize]) -> bool) {
 }
 
 /// The name of `cp`, if it has one.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn name_of(cp: u32) -> Option<String> {
     if (S_BASE..S_BASE + S_COUNT).contains(&cp) {
         let s = cp - S_BASE;
@@ -351,7 +341,6 @@ pub(crate) fn name_of(cp: u32) -> Option<String> {
 }
 
 /// The character named `name` (upper case).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn lookup_name(name: &str) -> Option<u32> {
     if let Some(rest) = name.strip_prefix("HANGUL SYLLABLE ") {
         // The longest jamo match at each position, as CPython does.
@@ -420,7 +409,6 @@ fn lookup_name(name: &str) -> Option<u32> {
 
 /// The single character argument of `func` (`pos`: its position for the
 /// messages of functions taking more than one argument).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn chr_arg(vm: &mut Vm, v: Value, func: &str, pos: &str) -> Result<char, Raised> {
     if !Vm::is_str(v) {
         let msg = format!(
@@ -440,19 +428,16 @@ fn chr_arg(vm: &mut Vm, v: Value, func: &str, pos: &str) -> Result<char, Raised>
     Err(vm.err(T::TypeError, &msg))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn category(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let c = chr_arg(vm, vm.arg_o(&a, 0), "category", "")?;
     vm.new_str(category_of(c as u32))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn combining(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let c = chr_arg(vm, vm.arg_o(&a, 0), "combining", "")?;
     vm.new_int(i64::from(ccc_of(c as u32)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn decomposition(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let c = chr_arg(vm, vm.arg_o(&a, 0), "decomposition", "")?;
     let mut out = String::new();
@@ -486,12 +471,11 @@ pub(crate) fn decomposition(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `decimal`, `digit` and `numeric`: the value or the default.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn number(vm: &mut Vm, a: &CallArgs, func: &str) -> Result<Value, Raised> {
     let c = chr_arg(vm, vm.arg_o(a, 0), func, " 1")?;
     let v = match func {
-        "decimal" => crate::text::decimal_value(c).map(f64::from),
-        "digit" if crate::text::is_digit(c) => numeric_of(c),
+        "decimal" => mm_engine::text::decimal_value(c).map(f64::from),
+        "digit" if mm_engine::text::is_digit(c) => numeric_of(c),
         "digit" => None,
         _ => numeric_of(c),
     };
@@ -514,22 +498,18 @@ fn number(vm: &mut Vm, a: &CallArgs, func: &str) -> Result<Value, Raised> {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn decimal(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     number(vm, &a, "decimal")
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn digit(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     number(vm, &a, "digit")
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn numeric(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     number(vm, &a, "numeric")
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn name(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let c = chr_arg(vm, vm.arg_o(&a, 0), "name", " 1")?;
     vm.burn(NAMES.len() as u64 / 256);
@@ -543,7 +523,6 @@ pub(crate) fn name(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Err(vm.err(T::ValueError, "no such name"))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn lookup(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
     // Checked before the copy, on a length the copy's is at least: a 60 MB
@@ -587,7 +566,6 @@ pub(crate) fn lookup(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// The form of `normalize`/`is_normalized` ([`COMPAT`] and [`COMPOSE`]),
 /// checked in CPython's order: both types, then the form's value.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn form_args(vm: &mut Vm, a: &CallArgs, func: &str) -> Result<u64, Raised> {
     for (i, v) in [vm.arg_o(a, 0), vm.arg_o(a, 1)].into_iter().enumerate() {
         if !Vm::is_str(v) {
@@ -611,7 +589,6 @@ fn form_args(vm: &mut Vm, a: &CallArgs, func: &str) -> Result<u64, Raised> {
 /// Admits [`normalize_str`]'s work for `s`: up to 18 chars per char (U+FDFA)
 /// decomposed and composed as 4-byte chars, then the result as UTF-8
 /// (grown by doubling).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn normalize_charge(vm: &mut Vm, s: &str, compat: bool) -> Result<(usize, Scratch), Raised> {
     let mut chars = 0usize;
     decompose(s, compat, &mut |_| chars += 1);
@@ -619,13 +596,11 @@ fn normalize_charge(vm: &mut Vm, s: &str, compat: bool) -> Result<(usize, Scratc
     Ok((chars, vm.hx(res)?))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn normalize(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let flags = form_args(vm, &a, "normalize")?;
     norm_start(vm, vm.arg_o(&a, 1), flags)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn is_normalized(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let flags = form_args(vm, &a, "is_normalized")?;
     norm_start(vm, vm.arg_o(&a, 1), flags | CHECK)
@@ -674,7 +649,6 @@ mod nw {
 /// Can a slice end before `c`? Its full decomposition starts with a char
 /// below U+0300 (no mark, never a composition's second), or with another
 /// starter that is no composition's second.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn boundary(c: char, compat: bool) -> bool {
     if (c as u32) < 0x300 {
         return true;
@@ -697,7 +671,6 @@ fn boundary(c: char, compat: bool) -> bool {
 }
 
 /// The error for a run past [`MAX_RUN`].
-#[cfg_attr(mm_shipped, optimize(size))]
 fn long_run(vm: &mut Vm) -> Raised {
     vm.err(
         T::MemoryError,
@@ -709,7 +682,6 @@ fn long_run(vm: &mut Vm) -> Raised {
 /// The end of the slice of `b` (valid UTF-8) from byte `at`: about
 /// [`SLICE`] bytes on, before a [`boundary`]; the end of `b` without one;
 /// `None` past [`MAX_RUN`] chars without one.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn slice_end(b: &[u8], at: usize, compat: bool) -> Option<usize> {
     if b.len() - at <= SLICE {
         return Some(b.len());
@@ -755,7 +727,6 @@ fn slice_end(b: &[u8], at: usize, compat: bool) -> Option<usize> {
 
 /// `normalize(form, s)` or `is_normalized` ([`CHECK`]): a short or ASCII
 /// `s` at once, a long one in steps ([`Vm::uni_norm_step`]).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn norm_start(vm: &mut Vm, sv: Value, flags: u64) -> Result<Value, Raised> {
     let (len, ascii) = {
         let b = vm.str_bytes(sv);
@@ -785,36 +756,33 @@ fn norm_start(vm: &mut Vm, sv: Value, flags: u64) -> Result<Value, Raised> {
     }
     match norm_go(vm, &mut vals, &mut raw)? {
         Some(v) => Ok(v),
-        None => vm.chunk_rest(crate::nstep::op::UNI_NORM, &vals, &raw),
+        None => vm.chunk_rest(mm_engine::nstep::op::UNI_NORM, &vals, &raw),
     }
 }
 
-impl Vm {
-    /// One step of a long `normalize` or `is_normalized` ([`norm_start`]).
-    #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn uni_norm_step(&mut self, state: Value) -> Result<crate::nstep::Step, Raised> {
-        use crate::nstep::Step;
-        let Some((mut vals, raw)) =
-            self.nstate_get::<3, { nw::N + 1 }>(crate::nstep::op::UNI_NORM, state)
-        else {
-            return Err(self.bad_step());
-        };
-        let mut wd = [0u64; nw::N];
-        wd.copy_from_slice(&raw[1..]);
-        if !norm_ok(self, &vals, &wd) {
-            return Err(self.bad_step());
-        }
-        if let Some(v) = norm_go(self, &mut vals, &mut wd)? {
-            return Ok(Step::Done(v));
-        }
-        if let Some(r) = state.as_obj() {
-            let res = self.heap.set_values(r, 1, &vals[1..3]);
-            self.hx(res)?;
-        }
-        self.nstate_put(state, 1, &wd);
-        Ok(Step::More)
+/// One step of a long `normalize` or `is_normalized` ([`norm_start`]).
+#[inline(never)]
+pub(crate) fn uni_norm_step(vm: &mut Vm, state: Value) -> Result<mm_engine::nstep::Step, Raised> {
+    use mm_engine::nstep::Step;
+    let Some((mut vals, raw)) =
+        vm.nstate_get::<3, { nw::N + 1 }>(mm_engine::nstep::op::UNI_NORM, state)
+    else {
+        return Err(vm.bad_step());
+    };
+    let mut wd = [0u64; nw::N];
+    wd.copy_from_slice(&raw[1..]);
+    if !norm_ok(vm, &vals, &wd) {
+        return Err(vm.bad_step());
     }
+    if let Some(v) = norm_go(vm, &mut vals, &mut wd)? {
+        return Ok(Step::Done(v));
+    }
+    if let Some(r) = state.as_obj() {
+        let res = vm.heap.set_values(r, 1, &vals[1..3]);
+        vm.hx(res)?;
+    }
+    vm.nstate_put(state, 1, &wd);
+    Ok(Step::More)
 }
 
 /// Whether a normalization's state (`vals`: the input, the list of parts,
@@ -822,9 +790,8 @@ impl Vm {
 /// flags, positions at char boundaries of the input, the counts within
 /// the bytes, and while joining, a block of the result's size and a
 /// position within the parts (docs/spec.md §9.3).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn norm_ok(vm: &Vm, vals: &[Value; 3], wd: &[u64; nw::N]) -> bool {
-    use crate::types::ty;
+    use mm_engine::types::ty;
     let [sv, parts, blk] = *vals;
     if !Vm::is_str(sv) || (parts != Value::NONE && !parts.is_obj_kind(ty::LIST as u8)) {
         return false;
@@ -870,7 +837,6 @@ fn norm_ok(vm: &Vm, vals: &[Value; 3], wd: &[u64; nw::N]) -> bool {
 /// bytes it counts, and while joining, block `blk` holds what was copied
 /// of it, up to the part and offset `word(i)` (raw word `wd[i]`) names.
 /// The last step makes a `str` of the block as it is (docs/spec.md §9.3).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn norm_text_ok(
     vm: &Vm,
     [sv, parts, blk]: [Value; 3],
@@ -899,7 +865,8 @@ pub(crate) fn norm_text_ok(
             .list_get(parts, k)
             .as_byte_ref()
             .and_then(|r| vm.heap.bytes(r).ok());
-        let Some((t, (n, _))) = p.and_then(|p| Some((p, crate::snapshot::text_chars(p, true)?)))
+        let Some((t, (n, _))) =
+            p.and_then(|p| Some((p, mm_engine::snapshot::text_chars(p, true)?)))
         else {
             return false;
         };
@@ -917,7 +884,6 @@ pub(crate) fn norm_text_ok(
 /// Goes on with the normalization in `vals` (the input, the list of parts,
 /// the result's block) and `wd` until it is done (its value) or the step's
 /// work is spent (`None`).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn norm_go(
     vm: &mut Vm,
     vals: &mut [Value; 3],
@@ -932,7 +898,7 @@ fn norm_go(
         let mut out = String::new();
         let mut out_chars = 0u64;
         while (wd[nw::AT] as usize) < len
-            && vm.limits.work.get().wrapping_sub(w0) < crate::nstep::STEP_WORK
+            && vm.limits.work.get().wrapping_sub(w0) < mm_engine::nstep::STEP_WORK
         {
             let at = wd[nw::AT] as usize;
             let (piece, e) = {
@@ -955,7 +921,7 @@ fn norm_go(
             }
             // A piece that would take the step past its work starts the next.
             let spent = vm.limits.work.get().wrapping_sub(w0);
-            if spent != 0 && spent + chars as u64 * CHAR_WORK > crate::nstep::STEP_WORK {
+            if spent != 0 && spent + chars as u64 * CHAR_WORK > mm_engine::nstep::STEP_WORK {
                 break;
             }
             vm.burn(chars as u64 * CHAR_WORK);
@@ -1027,11 +993,11 @@ fn norm_go(
     // Joining: the unchanged start of the input, then the parts.
     let (Some(blk), true) = (
         vals[2].as_byte_ref(),
-        vals[1].is_obj_kind(crate::types::ty::LIST as u8),
+        vals[1].is_obj_kind(mm_engine::types::ty::LIST as u8),
     ) else {
         return Err(vm.bad_step());
     };
-    let mut room = (crate::nstep::STEP_WORK as usize) * 16;
+    let mut room = (mm_engine::nstep::STEP_WORK as usize) * 16;
     let same = wd[nw::SAME] as usize;
     if (wd[nw::POS] as usize) < same {
         let pos = wd[nw::POS] as usize;
@@ -1082,7 +1048,6 @@ mod tests {
     /// category table on every code point: printable unless Cc, Cf, Cs,
     /// Co, Cn, Zl, Zp or Zs (space aside).
     #[test]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn printable_table_matches_categories() {
         for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
             let by_category = c == ' '
@@ -1091,7 +1056,7 @@ mod tests {
                     "Cc" | "Cf" | "Cs" | "Co" | "Cn" | "Zl" | "Zp" | "Zs"
                 );
             assert_eq!(
-                crate::text::is_printable(c),
+                mm_engine::text::is_printable(c),
                 by_category,
                 "U+{:04X}",
                 u32::from(c)

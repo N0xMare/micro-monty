@@ -188,7 +188,8 @@ fn dedent(lines: &[String]) -> Vec<String> {
 impl Vm {
     #[cold]
     #[inline(never)]
-    pub(crate) fn not_integer(&mut self, v: Value) -> Raised {
+    #[doc(hidden)]
+    pub fn not_integer(&mut self, v: Value) -> Raised {
         let msg = format!(
             "'{}' object cannot be interpreted as an integer",
             self.type_name(v)
@@ -223,7 +224,8 @@ impl Vm {
     }
 
     /// Instantiates exception type `t` with `args`.
-    pub(crate) fn new_exception(&mut self, t: T, args: &[Value]) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_exception(&mut self, t: T, args: &[Value]) -> Result<Value, Raised> {
         if matches!(t, T::NameError | T::UnboundLocalError) {
             self.render.name_error_built = true;
         }

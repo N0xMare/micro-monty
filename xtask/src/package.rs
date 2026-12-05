@@ -8,11 +8,12 @@ use crate::{run_gate, workspace_root};
 use std::{env, fs, path::Path, process::Command};
 
 /// The published crates, in dependency order; `micro-monty` last.
-pub(crate) const PUBLISHED: [&str; 6] = [
+pub(crate) const PUBLISHED: [&str; 7] = [
     "mm-core",
     "mm-compile",
     "mm-parse",
     "mm-engine",
+    "mm-natives",
     "mm-stdlib",
     "micro-monty",
 ];

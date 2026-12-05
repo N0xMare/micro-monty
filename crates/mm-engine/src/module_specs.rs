@@ -540,11 +540,11 @@ const fn extras(out: &mut PackedModules, native: &mut Packed, m: usize, name: &s
     }
     if str_eq(name, "cmath") || str_eq(name, "math") {
         let mut i = 0;
-        while i < crate::math::CONSTANTS.len() {
+        while i < crate::nstep::MATH_CONSTANTS.len() {
             out.entry(
                 native,
                 m,
-                crate::math::CONSTANTS[i].0,
+                crate::nstep::MATH_CONSTANTS[i].0,
                 Binding::Float(i as u8),
             );
             i += 1;

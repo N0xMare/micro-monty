@@ -57,7 +57,8 @@ pub(crate) mod inst {
 }
 
 /// Dunder flags: the class or a base defines the method in Python.
-pub(crate) mod f {
+#[doc(hidden)]
+pub mod f {
     pub const EQ: u64 = 1;
     pub const HASH: u64 = 1 << 1;
     pub const ORDER: u64 = 1 << 2;
@@ -105,7 +106,8 @@ macro_rules! dunders {
         /// each once ([`Vm::dn`]).
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         #[repr(u8)]
-        pub(crate) enum Dn {
+        #[doc(hidden)]
+        pub enum Dn {
             $($id,)*
         }
 
@@ -393,7 +395,8 @@ impl Vm {
 
     /// The user class of an instance (or of an exception of a user class).
     #[inline]
-    pub(crate) fn user_class(&self, v: Value) -> Option<Value> {
+    #[doc(hidden)]
+    pub fn user_class(&self, v: Value) -> Option<Value> {
         let k = u16::from(v.obj_kind()?);
         let c = match k {
             ty::INST => self.vslot_hot(v, inst::CLASS),
@@ -405,7 +408,8 @@ impl Vm {
 
     /// The dunder flags of `v`'s user class (0 for builtin values).
     #[inline]
-    pub(crate) fn uflags(&self, v: Value) -> u64 {
+    #[doc(hidden)]
+    pub fn uflags(&self, v: Value) -> u64 {
         match self.user_class(v).or_else(|| self.meta_of_hot(v)) {
             Some(c) => c.as_obj().map_or(0, |r| self.raw_hot(r, cls::FLAGS)),
             None => 0,
@@ -1335,7 +1339,8 @@ impl Vm {
 
     /// [`Vm::backing_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
-    pub(crate) fn backing(&self, v: Value) -> Option<Value> {
+    #[doc(hidden)]
+    pub fn backing(&self, v: Value) -> Option<Value> {
         self.backing_hot(v)
     }
 
@@ -1353,7 +1358,8 @@ impl Vm {
     /// Is `v` an instance of an int or float subclass? Its base gives it
     /// `__int__`, `__float__` and `__trunc__`, so they read its value and
     /// never call its own `__index__` (CPython's `nb_int`, `nb_float`).
-    pub(crate) fn num_backed(&self, v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn num_backed(&self, v: Value) -> bool {
         self.backing(v)
             .is_some_and(|b| Vm::is_intlike(b) || b.as_float().is_some())
     }
@@ -1370,7 +1376,8 @@ impl Vm {
 
     /// [`Vm::unbx_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
-    pub(crate) fn unbx(&self, v: Value) -> Value {
+    #[doc(hidden)]
+    pub fn unbx(&self, v: Value) -> Value {
         self.unbx_hot(v)
     }
 
@@ -1423,7 +1430,8 @@ impl Vm {
 
     /// Allocates an instance of class `c` (an exception for exception
     /// classes) with `args` as the exception arguments.
-    pub(crate) fn alloc_of_class(&mut self, c: Value, args: &[Value]) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn alloc_of_class(&mut self, c: Value, args: &[Value]) -> Result<Value, Raised> {
         let base = self.class_base_t(c);
         if base.is_exception() {
             if matches!(base, T::NameError | T::UnboundLocalError) {
@@ -1466,7 +1474,8 @@ impl Vm {
     }
 
     /// An attribute stored on the instance itself.
-    pub(crate) fn inst_get(&self, o: Value, name: Value) -> Option<Value> {
+    #[doc(hidden)]
+    pub fn inst_get(&self, o: Value, name: Value) -> Option<Value> {
         if o.is_obj_kind(ty::EXC as u8) {
             let d = self.vslot_hot(o, exc_slot::DICT);
             return self.dict_get_str(d, name);
@@ -1565,7 +1574,8 @@ impl Vm {
 
     /// Stores an attribute on the instance itself; returns `(shape before,
     /// shape after, inline slot)` when an inline cache may remember it.
-    pub(crate) fn inst_set(
+    #[doc(hidden)]
+    pub fn inst_set(
         &mut self,
         o: Value,
         name: Value,

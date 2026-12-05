@@ -166,8 +166,8 @@ impl Errors {
 /// character without a name.
 #[cfg(feature = "unicodedata")]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn name_escape(ch: char) -> String {
-    crate::unicodedata::name_of(u32::from(ch))
+fn name_escape(vm: &Vm, ch: char) -> String {
+    (vm.modules.natives.hooks.ucd_name)(u32::from(ch))
         .map_or_else(|| escaped_char(ch), |n| format!("\\N{{{n}}}"))
 }
 
@@ -404,7 +404,8 @@ pub(crate) fn escaped_char(c: char) -> String {
 impl Vm {
     /// A new `bytes` object holding a copy of `data`.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn new_bytes(&mut self, data: &[u8]) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_bytes(&mut self, data: &[u8]) -> Result<Value, Raised> {
         if data.len() >= 64 {
             self.burn_result(data.len(), true);
         }
@@ -532,20 +533,23 @@ impl Vm {
     /// Is `v` a `bytes`?
     #[inline]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn is_bytes(v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn is_bytes(v: Value) -> bool {
         v.is_obj_kind(ty::BYTES as u8)
     }
 
     /// Is `v` a `bytes` or a `bytearray`?
     #[inline]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn is_bytes_like(v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn is_bytes_like(v: Value) -> bool {
         Vm::is_bytes(v) || Vm::is_bytearray(v)
     }
 
     /// The data of a `bytes` or `bytearray` value (empty for anything else).
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn bytes_data(&self, v: Value) -> &[u8] {
+    #[doc(hidden)]
+    pub fn bytes_data(&self, v: Value) -> &[u8] {
         if Vm::is_bytes(v) {
             return self
                 .vslot_hot(v, 0)
@@ -587,7 +591,8 @@ impl Vm {
     /// A job of `kind` over `src[i..end]` whose output has `len` bytes:
     /// its block allocated, so it starts with the pass that writes.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn job_fixed(
+    #[doc(hidden)]
+    pub fn job_fixed(
         &mut self,
         kind: u8,
         src: Value,
@@ -845,7 +850,8 @@ impl Vm {
 
     /// The bytes of a bytes-like argument (`bytes` or `bytearray`).
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn bytes_like(&self, v: Value) -> Option<&[u8]> {
+    #[doc(hidden)]
+    pub fn bytes_like(&self, v: Value) -> Option<&[u8]> {
         if Vm::is_bytes_like(v) {
             Some(self.bytes_data(v))
         } else {
@@ -863,7 +869,8 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn not_bytes_like(&mut self, v: Value) -> Raised {
+    #[doc(hidden)]
+    pub fn not_bytes_like(&mut self, v: Value) -> Raised {
         let msg = format!(
             "a bytes-like object is required, not '{}'",
             self.type_name(v)
@@ -2098,10 +2105,12 @@ pub(crate) fn expandtabs(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// Progress words of a [`Job`] (its `nstep::STEPS` layout adds the
 /// operation and kind words).
-pub(crate) const JOB_WORDS: usize = 24;
+#[doc(hidden)]
+pub const JOB_WORDS: usize = 24;
 
 /// What a [`Job`] does (raw word 1 of its state).
-pub(crate) mod job {
+#[doc(hidden)]
+pub mod job {
     /// Scans to one value ([`crate::vm::Vm::job_scan`]): `binascii`'s
     /// checksums, `hashlib` updates, the `is*` predicates.
     pub const CRC32: u8 = 0;
@@ -2162,23 +2171,33 @@ pub(crate) mod job {
 }
 
 /// Input position, end and start (where each pass starts).
-pub(crate) const W_I: usize = 0;
-pub(crate) const W_END: usize = 1;
-pub(crate) const W_I0: usize = 2;
+#[doc(hidden)]
+pub const W_I: usize = 0;
+#[doc(hidden)]
+pub const W_END: usize = 1;
+#[doc(hidden)]
+pub const W_I0: usize = 2;
 /// Output bytes counted (pass 0) or written (pass 1, into the block in
 /// value slot 2), and the UTF-8 chars written.
-pub(crate) const W_O: usize = 3;
-pub(crate) const W_CH: usize = 4;
-pub(crate) const W_PASS: usize = 5;
+#[doc(hidden)]
+pub const W_O: usize = 3;
+#[doc(hidden)]
+pub const W_CH: usize = 4;
+#[doc(hidden)]
+pub const W_PASS: usize = 5;
 /// What the output becomes ([`R_BYTES`] ...).
-pub(crate) const W_RES: usize = 6;
+#[doc(hidden)]
+pub const W_RES: usize = 6;
 /// The kind's arguments (4 words) and carries (3, reset each pass).
-pub(crate) const W_A: usize = 7;
-pub(crate) const W_C: usize = 11;
+#[doc(hidden)]
+pub const W_A: usize = 7;
+#[doc(hidden)]
+pub const W_C: usize = 11;
 /// A search's words ([`seek`]).
 pub(crate) const W_S: usize = 14;
 
-pub(crate) const R_BYTES: u64 = 0;
+#[doc(hidden)]
+pub const R_BYTES: u64 = 0;
 pub(crate) const R_BYTEARRAY: u64 = 1;
 pub(crate) const R_STR: u64 = 2;
 /// The new contents of bytearray value slot 3 (`*=`), which is the value.
@@ -2213,18 +2232,25 @@ pub(crate) enum Part<'a> {
 /// Results are built in place, in an arena block of their final size
 /// (docs/spec.md §11), never in a Rust buffer the size of the data.
 #[derive(Clone, Copy)]
-pub(crate) struct Job {
-    pub(crate) kind: u8,
+#[doc(hidden)]
+pub struct Job {
+    /// Operation tag (`job::*`).
+    #[doc(hidden)]
+    pub kind: u8,
     /// Source, operand, output (a byte block or a list), extra.
-    pub(crate) v: [Value; 4],
-    pub(crate) w: [u64; JOB_WORDS],
+    #[doc(hidden)]
+    pub v: [Value; 4],
+    /// Raw state words of the job.
+    #[doc(hidden)]
+    pub w: [u64; JOB_WORDS],
 }
 
 impl Job {
     /// A job of `kind` over `src[i..end]` making an `res`.
     #[cfg_attr(mm_shipped, optimize(size))]
     #[inline(never)]
-    pub(crate) fn new(kind: u8, src: Value, i: usize, end: usize, res: u64) -> Job {
+    #[doc(hidden)]
+    pub fn new(kind: u8, src: Value, i: usize, end: usize, res: u64) -> Job {
         let mut w = [0; JOB_WORDS];
         w[W_I] = i as u64;
         w[W_I0] = i as u64;
@@ -2238,7 +2264,8 @@ impl Job {
     }
 
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn at(&self, i: usize) -> usize {
+    #[doc(hidden)]
+    pub fn at(&self, i: usize) -> usize {
         usize::try_from(self.w[i]).unwrap_or(usize::MAX)
     }
 }
@@ -2488,7 +2515,8 @@ fn seek(hay: &[u8], nd: &[u8], rev: bool, s: &mut [u64], work: &mut usize) -> Hi
 
 /// Output of a window-by-window job: counted (no block) or written into
 /// a block of its final size through a stack buffer.
-pub(crate) struct Out {
+#[doc(hidden)]
+pub struct Out {
     blk: Option<ByteRef>,
     /// Bytes counted, or written to the block.
     at: usize,
@@ -2533,7 +2561,8 @@ impl Out {
 
     #[inline]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn byte(&mut self, vm: &mut Vm, c: u8) -> Result<(), Raised> {
+    #[doc(hidden)]
+    pub fn byte(&mut self, vm: &mut Vm, c: u8) -> Result<(), Raised> {
         if self.blk.is_some() && self.n < self.buf.len() {
             self.buf[self.n] = c;
             self.n += 1;
@@ -2617,7 +2646,8 @@ impl Vm {
     /// Runs `j` for a step: its value if it finished, else a request to go
     /// on in `_steps` (nothing allocated for a job done in one step).
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn job_run(&mut self, mut j: Job) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn job_run(&mut self, mut j: Job) -> Result<Value, Raised> {
         let start = self.limits.work.get();
         if let Some(v) = self.job_go(&mut j, start)? {
             return Ok(v);
@@ -2674,7 +2704,8 @@ impl Vm {
 
     /// Fuel units left in the step that started at `start`.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn job_left(&self, start: u64) -> u64 {
+    #[doc(hidden)]
+    pub fn job_left(&self, start: u64) -> u64 {
         crate::nstep::STEP_WORK.saturating_sub(self.limits.work.get().wrapping_sub(start))
     }
 
@@ -2694,7 +2725,7 @@ impl Vm {
             job::SET_STRIDE | job::DEL_STRIDE => self.ba_stride_step(j, start),
             job::STRIP => self.job_strip(j, start),
             #[cfg(feature = "hashlib")]
-            job::SQUEEZE => self.job_squeeze(j, start),
+            job::SQUEEZE => (self.modules.natives.hooks.hash_squeeze)(self, j, start),
             job::FAILED => Err(self.err(T::MemoryError, "")),
             job::INTS => self.job_ints(j, start),
             job::GROW => self.ba_grow_step(j, start),
@@ -2702,7 +2733,7 @@ impl Vm {
             job::DECODE_ERR => self.job_decode_err(j, start),
             job::AFFIX => self.job_affix(j, start),
             #[cfg(feature = "struct")]
-            job::STRUCT => self.struct_job(j, start),
+            job::STRUCT => (self.modules.natives.hooks.struct_job)(self, j, start),
             _ => Err(self.bad_step()),
         }
     }
@@ -2766,7 +2797,8 @@ impl Vm {
 
     /// The data a job reads: a `str`'s UTF-8 or bytes-like data.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn job_data(&self, v: Value) -> &[u8] {
+    #[doc(hidden)]
+    pub fn job_data(&self, v: Value) -> &[u8] {
         if Vm::is_str(v) {
             self.str_bytes(v)
         } else {
@@ -2777,14 +2809,16 @@ impl Vm {
     /// The byte block of bytes-like `v`, or `str` `v`'s own block (its
     /// text reads as a plain block's data).
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn data_block(&self, v: Value) -> Option<ByteRef> {
+    #[doc(hidden)]
+    pub fn data_block(&self, v: Value) -> Option<ByteRef> {
         v.as_str_ref().or_else(|| self.vslot(v, 0).as_byte_ref())
     }
 
     /// A new output block of `len` bytes, charged as the result it
     /// becomes; `MemoryError` when it cannot fit.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn job_block(&mut self, len: usize) -> Result<ByteRef, Raised> {
+    #[doc(hidden)]
+    pub fn job_block(&mut self, len: usize) -> Result<ByteRef, Raised> {
         // Refused before it is charged: past the largest object, a block
         // that fits the limit was charged as written (240 MB of
         // `expandtabs`: 3.75M units in one slice) and then refused.
@@ -2801,7 +2835,8 @@ impl Vm {
     /// Job `j`'s filled output block `b` as its result (`W_RES`), holding
     /// `chars` UTF-8 chars.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn job_wrap(&mut self, j: &Job, b: ByteRef, chars: usize) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn job_wrap(&mut self, j: &Job, b: ByteRef, chars: usize) -> Result<Value, Raised> {
         let len = self.heap.bytes(b).map_or(0, <[u8]>::len);
         let (t, raw) = match j.w[W_RES] {
             R_STR => {
@@ -2933,16 +2968,13 @@ fn run_len(s: &[u8], a: usize, b: usize, rev: bool, f: impl Fn(u8) -> bool) -> u
 }
 
 /// How a window of a [`Vm::job_fill`] kind ended.
-pub(crate) enum Feed {
+#[doc(hidden)]
+pub enum Feed {
     /// The input it took (whole units, at least one).
     Used(usize),
     /// None, but the state went on: part of a wide tab's spaces.
     Again,
     /// The rest of the input is not read.
-    #[cfg_attr(
-        not(feature = "binascii"),
-        expect(dead_code, reason = "made by binascii's decoder")
-    )]
     Stop,
     /// The job's value: a `binascii` error message.
     Msg(&'static str),
@@ -3041,12 +3073,12 @@ impl Vm {
                 job::PRED => pred_feed(j.w[W_A], &mut acc, d),
                 #[cfg(feature = "binascii")]
                 k @ (job::CRC32 | job::HQX | job::ADLER) => {
-                    crate::binascii::crc_feed(k, &mut acc, d);
+                    (self.modules.natives.hooks.crc_feed)(k, &mut acc, d);
                     None
                 }
                 #[cfg(feature = "hashlib")]
                 job::HASH => {
-                    crate::hashlib::feed(self, j.v[1], j.v[0], i, n)?;
+                    (self.modules.natives.hooks.hash_feed)(self, j.v[1], j.v[0], i, n)?;
                     None
                 }
                 _ => return Err(self.bad_step()),
@@ -3069,7 +3101,7 @@ impl Vm {
             })),
             #[cfg(feature = "binascii")]
             k @ (job::CRC32 | job::HQX | job::ADLER) => {
-                self.new_int(crate::binascii::crc_end(k, acc))?
+                self.new_int((self.modules.natives.hooks.crc_end)(k, acc))?
             }
             _ => Value::NONE,
         }))
@@ -3970,7 +4002,8 @@ impl Vm {
                         | u32::from(*c.get(2).unwrap_or(&0));
                     let mut q = [b'='; 4];
                     for (t, x) in q.iter_mut().enumerate().take(c.len() + 1) {
-                        *x = crate::binascii::B64[((w >> (18 - 6 * t)) & 63) as usize];
+                        *x = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+                            [((w >> (18 - 6 * t)) & 63) as usize];
                     }
                     out.put(self, &q)?;
                     p += c.len();
@@ -3981,7 +4014,7 @@ impl Vm {
             job::B64D => {
                 let strict = j.w[W_A] != 0;
                 let mut st = j.w[W_C];
-                let r = crate::binascii::b64_feed(
+                let r = (self.modules.natives.hooks.b64_feed)(
                     self,
                     &inb[..k],
                     i == j.at(W_I0),
@@ -4249,7 +4282,7 @@ impl Vm {
                         out.put(self, format!("&#{};", ch as u32).as_bytes())?;
                     }
                     #[cfg(feature = "unicodedata")]
-                    Errors::NameReplace => out.put(self, name_escape(ch).as_bytes())?,
+                    Errors::NameReplace => out.put(self, name_escape(self, ch).as_bytes())?,
                     Errors::Strict | Errors::SurrogateEscape | Errors::SurrogatePass => {
                         j.w[W_C + 1] = j.w[W_C] + 1;
                     }

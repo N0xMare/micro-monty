@@ -3,10 +3,10 @@
 //! col))` tuples with character columns, and the error that ended it as
 //! `(kind, msg, lineno, offset)` or None. One fuel unit per token.
 
-use crate::types::T;
-use crate::vm::{CallArgs, Raised, Vm};
 use alloc::{format, string::String, vec::Vec};
 use mm_core::Value;
+use mm_engine::types::T;
+use mm_engine::vm::{CallArgs, Raised, Vm};
 use mm_parse::lines::Lines;
 
 /// The longest source `tokenize._tokens` takes, in UTF-8 bytes: the
@@ -16,7 +16,6 @@ use mm_parse::lines::Lines;
 const MAX_SOURCE: usize = 64 * 1024;
 
 /// `tokenize._tokens(source)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn tokens(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let src = vm.arg_o(&a, 0);
     if !Vm::is_str(src) {
@@ -84,7 +83,6 @@ pub(crate) fn tokens(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.alloc_tuple(&[list, err])
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn pair(vm: &mut Vm, a: u32, b: u32) -> Result<Value, Raised> {
     let a = vm.new_int(i64::from(a))?;
     let b = vm.new_int(i64::from(b))?;

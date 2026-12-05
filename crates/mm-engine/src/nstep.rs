@@ -27,8 +27,43 @@ use crate::types::{T, ty};
 use crate::vm::{Raised, Vm};
 use mm_core::Value;
 
+/// `math` / `cmath` float constants, kept in `mm-engine` for `module_specs` and `modules`.
+#[doc(hidden)]
+pub const MATH_CONSTANTS: [(&str, f64); 5] = [
+    ("pi", core::f64::consts::PI),
+    ("e", core::f64::consts::E),
+    ("tau", core::f64::consts::TAU),
+    ("inf", f64::INFINITY),
+    ("nan", f64::NAN),
+];
+
+/// `math` fold kind: `fsum` (snapshot validation checks partials bound).
+#[doc(hidden)]
+pub const MATH_FSUM: u64 = 0;
+
+/// `math` fold kind: `prod` (used by `intops::fold_next_product`).
+#[doc(hidden)]
+pub const MATH_PROD: u64 = 1;
+
+/// `math.fsum` maximum non-overlapping partials (`2^-1074` to `2^1023`).
+#[doc(hidden)]
+pub const MATH_PARTIALS: usize = 2112;
+
+/// Fuel estimate for building a `bits`-bit balanced product tree (`math.factorial` / `comb` / `perm`).
+#[doc(hidden)]
+pub fn product_cost(bits: u64) -> u64 {
+    let (mut s, mut m) = ((bits / 32).div_ceil(2), 1u64);
+    while s >= 80 {
+        s = s.div_ceil(2);
+        m = m.saturating_mul(3);
+    }
+    let top = m.saturating_mul(s * s);
+    (top / 2).max(bits / 32)
+}
+
 /// The operations, indexes into [`STEPS`].
-pub(crate) mod op {
+#[doc(hidden)]
+pub mod op {
     /// A `key=` result arrived for a sort.
     pub const SORT_KEYS: u8 = 0;
     /// The prelude sorted by keys that compare in Python.
@@ -104,10 +139,12 @@ pub(crate) mod op {
 
 /// The fuel units of work a chunked native's step does at most (about a
 /// millisecond and a half; a unit is about 10 ns of work).
-pub(crate) const STEP_WORK: u64 = 1 << 17;
+#[doc(hidden)]
+pub const STEP_WORK: u64 = 1 << 17;
 
 /// What a chunked native's step came to.
-pub(crate) enum Step {
+#[doc(hidden)]
+pub enum Step {
     /// The operation's value; `UNDEFINED` with a request when the rest is
     /// handed to Python code (the request's value is the operation's).
     Done(Value),
@@ -151,7 +188,8 @@ type State<const N: usize, const M: usize> = ([Value; N], [u64; M]);
 
 impl Vm {
     /// A new state object for `op`: its value slots, then its raw words.
-    pub(crate) fn nstate(&mut self, op: u8, vals: &[Value], raw: &[u64]) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn nstate(&mut self, op: u8, vals: &[Value], raw: &[u64]) -> Result<Value, Raised> {
         if STEPS.get(op as usize).map(|s| (s.1, s.2)) != Some((vals.len() as u32, raw.len() as u32))
         {
             return Err(self.bad_step());
@@ -164,7 +202,8 @@ impl Vm {
     /// The value slots and raw words of `state`, checked against `op`'s
     /// layout.
     #[inline]
-    pub(crate) fn nstate_get<const N: usize, const M: usize>(
+    #[doc(hidden)]
+    pub fn nstate_get<const N: usize, const M: usize>(
         &self,
         op: u8,
         state: Value,
@@ -197,14 +236,16 @@ impl Vm {
 
     /// Sets raw word `i` of state `state` (a chunked native's progress).
     #[inline(never)]
-    pub(crate) fn nstate_set_raw(&mut self, state: Value, i: u32, w: u64) {
+    #[doc(hidden)]
+    pub fn nstate_set_raw(&mut self, state: Value, i: u32, w: u64) {
         self.nstate_put(state, i, &[w]);
     }
 
     /// Sets raw words `i..` of state `state` to `ws`, one call for a
     /// step's whole progress.
     #[inline(never)]
-    pub(crate) fn nstate_put(&mut self, state: Value, i: u32, ws: &[u64]) {
+    #[doc(hidden)]
+    pub fn nstate_put(&mut self, state: Value, i: u32, ws: &[u64]) {
         if let Some(r) = state.as_obj()
             && let Ok(h) = self.heap.object_words(r).map(|(h, _)| h)
         {
@@ -221,12 +262,8 @@ impl Vm {
     /// (after the operation word), and a request to `_steps`, which runs
     /// the next steps a call each.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn chunk_rest(
-        &mut self,
-        op: u8,
-        vals: &[Value],
-        raw: &[u64],
-    ) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn chunk_rest(&mut self, op: u8, vals: &[Value], raw: &[u64]) -> Result<Value, Raised> {
         let mut words = alloc::vec![u64::from(op)];
         words.extend_from_slice(raw);
         let state = self.nstate(op, vals, &words)?;
@@ -278,27 +315,28 @@ impl Vm {
             op::SEQ_SCAN => self.seq_scan_step(state),
             op::STR_FILL..=op::STR_SCAN => self.str_step(op, state),
             op::NUM_TEXT => self.text_step(state),
-            op::MATH_FOLD => self.fold_step(state),
+            op::MATH_FOLD => (self.modules.natives.hooks.math_fold_step)(self, state),
             op::BYTES => self.job_step(state),
             #[cfg(feature = "json")]
             op::JSON_SCAN => self.json_scan_step(state),
             #[cfg(feature = "json")]
             op::JSON_DUMP => self.json_dump_step(state),
             #[cfg(feature = "unicodedata")]
-            op::UNI_NORM => self.uni_norm_step(state),
+            op::UNI_NORM => (self.modules.natives.hooks.uni_norm_step)(self, state),
             op::STR_PCT => self.pct_step(state),
             op::FOLD => crate::builtins::fold_step(self, state),
             op::DV_IN => self.dv_in_step(state),
             op::CANCEL => self.cancel_step(state, false),
             #[cfg(feature = "datetime")]
-            op::STRPTIME => crate::datetimemod::strptime_step(self, state),
+            op::STRPTIME => (self.modules.natives.hooks.strptime_step)(self, state),
             _ => Err(self.bad_step()),
         }
     }
 
     #[cold]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn bad_step(&mut self) -> Raised {
+    #[doc(hidden)]
+    pub fn bad_step(&mut self) -> Raised {
         self.err(T::SystemError, "micro-monty: bad native continuation")
     }
 
@@ -509,7 +547,8 @@ impl Vm {
         reason = "the size-optimized fold calls it otherwise, for math.prod and sumprod: 17 Ir an item of math.prod, 3 of math.fsum [M]"
     )]
     #[inline(always)]
-    pub(crate) fn steps_done(&mut self, v: Value) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn steps_done(&mut self, v: Value) -> Result<Value, Raised> {
         if v != Value::UNDEFINED {
             return Ok(v);
         }

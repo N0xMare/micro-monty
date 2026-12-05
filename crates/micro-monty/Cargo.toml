@@ -15,6 +15,7 @@ categories = ["development-tools", "wasm", "compilers"]
 mm-core.workspace = true
 mm-compile.workspace = true
 mm-engine.workspace = true
+mm-natives.workspace = true
 mm-parse.workspace = true
 mm-stdlib.workspace = true
 

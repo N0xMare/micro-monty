@@ -6,7 +6,6 @@
 //! operand only touches its own part.
 
 use crate::class::Dn;
-use crate::libm;
 use crate::text::{Spec, float_repr};
 use crate::types::{T, ty};
 use crate::vm::{CallArgs, Raised, Vm};
@@ -16,8 +15,11 @@ use mm_core::Value;
 
 /// A complex number.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct C {
+#[doc(hidden)]
+pub struct C {
+    /// Real part.
     pub re: f64,
+    /// Imaginary part.
     pub im: f64,
 }
 
@@ -25,7 +27,8 @@ const ONE: C = C { re: 1.0, im: 0.0 };
 
 /// Errors of the complex kernels (CPython's `errno`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CErr {
+#[doc(hidden)]
+pub enum CErr {
     /// `EDOM`: division by zero.
     Dom,
     /// `ERANGE`: overflow.
@@ -34,7 +37,7 @@ pub(crate) enum CErr {
 
 #[cfg_attr(mm_shipped, optimize(size))]
 fn cs(x: f64, y: f64) -> f64 {
-    libm::copysign(x, y)
+    crate::ops::copysign(x, y)
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -90,7 +93,8 @@ pub(crate) fn prod(z: C, w: C) -> C {
 
 /// `_Py_c_quot` (Smith's algorithm, C11 Annex G recovery).
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn quot(a: C, b: C) -> Result<C, CErr> {
+#[doc(hidden)]
+pub fn quot(a: C, b: C) -> Result<C, CErr> {
     let (abs_br, abs_bi) = (b.re.abs(), b.im.abs());
     let mut r;
     if abs_br >= abs_bi {
@@ -173,54 +177,15 @@ fn rc_quot(a: f64, b: C) -> Result<C, CErr> {
     Ok(r)
 }
 
-/// `hypot`, as `math.hypot` computes it.
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn hypot(x: f64, y: f64) -> f64 {
-    let (ax, ay) = (x.abs(), y.abs());
-    let nan = ax.is_nan() || ay.is_nan();
-    let mut max = 0.0;
-    for v in [ax, ay] {
-        if v > max {
-            max = v;
-        }
-    }
-    libm::vector_norm(&mut [ax, ay], max, nan)
-}
-
 /// `_Py_ADJUST_ERANGE2`.
 #[cfg_attr(mm_shipped, optimize(size))]
-fn adjust(r: C) -> Result<C, CErr> {
+#[doc(hidden)]
+pub fn adjust(r: C) -> Result<C, CErr> {
     if r.re.is_infinite() || r.im.is_infinite() {
         Err(CErr::Range)
     } else {
         Ok(r)
     }
-}
-
-/// `_Py_c_pow`.
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn c_pow(a: C, b: C) -> Result<C, CErr> {
-    if b.re == 0.0 && b.im == 0.0 {
-        return Ok(ONE);
-    }
-    if a.re == 0.0 && a.im == 0.0 {
-        if b.im != 0.0 || b.re < 0.0 {
-            return Err(CErr::Dom);
-        }
-        return Ok(C { re: 0.0, im: 0.0 });
-    }
-    let vabs = hypot(a.re, a.im);
-    let mut len = libm::pow(vabs, b.re);
-    let at = libm::atan2(a.im, a.re);
-    let mut phase = at * b.re;
-    if b.im != 0.0 {
-        len /= libm::exp(at * b.im);
-        phase += b.im * libm::log(vabs);
-    }
-    adjust(C {
-        re: len * libm::cos(phase),
-        im: len * libm::sin(phase),
-    })
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -241,7 +206,7 @@ fn powu(x: C, n: i64) -> C {
 /// `complex ** complex` (`complex_pow`): small integral exponents by
 /// repeated multiplication.
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn pow(a: C, b: C) -> Result<C, CErr> {
+pub(crate) fn pow(a: C, b: C, c_pow: fn(C, C) -> Result<C, CErr>) -> Result<C, CErr> {
     if b.im == 0.0 && b.re == crate::ops::floor(b.re) && b.re.abs() <= 100.0 {
         #[allow(clippy::cast_possible_truncation, reason = "|b.re| <= 100")]
         let n = b.re as i64;
@@ -450,7 +415,8 @@ fn fmt_part(f: f64, code: char, prec: usize, s: &Spec) -> (bool, String) {
 impl Vm {
     /// A new `complex(re, im)`.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn new_complex(&mut self, re: f64, im: f64) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_complex(&mut self, re: f64, im: f64) -> Result<Value, Raised> {
         let res = self
             .heap
             .alloc_init(ty::COMPLEX, 0, &[], &[re.to_bits(), im.to_bits()]);
@@ -465,7 +431,8 @@ impl Vm {
 
     /// The parts of a `complex` value.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn complex_of(&self, v: Value) -> Option<(f64, f64)> {
+    #[doc(hidden)]
+    pub fn complex_of(&self, v: Value) -> Option<(f64, f64)> {
         if !v.is_obj_kind(ty::COMPLEX as u8) {
             return None;
         }
@@ -588,7 +555,7 @@ impl Vm {
                     Err(_) => return Err(self.err(T::ZeroDivisionError, "division by zero")),
                 }
             }
-            _ => match pow(x, y) {
+            _ => match pow(x, y, self.modules.natives.hooks.c_pow) {
                 Ok(c) => c,
                 Err(e) => {
                     return Err(self.c_err(
@@ -605,7 +572,7 @@ impl Vm {
     /// `x ** y` for a negative float base and a fractional exponent.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn real_pow_complex(&mut self, x: f64, y: f64) -> Result<Value, Raised> {
-        match c_pow(C { re: x, im: 0.0 }, C { re: y, im: 0.0 }) {
+        match (self.modules.natives.hooks.c_pow)(C { re: x, im: 0.0 }, C { re: y, im: 0.0 }) {
             Ok(c) => self.c_value(c),
             Err(e) => Err(self.c_err(
                 e,
@@ -618,7 +585,7 @@ impl Vm {
     /// `abs(z)`.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn complex_abs(&mut self, re: f64, im: f64) -> Result<Value, Raised> {
-        let r = hypot(re, im);
+        let r = (self.modules.natives.hooks.hypot2)(re, im);
         if r.is_infinite() && re.is_finite() && im.is_finite() {
             return Err(self.err(T::OverflowError, "absolute value too large"));
         }

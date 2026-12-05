@@ -1896,6 +1896,7 @@ fn a_long_container_repr_inside_a_cell_parks_on_fuel() {
         recursion_limit: 200,
         fuel: Some(20_000),
         stdlib: mm_stdlib::MODULES,
+        natives: &mm_natives::BUNDLE,
     };
     let mut vm = mm_engine::Vm::new(config).expect("vm");
     let out = Arc::new(Mutex::new(String::new()));

@@ -14,12 +14,12 @@
 //! each loop iteration is a safepoint, so a catastrophic pattern burns
 //! fuel and parks instead of hanging the host.
 
-use crate::scratch::NativeVec;
-use crate::types::{T, ty};
-use crate::vm::{CallArgs, Raised, Vm};
 use alloc::{format, vec, vec::Vec};
 use core::cmp::Ordering;
 use mm_core::{Heap, Scratch, Value};
+use mm_engine::scratch::NativeVec;
+use mm_engine::types::{T, ty};
+use mm_engine::vm::{CallArgs, Raised, Vm};
 
 /// First word of every program.
 const MAGIC: u32 = 0x5245_4D31;
@@ -127,7 +127,6 @@ mod bt {
 const ATOMIC_KIND: u32 = 4;
 
 /// Words of a frame with tag `t`, the tag included.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn frame_len(t: u32) -> usize {
     match t {
         bt::ALT | bt::UNDO => 3,
@@ -140,7 +139,6 @@ fn frame_len(t: u32) -> usize {
 // ------------------------------------------------------------ characters
 
 /// Python's `str.lower()` of one code point, simple (one-char) mapping.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn lower_uni(c: u32) -> u32 {
     if c < 0x80 {
         return u32::from((c as u8).to_ascii_lowercase());
@@ -152,7 +150,6 @@ fn lower_uni(c: u32) -> u32 {
 }
 
 /// The simple uppercase mapping (unchanged when the full one expands).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn upper_uni(c: u32) -> u32 {
     if c < 0x80 {
         return u32::from((c as u8).to_ascii_uppercase());
@@ -169,7 +166,6 @@ fn upper_uni(c: u32) -> u32 {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn lower_ascii(c: u32) -> u32 {
     if (u32::from(b'A')..=u32::from(b'Z')).contains(&c) {
         c + 32
@@ -178,7 +174,6 @@ fn lower_ascii(c: u32) -> u32 {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn upper_ascii(c: u32) -> u32 {
     if (u32::from(b'a')..=u32::from(b'z')).contains(&c) {
         c - 32
@@ -187,30 +182,26 @@ fn upper_ascii(c: u32) -> u32 {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn is_space_uni(c: u32) -> bool {
     (0x1C..=0x1F).contains(&c) || char::from_u32(c).is_some_and(char::is_whitespace)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn is_word_uni(c: u32) -> bool {
     c == u32::from(b'_') || char::from_u32(c).is_some_and(char::is_alphanumeric)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn is_word_ascii(c: u32) -> bool {
     c < 0x80 && ((c as u8).is_ascii_alphanumeric() || c == u32::from(b'_'))
 }
 
 /// Category `k` (the low 3 bits: digit, not digit, space, not space, word,
 /// not word; bit 3: Unicode).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn category(k: u32, c: u32) -> bool {
     let uni = k & 8 != 0;
     let r = match (k & 7) >> 1 {
         0 => {
             if uni {
-                crate::text::is_decimal(c)
+                mm_engine::text::is_decimal(c)
             } else {
                 (0x30..=0x39).contains(&c)
             }
@@ -246,7 +237,6 @@ struct Subj<'a> {
 impl Subj<'_> {
     /// The code point at `pos` (< `end`) and the offset after it.
     #[inline]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn next(&self, pos: usize) -> Option<(u32, usize)> {
         if pos >= self.end {
             return None;
@@ -272,7 +262,6 @@ impl Subj<'_> {
 
     /// The code point before `pos` (> 0) and its offset.
     #[inline]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn prev(&self, pos: usize) -> Option<(u32, usize)> {
         if pos == 0 {
             return None;
@@ -341,13 +330,11 @@ struct Found {
 }
 
 impl Run {
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn lastindex_slot(&self) -> usize {
         2 * self.ngroups
     }
 
     #[inline]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn set_reg(&mut self, slot: usize, v: u32) {
         let Some(old) = self.regs.get(slot).copied() else {
             return;
@@ -362,13 +349,11 @@ impl Run {
         self.regs[slot] = v;
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn push(&mut self, words: &[u32]) {
         self.stack.extend_from_slice(words);
     }
 
     /// Starts an attempt at `at`.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn begin(&mut self, at: usize) {
         self.start = at;
         self.pos = at;
@@ -380,7 +365,6 @@ impl Run {
 
     /// Pops frames until one resumes the attempt: `true` if it did,
     /// `false` if the attempt failed.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn backtrack(&mut self, code: &[u32], s: &Subj<'_>, steps: &mut u64) -> bool {
         loop {
             *steps += 1;
@@ -484,7 +468,6 @@ impl Run {
     /// Cuts the stack back to the innermost barrier, keeping the undo
     /// records above it (their registers stay set); returns the barrier's
     /// `(kind, pos, next)`.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn cut(&mut self) -> Option<(u32, usize, u32)> {
         let mut i = self.stack.len();
         let mut keep: Vec<u32> = Vec::new();
@@ -518,7 +501,6 @@ impl Run {
     /// Drops every frame above the innermost barrier but its undo records,
     /// and of those keeps the oldest of each register: what unwinding past
     /// the barrier must restore. The barrier stays; a step per frame.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn fold(&mut self, steps: &mut u64) {
         let mut i = self.stack.len();
         self.keep.clear();
@@ -560,7 +542,6 @@ impl Run {
     }
 
     /// Unwinds to (and drops) the innermost barrier, applying undo records.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn unwind(&mut self) -> Option<(u32, usize, u32)> {
         loop {
             let &tag = self.stack.last()?;
@@ -584,7 +565,6 @@ impl Run {
     /// Runs the attempt until it matches (`Some(true)`), fails
     /// (`Some(false)`) or the slice ends (`None`).
     #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn attempt(
         &mut self,
         code: &[u32],
@@ -868,7 +848,6 @@ impl Run {
 
     /// The innermost barrier's `(kind, pos, next)`, without changing the
     /// stack.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn peek_barrier(&self) -> Option<(u32, usize, u32)> {
         let mut i = self.stack.len();
         while i > 0 {
@@ -891,7 +870,6 @@ impl Run {
     /// pcs on instructions, positions on char boundaries of `b`, group
     /// registers holding positions, whole frames. A guest can pass `_exec`
     /// any saved state.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn fits(&self, starts: &[u64], b: &[u8], text: bool) -> bool {
         let at = |p: u32| {
             let p = p as usize;
@@ -935,7 +913,6 @@ impl Run {
     }
 
     /// Saves the run as words.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn save(&self) -> Vec<u32> {
         let mut out = vec![
             self.search as u32,
@@ -955,7 +932,6 @@ impl Run {
 }
 
 /// Does the single-width instruction at `pc` match `c`?
-#[cfg_attr(mm_shipped, optimize(size))]
 fn one(code: &[u32], pc: usize, c: u32, steps: &mut u64) -> bool {
     let w = |i: usize| code.get(i).copied().unwrap_or(NONE);
     match w(pc) {
@@ -996,7 +972,6 @@ enum Item {
 }
 
 impl Item {
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn of(code: &[u32], pc: usize) -> Item {
         let w = |i: usize| code.get(i).copied().unwrap_or(NONE);
         match w(pc) {
@@ -1020,7 +995,6 @@ impl Item {
     }
 
     #[inline]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn test(self, code: &[u32], pc: usize, c: u32, steps: &mut u64) -> bool {
         match self {
             Item::Char(l) => c == l,
@@ -1036,7 +1010,6 @@ impl Item {
 /// The single-width items one of which starts every match (their `pc`s),
 /// from following `SAVE`, `JMP` and `SPLIT` from the start; `None` when a
 /// path meets anything else first, or there are more than 8.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn first_items(code: &[u32]) -> Option<Vec<usize>> {
     let w = |i: usize| code.get(i).map(|&x| x as usize);
     let (mut out, mut todo, mut visits) = (Vec::new(), vec![HDR], 0);
@@ -1070,7 +1043,6 @@ fn first_items(code: &[u32]) -> Option<Vec<usize>> {
 }
 
 /// Words of single-width instruction `pc`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn width(code: &[u32], pc: usize) -> Option<usize> {
     match code.get(pc)? {
         &op::CHAR | &op::NOT_CHAR => Some(2),
@@ -1089,7 +1061,6 @@ fn width(code: &[u32], pc: usize) -> Option<usize> {
 /// instruction. `_exec` and `_match` take whatever `bytes` a guest passes
 /// them, so a program is checked before it runs; the matcher then never
 /// meets a bad register or a set it does not charge for.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn check_program(code: &[u32]) -> Option<Vec<u64>> {
     let w = |i: usize| code.get(i).copied();
     let (ngroups, nrep) = (w(1)? as usize, w(2)? as usize);
@@ -1175,7 +1146,6 @@ fn check_program(code: &[u32]) -> Option<Vec<u64>> {
 }
 
 /// Does an instruction start at `pc`?
-#[cfg_attr(mm_shipped, optimize(size))]
 fn is_start(starts: &[u64], pc: u32) -> bool {
     starts
         .get(pc as usize / 64)
@@ -1183,7 +1153,6 @@ fn is_start(starts: &[u64], pc: u32) -> bool {
 }
 
 /// Is `c` in the set whose items start at `i`?
-#[cfg_attr(mm_shipped, optimize(size))]
 fn in_set(code: &[u32], mut i: usize, mode: u32, c: u32) -> bool {
     let w = |i: usize| code.get(i).copied().unwrap_or(set::END);
     let mut negate = false;
@@ -1237,7 +1206,6 @@ fn in_set(code: &[u32], mut i: usize, mode: u32, c: u32) -> bool {
 }
 
 /// Does assertion `kind` hold at `pos`?
-#[cfg_attr(mm_shipped, optimize(size))]
 fn at(kind: u32, s: &Subj<'_>, pos: usize) -> bool {
     let nl = u32::from(b'\n');
     let word = |k: u32| -> bool {
@@ -1272,7 +1240,6 @@ struct Chars<'a> {
 
 impl Chars<'_> {
     /// The char index of byte offset `b`.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn index(&mut self, b: usize) -> usize {
         if self.ascii {
             return b;
@@ -1324,7 +1291,6 @@ struct Slice {
 /// arguments again for its own reads.
 #[allow(clippy::too_many_arguments, reason = "`_exec`'s arguments")]
 #[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
 fn run_slice(
     vm: &mut Vm,
     code_v: Value,
@@ -1365,7 +1331,6 @@ fn run_slice(
 /// above; `saved`, `must_advance` and `hint` continue an earlier slice.
 #[allow(clippy::too_many_arguments, reason = "`_exec`'s arguments")]
 #[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
 fn exec_slice(
     vm: &mut Vm,
     code_v: Value,
@@ -1696,7 +1661,6 @@ fn exec_slice(
 /// …)` (char offsets, -1 when unset) to `results`. Returns `True` when
 /// done, `False` when it stopped after its step slice (call again with the
 /// same arguments).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn re_exec(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (code_v, st) = (vm.arg_o(&a, 0), vm.arg_o(&a, 6));
     let subj_v = vm.unbx(vm.arg_o(&a, 1));
@@ -1817,7 +1781,6 @@ pub(crate) fn re_exec(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// twice that for a slice's saved state), or as many as the memory limit
 /// still has room for; returns the words charged, at least `len`, the
 /// stack's current length (a stack that cannot grow fails its next check).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn stack_charge(charge: &mut Scratch, heap: &Heap, want: usize, len: usize) -> usize {
     let room = usize::try_from(
         (charge.bytes() as u64).saturating_add(heap.available_bytes()) / STACK_WORD_COST,
@@ -1834,7 +1797,6 @@ fn stack_charge(charge: &mut Scratch, heap: &Heap, want: usize, len: usize) -> u
 }
 
 /// Bytes `a..b` of the subject, as a `str` or `bytes`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn piece(vm: &mut Vm, subj: Value, text: bool, a: usize, b: usize) -> Result<Value, Raised> {
     if text {
         vm.build_text(b.saturating_sub(a), |vm, buf| {
@@ -1851,7 +1813,6 @@ fn piece(vm: &mut Vm, subj: Value, text: bool, a: usize, b: usize) -> Result<Val
 
 /// The first offset at or after `from` (and before `s.end`) where `c`
 /// starts.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn find_char(s: &Subj<'_>, from: usize, c: u32) -> Option<usize> {
     let hay = s.b.get(from..s.end)?;
     if !s.text || c < 0x80 {
@@ -1868,7 +1829,6 @@ fn find_char(s: &Subj<'_>, from: usize, c: u32) -> Option<usize> {
 
 /// `_pack(words)`: a list of ints as a program (`bytes`, little-endian
 /// `u32`s).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn re_pack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let l = vm.arg_o(&a, 0);
     let Some(n) = vm.seq_items_len(l) else {
@@ -1894,7 +1854,6 @@ pub(crate) fn re_pack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `_fold(c, unicode)`: `(lower, upper)` of code point `c`, as the
 /// matcher folds it.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn re_fold(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let c = vm.int_arg(vm.arg_o(&a, 0), "")?;
     let uni = vm.arg_o(&a, 1) == Value::TRUE;
@@ -1930,7 +1889,6 @@ mod mt {
 }
 
 /// The subject's length in chars.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn subj_len(vm: &Vm, subj: Value) -> usize {
     if Vm::is_str(subj) {
         vm.str_len(subj)
@@ -1940,7 +1898,6 @@ fn subj_len(vm: &Vm, subj: Value) -> usize {
 }
 
 /// `pos` and `endpos` as a `Match` keeps them: clamped to the subject.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn clamp_span(vm: &Vm, subj: Value, pos: i64, endpos: i64) -> [u64; 2] {
     let n = i64::try_from(subj_len(vm, subj)).unwrap_or(i64::MAX);
     [
@@ -1955,7 +1912,6 @@ fn clamp_span(vm: &Vm, subj: Value, pos: i64, endpos: i64) -> [u64; 2] {
 /// type, positions that are not ints, and a run longer than one step slice
 /// continue in `re.py`'s `_match_py` (passed the slice's saved state),
 /// whose `_exec` loop has a safepoint per slice.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn re_match(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (code, p, subj) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1), vm.arg_o(&a, 2));
     let (pos, endpos) = (vm.int_of_o(vm.arg_o(&a, 3)), vm.int_of_o(vm.arg_o(&a, 4)));
@@ -2003,7 +1959,6 @@ pub(crate) fn re_match(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// A `re.Match` of pattern `p` over `subj`: `span` its clamped `pos` and
 /// `endpos`, `f` the match's byte spans, `c` its `lastindex` and char
 /// spans (as `Slice::out`).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn build_match(
     vm: &mut Vm,
     p: Value,
@@ -2036,18 +1991,16 @@ fn build_match(
 
 /// Continues `_match`'s call in `re.py`'s `_match_py`, with the state of
 /// the slice it ran (`st`, or `None` to start over).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn match_py(vm: &mut Vm, a: &CallArgs, st: Value) -> Result<Value, Raised> {
     let Some(f) = vm.std_global("re", "_match_py")? else {
         return Err(vm.err(T::SystemError, "re: _match_py is missing"));
     };
     let mut args: Vec<Value> = (0..6).map(|i| vm.arg_o(a, i)).collect();
     args.push(st);
-    Ok(vm.request_call(f, args, crate::cont::Cont::None))
+    Ok(vm.request_call(f, args, mm_engine::cont::Cont::None))
 }
 
 /// Words as little-endian `bytes`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn words_bytes(vm: &mut Vm, words: &[u32]) -> Result<Value, Raised> {
     let mut bytes = Vec::with_capacity(words.len() * 4);
     for x in words {
@@ -2057,7 +2010,6 @@ fn words_bytes(vm: &mut Vm, words: &[u32]) -> Result<Value, Raised> {
 }
 
 /// Group `g`'s `[char start, char end, byte start, byte end]` (-1 unset).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn mspan(vm: &Vm, m: Value, g: usize) -> [i64; 4] {
     let Some(r) = m.as_obj() else {
         return [-1; 4];
@@ -2069,14 +2021,12 @@ fn mspan(vm: &Vm, m: Value, g: usize) -> [i64; 4] {
     })
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn mword(vm: &Vm, m: Value, i: u32) -> i64 {
     m.as_obj().map_or(-1, |r| vm.raw(r, i).cast_signed())
 }
 
 /// The receiver, a `re.Match`.
 #[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
 fn check_match(vm: &mut Vm, a: &CallArgs) -> Result<Value, Raised> {
     let m = vm.arg_o(a, 0);
     if m.is_obj_kind(ty::MATCH as u8) {
@@ -2090,7 +2040,6 @@ fn check_match(vm: &mut Vm, a: &CallArgs) -> Result<Value, Raised> {
 }
 
 /// The pattern's `groupindex` dict, if it has one.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn groupindex(vm: &mut Vm, m: Value) -> Result<Option<Value>, Raised> {
     let p = vm.vslot(m, mt::RE);
     let k = vm.intern("groupindex")?;
@@ -2104,7 +2053,6 @@ fn groupindex(vm: &mut Vm, m: Value) -> Result<Option<Value>, Raised> {
 
 /// CPython's `match_getindex`: group `g`'s number. An object that may
 /// define `__index__` continues in the method's Python twin.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn group_index(vm: &mut Vm, m: Value, g: Value) -> Result<usize, Raised> {
     let n = mword(vm, m, mt::NGROUPS);
     let i = if let Some(i) = g.as_int() {
@@ -2128,7 +2076,6 @@ fn group_index(vm: &mut Vm, m: Value, g: Value) -> Result<usize, Raised> {
 }
 
 /// Group `g`'s text, or `default` when it did not take part.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn group_text(vm: &mut Vm, m: Value, g: usize, default: Value) -> Result<Value, Raised> {
     let [_, _, bs, be] = mspan(vm, m, g);
     let (Ok(bs), Ok(be)) = (usize::try_from(bs), usize::try_from(be)) else {
@@ -2139,7 +2086,6 @@ fn group_text(vm: &mut Vm, m: Value, g: usize, default: Value) -> Result<Value, 
 }
 
 /// `Match.group(*groups)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_group(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let m = check_match(vm, &a)?;
     if a.n == 1 {
@@ -2157,7 +2103,6 @@ pub(crate) fn match_group(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `Match.groups(default=None)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_groups(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let m = check_match(vm, &a)?;
     let default = match vm.arg_o(&a, 1) {
@@ -2173,7 +2118,6 @@ pub(crate) fn match_groups(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `Match.groupdict(default=None)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_groupdict(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let m = check_match(vm, &a)?;
     let default = match vm.arg_o(&a, 1) {
@@ -2196,7 +2140,6 @@ pub(crate) fn match_groupdict(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised>
 /// `start` (0), `end` (1) or `span` (2) of the group the call names (0
 /// when none).
 #[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
 fn match_pos(vm: &mut Vm, a: &CallArgs, which: u8) -> Result<Value, Raised> {
     let m = check_match(vm, a)?;
     let g = match vm.arg_o(a, 1) {
@@ -2212,39 +2155,33 @@ fn match_pos(vm: &mut Vm, a: &CallArgs, which: u8) -> Result<Value, Raised> {
 }
 
 /// `Match.start(group=0)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_start(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     match_pos(vm, &a, 0)
 }
 
 /// `Match.end(group=0)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_end(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     match_pos(vm, &a, 1)
 }
 
 /// `Match.span(group=0)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_span(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     match_pos(vm, &a, 2)
 }
 
 /// `(start, end)` as a tuple.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn span_tuple(vm: &mut Vm, s: [i64; 4]) -> Result<Value, Raised> {
     let (a, b) = (vm.new_int(s[0])?, vm.new_int(s[1])?);
     vm.alloc_tuple(&[a, b])
 }
 
 /// `Match.__getitem__(g)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_getitem(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let m = check_match(vm, &a)?;
     match_item(vm, m, vm.arg_o(&a, 1))
 }
 
 /// `m[g]`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_item(vm: &mut Vm, m: Value, g: Value) -> Result<Value, Raised> {
     let g = group_index(vm, m, g)?;
     group_text(vm, m, g, Value::NONE)
@@ -2252,20 +2189,17 @@ pub(crate) fn match_item(vm: &mut Vm, m: Value, g: Value) -> Result<Value, Raise
 
 /// `Match.__copy__()` and `__deepcopy__(memo)`: the match itself, as in
 /// CPython.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_copy(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     check_match(vm, &a)
 }
 
 /// `Match.expand(template)`: the template compiler is Python.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_expand(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     check_match(vm, &a)?;
     Err(vm.need_py())
 }
 
 /// A `re.Match`'s data attributes.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_attr(vm: &mut Vm, m: Value, name: &str) -> Result<Option<Value>, Raised> {
     let word = match name {
         "re" => return Ok(Some(vm.vslot(m, mt::RE))),
@@ -2301,7 +2235,6 @@ pub(crate) fn match_attr(vm: &mut Vm, m: Value, name: &str) -> Result<Option<Val
 }
 
 /// `repr(m)`'s span and group 0's text.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn match_repr_parts(vm: &mut Vm, m: Value) -> Result<(i64, i64, Value), Raised> {
     let s = mspan(vm, m, 0);
     let g = group_text(vm, m, 0, Value::NONE)?;

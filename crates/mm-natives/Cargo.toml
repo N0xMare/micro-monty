@@ -1,0 +1,39 @@
+[package]
+name = "mm-natives"
+description = "micro-monty cold native stdlib modules and math, compiled for size"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+exclude.workspace = true
+keywords = ["python", "micro-monty", "interpreter", "vm", "sandbox"]
+categories = ["compilers", "no-std"]
+
+[dependencies]
+mm-core.workspace = true
+mm-compile.workspace = true
+mm-parse.workspace = true
+mm-engine.workspace = true
+
+[dev-dependencies]
+mm-compile = { workspace = true, features = ["bundled"] }
+mm-parse.workspace = true
+
+[features]
+re = ["mm-engine/re"]
+random = ["mm-engine/random"]
+hashlib = ["mm-engine/hashlib"]
+binascii = ["mm-engine/binascii"]
+struct = ["mm-engine/struct"]
+datetime = ["mm-engine/datetime"]
+ast = ["mm-engine/ast"]
+tokenize = ["mm-engine/tokenize"]
+unicodedata = ["mm-engine/unicodedata"]
+cmath = ["mm-engine/cmath"]
+asyncio = ["mm-engine/asyncio"]
+json = ["mm-engine/json"]
+
+[lints]
+workspace = true

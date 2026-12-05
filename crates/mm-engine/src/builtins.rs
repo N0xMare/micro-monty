@@ -22,9 +22,15 @@ pub type NativeFn = fn(&mut Vm, CallArgs) -> Result<Value, Raised>;
 /// `max` for functions taking `*args`.
 pub const VAR: u8 = u8::MAX;
 
+/// Placeholder for a cold native implemented in `mm-natives`.
+fn cold_unlinked(vm: &mut Vm, _: CallArgs) -> Result<Value, Raised> {
+    Err(vm.err(T::SystemError, "unlinked cold native"))
+}
+
 /// One builtin as the table below writes it. Only compile-time code reads
 /// these: [`NATIVES`] is built from them with the strings packed into one
-/// blob, so the shipped table holds no pointers but the implementation.
+/// blob, so the shipped table holds no pointers at all; function pointers
+/// live separately in [`HOT_FUNCS`] (patched by `mm-natives`).
 struct Def {
     name: &'static str,
     owner: Option<T>,
@@ -34,9 +40,10 @@ struct Def {
     kwonly: &'static [&'static str],
     module: Option<&'static str>,
     f: NativeFn,
+    cold: bool,
 }
 
-/// One builtin function or method.
+/// One builtin function or method (pure relocation-free metadata).
 #[derive(Clone, Copy)]
 pub struct Native {
     /// The type it is a method of, or `None` for a function.
@@ -52,8 +59,6 @@ pub struct Native {
     name_off: u16,
     name_len: u8,
     sig: u8,
-    /// The implementation.
-    pub f: NativeFn,
 }
 
 /// Whether builtin method `n` takes a subclass instance itself, not the
@@ -179,6 +184,25 @@ macro_rules! n {
             kwonly: $kw,
             module: None,
             f: $f,
+            cold: false,
+        }
+    };
+}
+
+/// A cold builtin/method implemented in `mm-natives`.
+#[cfg(feature = "re")]
+macro_rules! cn {
+    ($name:literal, $owner:expr, $min:expr, $max:expr, $params:expr, $kw:expr) => {
+        Def {
+            name: $name,
+            owner: $owner,
+            min: $min,
+            max: $max,
+            params: $params,
+            kwonly: $kw,
+            module: None,
+            f: cold_unlinked,
+            cold: true,
         }
     };
 }
@@ -195,6 +219,24 @@ macro_rules! m {
             kwonly: $kw,
             module: Some($module),
             f: $f,
+            cold: false,
+        }
+    };
+}
+
+/// A cold function of bundled module `$module`, implemented in `mm-natives`.
+macro_rules! cm {
+    ($module:literal, $name:literal, $min:expr, $max:expr, $params:expr, $kw:expr) => {
+        Def {
+            name: $name,
+            owner: None,
+            min: $min,
+            max: $max,
+            params: $params,
+            kwonly: $kw,
+            module: Some($module),
+            f: cold_unlinked,
+            cold: true,
         }
     };
 }
@@ -215,6 +257,7 @@ macro_rules! u {
             kwonly: $kw,
             module: Some(UNBOUND),
             f: $f,
+            cold: false,
         }
     };
 }
@@ -1229,123 +1272,121 @@ const DEFS: &[Def] = &[
         aio_sleep
     ),
     #[cfg(feature = "cmath")]
-    m!("cmath", "acos", 1, 1, NO, NO, crate::cmath::c_acos_),
+    cm!("cmath", "acos", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "acosh", 1, 1, NO, NO, crate::cmath::c_acosh_),
+    cm!("cmath", "acosh", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "asin", 1, 1, NO, NO, crate::cmath::c_asin_),
+    cm!("cmath", "asin", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "asinh", 1, 1, NO, NO, crate::cmath::c_asinh_),
+    cm!("cmath", "asinh", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "atan", 1, 1, NO, NO, crate::cmath::c_atan_),
+    cm!("cmath", "atan", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "atanh", 1, 1, NO, NO, crate::cmath::c_atanh_),
+    cm!("cmath", "atanh", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "cos", 1, 1, NO, NO, crate::cmath::c_cos_),
+    cm!("cmath", "cos", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "cosh", 1, 1, NO, NO, crate::cmath::c_cosh_),
+    cm!("cmath", "cosh", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "exp", 1, 1, NO, NO, crate::cmath::c_exp_),
+    cm!("cmath", "exp", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "log10", 1, 1, NO, NO, crate::cmath::c_log10_),
+    cm!("cmath", "log10", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "sin", 1, 1, NO, NO, crate::cmath::c_sin_),
+    cm!("cmath", "sin", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "sinh", 1, 1, NO, NO, crate::cmath::c_sinh_),
+    cm!("cmath", "sinh", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "sqrt", 1, 1, NO, NO, crate::cmath::c_sqrt_),
+    cm!("cmath", "sqrt", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "tan", 1, 1, NO, NO, crate::cmath::c_tan_),
+    cm!("cmath", "tan", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "tanh", 1, 1, NO, NO, crate::cmath::c_tanh_),
+    cm!("cmath", "tanh", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "phase", 1, 1, NO, NO, crate::cmath::c_phase),
+    cm!("cmath", "phase", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "polar", 1, 1, NO, NO, crate::cmath::c_polar),
+    cm!("cmath", "polar", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "isfinite", 1, 1, NO, NO, crate::cmath::c_isfinite),
+    cm!("cmath", "isfinite", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "isinf", 1, 1, NO, NO, crate::cmath::c_isinf),
+    cm!("cmath", "isinf", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "isnan", 1, 1, NO, NO, crate::cmath::c_isnan),
+    cm!("cmath", "isnan", 1, 1, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "log", 1, 2, NO, NO, crate::cmath::c_log_),
+    cm!("cmath", "log", 1, 2, NO, NO),
     #[cfg(feature = "cmath")]
-    m!("cmath", "rect", 2, 2, NO, NO, crate::cmath::c_rect),
+    cm!("cmath", "rect", 2, 2, NO, NO),
     #[cfg(feature = "cmath")]
-    m!(
+    cm!(
         "cmath",
         "isclose",
         2,
         2,
         &["a", "b"],
-        &["rel_tol", "abs_tol"],
-        crate::cmath::c_isclose
+        &["rel_tol", "abs_tol"]
     ),
-    m!("math", "exp", 1, 1, NO, NO, crate::math::m_exp),
-    m!("math", "expm1", 1, 1, NO, NO, crate::math::m_expm1),
-    m!("math", "atan", 1, 1, NO, NO, crate::math::m_atan),
-    m!("math", "sinh", 1, 1, NO, NO, crate::math::m_sinh),
-    m!("math", "cosh", 1, 1, NO, NO, crate::math::m_cosh),
-    m!("math", "tanh", 1, 1, NO, NO, crate::math::m_tanh),
-    m!("math", "asinh", 1, 1, NO, NO, crate::math::m_asinh),
-    m!("math", "erf", 1, 1, NO, NO, crate::math::m_erf),
-    m!("math", "erfc", 1, 1, NO, NO, crate::math::m_erfc),
-    m!("math", "cbrt", 1, 1, NO, NO, crate::math::m_cbrt),
-    m!("math", "fabs", 1, 1, NO, NO, crate::math::m_fabs),
-    m!("math", "degrees", 1, 1, NO, NO, crate::math::m_degrees),
-    m!("math", "radians", 1, 1, NO, NO, crate::math::m_radians),
-    m!("math", "exp2", 1, 1, NO, NO, crate::math::m_exp2),
-    m!("math", "sin", 1, 1, NO, NO, crate::math::m_sin),
-    m!("math", "cos", 1, 1, NO, NO, crate::math::m_cos),
-    m!("math", "tan", 1, 1, NO, NO, crate::math::m_tan),
-    m!("math", "asin", 1, 1, NO, NO, crate::math::m_asin),
-    m!("math", "acos", 1, 1, NO, NO, crate::math::m_acos),
-    m!("math", "acosh", 1, 1, NO, NO, crate::math::m_acosh),
-    m!("math", "atanh", 1, 1, NO, NO, crate::math::m_atanh),
-    m!("math", "sqrt", 1, 1, NO, NO, crate::math::m_sqrt),
-    m!("math", "log2", 1, 1, NO, NO, crate::math::m_log2),
-    m!("math", "log10", 1, 1, NO, NO, crate::math::m_log10),
-    m!("math", "log1p", 1, 1, NO, NO, crate::math::m_log1p),
-    m!("math", "isnan", 1, 1, NO, NO, crate::math::m_isnan),
-    m!("math", "isinf", 1, 1, NO, NO, crate::math::m_isinf),
-    m!("math", "isfinite", 1, 1, NO, NO, crate::math::m_isfinite),
-    m!("math", "floor", 1, 1, NO, NO, crate::math::m_floor),
-    m!("math", "ceil", 1, 1, NO, NO, crate::math::m_ceil),
-    m!("math", "trunc", 1, 1, NO, NO, crate::math::m_trunc),
-    m!("math", "modf", 1, 1, NO, NO, crate::math::m_modf),
-    m!("math", "frexp", 1, 1, NO, NO, crate::math::m_frexp),
-    m!("math", "gamma", 1, 1, NO, NO, crate::math::m_gamma),
-    m!("math", "lgamma", 1, 1, NO, NO, crate::math::m_lgamma),
-    m!("math", "ulp", 1, 1, NO, NO, crate::math::m_ulp),
-    m!("math", "factorial", 1, 1, NO, NO, crate::math::m_factorial),
-    m!("math", "isqrt", 1, 1, NO, NO, crate::math::m_isqrt),
-    m!("math", "atan2", 2, 2, NO, NO, crate::math::m_atan2),
-    m!("math", "pow", 2, 2, NO, NO, crate::math::m_pow),
-    m!("math", "fmod", 2, 2, NO, NO, crate::math::m_fmod),
-    m!("math", "remainder", 2, 2, NO, NO, crate::math::m_remainder),
-    m!("math", "copysign", 2, 2, NO, NO, crate::math::m_copysign),
-    m!("math", "fma", 3, 3, NO, NO, crate::math::m_fma),
-    m!("math", "ldexp", 2, 2, NO, NO, crate::math::m_ldexp),
-    m!("math", "nextafter", 2, 2, NO, NO, crate::math::m_nextafter),
-    m!("math", "comb", 2, 2, NO, NO, crate::math::m_comb),
-    m!("math", "log", 1, 2, NO, NO, crate::math::m_log),
-    m!("math", "perm", 1, 2, NO, NO, crate::math::m_perm),
-    m!("math", "gcd", 0, VAR, NO, NO, crate::math::m_gcd),
-    m!("math", "lcm", 0, VAR, NO, NO, crate::math::m_lcm),
-    m!("math", "fsum", 1, 1, NO, NO, crate::math::m_fsum),
-    m!("math", "prod", 1, 1, NO, &["start"], crate::math::m_prod),
-    m!("math", "sumprod", 2, 2, NO, NO, crate::math::m_sumprod),
-    m!("math", "hypot", 0, VAR, NO, NO, crate::math::m_hypot),
-    m!("math", "dist", 2, 2, NO, NO, crate::math::m_dist),
-    m!(
+    cm!("math", "exp", 1, 1, NO, NO),
+    cm!("math", "expm1", 1, 1, NO, NO),
+    cm!("math", "atan", 1, 1, NO, NO),
+    cm!("math", "sinh", 1, 1, NO, NO),
+    cm!("math", "cosh", 1, 1, NO, NO),
+    cm!("math", "tanh", 1, 1, NO, NO),
+    cm!("math", "asinh", 1, 1, NO, NO),
+    cm!("math", "erf", 1, 1, NO, NO),
+    cm!("math", "erfc", 1, 1, NO, NO),
+    cm!("math", "cbrt", 1, 1, NO, NO),
+    cm!("math", "fabs", 1, 1, NO, NO),
+    cm!("math", "degrees", 1, 1, NO, NO),
+    cm!("math", "radians", 1, 1, NO, NO),
+    cm!("math", "exp2", 1, 1, NO, NO),
+    cm!("math", "sin", 1, 1, NO, NO),
+    cm!("math", "cos", 1, 1, NO, NO),
+    cm!("math", "tan", 1, 1, NO, NO),
+    cm!("math", "asin", 1, 1, NO, NO),
+    cm!("math", "acos", 1, 1, NO, NO),
+    cm!("math", "acosh", 1, 1, NO, NO),
+    cm!("math", "atanh", 1, 1, NO, NO),
+    cm!("math", "sqrt", 1, 1, NO, NO),
+    cm!("math", "log2", 1, 1, NO, NO),
+    cm!("math", "log10", 1, 1, NO, NO),
+    cm!("math", "log1p", 1, 1, NO, NO),
+    cm!("math", "isnan", 1, 1, NO, NO),
+    cm!("math", "isinf", 1, 1, NO, NO),
+    cm!("math", "isfinite", 1, 1, NO, NO),
+    cm!("math", "floor", 1, 1, NO, NO),
+    cm!("math", "ceil", 1, 1, NO, NO),
+    cm!("math", "trunc", 1, 1, NO, NO),
+    cm!("math", "modf", 1, 1, NO, NO),
+    cm!("math", "frexp", 1, 1, NO, NO),
+    cm!("math", "gamma", 1, 1, NO, NO),
+    cm!("math", "lgamma", 1, 1, NO, NO),
+    cm!("math", "ulp", 1, 1, NO, NO),
+    cm!("math", "factorial", 1, 1, NO, NO),
+    cm!("math", "isqrt", 1, 1, NO, NO),
+    cm!("math", "atan2", 2, 2, NO, NO),
+    cm!("math", "pow", 2, 2, NO, NO),
+    cm!("math", "fmod", 2, 2, NO, NO),
+    cm!("math", "remainder", 2, 2, NO, NO),
+    cm!("math", "copysign", 2, 2, NO, NO),
+    cm!("math", "fma", 3, 3, NO, NO),
+    cm!("math", "ldexp", 2, 2, NO, NO),
+    cm!("math", "nextafter", 2, 2, NO, NO),
+    cm!("math", "comb", 2, 2, NO, NO),
+    cm!("math", "log", 1, 2, NO, NO),
+    cm!("math", "perm", 1, 2, NO, NO),
+    cm!("math", "gcd", 0, VAR, NO, NO),
+    cm!("math", "lcm", 0, VAR, NO, NO),
+    cm!("math", "fsum", 1, 1, NO, NO),
+    cm!("math", "prod", 1, 1, NO, &["start"]),
+    cm!("math", "sumprod", 2, 2, NO, NO),
+    cm!("math", "hypot", 0, VAR, NO, NO),
+    cm!("math", "dist", 2, 2, NO, NO),
+    cm!(
         "math",
         "isclose",
         2,
         2,
         &["a", "b"],
-        &["rel_tol", "abs_tol"],
-        crate::math::m_isclose
+        &["rel_tol", "abs_tol"]
     ),
     m!(
         "sys",
@@ -1370,9 +1411,9 @@ const DEFS: &[Def] = &[
     m!("traceback", "_extract", 2, 2, NO, NO, tb_extract),
     m!("traceback", "_hint", 2, 2, NO, NO, tb_hint),
     #[cfg(feature = "ast")]
-    m!("ast", "_parse", 4, 4, NO, NO, crate::astmod::ast_parse),
+    cm!("ast", "_parse", 4, 4, NO, NO),
     #[cfg(feature = "tokenize")]
-    m!("tokenize", "_tokens", 1, 1, NO, NO, crate::tokmod::tokens),
+    cm!("tokenize", "_tokens", 1, 1, NO, NO),
     m!("_mm", "module_dict", 0, 1, NO, NO, mm_module_dict),
     m!("_mm", "signature", 7, 7, NO, NO, crate::mmmod::mm_signature),
     m!(
@@ -1479,331 +1520,107 @@ const DEFS: &[Def] = &[
         crate::mmmod::mm_os_function
     ),
     #[cfg(feature = "datetime")]
-    m!("_mm", "dt_iso", 2, 2, NO, NO, crate::datetimemod::dt_iso),
+    cm!("_mm", "dt_iso", 2, 2, NO, NO),
     #[cfg(feature = "datetime")]
-    m!("_mm", "dt_ord", 3, 3, NO, NO, crate::datetimemod::dt_ord),
+    cm!("_mm", "dt_ord", 3, 3, NO, NO),
     #[cfg(feature = "datetime")]
-    m!("_mm", "dt_ymd", 1, 1, NO, NO, crate::datetimemod::dt_ymd),
+    cm!("_mm", "dt_ymd", 1, 1, NO, NO),
     #[cfg(feature = "datetime")]
-    m!(
-        "_mm",
-        "dt_strptime",
-        2,
-        2,
-        NO,
-        NO,
-        crate::datetimemod::dt_strptime
-    ),
+    cm!("_mm", "dt_strptime", 2, 2, NO, NO),
     #[cfg(feature = "struct")]
-    m!(
-        "struct",
-        "_calcsize",
-        1,
-        1,
-        NO,
-        NO,
-        crate::structmod::calcsize
-    ),
+    cm!("struct", "_calcsize", 1, 1, NO, NO),
     #[cfg(feature = "struct")]
-    m!("struct", "_pack", 2, 2, NO, NO, crate::structmod::pack),
+    cm!("struct", "_pack", 2, 2, NO, NO),
     #[cfg(feature = "struct")]
-    m!(
-        "struct",
-        "_calclen",
-        1,
-        1,
-        NO,
-        NO,
-        crate::structmod::calclen
-    ),
+    cm!("struct", "_calclen", 1, 1, NO, NO),
     #[cfg(feature = "struct")]
-    m!("struct", "_unpack", 4, 4, NO, NO, crate::structmod::unpack),
+    cm!("struct", "_unpack", 4, 4, NO, NO),
     #[cfg(feature = "binascii")]
-    m!(
-        "binascii",
-        "_b2a_base64",
-        2,
-        2,
-        NO,
-        NO,
-        crate::binascii::b2a_base64
-    ),
+    cm!("binascii", "_b2a_base64", 2, 2, NO, NO),
     #[cfg(feature = "binascii")]
-    m!(
-        "binascii",
-        "_a2b_base64",
-        2,
-        2,
-        NO,
-        NO,
-        crate::binascii::a2b_base64
-    ),
+    cm!("binascii", "_a2b_base64", 2, 2, NO, NO),
     #[cfg(feature = "binascii")]
-    m!(
-        "binascii",
-        "_hexlify",
-        1,
-        1,
-        NO,
-        NO,
-        crate::binascii::hexlify
-    ),
+    cm!("binascii", "_hexlify", 1, 1, NO, NO),
     #[cfg(feature = "binascii")]
-    m!(
-        "binascii",
-        "_unhexlify",
-        1,
-        1,
-        NO,
-        NO,
-        crate::binascii::unhexlify
-    ),
+    cm!("binascii", "_unhexlify", 1, 1, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "category",
-        1,
-        1,
-        NO,
-        NO,
-        crate::unicodedata::category
-    ),
+    cm!("unicodedata", "category", 1, 1, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "combining",
-        1,
-        1,
-        NO,
-        NO,
-        crate::unicodedata::combining
-    ),
+    cm!("unicodedata", "combining", 1, 1, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "decomposition",
-        1,
-        1,
-        NO,
-        NO,
-        crate::unicodedata::decomposition
-    ),
+    cm!("unicodedata", "decomposition", 1, 1, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "decimal",
-        1,
-        2,
-        NO,
-        NO,
-        crate::unicodedata::decimal
-    ),
+    cm!("unicodedata", "decimal", 1, 2, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "digit",
-        1,
-        2,
-        NO,
-        NO,
-        crate::unicodedata::digit
-    ),
+    cm!("unicodedata", "digit", 1, 2, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "numeric",
-        1,
-        2,
-        NO,
-        NO,
-        crate::unicodedata::numeric
-    ),
+    cm!("unicodedata", "numeric", 1, 2, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "name",
-        1,
-        2,
-        NO,
-        NO,
-        crate::unicodedata::name
-    ),
+    cm!("unicodedata", "name", 1, 2, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "lookup",
-        1,
-        1,
-        NO,
-        NO,
-        crate::unicodedata::lookup
-    ),
+    cm!("unicodedata", "lookup", 1, 1, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "normalize",
-        2,
-        2,
-        NO,
-        NO,
-        crate::unicodedata::normalize
-    ),
+    cm!("unicodedata", "normalize", 2, 2, NO, NO),
     #[cfg(feature = "unicodedata")]
-    m!(
-        "unicodedata",
-        "is_normalized",
-        2,
-        2,
-        NO,
-        NO,
-        crate::unicodedata::is_normalized
-    ),
+    cm!("unicodedata", "is_normalized", 2, 2, NO, NO),
     #[cfg(feature = "binascii")]
-    m!("binascii", "_crc32", 2, 2, NO, NO, crate::binascii::crc32),
+    cm!("binascii", "_crc32", 2, 2, NO, NO),
     #[cfg(feature = "binascii")]
-    m!(
-        "binascii",
-        "_adler32",
-        2,
-        2,
-        NO,
-        NO,
-        crate::binascii::adler32
-    ),
+    cm!("binascii", "_adler32", 2, 2, NO, NO),
     #[cfg(feature = "binascii")]
-    m!(
-        "binascii",
-        "_crc_hqx",
-        2,
-        2,
-        NO,
-        NO,
-        crate::binascii::crc_hqx
-    ),
+    cm!("binascii", "_crc_hqx", 2, 2, NO, NO),
     #[cfg(feature = "hashlib")]
-    m!("hashlib", "_h_new", 1, 3, NO, NO, crate::hashlib::h_new),
+    cm!("hashlib", "_h_new", 1, 3, NO, NO),
     #[cfg(feature = "hashlib")]
-    m!(
-        "hashlib",
-        "_h_update",
-        2,
-        2,
-        NO,
-        NO,
-        crate::hashlib::h_update
-    ),
+    cm!("hashlib", "_h_update", 2, 2, NO, NO),
     #[cfg(feature = "hashlib")]
-    m!("hashlib", "_h_copy", 1, 1, NO, NO, crate::hashlib::h_copy),
+    cm!("hashlib", "_h_copy", 1, 1, NO, NO),
     #[cfg(feature = "hashlib")]
-    m!(
-        "hashlib",
-        "_h_digest",
-        2,
-        2,
-        NO,
-        NO,
-        crate::hashlib::h_digest
-    ),
+    cm!("hashlib", "_h_digest", 2, 2, NO, NO),
     #[cfg(feature = "hashlib")]
-    m!(
-        "hashlib",
-        "_h_pbkdf2",
-        5,
-        5,
-        NO,
-        NO,
-        crate::hashlib::h_pbkdf2
-    ),
+    cm!("hashlib", "_h_pbkdf2", 5, 5, NO, NO),
     #[cfg(feature = "random")]
-    m!("random", "_mt_new", 0, 0, NO, NO, crate::random::mt_new),
+    cm!("random", "_mt_new", 0, 0, NO, NO),
     #[cfg(feature = "random")]
-    m!("random", "_mt_seed", 2, 2, NO, NO, crate::random::mt_seed),
+    cm!("random", "_mt_seed", 2, 2, NO, NO),
     #[cfg(feature = "random")]
-    m!(
-        "random",
-        "_mt_random",
-        1,
-        1,
-        NO,
-        NO,
-        crate::random::mt_random
-    ),
+    cm!("random", "_mt_random", 1, 1, NO, NO),
     #[cfg(feature = "random")]
-    m!("random", "_mt_bits", 2, 2, NO, NO, crate::random::mt_bits),
+    cm!("random", "_mt_bits", 2, 2, NO, NO),
     #[cfg(feature = "random")]
-    m!("random", "_mt_below", 2, 2, NO, NO, crate::random::mt_below),
+    cm!("random", "_mt_below", 2, 2, NO, NO),
     #[cfg(feature = "random")]
-    m!(
-        "random",
-        "_mt_getstate",
-        1,
-        1,
-        NO,
-        NO,
-        crate::random::mt_getstate
-    ),
+    cm!("random", "_mt_getstate", 1, 1, NO, NO),
     #[cfg(feature = "random")]
-    m!(
-        "random",
-        "_mt_setstate",
-        2,
-        2,
-        NO,
-        NO,
-        crate::random::mt_setstate
-    ),
+    cm!("random", "_mt_setstate", 2, 2, NO, NO),
     #[cfg(feature = "re")]
-    m!("re", "_exec", 7, 7, NO, NO, crate::re::re_exec),
+    cm!("re", "_exec", 7, 7, NO, NO),
     #[cfg(feature = "re")]
-    m!("re", "_pack", 1, 1, NO, NO, crate::re::re_pack),
+    cm!("re", "_pack", 1, 1, NO, NO),
     #[cfg(feature = "re")]
-    m!("re", "_fold", 2, 2, NO, NO, crate::re::re_fold),
+    cm!("re", "_fold", 2, 2, NO, NO),
     #[cfg(feature = "re")]
-    m!("re", "_match", 6, 6, NO, NO, crate::re::re_match),
+    cm!("re", "_match", 6, 6, NO, NO),
     #[cfg(feature = "re")]
-    n!("group", MA, 1, VAR, NO, NO, crate::re::match_group),
+    cn!("group", MA, 1, VAR, NO, NO),
     #[cfg(feature = "re")]
-    n!("__getitem__", MA, 2, 2, NO, NO, crate::re::match_getitem),
+    cn!("__getitem__", MA, 2, 2, NO, NO),
     #[cfg(feature = "re")]
-    n!(
-        "groups",
-        MA,
-        1,
-        2,
-        &["", "default"],
-        NO,
-        crate::re::match_groups
-    ),
+    cn!("groups", MA, 1, 2, &["", "default"], NO),
     #[cfg(feature = "re")]
-    n!(
-        "groupdict",
-        MA,
-        1,
-        2,
-        &["", "default"],
-        NO,
-        crate::re::match_groupdict
-    ),
+    cn!("groupdict", MA, 1, 2, &["", "default"], NO),
     #[cfg(feature = "re")]
-    n!("start", MA, 1, 2, NO, NO, crate::re::match_start),
+    cn!("start", MA, 1, 2, NO, NO),
     #[cfg(feature = "re")]
-    n!("end", MA, 1, 2, NO, NO, crate::re::match_end),
+    cn!("end", MA, 1, 2, NO, NO),
     #[cfg(feature = "re")]
-    n!("span", MA, 1, 2, NO, NO, crate::re::match_span),
+    cn!("span", MA, 1, 2, NO, NO),
     #[cfg(feature = "re")]
-    n!(
-        "expand",
-        MA,
-        2,
-        2,
-        &["", "template"],
-        NO,
-        crate::re::match_expand
-    ),
+    cn!("expand", MA, 2, 2, &["", "template"], NO),
     #[cfg(feature = "re")]
-    n!("__copy__", MA, 1, 1, NO, NO, crate::re::match_copy),
+    cn!("__copy__", MA, 1, 1, NO, NO),
     #[cfg(feature = "re")]
-    n!("__deepcopy__", MA, 2, 2, NO, NO, crate::re::match_copy),
+    cn!("__deepcopy__", MA, 2, 2, NO, NO),
     p!("_dict_probe", 5, 5, pl_dict_probe),
     // Not `_prelude`, which a session start binds: a host record class
     // holds it by its index (`REC_NEW`).
@@ -1874,6 +1691,45 @@ pub static NATIVES: &[Native] = &NATIVE_ARRAY;
 /// ship the whole const `Packed`, string slots and blob at capacity
 /// included (about 33 KB more).
 static NATIVE_ARRAY: [Native; COUNT] = PACKED.natives;
+
+/// Total number of entries in [`NATIVES`].
+#[doc(hidden)]
+pub const NATIVE_COUNT: usize = COUNT;
+
+/// Hot native function table (`mm-natives` copies this at compile time and
+/// patches every slot where [`COLD_MASK`] is `true`).
+#[doc(hidden)]
+pub const HOT_FUNCS: [NativeFn; COUNT] = PACKED.funcs;
+
+/// Which slots in [`NATIVES`] are implemented by `mm-natives`.
+#[doc(hidden)]
+pub const COLD_MASK: [bool; COUNT] = PACKED.cold;
+
+/// Compile-time lookup of a native's index in [`NATIVES`] by `(owner, module, name)`.
+#[doc(hidden)]
+#[must_use]
+pub const fn native_index(owner: Option<T>, module: Option<&str>, name: &str) -> usize {
+    let mut k = 0;
+    while k < COUNT {
+        let d = &DEFS[PACKED.order[k] as usize];
+        let same_owner = match (d.owner, owner) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a as u8 == b as u8,
+            _ => false,
+        };
+        let same_mod = match (d.module, module) {
+            (None, None) => true,
+            (Some(a), Some(b)) => str_eq(a, b),
+            _ => false,
+        };
+        if same_owner && same_mod && str_eq(d.name, name) {
+            return k;
+        }
+        k += 1;
+    }
+    assert!(k < COUNT, "native_index: unknown native");
+    0
+}
 
 /// Every name in [`NATIVES`], with bytes shared by overlapping names.
 static BLOB: &str = match core::str::from_utf8(&BLOB_BYTES) {
@@ -1962,6 +1818,9 @@ struct Signature {
 
 struct Packed {
     natives: [Native; COUNT],
+    funcs: [NativeFn; COUNT],
+    cold: [bool; COUNT],
+    order: [u16; COUNT],
     blob: [u8; STR_CAP],
     blob_len: usize,
     lists: [Sref; LIST_CAP],
@@ -2303,10 +2162,6 @@ const fn add_module(p: &mut Packed, m: &str) -> u8 {
 #[allow(clippy::large_stack_arrays, reason = "evaluated at compile time only")]
 #[cfg_attr(mm_shipped, optimize(size))]
 const fn pack() -> Packed {
-    #[cfg_attr(mm_shipped, optimize(size))]
-    const fn stub(_: &mut Vm, _: CallArgs) -> Result<Value, Raised> {
-        Err(Raised)
-    }
     let none = Sref { off: 0, len: 0 };
     let blank = Native {
         owner: None,
@@ -2316,10 +2171,12 @@ const fn pack() -> Packed {
         name_off: 0,
         name_len: 0,
         sig: 0,
-        f: stub,
     };
     let mut p = Packed {
         natives: [blank; COUNT],
+        funcs: [cold_unlinked; COUNT],
+        cold: [false; COUNT],
+        order: [0; COUNT],
         blob: [0; STR_CAP],
         blob_len: 0,
         lists: [none; LIST_CAP],
@@ -2363,6 +2220,7 @@ const fn pack() -> Packed {
         i += 1;
     }
     assert!(COUNT <= u16::MAX as usize);
+    p.order = order;
     let mut k = 0;
     while k < COUNT {
         let d = &DEFS[order[k] as usize];
@@ -2379,8 +2237,9 @@ const fn pack() -> Packed {
             name_off: name.off,
             name_len: name.len,
             sig: add_signature(&mut p, d.params, d.kwonly),
-            f: d.f,
         };
+        p.funcs[k] = d.f;
+        p.cold[k] = d.cold;
         // What a session start binds ([`BUILTIN_FNS`], [`PRELUDE_FNS`]).
         // `locals` is native for descriptor binding, but installed lazily.
         match (d.owner, d.module) {
@@ -2630,7 +2489,7 @@ pub(crate) fn install(vm: &mut Vm) -> Result<(), Raised> {
             // The type object's name, interned when it was made (`Vm::init`):
             // the string interning would find again, without the lookup.
             let v = vm.type_obj(t);
-            let k = v.as_obj().map_or(Value::NONE, |r| vm.slot(r, 0));
+            let k = v.as_obj().map_or(Value::NONE, |r| vm.slot_hot(r, 0));
             vm.dict_set(b, k, v)?;
         }
     }
@@ -2690,13 +2549,15 @@ impl Vm {
     /// that, and `bytearray.append` runs 0.6% slower under V8 [M], so those
     /// marks are native only.
     #[inline(never)]
-    pub(crate) fn arg_o(&self, a: &CallArgs, i: u32) -> Value {
+    #[doc(hidden)]
+    pub fn arg_o(&self, a: &CallArgs, i: u32) -> Value {
         self.arg(a, i)
     }
 
     /// Keyword-only argument `j` (`UNDEFINED` if absent).
     #[inline]
-    pub(crate) fn kwarg(&self, a: &CallArgs, j: u32) -> Value {
+    #[doc(hidden)]
+    pub fn kwarg(&self, a: &CallArgs, j: u32) -> Value {
         if a.kw == u32::MAX {
             return Value::UNDEFINED;
         }
@@ -2730,7 +2591,8 @@ impl Vm {
 
     /// An int argument, or `TypeError`.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn int_arg(&mut self, v: Value, _what: &str) -> Result<i64, Raised> {
+    #[doc(hidden)]
+    pub fn int_arg(&mut self, v: Value, _what: &str) -> Result<i64, Raised> {
         match self.int_of_o(v) {
             Some(i) => Ok(i),
             None if self.uflags(v) & crate::class::f::INDEX == 0
@@ -2791,7 +2653,7 @@ impl Vm {
             if direct && self.limits.fuel.is_some() && self.native_short(n, &args) {
                 return Err(Raised);
             }
-            let r = (n.f)(self, args);
+            let r = (self.modules.natives.funcs[idx as usize])(self, args);
             if r.is_err() && self.exec.slow {
                 self.exec.slow = false;
                 return self.hand_off(idx, n, args, direct);
@@ -2918,7 +2780,7 @@ impl Vm {
         if direct && self.limits.fuel.is_some() && self.native_short(n, &args) {
             return Err(Raised);
         }
-        let r = (n.f)(self, args);
+        let r = (self.modules.natives.funcs[idx as usize])(self, args);
         if r.is_err() && self.exec.slow {
             self.exec.slow = false;
             return self.hand_off(idx, n, args, direct);
@@ -2929,6 +2791,40 @@ impl Vm {
             return Err(Raised);
         }
         r
+    }
+
+    /// Whether the `CALL_EX` at register `f` is `math.hypot(*t)`,
+    /// `min(*t)` or `max(*t)` with a long argument list or tuple `t` and
+    /// no keywords: [`Vm::star_fold`] then folds `t` itself, a slice per
+    /// step, instead of the call laying a copy of it out on the stack in
+    /// one go and the native going over it in that step.
+    #[inline(never)]
+    pub(crate) fn is_star_fold(&self, f: usize) -> bool {
+        let [callee, t, kw] = [f, f + 1, f + 2].map(|i| self.exec.stack[i]);
+        (t.is_obj_kind(ty::TUPLE as u8) || t.is_obj_kind(ty::LIST as u8))
+            && self.seq_words(t).len() >= crate::ops::SEQ_LONG
+            && (kw == Value::NONE || self.dict_len(kw) == 0)
+            && matches!(callee.as_native(), Some(MIN | MAX | HYPOT))
+    }
+
+    /// The `CALL_EX` at register `f` that [`Vm::is_star_fold`] took.
+    #[inline(never)]
+    pub(crate) fn star_fold(&mut self, f: usize) -> Result<Value, Raised> {
+        let [callee, t] = [self.exec.stack[f], self.exec.stack[f + 1]];
+        match callee.as_native() {
+            Some(idx) if idx != HYPOT && native(idx).is_some() => {
+                let base = u32::try_from(f + 1).unwrap_or(u32::MAX);
+                (self.modules.natives.funcs[idx as usize])(
+                    self,
+                    CallArgs {
+                        base,
+                        n: 1,
+                        kw: u32::MAX,
+                    },
+                )
+            }
+            _ => (self.modules.natives.hooks.math_hypot_of)(self, t),
+        }
     }
 
     /// Positional parameters given by keyword must be contiguous, and the
@@ -3178,7 +3074,8 @@ impl Vm {
 
     /// Global `name` of bundled Python module `module`, once it is loaded.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn std_global(&mut self, module: &str, name: &str) -> Result<Option<Value>, Raised> {
+    #[doc(hidden)]
+    pub fn std_global(&mut self, module: &str, name: &str) -> Result<Option<Value>, Raised> {
         let g = self
             .modules
             .stdlib
@@ -6004,7 +5901,7 @@ fn bi_round(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
                     return Err(vm.err(T::OverflowError, "rounded value too large to represent"));
                 };
                 // The sign survives a result of zero, as in CPython.
-                return Ok(Value::float(crate::libm::copysign(r, f)));
+                return Ok(Value::float(crate::ops::copysign(r, f)));
             };
             Ok(Value::float(s.parse().unwrap_or(f)))
         }

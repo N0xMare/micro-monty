@@ -41,45 +41,38 @@
     reason = "NaN-aware comparisons and bit tests follow the C sources"
 )]
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn hi(x: f64) -> u32 {
     (x.to_bits() >> 32) as u32
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn lo(x: f64) -> u32 {
     x.to_bits() as u32
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn with_hi(x: f64, h: u32) -> f64 {
     f64::from_bits((u64::from(h) << 32) | u64::from(lo(x)))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn with_lo(x: f64, l: u32) -> f64 {
     f64::from_bits((x.to_bits() & 0xFFFF_FFFF_0000_0000) | u64::from(l))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn fabs(x: f64) -> f64 {
     f64::from_bits(x.to_bits() & !(1 << 63))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn copysign(x: f64, y: f64) -> f64 {
     f64::from_bits((x.to_bits() & !(1 << 63)) | (y.to_bits() & (1 << 63)))
 }
 
 /// Round half to even, as C's `rint`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn rint(x: f64) -> f64 {
     if !x.is_finite() || fabs(x) >= 4_503_599_627_370_496.0 {
         return x;
     }
-    let t = crate::ops::floor(x);
+    let t = mm_engine::ops::floor(x);
     let d = x - t;
-    let r = if d > 0.5 || (d == 0.5 && (t * 0.5) != crate::ops::floor(t * 0.5)) {
+    let r = if d > 0.5 || (d == 0.5 && (t * 0.5) != mm_engine::ops::floor(t * 0.5)) {
         t + 1.0
     } else {
         t
@@ -91,7 +84,6 @@ const LN2_HI: f64 = 6.931_471_803_691_238_164_90e-01;
 const LN2_LO: f64 = 1.908_214_929_270_587_700_02e-10;
 
 /// Natural logarithm (fdlibm `e_log.c`); `-inf` at 0, NaN below.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn log_fd(x: f64) -> f64 {
     const LG1: f64 = 6.666_666_666_666_735_130e-01;
     const LG2: f64 = 3.999_999_999_940_941_908e-01;
@@ -164,7 +156,6 @@ fn log_fd(x: f64) -> f64 {
 }
 
 /// `x = m * 2^e` with `0.5 <= |m| < 1` (0 for 0, non-finite unchanged).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn frexp(x: f64) -> (f64, i32) {
     if x == 0.0 || !x.is_finite() {
         return (x, 0);
@@ -186,7 +177,6 @@ const PIO2_LO: f64 = 6.123_233_995_736_766_035_87e-17;
 const PI: f64 = 3.141_592_653_589_793_116_00e+00;
 
 /// `x` reduced modulo pi/2: `(n, y0, y1)` (fdlibm medium reduction).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn rem_pio2(x: f64) -> (i32, f64, f64) {
     const INVPIO2: f64 = 6.366_197_723_675_813_824_33e-01;
     const PIO2_1: f64 = 1.570_796_326_734_125_614_17e+00;
@@ -223,7 +213,6 @@ fn rem_pio2(x: f64) -> (i32, f64, f64) {
 }
 
 /// `atan(x)` (fdlibm `s_atan.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn atan_fd(x: f64) -> f64 {
     const ATANHI: [f64; 4] = [
         4.636_476_090_008_060_935_15e-01,
@@ -297,7 +286,6 @@ fn atan_fd(x: f64) -> f64 {
 }
 
 /// `atan2(y, x)` (fdlibm `e_atan2.c` special cases).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn atan2(y: f64, x: f64) -> f64 {
     const PI_LO: f64 = 1.224_646_799_147_353_177_2e-16;
     if x.is_nan() || y.is_nan() {
@@ -372,7 +360,6 @@ const QS: [f64; 4] = [
     7.703_815_055_590_193_527_91e-02,
 ];
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn rpq(t: f64) -> f64 {
     let p = t * (PS[0] + t * (PS[1] + t * (PS[2] + t * (PS[3] + t * (PS[4] + t * PS[5])))));
     let q = 1.0 + t * (QS[0] + t * (QS[1] + t * (QS[2] + t * QS[3])));
@@ -380,7 +367,6 @@ fn rpq(t: f64) -> f64 {
 }
 
 /// `asin(x)` for `|x| <= 1` (fdlibm `e_asin.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn asin_fd(x: f64) -> f64 {
     const PIO4_HI: f64 = 7.853_981_633_974_482_789_99e-01;
     let ax = fabs(x);
@@ -398,7 +384,7 @@ fn asin_fd(x: f64) -> f64 {
     }
     let w = 1.0 - ax;
     let t = w * 0.5;
-    let s = crate::ops::sqrt(t);
+    let s = mm_engine::ops::sqrt(t);
     let r = if ax >= 0.975 {
         PIO2_HI - (2.0 * (s + s * rpq(t)) - PIO2_LO)
     } else {
@@ -412,7 +398,6 @@ fn asin_fd(x: f64) -> f64 {
 }
 
 /// `acos(x)` for `|x| <= 1` (fdlibm `e_acos.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn acos_fd(x: f64) -> f64 {
     let ax = fabs(x);
     if ax >= 1.0 {
@@ -432,12 +417,12 @@ fn acos_fd(x: f64) -> f64 {
     }
     if x < 0.0 {
         let z = (1.0 + x) * 0.5;
-        let s = crate::ops::sqrt(z);
+        let s = mm_engine::ops::sqrt(z);
         let w = rpq(z) * s - PIO2_LO;
         return PI - 2.0 * (s + w);
     }
     let z = (1.0 - x) * 0.5;
-    let s = crate::ops::sqrt(z);
+    let s = mm_engine::ops::sqrt(z);
     let df = with_lo(s, 0);
     let c = (z - df * df) / (s + df);
     let w = rpq(z) * s + c;
@@ -445,9 +430,8 @@ fn acos_fd(x: f64) -> f64 {
 }
 
 /// CPython's `m_sinpi`: `sin(pi * x)` with exact zeros at integers.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn sinpi(x: f64) -> f64 {
-    let y = crate::ops::float_divmod(fabs(x), 2.0).1;
+    let y = mm_engine::ops::float_divmod(fabs(x), 2.0).1;
     let n = rint(2.0 * y) as i32;
     let r = match n {
         0 => sin(PI * y),
@@ -492,7 +476,6 @@ const LANCZOS_DEN: [f64; 13] = [
     1.0,
 ];
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn lanczos_sum(x: f64) -> f64 {
     let (mut num, mut den) = (0.0, 0.0);
     if x < 5.0 {
@@ -511,7 +494,6 @@ fn lanczos_sum(x: f64) -> f64 {
 
 /// `Gamma(x)` for valid `x` (CPython's `m_tgamma`); `None` for a domain
 /// error, infinity for overflow.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn gamma(x: f64) -> Option<f64> {
     if !x.is_finite() {
         if x.is_nan() || x > 0.0 {
@@ -522,7 +504,7 @@ pub(crate) fn gamma(x: f64) -> Option<f64> {
     if x == 0.0 {
         return None;
     }
-    if x == crate::ops::floor(x) {
+    if x == mm_engine::ops::floor(x) {
         if x < 0.0 {
             return None;
         }
@@ -582,13 +564,12 @@ pub(crate) fn gamma(x: f64) -> Option<f64> {
 }
 
 /// `log|Gamma(x)|` (CPython's `m_lgamma`); `None` for a domain error.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn lgamma(x: f64) -> Option<f64> {
     const LOGPI: f64 = 1.144_729_885_849_400_174_143_427_351_353_058_711_647;
     if !x.is_finite() {
         return Some(if x.is_nan() { x } else { f64::INFINITY });
     }
-    if x == crate::ops::floor(x) && x <= 2.0 {
+    if x == mm_engine::ops::floor(x) && x <= 2.0 {
         if x <= 0.0 {
             return None;
         }
@@ -663,14 +644,12 @@ const E_SB5: f64 = 2.55305040643316442583e+03;
 const E_SB6: f64 = 4.74528541206955367215e+02;
 const E_SB7: f64 = -2.24409524465858183362e+01;
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn erf_pp(z: f64) -> f64 {
     let r = E_PP0 + z * (E_PP1 + z * (E_PP2 + z * (E_PP3 + z * E_PP4)));
     let s = 1.0 + z * (E_QQ1 + z * (E_QQ2 + z * (E_QQ3 + z * (E_QQ4 + z * E_QQ5))));
     r / s
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn erf_pq(s: f64) -> (f64, f64) {
     let p = E_PA0 + s * (E_PA1 + s * (E_PA2 + s * (E_PA3 + s * (E_PA4 + s * (E_PA5 + s * E_PA6)))));
     let q = 1.0 + s * (E_QA1 + s * (E_QA2 + s * (E_QA3 + s * (E_QA4 + s * (E_QA5 + s * E_QA6)))));
@@ -678,7 +657,6 @@ fn erf_pq(s: f64) -> (f64, f64) {
 }
 
 /// The `exp(-x^2) * R/S` tail shared by erf and erfc for `|x| >= 1.25`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn erf_tail(ax: f64, ix: u32, cut: u32) -> f64 {
     let s = 1.0 / (ax * ax);
     let (r, ss) = if ix < cut {
@@ -707,7 +685,6 @@ fn erf_tail(ax: f64, ix: u32, cut: u32) -> f64 {
 }
 
 /// `erf` (fdlibm `s_erf.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn erf(x: f64) -> f64 {
     let hx = hi(x);
     let ix = hx & 0x7fff_ffff;
@@ -740,7 +717,6 @@ pub(crate) fn erf(x: f64) -> f64 {
 }
 
 /// `erfc` (fdlibm `s_erf.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn erfc(x: f64) -> f64 {
     let hx = hi(x);
     let ix = hx & 0x7fff_ffff;
@@ -782,7 +758,7 @@ pub(crate) fn erfc(x: f64) -> f64 {
 }
 
 /// Exact product `a * b = hi + lo` (Dekker).
-#[cfg_attr(mm_shipped, optimize(size))]
+#[cfg_attr(mm_shipped, optimize(speed))]
 pub(crate) fn two_prod(a: f64, b: f64) -> (f64, f64) {
     const SPLIT: f64 = 134_217_729.0;
     const BIG: f64 = 6.696_928_794_914_171e299; // 2^996: splitting would overflow
@@ -815,7 +791,6 @@ pub(crate) fn two_prod(a: f64, b: f64) -> (f64, f64) {
 
 /// CPython's `vector_norm`: the Euclidean norm of finite values whose
 /// largest magnitude is `max`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn vector_norm(vec: &mut [f64], max: f64, found_nan: bool) -> f64 {
     if max.is_infinite() {
         return max;
@@ -833,7 +808,7 @@ pub(crate) fn vector_norm(vec: &mut [f64], max: f64, found_nan: bool) -> f64 {
         }
         return f64::MIN_POSITIVE * vector_norm(vec, max / f64::MIN_POSITIVE, found_nan);
     }
-    let scale = crate::intops::ldexp(1.0, -i64::from(max_e));
+    let scale = mm_engine::intops::ldexp(1.0, -i64::from(max_e));
     let mut csum = 1.0;
     let mut frac1 = 0.0;
     let mut frac2 = 0.0;
@@ -846,7 +821,7 @@ pub(crate) fn vector_norm(vec: &mut [f64], max: f64, found_nan: bool) -> f64 {
         frac1 += pl;
         frac2 += sl;
     }
-    let mut h = crate::ops::sqrt(csum - 1.0 + (frac1 + frac2));
+    let mut h = mm_engine::ops::sqrt(csum - 1.0 + (frac1 + frac2));
     let (ph, pl) = two_prod(-h, h);
     let sh = csum + ph;
     let sl = (csum - sh) + ph;
@@ -859,7 +834,6 @@ pub(crate) fn vector_norm(vec: &mut [f64], max: f64, found_nan: bool) -> f64 {
 }
 
 /// `fmod(x, y)` for finite `x` and non-zero `y`: exact.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn fmod(x: f64, y: f64) -> f64 {
     if y.is_infinite() {
         return x;
@@ -874,7 +848,7 @@ pub(crate) fn fmod(x: f64, y: f64) -> f64 {
     while r >= ay {
         let (_, er) = frexp(r);
         let (_, ey) = frexp(ay);
-        let mut d = crate::intops::ldexp(ay, i64::from(er - ey));
+        let mut d = mm_engine::intops::ldexp(ay, i64::from(er - ey));
         if d > r {
             d /= 2.0;
         }
@@ -892,26 +866,24 @@ pub(crate) fn fmod(x: f64, y: f64) -> f64 {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Dd(pub f64, pub f64);
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn two_sum(a: f64, b: f64) -> Dd {
     let s = a + b;
     let bb = s - a;
     Dd(s, (a - (s - bb)) + (b - bb))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
+#[inline]
 fn quick_two_sum(a: f64, b: f64) -> Dd {
     let s = a + b;
     Dd(s, b - (s - a))
 }
 
 impl Dd {
-    #[cfg_attr(mm_shipped, optimize(size))]
+    #[inline]
     pub(crate) fn from(x: f64) -> Dd {
         Dd(x, 0.0)
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn add(self, o: Dd) -> Dd {
         let s = two_sum(self.0, o.0);
         let t = two_sum(self.1, o.1);
@@ -919,30 +891,26 @@ impl Dd {
         quick_two_sum(s.0, s.1 + t.1)
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn neg(self) -> Dd {
         Dd(-self.0, -self.1)
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn sub(self, o: Dd) -> Dd {
         self.add(o.neg())
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
+    #[inline]
     pub(crate) fn mul(self, o: Dd) -> Dd {
         let (p, e) = two_prod(self.0, o.0);
         let e = e + (self.0 * o.1 + self.1 * o.0);
         quick_two_sum(p, e)
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn mul_f(self, b: f64) -> Dd {
         let (p, e) = two_prod(self.0, b);
         quick_two_sum(p, e + self.1 * b)
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn div(self, o: Dd) -> Dd {
         let q1 = self.0 / o.0;
         let r = self.sub(o.mul_f(q1));
@@ -953,7 +921,7 @@ impl Dd {
     }
 
     /// The nearest double.
-    #[cfg_attr(mm_shipped, optimize(size))]
+    #[inline]
     pub(crate) fn round(self) -> f64 {
         self.0 + self.1
     }
@@ -963,7 +931,6 @@ const LN2_DD: Dd = Dd(6.931_471_805_599_453e-1, 2.319_046_813_846_299_6e-17);
 
 /// `e^x` in double-double for `|x| <= 709` (no overflow checks): reduce by
 /// `ln 2`, scale down by 2^8, Taylor series, square back up.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn exp_dd(x: Dd) -> (Dd, i64) {
     let k = rint(x.0 / LN2_DD.0);
     let r = x.sub(LN2_DD.mul_f(k));
@@ -986,15 +953,13 @@ fn exp_dd(x: Dd) -> (Dd, i64) {
 }
 
 /// `d * 2^k`, rounded once.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn scale(d: Dd, k: i64) -> f64 {
-    crate::intops::ldexp(d.round(), k)
+    mm_engine::intops::ldexp(d.round(), k)
 }
 
 /// `e^x`.
 // Out of line: LLVM inlines it into each of its callers otherwise.
 #[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn exp(x: f64) -> f64 {
     if x.is_nan() {
         return x;
@@ -1014,18 +979,19 @@ pub(crate) fn exp(x: f64) -> f64 {
 
 /// `log(x)` in double-double for a positive finite double-double `x`
 /// (one Newton step on `exp` from the fdlibm value).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn log_dd(x: Dd) -> Dd {
     let y0 = log_fd(x.0);
     let (e, k) = exp_dd(Dd::from(y0));
-    let e = Dd(crate::intops::ldexp(e.0, k), crate::intops::ldexp(e.1, k));
+    let e = Dd(
+        mm_engine::intops::ldexp(e.0, k),
+        mm_engine::intops::ldexp(e.1, k),
+    );
     Dd::from(y0).add(x.sub(e).div(e))
 }
 
 /// Natural logarithm; `-inf` at 0, NaN below.
 // Out of line: LLVM inlines it into each of its callers otherwise.
 #[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn log(x: f64) -> f64 {
     if !(x > 0.0) || x.is_infinite() {
         return log_fd(x);
@@ -1041,7 +1007,6 @@ pub(crate) fn log(x: f64) -> f64 {
     log_dd(Dd::from(x)).round()
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn log2(x: f64) -> f64 {
     if !(x > 0.0) || x.is_infinite() {
         return log_fd(x);
@@ -1054,9 +1019,80 @@ pub(crate) fn log2(x: f64) -> f64 {
     l.add(Dd::from(f64::from(e - 1))).round()
 }
 
+/// C99 `pow` for a zero or non-finite operand (both not NaN, `y != 0`, `x != 1`).
+fn powf_special(x: f64, y: f64) -> f64 {
+    let yint = rint(y) == y;
+    let odd =
+        yint && y.abs() < 9.007_199_254_740_992e15 && mm_engine::ops::float_divmod(y, 2.0).1 != 0.0;
+    if y.is_infinite() {
+        let ax = x.abs();
+        return if ax == 1.0 {
+            1.0
+        } else if (ax < 1.0) == (y > 0.0) {
+            0.0
+        } else {
+            f64::INFINITY
+        };
+    }
+    if x == 0.0 {
+        return if y > 0.0 {
+            if odd { x } else { 0.0 }
+        } else if odd {
+            copysign(f64::INFINITY, x)
+        } else {
+            f64::INFINITY
+        };
+    }
+    let neg = x < 0.0 && odd;
+    let r = if y > 0.0 { f64::INFINITY } else { 0.0 };
+    if neg { -r } else { r }
+}
+
+/// 2-argument `hypot`, as `math.hypot` / `abs(complex)` compute it.
+pub(crate) fn hypot(x: f64, y: f64) -> f64 {
+    let (ax, ay) = (x.abs(), y.abs());
+    let nan = ax.is_nan() || ay.is_nan();
+    let mut max = 0.0;
+    for v in [ax, ay] {
+        if v > max {
+            max = v;
+        }
+    }
+    vector_norm(&mut [ax, ay], max, nan)
+}
+
+/// `_Py_c_pow`.
+pub(crate) fn c_pow(
+    a: mm_engine::complex::C,
+    b: mm_engine::complex::C,
+) -> Result<mm_engine::complex::C, mm_engine::complex::CErr> {
+    use mm_engine::complex::{C, CErr, adjust};
+    if b.re == 0.0 && b.im == 0.0 {
+        return Ok(C { re: 1.0, im: 0.0 });
+    }
+    if a.re == 0.0 && a.im == 0.0 {
+        if b.im != 0.0 || b.re < 0.0 {
+            return Err(CErr::Dom);
+        }
+        return Ok(C { re: 0.0, im: 0.0 });
+    }
+    let vabs = hypot(a.re, a.im);
+    let mut len = pow(vabs, b.re);
+    let at = atan2(a.im, a.re);
+    let mut phase = at * b.re;
+    if b.im != 0.0 {
+        len /= exp(at * b.im);
+        phase += b.im * log(vabs);
+    }
+    adjust(C {
+        re: len * cos(phase),
+        im: len * sin(phase),
+    })
+}
+
 /// `x ** y` for floats, as C's `pow` (no domain checks; callers handle
 /// zeros, infinities and NaNs).
-#[cfg_attr(mm_shipped, optimize(size))]
+#[cfg_attr(mm_shipped, optimize(speed))]
 pub(crate) fn pow(x: f64, y: f64) -> f64 {
     if y == 0.0 || x == 1.0 {
         return 1.0;
@@ -1065,15 +1101,16 @@ pub(crate) fn pow(x: f64, y: f64) -> f64 {
         return f64::NAN;
     }
     if !x.is_finite() || !y.is_finite() || x == 0.0 {
-        return crate::ops::powf_special(x, y);
+        return powf_special(x, y);
     }
     let yint = rint(y) == y;
     if x < 0.0 && !yint {
         return f64::NAN;
     }
     // `y` is integral here when `x < 0.0`.
-    let odd =
-        x < 0.0 && fabs(y) < 9.007_199_254_740_992e15 && crate::ops::float_divmod(y, 2.0).1 != 0.0;
+    let odd = x < 0.0
+        && fabs(y) < 9.007_199_254_740_992e15
+        && mm_engine::ops::float_divmod(y, 2.0).1 != 0.0;
     let ax = fabs(x);
     let r = if yint && fabs(y) < 4_294_967_296.0 {
         let n = fabs(y) as u64;
@@ -1099,7 +1136,7 @@ pub(crate) fn pow(x: f64, y: f64) -> f64 {
 
 /// `base ** n` by square and multiply in double-double; `None` once a
 /// product is zero or not finite.
-#[cfg_attr(mm_shipped, optimize(size))]
+#[cfg_attr(mm_shipped, optimize(speed))]
 fn powi_dd(mut base: Dd, mut n: u64) -> Option<Dd> {
     let mut acc = Dd::from(1.0);
     while n > 0 {
@@ -1117,7 +1154,6 @@ fn powi_dd(mut base: Dd, mut n: u64) -> Option<Dd> {
     Some(acc)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn pow_log(ax: f64, y: f64) -> f64 {
     let l = if (ax.to_bits() >> 52) & 0x7ff == 0 {
         log_dd(Dd::from(ax * 1.801_439_850_948_198_4e16)).sub(LN2_DD.mul_f(54.0))
@@ -1136,7 +1172,6 @@ fn pow_log(ax: f64, y: f64) -> f64 {
 }
 
 /// `sin` and `cos` of a reduced argument `|y| <= pi/4`, in double-double.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn sincos_dd(y: Dd) -> (Dd, Dd) {
     let y2 = y.mul(y);
     // sin: y - y^3/3! + ...; cos: 1 - y^2/2! + ...
@@ -1156,7 +1191,6 @@ fn sincos_dd(y: Dd) -> (Dd, Dd) {
 }
 
 /// `x` reduced modulo pi/2 in double-double.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn reduce(x: f64) -> (i32, Dd) {
     if fabs(x) <= 0.785_398_163_397_448_3 {
         return (0, Dd::from(x));
@@ -1181,9 +1215,8 @@ const TWO_OVER_PI: [&str; 5] = [
 
 /// `x >= 2**20 * pi/2` reduced modulo pi/2: the quadrant and the remainder
 /// in `[-pi/4, pi/4]`, by exact integer multiplication with 2/pi.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn reduce_big(x: f64) -> (i32, Dd) {
-    use crate::bigint::Big;
+    use mm_engine::bigint::Big;
     const K: u64 = 1280;
     const PIO2: Dd = Dd(1.570_796_326_794_896_6, 6.123_233_995_736_766e-17);
     let digits: alloc::string::String = TWO_OVER_PI.concat();
@@ -1215,13 +1248,12 @@ fn reduce_big(x: f64) -> (i32, Dd) {
     let rest_shift = lo_shift.saturating_sub(53);
     let hi_f = hi.to_f64().unwrap_or(0.0);
     let lo_f = rest.shr(rest_shift).to_f64().unwrap_or(0.0);
-    let scale = |v: f64, s: u64| crate::intops::ldexp(v, s as i64 - shift as i64);
+    let scale = |v: f64, s: u64| mm_engine::intops::ldexp(v, s as i64 - shift as i64);
     let frac = quick_two_sum(scale(hi_f, lo_shift), scale(lo_f, rest_shift));
     let r = frac.mul(PIO2);
     (n, if f.neg { r.neg() } else { r })
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn sin(x: f64) -> f64 {
     if !x.is_finite() {
         return f64::NAN;
@@ -1239,7 +1271,6 @@ pub(crate) fn sin(x: f64) -> f64 {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn cos(x: f64) -> f64 {
     if !x.is_finite() {
         return f64::NAN;
@@ -1254,7 +1285,6 @@ pub(crate) fn cos(x: f64) -> f64 {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn tan(x: f64) -> f64 {
     if !x.is_finite() {
         return f64::NAN;
@@ -1272,7 +1302,6 @@ pub(crate) fn tan(x: f64) -> f64 {
 }
 
 /// `sin` and `cos` of a double in double-double.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn sincos_of(y: f64) -> (Dd, Dd) {
     let (n, r) = reduce(y);
     let (s, c) = sincos_dd(r);
@@ -1284,7 +1313,6 @@ fn sincos_of(y: f64) -> (Dd, Dd) {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn atan(x: f64) -> f64 {
     let y0 = atan_fd(x);
     if !x.is_finite() || fabs(x) < 1e-8 || fabs(x) > 1e15 {
@@ -1297,7 +1325,6 @@ pub(crate) fn atan(x: f64) -> f64 {
     Dd::from(y0).sub(f.div(df)).round()
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn asin(x: f64) -> f64 {
     let y0 = asin_fd(x);
     if !(fabs(x) < 0.999) || fabs(x) < 1e-8 {
@@ -1307,7 +1334,6 @@ pub(crate) fn asin(x: f64) -> f64 {
     Dd::from(y0).sub(s.sub(Dd::from(x)).div(c)).round()
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn acos(x: f64) -> f64 {
     let y0 = acos_fd(x);
     if !(fabs(x) < 0.999) {
@@ -1320,7 +1346,6 @@ pub(crate) fn acos(x: f64) -> f64 {
 /// Cube root (FreeBSD msun `s_cbrt.c`, fdlibm as optimized by Bruce D.
 /// Evans; the same algorithm as musl's `cbrt.c`): a 5-bit estimate from the
 /// exponent, a polynomial to 23 bits, then one Newton step (< 0.667 ulp).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn cbrt(x: f64) -> f64 {
     const B1: u32 = 715_094_163; // (1023 - 1023/3 - 0.03306235651) * 2**20
     const B2: u32 = 696_219_795; // (1023 - 1023/3 - 54/3 - 0.03306235651) * 2**20
@@ -1357,7 +1382,6 @@ pub(crate) fn cbrt(x: f64) -> f64 {
 // ----------------------------------------------- fdlibm functions
 
 /// `log10` (fdlibm `e_log10.c` on top of the correctly rounded `log`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn log10(x: f64) -> f64 {
     const IVLN10: f64 = 4.342_944_819_032_518_166_68e-01;
     const LOG10_2HI: f64 = 3.010_299_956_636_117_713_06e-01;
@@ -1383,7 +1407,6 @@ pub(crate) fn log10(x: f64) -> f64 {
 }
 
 /// `e^x - 1` (fdlibm `s_expm1.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn expm1(x: f64) -> f64 {
     const Q1: f64 = -3.333_333_333_333_313_164_28e-02;
     const Q2: f64 = 1.587_301_587_254_814_601_65e-03;
@@ -1480,7 +1503,6 @@ pub(crate) fn expm1(x: f64) -> f64 {
 }
 
 /// `log(1 + x)` (fdlibm `s_log1p.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn log1p(x: f64) -> f64 {
     const LP: [f64; 7] = [
         6.666_666_666_666_735_130e-01,
@@ -1570,7 +1592,6 @@ pub(crate) fn log1p(x: f64) -> f64 {
 }
 
 /// `sinh` (fdlibm `e_sinh.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn sinh(x: f64) -> f64 {
     let jx = hi(x) as i32;
     let ix = jx & 0x7fff_ffff;
@@ -1600,7 +1621,6 @@ pub(crate) fn sinh(x: f64) -> f64 {
 }
 
 /// `cosh` (fdlibm `e_cosh.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn cosh(x: f64) -> f64 {
     let ix = (hi(x) & 0x7fff_ffff) as i32;
     if ix >= 0x7ff0_0000 {
@@ -1630,7 +1650,6 @@ pub(crate) fn cosh(x: f64) -> f64 {
 }
 
 /// `tanh` (fdlibm `s_tanh.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn tanh(x: f64) -> f64 {
     let jx = hi(x) as i32;
     let ix = jx & 0x7fff_ffff;
@@ -1661,7 +1680,6 @@ pub(crate) fn tanh(x: f64) -> f64 {
 const LN2: f64 = 6.931_471_805_599_452_862_27e-01;
 
 /// `asinh` (fdlibm `s_asinh.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn asinh(x: f64) -> f64 {
     let hx = hi(x) as i32;
     let ix = hx & 0x7fff_ffff;
@@ -1675,16 +1693,15 @@ pub(crate) fn asinh(x: f64) -> f64 {
         log(fabs(x)) + LN2
     } else if ix > 0x4000_0000 {
         let t = fabs(x);
-        log(2.0 * t + 1.0 / (crate::ops::sqrt(x * x + 1.0) + t))
+        log(2.0 * t + 1.0 / (mm_engine::ops::sqrt(x * x + 1.0) + t))
     } else {
         let t = x * x;
-        log1p(fabs(x) + t / (1.0 + crate::ops::sqrt(1.0 + t)))
+        log1p(fabs(x) + t / (1.0 + mm_engine::ops::sqrt(1.0 + t)))
     };
     if hx > 0 { w } else { -w }
 }
 
 /// `acosh` for `x >= 1` (fdlibm `e_acosh.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn acosh(x: f64) -> f64 {
     let hx = hi(x) as i32;
     if hx >= 0x41b0_0000 {
@@ -1698,14 +1715,13 @@ pub(crate) fn acosh(x: f64) -> f64 {
     }
     if hx > 0x4000_0000 {
         let t = x * x;
-        return log(2.0 * x - 1.0 / (x + crate::ops::sqrt(t - 1.0)));
+        return log(2.0 * x - 1.0 / (x + mm_engine::ops::sqrt(t - 1.0)));
     }
     let t = x - 1.0;
-    log1p(t + crate::ops::sqrt(2.0 * t + t * t))
+    log1p(t + mm_engine::ops::sqrt(2.0 * t + t * t))
 }
 
 /// `atanh` for `|x| < 1` (fdlibm `e_atanh.c`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn atanh(x: f64) -> f64 {
     let ax = fabs(x);
     if ax < 3.725_290_298_461_914e-9 {

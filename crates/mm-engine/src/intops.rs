@@ -18,19 +18,22 @@ use mm_compile::ast::BinOp;
 use mm_core::Value;
 
 /// CPython's default `sys.int_info.default_max_str_digits` limit.
-pub(crate) const MAX_STR_DIGITS: usize = 4300;
+#[doc(hidden)]
+pub const MAX_STR_DIGITS: usize = 4300;
 
 /// Largest int, in bits: building a larger one fails with `MemoryError`
 /// (also bounded by the heap's memory limit). Linear operations on ints
 /// this size take at most about 21 ms, native release [M] (docs/spec.md
 /// §11).
-pub(crate) const MAX_BITS: u64 = 1 << 26;
+#[doc(hidden)]
+pub const MAX_BITS: u64 = 1 << 26;
 
 /// Estimated nanoseconds of native release code (the `*_ns` models,
 /// fitted to measured times [M]) past which a superlinear int operation
 /// fails with `MemoryError` instead of running as one step of more than
 /// about 50 ms (docs/spec.md §5, bounded native steps).
-pub(crate) const WORK_MAX: u64 = 45_000_000;
+#[doc(hidden)]
+pub const WORK_MAX: u64 = 45_000_000;
 
 /// Estimated nanoseconds of `bigint::mag_mul` on `la`- and `lb`-limb
 /// magnitudes: schoolbook below Karatsuba's 40 limbs, the longer in
@@ -38,7 +41,8 @@ pub(crate) const WORK_MAX: u64 = 45_000_000;
 /// pieces under 40 limbs; 1.25 ns a limb step and 4 ns a limb of copies
 /// (82 ms for two 2^20-bit operands [M], 76 estimated).
 #[inline(never)]
-pub(crate) fn mul_ns(la: u64, lb: u64) -> u64 {
+#[doc(hidden)]
+pub fn mul_ns(la: u64, lb: u64) -> u64 {
     let (a, b) = (la.max(lb), la.min(lb));
     let steps = if b < 40 {
         a.saturating_mul(b)
@@ -65,7 +69,8 @@ pub(crate) fn mul_ns(la: u64, lb: u64) -> u64 {
 /// D, a quotient limb costing about 24 more (56 ms for 2^19 by 2^18 bits
 /// [M], 60 estimated).
 #[inline(never)]
-pub(crate) fn div_ns(la: u64, lb: u64) -> u64 {
+#[doc(hidden)]
+pub fn div_ns(la: u64, lb: u64) -> u64 {
     if lb <= 4 {
         return la.saturating_mul(4);
     }
@@ -86,7 +91,8 @@ pub(crate) fn div_units(la: u64, lb: u64) -> u64 {
 /// values: its first division takes the longer to the shorter's size,
 /// then each step of two such values (134 ms for two 2^16-bit ones [M]).
 #[inline(never)]
-pub(crate) fn gcd_ns(la: u64, lb: u64) -> u64 {
+#[doc(hidden)]
+pub fn gcd_ns(la: u64, lb: u64) -> u64 {
     let (x, y) = (la.max(lb), la.min(lb));
     if y == 0 {
         return 0;
@@ -147,7 +153,8 @@ fn modpow_ns(la: u64, ml: u64, e: &Big) -> u64 {
 /// by a half-size guess per Newton step (253 ms at 2^18 bits [M], 319
 /// estimated).
 #[inline(never)]
-pub(crate) fn isqrt_ns(l: u64) -> u64 {
+#[doc(hidden)]
+pub fn isqrt_ns(l: u64) -> u64 {
     let steps = u64::from(64 - (l * 32).leading_zeros()) + 2;
     steps.saturating_mul(div_ns(l, l / 2 + 1))
 }
@@ -174,18 +181,21 @@ pub(crate) fn digits_error_text(limit: usize) -> String {
 impl Vm {
     /// Is `v` a heap int?
     #[inline]
-    pub(crate) fn is_heap_int(v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn is_heap_int(v: Value) -> bool {
         v.is_obj_kind(ty::INT as u8)
     }
 
     /// Is `v` an int or bool (any size)?
     #[inline]
-    pub(crate) fn is_intlike(v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn is_intlike(v: Value) -> bool {
         v.is_int() || v == Value::TRUE || v == Value::FALSE || Vm::is_heap_int(v)
     }
 
     /// The limbs and sign of a heap int.
-    pub(crate) fn heap_int_parts(&self, v: Value) -> (bool, &[u8]) {
+    #[doc(hidden)]
+    pub fn heap_int_parts(&self, v: Value) -> (bool, &[u8]) {
         let Some(r) = v.as_obj() else {
             return (false, &[]);
         };
@@ -263,7 +273,8 @@ impl Vm {
     }
 
     /// The value of any int or bool as a `Big`.
-    pub(crate) fn big_of(&self, v: Value) -> Option<Big> {
+    #[doc(hidden)]
+    pub fn big_of(&self, v: Value) -> Option<Big> {
         if let Some(i) = v.as_int() {
             return Some(Big::from_i64(i));
         }
@@ -298,7 +309,8 @@ impl Vm {
     /// The value of an int or bool as `i128`, if it fits: heap ints of
     /// at most four limbs, read without building a [`Big`].
     #[inline]
-    pub(crate) fn int128_of(&self, v: Value) -> Option<i128> {
+    #[doc(hidden)]
+    pub fn int128_of(&self, v: Value) -> Option<i128> {
         if !Vm::is_heap_int(v) {
             return self.int_of(v).map(i128::from);
         }
@@ -316,7 +328,8 @@ impl Vm {
     /// An int value for `i`, with the same layout and charges as
     /// [`Vm::new_big`], without the vectors.
     #[inline(never)]
-    pub(crate) fn new_int128(&mut self, i: i128) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_int128(&mut self, i: i128) -> Result<Value, Raised> {
         if let Some(v) = i64::try_from(i).ok().and_then(Value::int) {
             return Ok(v);
         }
@@ -331,7 +344,8 @@ impl Vm {
 
     /// An int value for `b`: a `SmallInt` when it fits, else a heap int.
     #[inline(never)]
-    pub(crate) fn new_big(&mut self, b: &Big) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_big(&mut self, b: &Big) -> Result<Value, Raised> {
         if let Some(i) = b.to_i64()
             && let Some(v) = Value::int(i)
         {
@@ -372,7 +386,8 @@ impl Vm {
     /// result pays for the copy, however it got there (docs/spec.md §5).
     #[cold]
     #[inline(never)]
-    pub(crate) fn burn_result(&mut self, bytes: usize, gc: bool) {
+    #[doc(hidden)]
+    pub fn burn_result(&mut self, bytes: usize, gc: bool) {
         if gc {
             self.collect_for_result(bytes);
         }
@@ -434,7 +449,8 @@ impl Vm {
     /// Charges byte work over `bytes` bytes: one unit per 64 (docs/spec.md
     /// §5).
     #[inline]
-    pub(crate) fn burn_bytes(&mut self, bytes: usize) {
+    #[doc(hidden)]
+    pub fn burn_bytes(&mut self, bytes: usize) {
         if bytes >= 64 {
             self.burn(bytes as u64 / 64);
         }
@@ -443,7 +459,8 @@ impl Vm {
     /// Charges `units` of fuel for native work (docs/spec.md §5); an
     /// exhausted budget parks at the next safepoint.
     #[inline(never)]
-    pub(crate) fn burn(&mut self, units: u64) {
+    #[doc(hidden)]
+    pub fn burn(&mut self, units: u64) {
         self.limits
             .work
             .set(self.limits.work.get().wrapping_add(units));
@@ -598,7 +615,7 @@ impl Vm {
                 if k > 1 << 22 || bits > MAX_BITS {
                     return false;
                 }
-                let cost = crate::math::product_cost;
+                let cost = crate::nstep::product_cost;
                 if n.name() == "comb" {
                     // `k!` too, and the division of the two products.
                     let kbits = k.saturating_mul(u64::from(64 - k.leading_zeros()).max(1));
@@ -640,6 +657,19 @@ impl Vm {
         self.cost_short(cost)
     }
 
+    /// The product so far and the next item of the `math.prod` fold in
+    /// `state` (`_more`'s argument): the first multiplication its next
+    /// step runs.
+    fn fold_next_product(&self, state: Value) -> Option<(Value, Value)> {
+        let (vals, w) = self.nstate_get::<3, 11>(crate::nstep::op::MATH_FOLD, state)?;
+        let i = usize::try_from(w[2]).ok()?;
+        let x = self
+            .seq_words(vals[0])
+            .get(i)
+            .and_then(|&w| Value::from_bits(w))?;
+        (w[1] == crate::nstep::MATH_PROD).then_some((vals[1], x))
+    }
+
     /// Parks before an operation costing `cost` (see [`Vm::fuel_short`]).
     fn cost_short(&mut self, cost: u64) -> bool {
         let Some(fuel) = self.limits.fuel else {
@@ -671,7 +701,8 @@ impl Vm {
         reason = "the size-optimized folds call it otherwise: 16 Ir an item of math.prod [M]"
     )]
     #[inline(always)]
-    pub(crate) fn costly(&self, op: BinOp, a: Value, b: Value) -> bool {
+    #[doc(hidden)]
+    pub fn costly(&self, op: BinOp, a: Value, b: Value) -> bool {
         !a.is_float() && !b.is_float() && self.op_cost(op, a, b) >= STOP_MIN
     }
 
@@ -743,7 +774,8 @@ impl Vm {
 
     /// Fails with `MemoryError` if an int operation estimated to take `ns`
     /// nanoseconds (the `*_ns` models) would run past [`WORK_MAX`].
-    pub(crate) fn work_room(&mut self, ns: u64) -> Result<(), Raised> {
+    #[doc(hidden)]
+    pub fn work_room(&mut self, ns: u64) -> Result<(), Raised> {
         if ns > WORK_MAX {
             return Err(self.err(T::MemoryError, "integer operation too large"));
         }
@@ -896,7 +928,7 @@ impl Vm {
             if a.is_zero() {
                 return Err(self.err(T::ZeroDivisionError, "zero to a negative power"));
             }
-            return Ok(Value::float(crate::ops::powf(x, y)));
+            return Ok(Value::float(self.powf(x, y)));
         }
         let one = Big::from_i64(1);
         if a.is_zero() || *a == one {
@@ -959,7 +991,8 @@ impl Vm {
 
     /// The float value of an int, bool or float, raising `OverflowError`
     /// for ints too large; `None` for other types.
-    pub(crate) fn num_to_f64(&mut self, v: Value) -> Result<Option<f64>, Raised> {
+    #[doc(hidden)]
+    pub fn num_to_f64(&mut self, v: Value) -> Result<Option<f64>, Raised> {
         if let Some(f) = v.as_float() {
             return Ok(Some(f));
         }
@@ -1231,7 +1264,8 @@ pub(crate) fn big_cmp_float(b: &Big, f: f64) -> Option<Ordering> {
 /// `x * 2^e`.
 // Out of line: LLVM inlines it into each of its callers otherwise.
 #[inline(never)]
-pub(crate) fn ldexp(x: f64, e: i64) -> f64 {
+#[doc(hidden)]
+pub fn ldexp(x: f64, e: i64) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
     }
@@ -1267,7 +1301,8 @@ pub(crate) fn ldexp(x: f64, e: i64) -> f64 {
 /// invalid literal, `Err(Some(n))` for a valid one past the digit limit
 /// (non-power-of-two bases).
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn parse_int_text(s: &str, base: u32, limit: usize) -> Result<Big, Option<usize>> {
+#[doc(hidden)]
+pub fn parse_int_text(s: &str, base: u32, limit: usize) -> Result<Big, Option<usize>> {
     let mut sc = IntScan::new(base);
     let mut at = 0;
     crate::complex::scan_text(&mut sc, s.as_bytes(), true, &mut at, usize::MAX, &mut []);

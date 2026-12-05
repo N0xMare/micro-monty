@@ -46,6 +46,12 @@
     clippy::float_cmp,
     reason = "Python float equality is exact IEEE comparison"
 )]
+#![allow(
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::trivially_copy_pass_by_ref,
+    reason = "internal engine API consumed by mm-natives and micro-monty"
+)]
 
 /// A hash of what an image's meaning rests on in this crate's sources (the
 /// VM-section codec, and every `const` and `#[repr]` item: object, frame,
@@ -57,60 +63,108 @@ pub(crate) const LAYOUT_HASH: u64 = include!(concat!(env!("OUT_DIR"), "/layout_h
 extern crate alloc;
 
 mod aio;
-#[cfg(feature = "ast")]
-mod astmod;
-mod bigint;
-#[cfg(feature = "binascii")]
-mod binascii;
-mod builtins;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod bigint;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod builtins;
 mod bytearray;
-mod bytes;
-mod class;
-#[cfg(feature = "cmath")]
-mod cmath;
-mod complex;
-mod cont;
-#[cfg(feature = "datetime")]
-mod datetimemod;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod bytes;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod class;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod complex;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod cont;
 mod dict;
 mod dunder;
 mod exc;
 mod generator;
-#[cfg(feature = "hashlib")]
-mod hashlib;
 mod hints;
 mod host;
 mod interp;
-mod intops;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod intops;
 #[cfg(feature = "json")]
 mod json;
-mod libm;
 mod lifecycle;
 mod matching;
-mod math;
 mod mmmod;
-mod modules;
-mod nstep;
-mod ops;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod modules;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod nstep;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod ops;
 mod percent;
 mod prelude;
-#[cfg(feature = "random")]
-mod random;
-#[cfg(feature = "re")]
-mod re;
-mod scratch;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod scratch;
 mod set;
-mod snapshot;
-mod strmeth;
-#[cfg(feature = "struct")]
-mod structmod;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod snapshot;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod strmeth;
 pub mod text;
-#[cfg(feature = "tokenize")]
-mod tokmod;
 pub mod types;
-#[cfg(feature = "unicodedata")]
-mod unicodedata;
-mod vm;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod vm;
 mod walk;
 
 pub use aio::FutureStatus;
@@ -118,6 +172,8 @@ pub use hints::{HintGroup, asyncio_names};
 pub use lifecycle::Counters;
 pub use modules::{BUNDLED, is_bundled};
 
+#[doc(hidden)]
+pub use builtins::{COLD_MASK, HOT_FUNCS, NATIVE_COUNT, NativeFn, native_index};
 pub use builtins::{Native, find_method, method_names, native};
 pub use host::{
     CallStatus, HostArgs, HostBindParam, HostBinding, HostCall, HostCheck, HostDefinition,
@@ -132,3 +188,5 @@ pub use vm::{
     PreludeChunk, Raised, StdModule, Stopped, Stream, Vm, VmConfig, WallClock, ZoneSource,
     decoder_headers,
 };
+#[doc(hidden)]
+pub use vm::{ColdHooks, NativeBundle};

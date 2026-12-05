@@ -7,12 +7,14 @@
 //! in Python (index, float, bool or complex). The ticket holds the bytes
 //! already packed, so a callback cannot change how earlier fields pack.
 
-use crate::bytes::{JOB_WORDS, Job, R_BYTES, W_A, W_CH, W_END, W_I, W_I0, W_O, W_PASS, W_RES, job};
-use crate::nstep::{STEP_WORK, op};
-use crate::types::{T, ty};
-use crate::vm::{CallArgs, Raised, Vm};
 use alloc::{format, string::String};
 use mm_core::{ByteRef, MAX_OBJECT_BYTES, Value};
+use mm_engine::bytes::{
+    JOB_WORDS, Job, R_BYTES, W_A, W_CH, W_END, W_I, W_I0, W_O, W_PASS, W_RES, job,
+};
+use mm_engine::nstep::{STEP_WORK, op};
+use mm_engine::types::{T, ty};
+use mm_engine::vm::{CallArgs, Raised, Vm};
 
 /// One format item. Layout is computed before narrowing any object bounds.
 struct Item {
@@ -23,6 +25,7 @@ struct Item {
 }
 
 impl Item {
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn values(&self) -> u64 {
         match self.code {
             b'x' => 0,
@@ -32,6 +35,7 @@ impl Item {
     }
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn byte_field(
     vm: &mut Vm,
     src: Value,
@@ -46,7 +50,6 @@ fn byte_field(
 }
 
 /// Size and alignment of `c` (`None` for a bad char).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn code_size(c: u8, native: bool) -> Option<(usize, usize)> {
     let s = match c {
         b'x' | b'c' | b'b' | b'B' | b'?' | b's' | b'p' => 1,
@@ -70,7 +73,6 @@ fn code_size(c: u8, native: bool) -> Option<(usize, usize)> {
 const TOO_LONG: &str = "total struct size too long";
 
 /// Native layout, little endian, and the first byte after the prefix.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn layout(fmt: &[u8]) -> (bool, bool, u64) {
     match fmt.first() {
         Some(b'@') => (true, true, 1),
@@ -82,6 +84,7 @@ fn layout(fmt: &[u8]) -> (bool, bool, u64) {
 
 /// Reads one item, or stops at the end of this window. `count` is zero
 /// before any digits and otherwise one more than the decimal count so far.
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn scan(
     fmt: &[u8],
     end: usize,
@@ -124,7 +127,6 @@ fn scan(
     Ok(None)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn format_len(vm: &mut Vm, v: Value) -> Result<usize, Raised> {
     if !Vm::is_str(v) && !Vm::is_bytes(v) {
         let msg = format!(
@@ -139,7 +141,6 @@ fn format_len(vm: &mut Vm, v: Value) -> Result<usize, Raised> {
 /// `calcsize` (`arity` false) or `calclen` of format `v`. A format past
 /// a step's scan goes to the struct job's scan, a window a step, as
 /// `pack`'s does: a 60 MB format was one 356 to 371 ms step [M].
-#[cfg_attr(mm_shipped, optimize(size))]
 fn format_of(vm: &mut Vm, v: Value, arity: bool) -> Result<Value, Raised> {
     let n = format_len(vm, v)?;
     if n as u64 > STEP_WORK {
@@ -163,19 +164,16 @@ fn format_of(vm: &mut Vm, v: Value, arity: bool) -> Result<Value, Raised> {
 }
 
 /// `_calcsize(fmt)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn calcsize(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     format_of(vm, vm.arg_o(&a, 0), false)
 }
 
 /// `_calclen(fmt)`: the number of values the format packs.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn calclen(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     format_of(vm, vm.arg_o(&a, 0), true)
 }
 
 /// IEEE half precision, as `PyFloat_Pack2`; `None` on overflow.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn pack_half(x: f64) -> Option<u16> {
     let sign = u16::from(x.is_sign_negative()) << 15;
     if x.is_nan() {
@@ -223,7 +221,6 @@ fn pack_half(x: f64) -> Option<u16> {
 }
 
 /// `PyFloat_Unpack2`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn unpack_half(h: u16) -> f64 {
     let neg = h & 0x8000 != 0;
     let e = i64::from((h >> 10) & 0x1F);
@@ -244,7 +241,6 @@ fn unpack_half(h: u16) -> f64 {
 }
 
 /// `(float)x`'s bits, with NaN sign and payload kept on every target.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn f32_bits(x: f64) -> u32 {
     if x.is_nan() {
         let b = x.to_bits();
@@ -253,7 +249,6 @@ fn f32_bits(x: f64) -> u32 {
     (x as f32).to_bits()
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn f32_value(b: u32) -> f64 {
     let x = f32::from_bits(b);
     if x.is_nan() {
@@ -274,7 +269,6 @@ enum Packed {
 }
 
 /// The float in a float slot, if `v` is a builtin real number.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn real_of(vm: &Vm, v: Value) -> Option<f64> {
     if let Some(f) = v.as_float() {
         return Some(f);
@@ -286,6 +280,7 @@ fn real_of(vm: &Vm, v: Value) -> Option<f64> {
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per format code")]
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn pack_one(vm: &Vm, code: u8, little: bool, v: Value, out: &mut [u8]) -> Packed {
     let user = vm.user_class(v).is_some();
     let put = |out: &mut [u8], le: &[u8]| {
@@ -381,15 +376,33 @@ fn pack_one(vm: &Vm, code: u8, little: bool, v: Value, out: &mut [u8]) -> Packed
 // offset argument, converted value, or pending unpack field's block.
 // W_O counts values. In a wide `s`, SINGLE is the number of bytes passed,
 // AT is the byte cursor in the record, and REPEAT is the remaining width.
-pub(crate) const MODE: usize = W_A;
-pub(crate) const BASE: usize = W_A + 1;
-pub(crate) const SIZE: usize = W_A + 2;
-pub(crate) const LEN: usize = W_A + 3;
-pub(crate) const AT: usize = W_A + 4;
-pub(crate) const COUNT: usize = W_A + 5;
-pub(crate) const SINGLE: usize = W_A + 6;
-pub(crate) const CODE: usize = W_A + 7;
-pub(crate) const REPEAT: usize = W_A + 8;
+/// Struct job word index: mode.
+#[doc(hidden)]
+pub const MODE: usize = W_A;
+/// Struct job word index: base offset.
+#[doc(hidden)]
+pub const BASE: usize = W_A + 1;
+/// Struct job word index: total byte size.
+#[doc(hidden)]
+pub const SIZE: usize = W_A + 2;
+/// Struct job word index: item count.
+#[doc(hidden)]
+pub const LEN: usize = W_A + 3;
+/// Struct job word index: current byte offset.
+#[doc(hidden)]
+pub const AT: usize = W_A + 4;
+/// Struct job word index: repeat count being parsed.
+#[doc(hidden)]
+pub const COUNT: usize = W_A + 5;
+/// Struct job word index: single-field progress.
+#[doc(hidden)]
+pub const SINGLE: usize = W_A + 6;
+/// Struct job word index: current format code byte.
+#[doc(hidden)]
+pub const CODE: usize = W_A + 7;
+/// Struct job word index: remaining repeats of current code.
+#[doc(hidden)]
+pub const REPEAT: usize = W_A + 8;
 const PACK: u64 = 0;
 const WHOLE: u64 = 1;
 const FROM: u64 = 2;
@@ -403,7 +416,6 @@ const WIDE: u64 = STEP_WORK * 8;
 
 /// `_pack(fmt, args)` starts the job; `_pack(ticket, value)` consumes a
 /// conversion ticket and writes the converted scalar in the same position.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn pack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (fmt, src) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
     if !fmt.is_obj_kind(ty::NSTATE as u8) {
@@ -431,7 +443,6 @@ pub(crate) fn pack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// `_unpack(fmt, buffer, offset, whole)`: the values, or a `struct.error`
 /// message. `whole` is `unpack` (the buffer is exactly the struct);
 /// otherwise `unpack_from` at `offset`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn unpack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (fmt, src) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
     if vm.truthy(vm.arg_o(&a, 3)) {
@@ -444,8 +455,39 @@ pub(crate) fn unpack(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.struct_start(fmt, src, FROM, off)
 }
 
-impl Vm {
-    #[cfg_attr(mm_shipped, optimize(size))]
+pub(crate) fn struct_job_hook(
+    vm: &mut Vm,
+    j: &mut Job,
+    start: u64,
+) -> Result<Option<Value>, Raised> {
+    vm.struct_job(j, start)
+}
+
+trait StructVm {
+    fn struct_start(
+        &mut self,
+        fmt: Value,
+        operand: Value,
+        mode: u64,
+        offset: Value,
+    ) -> Result<Value, Raised>;
+    fn struct_job(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised>;
+    fn struct_begin(&mut self, j: &mut Job) -> Result<Option<Value>, Raised>;
+    #[allow(clippy::too_many_arguments, reason = "one step's format state")]
+    fn struct_emit(
+        &mut self,
+        j: &mut Job,
+        start: u64,
+        native: bool,
+        little: bool,
+        before: u64,
+    ) -> Result<Option<Value>, Raised>;
+    fn struct_wide(&mut self, j: &mut Job, left: u64) -> Result<bool, Raised>;
+    fn struct_copy_field(&mut self, j: &Job, n: usize, pascal: bool) -> Result<ByteRef, Raised>;
+    fn struct_store_field(&mut self, j: &Job, b: ByteRef) -> Result<(), Raised>;
+}
+
+impl StructVm for Vm {
     fn struct_start(
         &mut self,
         fmt: Value,
@@ -462,7 +504,8 @@ impl Vm {
         self.job_run(j)
     }
 
-    pub(crate) fn struct_job(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
+    fn struct_job(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
         let (native, little, _) = layout(self.job_data(j.v[0]));
         if j.w[W_PASS] == SCAN {
             // Also bound uncharged token and whitespace work, especially
@@ -504,6 +547,7 @@ impl Vm {
     }
 
     /// Call-level checks precede allocation, field errors and callbacks.
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn struct_begin(&mut self, j: &mut Job) -> Result<Option<Value>, Raised> {
         let src = j.v[1];
         let (size, len) = (j.w[AT] as i64, j.w[LEN]);
@@ -598,6 +642,7 @@ impl Vm {
         clippy::too_many_lines,
         reason = "advance the cursor and emit each kind of field"
     )]
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn struct_emit(
         &mut self,
         j: &mut Job,
@@ -739,6 +784,7 @@ impl Vm {
 
     /// Advance through one `s` field without exposing its private output.
     /// Pack padding is already zero; it pays the same tariff as copied bytes.
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn struct_wide(&mut self, j: &mut Job, left: u64) -> Result<bool, Raised> {
         let (at, rem) = (j.at(AT), j.at(REPEAT));
         let n = rem.min((left * 8) as usize - at % 8);
@@ -761,7 +807,6 @@ impl Vm {
     /// Copy one window of a byte field. The record cursor is separate
     /// from the copy size: `s` pads, and `p` also has a length byte.
     #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn struct_copy_field(&mut self, j: &Job, n: usize, pascal: bool) -> Result<ByteRef, Raised> {
         let (at, done) = (j.at(AT), j.at(SINGLE));
         let head = usize::from(pascal && n != 0);
@@ -805,6 +850,7 @@ impl Vm {
     }
 
     #[inline(never)]
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn struct_store_field(&mut self, j: &Job, b: ByteRef) -> Result<(), Raised> {
         let v = self.job_wrap(j, b, 0)?;
         let tuple = j.v[2].as_obj().ok_or_else(|| self.bad_step())?;
@@ -813,6 +859,7 @@ impl Vm {
     }
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn struct_item(
     fmt: &[u8],
     j: &mut Job,
@@ -825,6 +872,7 @@ fn struct_item(
     it
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn unpack_one(vm: &mut Vm, code: u8, little: bool, wire: &mut [u8]) -> Result<Value, Raised> {
     if !little {
         wire.reverse();
@@ -856,6 +904,7 @@ fn unpack_one(vm: &mut Vm, code: u8, little: bool, wire: &mut [u8]) -> Result<Va
 
 /// Restore checks stored bounds, not a mutable buffer's current length:
 /// an abandoned job can outlive a later cell that shrinks its operand.
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 pub(crate) fn job_ok(vm: &Vm, v: &dyn Fn(usize) -> Value, w: &dyn Fn(usize) -> u64) -> bool {
     let fmt = vm.job_data(v(0));
     let (native, _, begin) = layout(fmt);

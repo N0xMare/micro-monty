@@ -38,7 +38,8 @@ pub fn hash_le(neg: bool, mag: &[u8]) -> i64 {
 /// An integer of any size. `mag` has no high zero limbs; zero is an empty
 /// `mag` with `neg == false`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub(crate) struct Big {
+#[doc(hidden)]
+pub struct Big {
     pub neg: bool,
     pub mag: Vec<u32>,
 }
@@ -574,6 +575,10 @@ impl Big {
 
     /// Three-way comparison.
     #[cfg_attr(mm_shipped, optimize(size))]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "internal Big::cmp used by intops and mm-natives"
+    )]
     pub fn cmp(&self, o: &Big) -> Ordering {
         match (self.neg, o.neg) {
             (false, true) => Ordering::Greater,

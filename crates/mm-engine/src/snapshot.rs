@@ -1941,11 +1941,20 @@ impl Vm {
     pub fn read_snapshot(
         r: &mut Reader<'_>,
         stdlib: &'static [crate::vm::StdModule],
+        natives: &'static crate::vm::NativeBundle,
         module_cache: Option<Arc<dyn crate::vm::ModuleCache>>,
         host_code: HostCode<'_>,
         max_commit: u64,
     ) -> Res<Vm> {
-        Self::read_snapshot_as(r, stdlib, module_cache, host_code, max_commit, true)
+        Self::read_snapshot_as(
+            r,
+            stdlib,
+            natives,
+            module_cache,
+            host_code,
+            max_commit,
+            true,
+        )
     }
 
     /// Caps a restored session's recursion ceiling, and the limit
@@ -1978,18 +1987,29 @@ impl Vm {
     pub fn read_snapshot_trusted(
         r: &mut Reader<'_>,
         stdlib: &'static [crate::vm::StdModule],
+        natives: &'static crate::vm::NativeBundle,
         module_cache: Option<Arc<dyn crate::vm::ModuleCache>>,
         host_code: HostCode<'_>,
         max_commit: u64,
     ) -> Res<Vm> {
-        Self::read_snapshot_as(r, stdlib, module_cache, host_code, max_commit, false)
+        Self::read_snapshot_as(
+            r,
+            stdlib,
+            natives,
+            module_cache,
+            host_code,
+            max_commit,
+            false,
+        )
     }
 
     /// [`Vm::read_snapshot`], with the validation walks only if `check`.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn read_snapshot_as(
+    pub fn read_snapshot_as(
         r: &mut Reader<'_>,
         stdlib: &'static [crate::vm::StdModule],
+        natives: &'static crate::vm::NativeBundle,
         module_cache: Option<Arc<dyn crate::vm::ModuleCache>>,
         host_code: HostCode<'_>,
         max_commit: u64,
@@ -3030,6 +3050,7 @@ impl Vm {
                 std_scratch,
                 unpackers,
                 known_modules: &[],
+                natives,
             },
             render: crate::vm::RenderState {
                 missing,
@@ -3253,7 +3274,8 @@ pub(crate) fn rebuild_ok(vm: &Vm, out: Value, nk: Value, nv: Value, j: u64, n: u
 /// cut unless `whole`, and where its whole chars end: what a step that
 /// makes a `str` of a block counts. One copy for every step's check.
 #[inline(never)]
-pub(crate) fn text_chars(t: &[u8], whole: bool) -> Option<(u64, usize)> {
+#[doc(hidden)]
+pub fn text_chars(t: &[u8], whole: bool) -> Option<(u64, usize)> {
     let end = match core::str::from_utf8(t) {
         Ok(_) => t.len(),
         Err(e) if !whole && e.error_len().is_none() => e.valid_up_to(),
@@ -3331,10 +3353,12 @@ fn step_ok(vm: &Vm, o: u8, v: &dyn Fn(usize) -> Value, w: &[u64]) -> bool {
         #[cfg(feature = "json")]
         op::JSON_DUMP => crate::json::dump_text_ok(vm, v(1), v(5), w(1)),
         #[cfg(feature = "unicodedata")]
-        op::UNI_NORM => crate::unicodedata::norm_text_ok(vm, [v(0), v(1), v(2)], &w),
+        op::UNI_NORM => (vm.modules.natives.hooks.norm_text_ok)(vm, [v(0), v(1), v(2)], &w),
         // `kind, i, partials`: an `fsum`'s partials, as many as a step
         // keeps (each item's addition walks them all).
-        op::MATH_FOLD => w(0) != crate::math::FSUM || w(2) <= crate::math::PARTIALS as u64,
+        op::MATH_FOLD => {
+            w(0) != crate::nstep::MATH_FSUM || w(2) <= crate::nstep::MATH_PARTIALS as u64
+        }
         op::STR_FILL | op::STR_JOIN => {
             // `part, its bytes done, out, chars`: what is done of a part
             // was written, and a str's chars are those written. A join
@@ -3502,7 +3526,7 @@ fn step_ok(vm: &Vm, o: u8, v: &dyn Fn(usize) -> Value, w: &[u64]) -> bool {
         }
         op::NUM_TEXT => w(0) == 0 || (w(3) <= 1 << 40 && w(4) <= w(3) && w(7) <= w(3)),
         #[cfg(feature = "datetime")]
-        op::STRPTIME => crate::datetimemod::strptime_state(vm, [v(0), v(1), v(2)], w(0)),
+        op::STRPTIME => (vm.modules.natives.hooks.strptime_state)(vm, [v(0), v(1), v(2)], w(0)),
         op::BYTES => {
             // Any byte job (its kind, then its words): a pass starts at or
             // before its position and its end, the output's bytes counted
@@ -3576,7 +3600,7 @@ fn byte_job_ok(vm: &Vm, v: &dyn Fn(usize) -> Value, w: &dyn Fn(usize) -> u64) ->
                 && (done == 0 || done < len(p) && done <= hi.saturating_sub(lo))
         }
         #[cfg(feature = "struct")]
-        job::STRUCT => crate::structmod::job_ok(vm, v, &w),
+        job::STRUCT => (vm.modules.natives.hooks.struct_job_ok)(vm, v, &w),
         #[cfg(feature = "struct")]
         job::STRIDE if w(W_A + 1) == 1 => {
             use crate::bytes::{R_BYTES, W_O, W_RES};

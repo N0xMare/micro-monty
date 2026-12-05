@@ -191,6 +191,7 @@ fn restore_vm(image: &[u8]) -> Result<(), mm_engine::SnapError> {
     mm_engine::Vm::read_snapshot(
         &mut mm_core::Reader::new(image),
         mm_stdlib::MODULES,
+        &mm_natives::BUNDLE,
         None,
         &mut |_, _, _, _| None,
         COUNT_LIMIT,

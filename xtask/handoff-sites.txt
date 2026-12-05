@@ -47,10 +47,6 @@ crates/mm-engine/src/intops.rs	int_from_bytes	1
 crates/mm-engine/src/matching.rs	match_class	2
 crates/mm-engine/src/matching.rs	match_keys	1
 crates/mm-engine/src/matching.rs	match_step	1
-crates/mm-engine/src/math.rs	fold_seq	1
-crates/mm-engine/src/math.rs	gcd_all	2
-crates/mm-engine/src/math.rs	integer	1
-crates/mm-engine/src/math.rs	real	1
 crates/mm-engine/src/ops.rs	binop_bx	3
 crates/mm-engine/src/ops.rs	binop_in	5
 crates/mm-engine/src/ops.rs	collect	2
@@ -70,8 +66,6 @@ crates/mm-engine/src/ops.rs	setitem	2
 crates/mm-engine/src/ops.rs	slice_span	1
 crates/mm-engine/src/ops.rs	unary	1
 crates/mm-engine/src/ops.rs	view_setop	3
-crates/mm-engine/src/re.rs	group_index	1
-crates/mm-engine/src/re.rs	match_expand	1
 crates/mm-engine/src/set.rs	bulk_go	1
 crates/mm-engine/src/set.rs	bulk_src	1
 crates/mm-engine/src/set.rs	set_hard	1
@@ -87,3 +81,9 @@ crates/mm-engine/src/text.rs	repr	2
 crates/mm-engine/src/text.rs	repr_walk	2
 crates/mm-engine/src/text.rs	str_capped	1
 crates/mm-engine/src/text.rs	stringify	1
+crates/mm-natives/src/math.rs	fold_seq	1
+crates/mm-natives/src/math.rs	gcd_all	2
+crates/mm-natives/src/math.rs	integer	1
+crates/mm-natives/src/math.rs	real	1
+crates/mm-natives/src/re.rs	group_index	1
+crates/mm-natives/src/re.rs	match_expand	1

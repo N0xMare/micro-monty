@@ -2,12 +2,13 @@
 //! `Modules/cmathmodule.c` (PSF licence, see `THIRD_PARTY.md`), special
 //! value tables (C99 Annex G) and `errno` rules included.
 
-use crate::complex::{C, CErr, hypot, quot};
-use crate::libm;
-use crate::ops::sqrt;
-use crate::types::T;
-use crate::vm::{CallArgs, Raised, Vm};
+use crate::libm::{self, hypot};
+use crate::math::MathVm;
 use mm_core::Value;
+use mm_engine::complex::{C, CErr, quot};
+use mm_engine::ops::sqrt;
+use mm_engine::types::T;
+use mm_engine::vm::{CallArgs, Raised, Vm};
 
 const PI: f64 = core::f64::consts::PI;
 const LN2: f64 = core::f64::consts::LN_2;
@@ -25,7 +26,6 @@ const SCALE_UP: i64 = 53;
 const SCALE_DOWN: i64 = -27;
 
 /// The value of one 4-bit special-table code.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn code(c: u8) -> f64 {
     const V: [f64; 15] = [
         0.0,
@@ -48,7 +48,6 @@ fn code(c: u8) -> f64 {
 }
 
 /// `special_type`: the row/column of a special value table.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn st(d: f64) -> usize {
     if d.is_nan() {
         6
@@ -129,7 +128,6 @@ const TABLES: [[u8; 49]; 11] = [
 ];
 
 /// `table[special_type(re)][special_type(im)]`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn special(t: Tab, re: f64, im: f64) -> C {
     let b = TABLES[t as usize][st(re) * 7 + st(im)];
     C {
@@ -138,17 +136,14 @@ fn special(t: Tab, re: f64, im: f64) -> C {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn finite(z: C) -> bool {
     z.re.is_finite() && z.im.is_finite()
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn cs(x: f64, y: f64) -> f64 {
     libm::copysign(x, y)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn neg(z: C) -> C {
     C {
         re: -z.re,
@@ -157,7 +152,6 @@ fn neg(z: C) -> C {
 }
 
 /// `z * i` rotated forward (`(-im, re)`) and back (`(im, -re)`).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn rot(z: C) -> C {
     C {
         re: -z.im,
@@ -165,7 +159,6 @@ fn rot(z: C) -> C {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn unrot(z: C) -> C {
     C {
         re: z.im,
@@ -177,7 +170,6 @@ fn unrot(z: C) -> C {
 /// "math range error".
 type R = Result<C, CErr>;
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_sqrt(z: C) -> C {
     if !finite(z) {
         return special(Tab::Sqrt, z.re, z.im);
@@ -186,7 +178,7 @@ fn c_sqrt(z: C) -> C {
         return C { re: 0.0, im: z.im };
     }
     let (mut ax, ay) = (z.re.abs(), z.im.abs());
-    let ldexp = crate::intops::ldexp;
+    let ldexp = mm_engine::intops::ldexp;
     let s = if ax < f64::MIN_POSITIVE && ay < f64::MIN_POSITIVE {
         ax = ldexp(ax, SCALE_UP);
         ldexp(sqrt(ax + hypot(ax, ldexp(ay, SCALE_UP))), SCALE_DOWN)
@@ -208,7 +200,6 @@ fn c_sqrt(z: C) -> C {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_acos(z: C) -> C {
     if !finite(z) {
         return special(Tab::Acos, z.re, z.im);
@@ -234,7 +225,6 @@ fn c_acos(z: C) -> C {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_acosh(z: C) -> C {
     if !finite(z) {
         return special(Tab::Acosh, z.re, z.im);
@@ -260,7 +250,6 @@ fn c_acosh(z: C) -> C {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_asinh(z: C) -> C {
     if !finite(z) {
         return special(Tab::Asinh, z.re, z.im);
@@ -291,7 +280,6 @@ fn c_asinh(z: C) -> C {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_atanh(z: C) -> R {
     if !finite(z) {
         return Ok(special(Tab::Atanh, z.re, z.im));
@@ -325,7 +313,6 @@ fn c_atanh(z: C) -> R {
 }
 
 /// `cosh` (`hyp = false`) or `sinh` (`hyp = true`).
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_cosh_sinh(z: C, sinh: bool) -> R {
     if !finite(z) {
         let r = if z.re.is_infinite() && z.im.is_finite() && z.im != 0.0 {
@@ -372,7 +359,6 @@ fn c_cosh_sinh(z: C, sinh: bool) -> R {
     range(r)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn range(r: C) -> R {
     if r.re.is_infinite() || r.im.is_infinite() {
         Err(CErr::Range)
@@ -381,7 +367,6 @@ fn range(r: C) -> R {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_exp(z: C) -> R {
     if !finite(z) {
         let r = if z.re.is_infinite() && z.im.is_finite() && z.im != 0.0 {
@@ -410,7 +395,6 @@ fn c_exp(z: C) -> R {
     })
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_log(z: C) -> R {
     if !finite(z) {
         return Ok(special(Tab::Log, z.re, z.im));
@@ -420,7 +404,7 @@ fn c_log(z: C) -> R {
         libm::log(hypot(ax / 2.0, ay / 2.0)) + LN2
     } else if ax < f64::MIN_POSITIVE && ay < f64::MIN_POSITIVE {
         if ax > 0.0 || ay > 0.0 {
-            let ldexp = crate::intops::ldexp;
+            let ldexp = mm_engine::intops::ldexp;
             libm::log(hypot(ldexp(ax, 53), ldexp(ay, 53))) - 53.0 * LN2
         } else {
             return Err(CErr::Dom);
@@ -440,7 +424,6 @@ fn c_log(z: C) -> R {
     })
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_tanh(z: C) -> R {
     if !finite(z) {
         let r = if z.re.is_infinite() && z.im.is_finite() && z.im != 0.0 {
@@ -475,7 +458,6 @@ fn c_tanh(z: C) -> R {
 }
 
 /// `_Py_c_abs`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_abs(z: C) -> Result<f64, CErr> {
     if z.re.is_infinite() || z.im.is_infinite() {
         return Ok(f64::INFINITY);
@@ -493,7 +475,6 @@ fn c_abs(z: C) -> Result<f64, CErr> {
 
 /// The unary functions, by code.
 #[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
 fn unary(f: u8, z: C) -> R {
     match f {
         0 => Ok(c_acos(z)),
@@ -517,10 +498,15 @@ fn unary(f: u8, z: C) -> R {
     }
 }
 
-impl Vm {
+trait CmathVm {
+    fn c_arg(&mut self, v: Value) -> Result<C, Raised>;
+    fn cmath_err(&mut self, e: CErr) -> Raised;
+    fn c_result(&mut self, r: R) -> Result<Value, Raised>;
+}
+
+impl CmathVm for Vm {
     /// A `cmath` argument (`PyComplex_AsCComplex`).
     #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn c_arg(&mut self, v: Value) -> Result<C, Raised> {
         if let Some((re, im)) = self.complex_of(v) {
             return Ok(C { re, im });
@@ -529,7 +515,6 @@ impl Vm {
         Ok(C { re, im: 0.0 })
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn cmath_err(&mut self, e: CErr) -> Raised {
         match e {
             CErr::Dom => self.err(T::ValueError, "math domain error"),
@@ -538,7 +523,6 @@ impl Vm {
     }
 
     #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn c_result(&mut self, r: R) -> Result<Value, Raised> {
         match r {
             Ok(c) => self.new_complex(c.re, c.im),
@@ -575,7 +559,6 @@ unary!(
 );
 
 /// `cmath.log(z[, base])`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn c_log_(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let z = vm.c_arg(vm.arg_o(&a, 0))?;
     let b = vm.arg_o(&a, 1);
@@ -603,14 +586,12 @@ pub(crate) fn c_log_(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `cmath.phase(z)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn c_phase(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let z = vm.c_arg(vm.arg_o(&a, 0))?;
     Ok(Value::float(libm::atan2(z.im, z.re)))
 }
 
 /// `cmath.polar(z)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn c_polar(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let z = vm.c_arg(vm.arg_o(&a, 0))?;
     let phi = libm::atan2(z.im, z.re);
@@ -619,7 +600,6 @@ pub(crate) fn c_polar(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `cmath.rect(r, phi)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn c_rect(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let r = vm.real(vm.arg_o(&a, 0))?;
     let phi = vm.real(vm.arg_o(&a, 1))?;
@@ -648,7 +628,6 @@ pub(crate) fn c_rect(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `cmath.isfinite`/`isinf`/`isnan`, by `k`.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn c_is(vm: &mut Vm, a: &CallArgs, k: u8) -> Result<Value, Raised> {
     let z = vm.c_arg(vm.arg_o(a, 0))?;
     Ok(Value::from_bool(match k {
@@ -658,23 +637,19 @@ fn c_is(vm: &mut Vm, a: &CallArgs, k: u8) -> Result<Value, Raised> {
     }))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn c_isfinite(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     c_is(vm, &a, 0)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn c_isinf(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     c_is(vm, &a, 1)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn c_isnan(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     c_is(vm, &a, 2)
 }
 
 /// `cmath.isclose(a, b, *, rel_tol=1e-09, abs_tol=0.0)`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn c_isclose(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = vm.c_arg(vm.arg_o(&a, 0))?;
     let y = vm.c_arg(vm.arg_o(&a, 1))?;

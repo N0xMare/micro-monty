@@ -5,10 +5,10 @@
 //! index, little-endian), mutated in place, so it is snapshotted with the
 //! rest of the heap. `random.py` holds the API (docs/spec.md §12).
 
-use crate::types::T;
-use crate::vm::{CallArgs, Raised, Vm};
 use alloc::vec::Vec;
 use mm_core::Value;
+use mm_engine::types::T;
+use mm_engine::vm::{CallArgs, Raised, Vm};
 
 const N: usize = 624;
 const M: usize = 397;
@@ -22,7 +22,6 @@ struct Mt {
 }
 
 impl Mt {
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn load(b: &[u8]) -> Option<Mt> {
         if b.len() != STATE_BYTES {
             return None;
@@ -38,7 +37,6 @@ impl Mt {
         })
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn store(&self, b: &mut [u8]) {
         for (c, w) in b.as_chunks_mut::<4>().0.iter_mut().zip(self.mt.iter()) {
             c.copy_from_slice(&w.to_le_bytes());
@@ -48,7 +46,6 @@ impl Mt {
         }
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn init_genrand(&mut self, s: u32) {
         self.mt[0] = s;
         for i in 1..N {
@@ -60,7 +57,6 @@ impl Mt {
         self.index = N;
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn init_by_array(&mut self, key: &[u32]) {
         self.init_genrand(19_650_218);
         let (mut i, mut j) = (1usize, 0usize);
@@ -93,7 +89,6 @@ impl Mt {
         self.mt[0] = 0x8000_0000;
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn next_u32(&mut self) -> u32 {
         const UPPER: u32 = 0x8000_0000;
         const LOWER: u32 = 0x7fff_ffff;
@@ -120,7 +115,6 @@ impl Mt {
         y ^ (y >> 18)
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn random(&mut self) -> f64 {
         let a = self.next_u32() >> 5;
         let b = self.next_u32() >> 6;
@@ -128,7 +122,6 @@ impl Mt {
     }
 
     /// `getrandbits(k)` for `k <= 64`.
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn bits64(&mut self, k: u32) -> u64 {
         if k == 0 {
             return 0;
@@ -144,7 +137,6 @@ impl Mt {
 
 /// Runs `f` on the state in `st` (a `bytes` of the right size), writing
 /// it back afterwards.
-#[cfg_attr(mm_shipped, optimize(size))]
 fn with_state<R>(vm: &mut Vm, st: Value, f: impl FnOnce(&mut Mt) -> R) -> Result<R, Raised> {
     let b = if Vm::is_bytes(st) {
         vm.vslot(st, 0).as_byte_ref()
@@ -165,7 +157,6 @@ fn with_state<R>(vm: &mut Vm, st: Value, f: impl FnOnce(&mut Mt) -> R) -> Result
 }
 
 /// `_mt_new()`: a fresh (unseeded) state.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mt_new(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
     let mut mt = Mt {
         mt: [0; N],
@@ -179,7 +170,6 @@ pub(crate) fn mt_new(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
 
 /// `_mt_seed(state, key)`: `init_by_array` with `key` (bytes, the seed's
 /// magnitude little-endian; empty for 0).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mt_seed(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let key_v = vm.arg_o(&a, 1);
     if !Vm::is_bytes(key_v) {
@@ -208,7 +198,6 @@ pub(crate) fn mt_seed(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `_mt_random(state)`: a float in [0, 1) (`genrand_res53`).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mt_random(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = with_state(vm, vm.arg_o(&a, 0), Mt::random)?;
     Ok(Value::float(x))
@@ -216,7 +205,6 @@ pub(crate) fn mt_random(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `_mt_bits(state, k)`: `getrandbits(k)` (`k >= 0` checked by the
 /// caller): an int for `k <= 64`, else the words as little-endian bytes.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mt_bits(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let k = vm.int_arg(vm.arg_o(&a, 1), "")?;
     let Ok(k) = u64::try_from(k) else {
@@ -252,7 +240,6 @@ pub(crate) fn mt_bits(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `_mt_below(state, n)`: `_randbelow_with_getrandbits(n)` for
 /// `0 < n < 2**63`.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mt_below(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let n = vm.int_arg(vm.arg_o(&a, 1), "")?;
     let Ok(n) = u64::try_from(n) else {
@@ -274,7 +261,6 @@ pub(crate) fn mt_below(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `_mt_getstate(state)`: the 624 words and the index, as a tuple.
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mt_getstate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (words, index) = with_state(vm, vm.arg_o(&a, 0), |mt| (mt.mt, mt.index))?;
     let mut items = Vec::with_capacity(N + 1);
@@ -287,7 +273,6 @@ pub(crate) fn mt_getstate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `_mt_setstate(state, words)`: 625 ints, already checked (each word
 /// below 2**64, truncated to 32 bits; the index in 0..=624).
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn mt_setstate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let Some(items) = vm.seq_items(vm.arg_o(&a, 1)) else {
         return Err(vm.err(T::TypeError, "state vector must be a tuple"));

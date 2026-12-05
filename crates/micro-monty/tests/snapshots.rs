@@ -1542,6 +1542,7 @@ fn untaken_completion_text_survives_collection_and_restore() {
     let mut restored = Vm::read_snapshot(
         &mut mm_core::Reader::new(&snapshot),
         &[],
+        &mm_natives::BUNDLE,
         None,
         &mut |_, _, _, _| None,
         limit,
@@ -1591,6 +1592,7 @@ fn module_catalog_storage_is_budgeted_before_creation_and_restore() {
         Vm::read_snapshot(
             &mut Reader::new(&snapshot),
             &MODULES,
+            &mm_natives::BUNDLE,
             None,
             &mut |_, _, _, _| None,
             3 << 20
@@ -1600,6 +1602,7 @@ fn module_catalog_storage_is_budgeted_before_creation_and_restore() {
     let restored = Vm::read_snapshot(
         &mut Reader::new(&snapshot),
         &MODULES,
+        &mm_natives::BUNDLE,
         None,
         &mut |_, _, _, _| None,
         limit,

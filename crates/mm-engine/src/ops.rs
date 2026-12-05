@@ -84,7 +84,8 @@ pub(crate) fn iter_type(k: u64) -> T {
 
 /// The fractional part of `x` (`x - trunc(x)`); NaN for non-finite `x`.
 #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-pub(crate) fn fract(x: f64) -> f64 {
+#[doc(hidden)]
+pub fn fract(x: f64) -> f64 {
     if !x.is_finite() {
         return f64::NAN;
     }
@@ -101,7 +102,8 @@ pub(crate) fn fract(x: f64) -> f64 {
 }
 
 /// `floor(x)` for finite `x`.
-pub(crate) fn floor(x: f64) -> f64 {
+#[doc(hidden)]
+pub fn floor(x: f64) -> f64 {
     if !x.is_finite() || x.abs() >= 4_503_599_627_370_496.0 {
         return x;
     }
@@ -117,7 +119,8 @@ pub(crate) fn floor(x: f64) -> f64 {
 /// Correctly rounded square root (bit-by-bit on the mantissa).
 // Out of line: LLVM inlines it into each of its callers otherwise.
 #[inline(never)]
-pub(crate) fn sqrt(x: f64) -> f64 {
+#[doc(hidden)]
+pub fn sqrt(x: f64) -> f64 {
     if x.is_nan() || x < 0.0 {
         return f64::NAN;
     }
@@ -203,54 +206,30 @@ pub(crate) fn heap_sort_by<X>(v: &mut [X], less: impl Fn(&X, &X) -> bool) {
     }
 }
 
-/// `x ** y` for floats: exact squaring for integral exponents, `sqrt` for
-/// halves, and `exp(y ln x)` otherwise.
-pub(crate) fn powf(x: f64, y: f64) -> f64 {
-    if y == 0.5 && x >= 0.0 && x.is_finite() {
-        // `+ 0.0`: C's `pow(-0.0, 0.5)` is `+0.0`, `sqrt(-0.0)` is not.
-        return sqrt(x) + 0.0;
-    }
-    crate::libm::pow(x, y)
-}
-
-/// C99 `pow` for a zero or non-finite operand (both not NaN, `y != 0`,
-/// `x != 1`).
-#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-pub(crate) fn powf_special(x: f64, y: f64) -> f64 {
-    let yint = crate::libm::rint(y) == y;
-    let odd = yint && y.abs() < 9.007_199_254_740_992e15 && float_divmod(y, 2.0).1 != 0.0;
-    if y.is_infinite() {
-        let ax = x.abs();
-        return if ax == 1.0 {
-            1.0
-        } else if (ax < 1.0) == (y > 0.0) {
-            0.0
-        } else {
-            f64::INFINITY
-        };
-    }
-    if x == 0.0 {
-        return if y > 0.0 {
-            if odd { x } else { 0.0 }
-        } else if odd {
-            crate::libm::copysign(f64::INFINITY, x)
-        } else {
-            f64::INFINITY
-        };
-    }
-    // x is infinite.
-    let neg = x < 0.0 && odd;
-    let r = if y > 0.0 { f64::INFINITY } else { 0.0 };
-    if neg { -r } else { r }
+/// IEEE `copysign(x, y)` without calling into `libm`.
+#[inline]
+pub(crate) fn copysign(x: f64, y: f64) -> f64 {
+    f64::from_bits((x.to_bits() & !(1 << 63)) | (y.to_bits() & (1 << 63)))
 }
 
 impl Vm {
+    /// `x ** y` for floats: exact squaring for integral exponents, `sqrt` for
+    /// halves, and `exp(y ln x)` otherwise.
+    pub(crate) fn powf(&self, x: f64, y: f64) -> f64 {
+        if y == 0.5 && x >= 0.0 && x.is_finite() {
+            // `+ 0.0`: C's `pow(-0.0, 0.5)` is `+0.0`, `sqrt(-0.0)` is not.
+            return sqrt(x) + 0.0;
+        }
+        (self.modules.natives.hooks.powf)(x, y)
+    }
+
     // ------------------------------------------------------ truthiness
 
     /// `bool(v)`.
     #[inline]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn truthy(&self, v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn truthy(&self, v: Value) -> bool {
         if v == Value::TRUE {
             return true;
         }
@@ -382,13 +361,8 @@ impl Vm {
     /// `a <op> b`, or the in-place form (lists extend in place), all at
     /// once: for callers that cannot hand the rest to steps.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn binop(
-        &mut self,
-        op: BinOp,
-        a: Value,
-        b: Value,
-        inplace: bool,
-    ) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn binop(&mut self, op: BinOp, a: Value, b: Value, inplace: bool) -> Result<Value, Raised> {
         self.binop_in(op, a, b, inplace, false)
     }
 
@@ -1022,7 +996,7 @@ impl Vm {
                         return Err(self.err(T::ZeroDivisionError, "zero to a negative power"));
                     }
                     #[allow(clippy::cast_precision_loss, reason = "float power")]
-                    return Ok(Value::float(powf(x as f64, y as f64)));
+                    return Ok(Value::float(self.powf(x as f64, y as f64)));
                 }
                 let mut acc: i64 = 1;
                 let mut base = x;
@@ -1108,7 +1082,7 @@ impl Vm {
                 if x < 0.0 && x.is_finite() && y.is_finite() && fract(y) != 0.0 {
                     return self.real_pow_complex(x, y);
                 }
-                let r = powf(x, y);
+                let r = self.powf(x, y);
                 if r.is_infinite() && x.is_finite() && y.is_finite() {
                     // CPython raises `OverflowError(ERANGE, strerror)`.
                     let errno = self.new_int(34)?;
@@ -1123,7 +1097,10 @@ impl Vm {
         Ok(Value::float(r))
     }
 
-    /// Unary `-`, `+`, `~`.
+    /// Unary `-`, `+`, `~`. Out of line: inlining its bigint/complex/format
+    /// paths into `Vm::dispatch` inflates Wasm register pressure and spills the
+    /// linear-memory base under Cranelift.
+    #[inline(never)]
     pub(crate) fn unary(&mut self, op: u8, v: Value) -> Result<Value, Raised> {
         use mm_compile::bytecode::op as o;
         if op == o::POS && Vm::is_heap_int(v) {
@@ -1137,6 +1114,13 @@ impl Vm {
                 _ => self.new_int(!i),
             };
         }
+        if let Some(f) = v.as_float() {
+            return match op {
+                o::NEG => Ok(Value::float(-f)),
+                o::POS => Ok(v),
+                _ => Err(self.err(T::TypeError, "bad operand type for unary ~: 'float'")),
+            };
+        }
         if let Some(b) = self.big_of(v) {
             // Byte work on a long int (C4; only `op_unary` calls this).
             if self.stop_before() {
@@ -1148,13 +1132,6 @@ impl Vm {
                 _ => b.not(),
             };
             return self.new_big(&r);
-        }
-        if let Some(f) = v.as_float() {
-            return match op {
-                o::NEG => Ok(Value::float(-f)),
-                o::POS => Ok(v),
-                _ => Err(self.err(T::TypeError, "bad operand type for unary ~: 'float'")),
-            };
         }
         if let Some((re, im)) = self.complex_of(v)
             && op != o::INVERT
@@ -2513,7 +2490,7 @@ impl Vm {
                 ))
             }
             #[cfg(feature = "re")]
-            T::Match => crate::re::match_item(self, obj, key),
+            T::Match => (self.modules.natives.hooks.match_item)(self, obj, key),
             T::type_ if !Vm::is_class(obj) => {
                 // `list[int]`: a `types.GenericAlias`, built in Python.
                 if self
@@ -3452,7 +3429,8 @@ impl Vm {
     }
 
     /// Every item of an iterable.
-    pub(crate) fn collect(&mut self, v: Value) -> Result<NativeValues, Raised> {
+    #[doc(hidden)]
+    pub fn collect(&mut self, v: Value) -> Result<NativeValues, Raised> {
         /// Items per fuel charge; capacity is admitted before every growth.
         const CHUNK: usize = 1024;
         let seq = if v.is_obj_kind(ty::TUPLE as u8) {
@@ -3851,7 +3829,7 @@ impl Vm {
             _ if obj.is_obj_kind(ty::EXC as u8) => self.exc_attr(obj, name)?,
             (T::traceback, _) => self.traceback_attr(obj, n)?,
             #[cfg(feature = "re")]
-            (T::Match, _) => crate::re::match_attr(self, obj, n)?,
+            (T::Match, _) => (self.modules.natives.hooks.match_attr)(self, obj, n)?,
             (T::TextIOWrapper, "name") => {
                 let err = self.stream_of(obj) == Some(crate::vm::Stream::Stderr);
                 Some(self.new_str(if err { "<stderr>" } else { "<stdout>" })?)
@@ -4250,7 +4228,8 @@ impl Vm {
 }
 
 /// Python's float `divmod`.
-pub(crate) fn float_divmod(vx: f64, wx: f64) -> (f64, f64) {
+#[doc(hidden)]
+pub fn float_divmod(vx: f64, wx: f64) -> (f64, f64) {
     let mut m = vx % wx;
     let mut div = (vx - m) / wx;
     if m == 0.0 {

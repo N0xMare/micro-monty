@@ -13,6 +13,9 @@
 
 #![no_std]
 
+// Feature flags in Cargo.toml forward `mod-*` to `mm-natives/*`.
+use mm_natives as _;
+
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 
 /// The enabled `mod-*` features as a bitmask, in `Cargo.toml` order (part

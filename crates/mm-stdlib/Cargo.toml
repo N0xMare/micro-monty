@@ -13,6 +13,7 @@ categories = ["compilers", "no-std"]
 
 [dependencies]
 mm-engine.workspace = true
+mm-natives.workspace = true
 
 # The Python modules (python/) are compiled at build time.
 [build-dependencies]
@@ -37,11 +38,11 @@ default = []
 # region 1), not linked in.
 host-bundle = ["mm-engine/host-bundle"]
 mod-json = ["mm-engine/json"]
-mod-re = ["mm-engine/re"]
+mod-re = ["mm-natives/re"]
 mod-collections = ["mod-heapq", "mod-abc"]
 mod-itertools = []
 mod-functools = ["mod-collections"]
-mod-datetime = ["mm-engine/datetime", "mod-time", "mod-re", "mod-warnings", "mod-operator"]
+mod-datetime = ["mm-natives/datetime", "mod-time", "mod-re", "mod-warnings", "mod-operator"]
 mod-time = ["mod-operator"]
 mod-os = ["mod-operator"]
 mod-pathlib = ["mod-os", "mod-fnmatch"]
@@ -57,7 +58,7 @@ mod-logging = ["mod-time", "mod-traceback", "mod-re", "mod-string"]
 mod-urllib = ["mod-collections", "mod-functools", "mod-re"]
 mod-shlex = ["mod-io", "mod-collections"]
 mod-difflib = ["mod-heapq", "mod-collections", "mod-types", "mod-re"]
-mod-struct = ["mm-engine/struct", "mod-operator"]
+mod-struct = ["mm-natives/struct", "mod-operator"]
 mod-html = ["mod-re"]
 # A slim ElementTree with its own parser (codemode census: 18 of 1,722
 # solutions import it).
@@ -82,23 +83,23 @@ mod-contextvars = []
 # Over the own parser (owner request, 2026-11-07; 3 of 2,841 recorded real cells).
 # Opt-in in micro-monty: about 48 KB of `hello.wasm`, mostly the native
 # node builder.
-mod-ast = ["mm-engine/ast", "mod-warnings"]
+mod-ast = ["mm-natives/ast", "mod-warnings"]
 # Over the own lexer (owner request, 2026-11-07; 2 of 2,841 recorded real
 # cells); `token` comes with it.
-mod-tokenize = ["mm-engine/tokenize", "mod-collections"]
+mod-tokenize = ["mm-natives/tokenize", "mod-collections"]
 # Opt-in in micro-monty; mm-cli enables them.
 # uuid, unicodedata and html.entities, the named-reference table (docs/spec.md §12).
 mod-uuid = ["mod-os", "mod-time", "mod-hashlib", "mod-random"]
 mod-html-entities = ["mod-html"]
-mod-unicodedata = ["mm-engine/unicodedata"]
-mod-random = ["mm-engine/random", "mod-hashlib", "mod-bisect", "mod-itertools", "mod-operator"]
+mod-unicodedata = ["mm-natives/unicodedata"]
+mod-random = ["mm-natives/random", "mod-hashlib", "mod-bisect", "mod-itertools", "mod-operator"]
 mod-asyncio = ["mm-engine/asyncio"]
 # Its natives only: `complex` is core.
-mod-cmath = ["mm-engine/cmath"]
+mod-cmath = ["mm-natives/cmath"]
 mod-typing = ["mod-collections", "mod-functools"]
 mod-base64 = ["mod-binascii"]
-mod-binascii = ["mm-engine/binascii"]
-mod-hashlib = ["mm-engine/hashlib", "mod-operator"]
+mod-binascii = ["mm-natives/binascii"]
+mod-hashlib = ["mm-natives/hashlib", "mod-operator"]
 mod-dataclasses = ["mod-copy"]
 mod-operator = []
 mod-copy = []

@@ -1280,35 +1280,39 @@ fn pred(
     a: &CallArgs,
     name: &str,
     kind: i64,
-    f: fn(char) -> bool,
+    f: fn(&Vm, char) -> bool,
 ) -> Result<Value, Raised> {
     let v = this_value(vm, a, name)?;
     // One look at the text: short ones are tested at once.
     let b = vm.str_bytes_hot(v);
     if let [c @ 0..=127] = *b {
-        return Ok(Value::from_bool(f(char::from(c))));
+        return Ok(Value::from_bool(f(vm, char::from(c))));
     }
     let n = b.len();
     if (n / CHAR_UNIT) as u64 >= BIG {
         return scan_big(vm, v, v, kind, 0, n);
     }
-    let r = !b.is_empty() && core::str::from_utf8(b).is_ok_and(|s| s.chars().all(f));
+    let r = !b.is_empty() && core::str::from_utf8(b).is_ok_and(|s| s.chars().all(|c| f(vm, c)));
     vm.burn_bytes(n);
     Ok(Value::from_bool(r))
 }
 
 pub(crate) fn isdigit(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isdigit", sk::DIGIT, crate::text::is_digit)
+    pred(vm, &a, "isdigit", sk::DIGIT, |_, c| {
+        crate::text::is_digit(c)
+    })
 }
 
 pub(crate) fn isdecimal(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isdecimal", sk::DECIMAL, |c| {
+    pred(vm, &a, "isdecimal", sk::DECIMAL, |_, c| {
         crate::text::is_decimal(c as u32)
     })
 }
 
 pub(crate) fn isnumeric(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isnumeric", sk::NUMERIC, crate::text::is_numeric)
+    pred(vm, &a, "isnumeric", sk::NUMERIC, |_, c| {
+        crate::text::is_numeric(c)
+    })
 }
 
 pub(crate) fn isalpha(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
@@ -1338,7 +1342,7 @@ pub(crate) fn isalnum(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 pub(crate) fn isspace(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isspace", sk::SPACE, is_space)
+    pred(vm, &a, "isspace", sk::SPACE, |_, c| is_space(c))
 }
 
 pub(crate) fn isprintable(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
@@ -1625,22 +1629,22 @@ fn is_title(c: char) -> bool {
 /// the `unicodedata` tables, approximated from `core`'s without them.
 #[cfg(feature = "unicodedata")]
 mod ucd {
-    use crate::unicodedata::category_of;
+    use crate::vm::Vm;
     use alloc::string::String;
 
     /// `str.isalpha`: Lu, Ll, Lt, Lm, Lo.
-    pub(super) fn alpha(c: char) -> bool {
+    pub(super) fn alpha(vm: &Vm, c: char) -> bool {
         if c.is_ascii() {
             return c.is_ascii_alphabetic();
         }
-        category_of(u32::from(c)).starts_with('L')
+        (vm.modules.natives.hooks.ucd_category)(u32::from(c)).starts_with('L')
     }
 
-    pub(super) fn alnum(c: char) -> bool {
+    pub(super) fn alnum(vm: &Vm, c: char) -> bool {
         if c.is_ascii() {
             return c.is_ascii_alphanumeric();
         }
-        alpha(c) || crate::text::is_numeric(c)
+        alpha(vm, c) || crate::text::is_numeric(c)
     }
 
     pub(super) fn title(c: char, out: &mut String) -> bool {
@@ -1867,13 +1871,14 @@ mod ucd {
 
 #[cfg(not(feature = "unicodedata"))]
 mod ucd {
+    use crate::vm::Vm;
     use alloc::string::String;
 
-    pub(super) fn alpha(c: char) -> bool {
+    pub(super) fn alpha(_: &Vm, c: char) -> bool {
         c.is_alphabetic()
     }
 
-    pub(super) fn alnum(c: char) -> bool {
+    pub(super) fn alnum(_: &Vm, c: char) -> bool {
         c.is_alphanumeric()
     }
 
@@ -4217,8 +4222,8 @@ fn scan_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
             sk::DIGIT => crate::text::is_digit(c),
             sk::DECIMAL => crate::text::is_decimal(c as u32),
             sk::NUMERIC => crate::text::is_numeric(c),
-            sk::ALPHA => ucd::alpha(c),
-            sk::ALNUM => ucd::alnum(c),
+            sk::ALPHA => ucd::alpha(vm, c),
+            sk::ALNUM => ucd::alnum(vm, c),
             sk::SPACE => is_space(c),
             sk::PRINTABLE => crate::text::is_printable(c),
             sk::IDENTIFIER if i == 0 && x == 0 => c == '_' || crate::text::xid_start(c),
@@ -4385,83 +4390,46 @@ fn scan_big(
     walk(vm, op::STR_SCAN, [s, sub, kv, Value::NONE], w)
 }
 
-#[cfg(all(test, feature = "unicodedata"))]
-mod tests {
+#[cfg(feature = "unicodedata")]
+#[doc(hidden)]
+pub mod unicode_16_test {
+    //! Helpers exposed for `mm-natives`'s Unicode 16 case-table checks.
     use super::{
         Case, case_after_16, class, ignorable_after_16, is_lower, is_upper, recase, sigma_probe,
         uncased_in_16,
     };
-    use crate::unicodedata::category_of;
-    use alloc::format;
+    use alloc::string::String;
 
-    /// `core`'s case tables may be newer than Unicode 16 (CPython 3.14's):
-    /// every code point they case is assigned in 16.0 unless
-    /// `uncased_in_16` lists it, each listed one is unassigned there, a
-    /// code point maps to one of them only if `case_after_16` lists it, and
-    /// every Ll and Lu is lower and upper case here.
-    #[test]
-    fn case_tables_are_unicode_16() {
-        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
-            let cat = category_of(u32::from(c));
-            let cased = c.is_lowercase()
-                || c.is_uppercase()
-                || c.to_lowercase().ne(core::iter::once(c))
-                || c.to_uppercase().ne(core::iter::once(c));
-            let at = u32::from(c);
-            if uncased_in_16(c) {
-                assert_eq!(cat, "Cn", "U+{at:04X} is assigned in Unicode 16");
-            } else if cased {
-                assert_ne!(cat, "Cn", "U+{at:04X} is cased by core only");
-            }
-            let to_new = c.to_lowercase().any(uncased_in_16) || c.to_uppercase().any(uncased_in_16);
-            assert!(
-                !to_new || case_after_16(c),
-                "U+{at:04X} maps to a code point new after 16"
-            );
-            assert!(
-                !case_after_16(c) || uncased_in_16(c) || to_new,
-                "U+{at:04X} need not be listed"
-            );
-            assert!(cat != "Ll" || is_lower(c), "U+{at:04X} is Ll");
-            assert!(cat != "Lu" || is_upper(c), "U+{at:04X} is Lu");
-        }
+    /// Expose `uncased_in_16` for UCD verification.
+    pub fn is_uncased_in_16(c: char) -> bool {
+        uncased_in_16(c)
     }
-
-    /// `Σ`'s Final_Sigma context reads Unicode 16's classes on every code
-    /// point: one unassigned there is neither cased nor case-ignorable,
-    /// Lu, Ll and Lt are cased, Mn, Me, Cf, Lm and Sk ignorable, and
-    /// `ignorable_after_16` lists only code points `core` makes ignorable.
-    /// `lower` and the stepped maps decide `ς` from these.
-    #[test]
-    fn final_sigma_is_unicode_16() {
-        let (mut cache, mut misses) = ([(0u32, 0u8); 64], 0u64);
-        let low = |s: &str| recase(s, 0, &mut |_, _| Case::Lower);
-        for c in (0x80..=0x10_FFFF).filter_map(char::from_u32) {
-            let (cat, at) = (category_of(u32::from(c)), u32::from(c));
-            let (ign, cased) = class(c, &mut cache, &mut misses);
-            match cat {
-                "Cn" => assert!(!ign && !cased, "U+{at:04X} is unassigned in Unicode 16"),
-                "Lu" | "Ll" | "Lt" => assert!(cased && !ign, "U+{at:04X} is cased"),
-                "Mn" | "Me" | "Cf" | "Lm" | "Sk" => assert!(ign, "U+{at:04X} is ignorable"),
-                _ => {}
-            }
-            if ignorable_after_16(c) {
-                assert!(
-                    cat == "Cn" && !uncased_in_16(c) && sigma_probe(&['A', c, 'Σ']),
-                    "U+{at:04X} need not be listed"
-                );
-            }
-            let (before, between) = (low(&format!("{c}Σ")), low(&format!("A{c}Σ")));
-            assert_eq!(before.ends_with('ς'), cased, "U+{at:04X} before Σ");
-            assert_eq!(
-                between.ends_with('ς'),
-                ign || cased,
-                "U+{at:04X} between A and Σ"
-            );
-        }
-        assert_eq!(low("\u{295}Σ"), "\u{295}ς");
-        assert_eq!(low("A\u{1acf}Σ"), "a\u{1acf}σ");
-        assert_eq!(low("ΣAΣ'Σ.b"), "σaσ'σ.b");
-        assert_eq!(low("AΣ'.Σ :"), "aσ'.ς :");
+    /// Expose `case_after_16` for UCD verification.
+    pub fn is_case_after_16(c: char) -> bool {
+        case_after_16(c)
+    }
+    /// Expose `ignorable_after_16` for UCD verification.
+    pub fn is_ignorable_after_16(c: char) -> bool {
+        ignorable_after_16(c)
+    }
+    /// Expose `is_lower` for UCD verification.
+    pub fn char_is_lower(c: char) -> bool {
+        is_lower(c)
+    }
+    /// Expose `is_upper` for UCD verification.
+    pub fn char_is_upper(c: char) -> bool {
+        is_upper(c)
+    }
+    /// Expose `class` for UCD verification.
+    pub fn char_class(c: char, cache: &mut [(u32, u8); 64], misses: &mut u64) -> (bool, bool) {
+        class(c, cache, misses)
+    }
+    /// Expose `sigma_probe` for UCD verification.
+    pub fn probe_sigma(cs: &[char]) -> bool {
+        sigma_probe(cs)
+    }
+    /// Expose `recase(..., Case::Lower)` for UCD verification.
+    pub fn lower_str(s: &str) -> String {
+        recase(s, 0, &mut |_, _| Case::Lower)
     }
 }

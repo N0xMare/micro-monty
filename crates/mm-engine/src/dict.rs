@@ -483,7 +483,8 @@ pub(crate) const MAX_CAP: usize = mm_core::MAX_OBJECT_BYTES as usize / 32;
 impl Vm {
     /// [`Vm::new_dict_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
-    pub(crate) fn new_dict(&mut self) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_dict(&mut self) -> Result<Value, Raised> {
         self.new_dict_hot()
     }
 
@@ -769,7 +770,8 @@ impl Vm {
     }
 
     /// Live `(key, value)` pairs in order.
-    pub(crate) fn dict_items_vec(&self, d: Value) -> Vec<(Value, Value)> {
+    #[doc(hidden)]
+    pub fn dict_items_vec(&self, d: Value) -> Vec<(Value, Value)> {
         let Some(dv) = d.as_obj().and_then(|r| self.dv(r)) else {
             return Vec::new();
         };
@@ -1799,7 +1801,8 @@ impl Vm {
     /// `d[k] = v`. Out of line: a wrapper of `dict_store`, it was inlined
     /// at `Vm::dispatch`'s three calls and cost the loop bench 3.8% Ir [M].
     #[inline(never)]
-    pub(crate) fn dict_set(&mut self, d: Value, k: Value, v: Value) -> Result<(), Raised> {
+    #[doc(hidden)]
+    pub fn dict_set(&mut self, d: Value, k: Value, v: Value) -> Result<(), Raised> {
         let h = self.key_hash(k)?;
         self.dict_store(d, k, h, v, NOT_TOP)
     }

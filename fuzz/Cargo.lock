@@ -339,6 +339,7 @@ dependencies = [
  "mm-compile",
  "mm-core",
  "mm-engine",
+ "mm-natives",
  "mm-parse",
  "mm-stdlib",
 ]
@@ -369,9 +370,20 @@ dependencies = [
  "mm-compile",
  "mm-core",
  "mm-engine",
+ "mm-natives",
  "mm-parse",
  "mm-stdlib",
  "mm-wasm-abi",
+]
+
+[[package]]
+name = "mm-natives"
+version = "0.0.4"
+dependencies = [
+ "mm-compile",
+ "mm-core",
+ "mm-engine",
+ "mm-parse",
 ]
 
 [[package]]
@@ -390,6 +402,7 @@ version = "0.0.4"
 dependencies = [
  "mm-compile",
  "mm-engine",
+ "mm-natives",
  "mm-parse",
 ]
 

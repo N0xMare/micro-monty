@@ -16,6 +16,7 @@ mm-parse = { path = "../crates/mm-parse" }
 # The opt-in modules too: `memory_bound` probes `ast` and `unicodedata`.
 micro-monty = { path = "../crates/micro-monty", features = ["mod-ast", "mod-unicodedata"] }
 mm-engine = { path = "../crates/mm-engine" }
+mm-natives = { path = "../crates/mm-natives", default-features = false }
 mm-stdlib = { path = "../crates/mm-stdlib" }
 mm-wasm-abi = { path = "../crates/mm-wasm-abi" }
 

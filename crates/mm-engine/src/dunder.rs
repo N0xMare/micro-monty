@@ -92,7 +92,8 @@ impl Vm {
 
     /// Calls dunder `name` of user object `v` as a builtin or a VM
     /// operation (the request marker), or `None` if it does not define it.
-    pub(crate) fn dunder_call(
+    #[doc(hidden)]
+    pub fn dunder_call(
         &mut self,
         v: Value,
         name: Dn,
