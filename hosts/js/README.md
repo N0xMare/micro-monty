@@ -152,7 +152,7 @@ immediately, even if their handles have not been disposed.
 const rt = await Runtime.create(bytes, { sessionsPerInstance: 16 });
 ```
 
-What it buys: the instance's fixed part (the 320 KiB shadow stack, the data
+What it buys: the instance's fixed part (the 256 KiB shadow stack, the data
 segments, the allocator's slack) is paid once per K sessions. An idle session
 costs about 1.57 MB of linear memory alone in an instance and about 0.1 MB as
 one more session in a shared one [M]. That memory is reserved, not resident:

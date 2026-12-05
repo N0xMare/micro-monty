@@ -39,6 +39,7 @@ pub(crate) const MARK: u8 = 201;
 pub(crate) const MARK_CLASS: u8 = 202;
 
 /// Precedence levels for [`Parser::pratt`].
+const P_EXPR: u8 = 0;
 const P_OR: u8 = 1;
 const P_AND: u8 = 2;
 const P_NOT: u8 = 3;
@@ -1606,26 +1607,20 @@ impl<'s, 'a> Parser<'s, 'a> {
                     let ns = self.start();
                     let name = self.name()?;
                     let ann = if annotations && self.eat(T::Colon) {
-                        let e = self.expression()?;
-                        self.tree.then(|| Box::new(e))
+                        self.param_ann()?
                     } else {
                         None
                     };
                     // The parameter ends before its default.
                     let ppos = self.tree_pos(self.span(ns));
                     let default = if self.eat(T::Equal) {
-                        Some(Box::new(self.expression()?))
+                        Some(self.expr_box()?)
                     } else {
                         None
                     };
-                    if star {
+                    let list = if star {
                         bare_star = None;
-                        p.kwonly.push(Param {
-                            name,
-                            default,
-                            ann,
-                            pos: ppos,
-                        });
+                        &mut p.kwonly
                     } else {
                         if default.is_some() {
                             seen_default = true;
@@ -1636,13 +1631,14 @@ impl<'s, 'a> Parser<'s, 'a> {
                                 t.e,
                             ));
                         }
-                        p.args.push(Param {
-                            name,
-                            default,
-                            ann,
-                            pos: ppos,
-                        });
-                    }
+                        &mut p.args
+                    };
+                    list.push(Param {
+                        name,
+                        default,
+                        ann,
+                        pos: ppos,
+                    });
                 }
                 _ => return Err(self.fail()),
             }
@@ -1654,6 +1650,17 @@ impl<'s, 'a> Parser<'s, 'a> {
             return Err(self.err_at("named arguments must follow bare *", t.s, t.e));
         }
         Ok(p)
+    }
+
+    #[inline(never)]
+    fn expr_box(&mut self) -> R<Box<Expr>> {
+        Ok(Box::new(self.expression()?))
+    }
+
+    #[inline(never)]
+    fn param_ann(&mut self) -> R<Option<Box<Expr>>> {
+        let e = self.expression()?;
+        Ok(self.tree.then(|| Box::new(e)))
     }
 
     #[inline(never)]
@@ -2282,15 +2289,7 @@ impl<'s, 'a> Parser<'s, 'a> {
     /// Counts one level of nesting (see [`Parser::enter`]).
     fn expression(&mut self) -> R<Expr> {
         self.enter()?;
-        let r = if self.cur() == T::Lambda {
-            self.lambda()
-        } else {
-            let s = self.start();
-            match self.pratt(P_OR) {
-                Ok(body) if self.cur() == T::If => self.if_exp(s, body),
-                r => r,
-            }
-        };
+        let r = self.pratt(P_EXPR);
         self.leave();
         r
     }
@@ -2370,14 +2369,24 @@ impl<'s, 'a> Parser<'s, 'a> {
     fn lambda(&mut self) -> R<Expr> {
         let s = self.bump().s;
         let params = self.params(T::Colon, false)?;
+        self.lambda_body(s, params)
+    }
+
+    #[inline(never)]
+    fn lambda_body(&mut self, s: u32, params: Box<Params>) -> R<Expr> {
         self.expect(T::Colon)?;
         if self.cur() == T::Yield {
             return Err(self.fail());
         }
         let body = self.expression()?;
+        Ok(self.build_lambda(s, params, body))
+    }
+
+    #[inline(never)]
+    fn build_lambda(&self, s: u32, params: Box<Params>, body: Expr) -> Expr {
         let pos = self.span(s);
         let bpos = body.pos;
-        Ok(Expr::new(
+        Expr::new(
             ExprKind::Lambda(Box::new(FuncDef {
                 name: "<lambda>".into(),
                 params,
@@ -2391,7 +2400,7 @@ impl<'s, 'a> Parser<'s, 'a> {
                 returns: None,
             })),
             pos,
-        ))
+        )
     }
 
     /// `disjunction` (CPython's `or_test`).
@@ -2412,6 +2421,9 @@ impl<'s, 'a> Parser<'s, 'a> {
     /// so bare atoms pay no postfix stack locals.
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn pratt(&mut self, min: u8) -> R<Expr> {
+        if min == P_EXPR && self.cur() == T::Lambda {
+            return self.lambda();
+        }
         let s = self.start();
         let mut left = if min <= P_NOT && self.cur() == T::Not {
             self.not_expr()?
@@ -2435,20 +2447,28 @@ impl<'s, 'a> Parser<'s, 'a> {
                 if prec < min {
                     break;
                 }
-                self.bump();
-                let right = self.pratt(prec + 1)?;
-                left = self.binop(s, left, op, right);
+                left = self.binop_rhs(s, left, op, prec)?;
             } else if min <= P_CMP && cmp_start(k, self.peek(1).k) {
                 left = self.compare(s, left)?;
             } else if min <= P_AND && k == T::And {
                 left = self.boolop(s, left, T::And, P_NOT)?;
             } else if min <= P_OR && k == T::Or {
                 left = self.boolop(s, left, T::Or, P_AND)?;
+            } else if min == P_EXPR && k == T::If {
+                left = self.if_exp(s, left)?;
+                break;
             } else {
                 break;
             }
         }
         Ok(left)
+    }
+
+    #[inline(never)]
+    fn binop_rhs(&mut self, s: u32, left: Expr, op: BinOp, prec: u8) -> R<Expr> {
+        self.bump();
+        let right = self.pratt(prec + 1)?;
+        Ok(self.binop(s, left, op, right))
     }
 
     #[inline(never)]
@@ -2876,29 +2896,30 @@ impl<'s, 'a> Parser<'s, 'a> {
                 self.bump();
                 Ok(c(int_const(self.text(t)), self))
             }
-            T::Float | T::Complex => {
-                self.bump();
-                let text: String = self
-                    .text(t)
-                    .chars()
-                    .filter(|&ch| !matches!(ch, '_' | 'j' | 'J'))
-                    .collect();
-                let v = text.parse::<f64>().unwrap_or(f64::INFINITY);
-                Ok(c(
-                    if t.k == T::Float {
-                        Const::Float(v)
-                    } else {
-                        Const::Complex(v)
-                    },
-                    self,
-                ))
-            }
+            T::Float | T::Complex => Ok(self.float_atom(t)),
             T::Str | T::FStart => self.strings(),
             T::LPar => self.paren(),
             T::LSqb => self.list(),
             T::LBrace => self.brace(),
             _ => Err(self.fail()),
         }
+    }
+
+    #[inline(never)]
+    fn float_atom(&mut self, t: Tok) -> Expr {
+        self.bump();
+        let text: String = self
+            .text(t)
+            .chars()
+            .filter(|&ch| !matches!(ch, '_' | 'j' | 'J'))
+            .collect();
+        let v = text.parse::<f64>().unwrap_or(f64::INFINITY);
+        let k = if t.k == T::Float {
+            Const::Float(v)
+        } else {
+            Const::Complex(v)
+        };
+        Expr::new(ExprKind::Const(k), self.lines.pos(t.s, t.e))
     }
 
     #[inline(never)]
@@ -2945,41 +2966,71 @@ impl<'s, 'a> Parser<'s, 'a> {
         }
     }
 
-    #[inline(never)]
     /// A parenthesized group adds no AST level: it gives its nesting level
     /// back while its contents are parsed.
+    #[inline(never)]
     fn paren(&mut self) -> R<Expr> {
-        let d = self.depth;
-        self.depth = d.saturating_sub(1);
-        let r = self.paren_inner();
-        self.depth = d;
-        r
-    }
-
-    fn paren_inner(&mut self) -> R<Expr> {
         let open = self.bump();
         if self.eat(T::RPar) {
             return Ok(Expr::new(ExprKind::Tuple(Vec::new()), self.span(open.s)));
         }
+        let d = self.depth;
         if self.cur() == T::Yield {
-            let y = self.yield_expr()?;
-            self.expect(T::RPar)?;
-            return Ok(y);
+            self.depth = d.saturating_sub(1);
+            let r = self.paren_yield();
+            self.depth = d;
+            return r;
         }
         let fs = self.start();
-        let first = if self.cur() == T::Star {
-            self.starred(true)?
-        } else {
-            let e = self.expression()?;
-            if self.cur() == T::ColonEqual {
-                self.walrus(fs, &e)?
+        let first = if self.cur() == T::Lambda {
+            // `d.saturating_sub(1) + 1`: unchanged when `d >= 1`, depth 1 at
+            // `d == 0` (matching `paren -> expression -> lambda` without the
+            // extra `expression`/`pratt` stack frames).
+            if d == 0 {
+                self.enter()?;
+                let r = self.lambda();
+                self.leave();
+                r?
             } else {
-                e
+                self.lambda()?
             }
+        } else if self.cur() == T::Star {
+            self.depth = d.saturating_sub(1);
+            let r = self.starred(true);
+            self.depth = d;
+            r?
+        } else {
+            self.depth = d.saturating_sub(1);
+            let r = self.expression();
+            self.depth = d;
+            r?
+        };
+        if self.cur() == T::RPar && !matches!(first.kind, ExprKind::Starred(_)) {
+            self.bump();
+            return Ok(first);
+        }
+        self.depth = d.saturating_sub(1);
+        let r = self.paren_rest(open.s, fs, first);
+        self.depth = d;
+        r
+    }
+
+    #[inline(never)]
+    fn paren_yield(&mut self) -> R<Expr> {
+        let y = self.yield_expr()?;
+        self.expect(T::RPar)?;
+        Ok(y)
+    }
+
+    #[inline(never)]
+    fn paren_rest(&mut self, open_s: u32, fs: u32, first: Expr) -> R<Expr> {
+        let first = if self.cur() == T::ColonEqual && !matches!(first.kind, ExprKind::Starred(_)) {
+            self.walrus(fs, &first)?
+        } else {
+            first
         };
         if matches!(self.cur(), T::For | T::Async) {
-            let g = self.genexp(first, open.s, true)?;
-            return Ok(g);
+            return self.genexp(first, open_s, true);
         }
         if self.eat(T::RPar) {
             if matches!(first.kind, ExprKind::Starred(_)) {
@@ -2991,7 +3042,7 @@ impl<'s, 'a> Parser<'s, 'a> {
             return Ok(first);
         }
         let elts = self.elements(first, fs, T::RPar)?;
-        Ok(Expr::new(ExprKind::Tuple(elts), self.span(open.s)))
+        Ok(Expr::new(ExprKind::Tuple(elts), self.span(open_s)))
     }
 
     /// A generator expression after its element; `open` is the `(` of a
@@ -3042,15 +3093,7 @@ impl<'s, 'a> Parser<'s, 'a> {
         }
         // A dict starting with `**m`.
         if self.cur() == T::DoubleStar {
-            self.bump();
-            let v = self.binary()?;
-            if matches!(self.cur(), T::For | T::Async) {
-                self.comprehensions()?;
-                self.expect(T::RBrace)?;
-                let pos = self.span(open.s);
-                return Ok(self.unsupported("dict comprehension unpacking", pos, MARK_ENTER));
-            }
-            return self.dict_rest(open, vec![(None, v)]);
+            return self.brace_double_star(open);
         }
         let fs = self.start();
         // A starred or unparenthesized `:=` element makes this a set.
@@ -3064,39 +3107,67 @@ impl<'s, 'a> Parser<'s, 'a> {
                 (e, false)
             }
         };
-        if self.cur() == T::Colon && set_only {
-            return Err(self.fail());
-        }
         if self.cur() == T::Colon {
-            let colon = self.bump();
-            if matches!(self.cur(), T::RBrace | T::Comma) {
-                return Err(self.err_at(
-                    "expression expected after dictionary key and ':'",
-                    colon.s,
-                    colon.e,
-                ));
+            if set_only {
+                return Err(self.fail());
             }
-            let v = self.expression()?;
-            if matches!(self.cur(), T::For | T::Async) {
-                let gens = self.comprehensions()?;
-                self.expect(T::RBrace)?;
-                return Ok(Expr::new(
-                    ExprKind::DictComp(Box::new(first), Box::new(v), gens),
-                    self.span(open.s),
-                ));
-            }
-            return self.dict_rest(open, vec![(Some(first), v)]);
+            return self.brace_dict(open, first);
         }
         if matches!(self.cur(), T::For | T::Async) {
-            let gens = self.comprehensions()?;
-            self.expect(T::RBrace)?;
-            return Ok(Expr::new(
-                ExprKind::SetComp(Box::new(first), gens),
-                self.span(open.s),
-            ));
+            return self.set_comp(open.s, first);
         }
         let elts = self.elements(first, fs, T::RBrace)?;
         Ok(Expr::new(ExprKind::Set(elts), self.span(open.s)))
+    }
+
+    #[inline(never)]
+    fn brace_double_star(&mut self, open: Tok) -> R<Expr> {
+        self.bump();
+        let v = self.binary()?;
+        if matches!(self.cur(), T::For | T::Async) {
+            self.comprehensions()?;
+            self.expect(T::RBrace)?;
+            let pos = self.span(open.s);
+            return Ok(self.unsupported("dict comprehension unpacking", pos, MARK_ENTER));
+        }
+        self.dict_rest(open, vec![(None, v)])
+    }
+
+    #[inline(never)]
+    fn brace_dict(&mut self, open: Tok, first: Expr) -> R<Expr> {
+        let colon = self.bump();
+        if matches!(self.cur(), T::RBrace | T::Comma) {
+            return Err(self.err_at(
+                "expression expected after dictionary key and ':'",
+                colon.s,
+                colon.e,
+            ));
+        }
+        let v = self.expression()?;
+        if matches!(self.cur(), T::For | T::Async) {
+            return self.dict_comp(open.s, first, v);
+        }
+        self.dict_rest(open, vec![(Some(first), v)])
+    }
+
+    #[inline(never)]
+    fn dict_comp(&mut self, start: u32, k: Expr, v: Expr) -> R<Expr> {
+        let gens = self.comprehensions()?;
+        self.expect(T::RBrace)?;
+        Ok(Expr::new(
+            ExprKind::DictComp(Box::new(k), Box::new(v), gens),
+            self.span(start),
+        ))
+    }
+
+    #[inline(never)]
+    fn set_comp(&mut self, start: u32, first: Expr) -> R<Expr> {
+        let gens = self.comprehensions()?;
+        self.expect(T::RBrace)?;
+        Ok(Expr::new(
+            ExprKind::SetComp(Box::new(first), gens),
+            self.span(start),
+        ))
     }
 
     #[inline(never)]

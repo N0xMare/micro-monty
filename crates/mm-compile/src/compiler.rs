@@ -2292,66 +2292,36 @@ impl<'a> Compiler<'a> {
     }
 
     /// Builds defaults and closure, then `MAKE_FUNCTION`; result in acc.
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn make_function(&mut self, f: &'a FuncDef, name: &str) -> R<()> {
         let Some(scope) = self.st.scope_of(symtable::func_key(f)) else {
             return Err(too_many("this function (no scope)"));
         };
         let m = self.mark();
-        let defaults: Vec<&'a Expr> = f
-            .params
-            .posonly
-            .iter()
-            .chain(&f.params.args)
-            .filter_map(|p| p.default.as_deref())
-            .collect();
-        let kwdefaults: Vec<(&'a str, &'a Expr)> = f
-            .params
-            .kwonly
-            .iter()
-            .filter_map(|p| p.default.as_deref().map(|d| (p.name.as_str(), d)))
-            .collect();
-        // Keyed by the parameter's name as bound: mangled, like CPython's.
-        let private = self.st.scopes[self.ur().scope].private.clone();
-        let mut parts = Vec::new();
+        let mut parts = [0u8; 3];
+        let mut nparts = 0usize;
         let mut flags = 0u8;
-        if !defaults.is_empty() {
-            let r = self.build_seq(&defaults, op::BUILD_TUPLE)?;
-            parts.push(r);
+        if let Some(r) = self.compile_defaults(f)? {
+            parts[nparts] = r;
+            nparts += 1;
             flags |= 1;
         }
-        if !kwdefaults.is_empty() {
-            let mm = self.mark();
-            let n = kwdefaults.len();
-            let base = self.slots(2 * n)?;
-            for (k, (pname, d)) in kwdefaults.iter().enumerate() {
-                let kr = base + u8::try_from(2 * k).unwrap_or(0);
-                let c = self.konst(Konst::Str(symtable::mangle(&private, pname).into_owned()))?;
-                self.emit_u(op::LDA_CONST, c);
-                self.emit_r(op::STAR, kr);
-                self.expr(d)?;
-                self.emit_r(op::STAR, kr + 1);
-            }
-            let k = u16::try_from(n).map_err(|_| too_many("this many defaults"))?;
-            self.emit_ru(op::BUILD_DICT, base, k);
-            self.release(mm);
-            let r = self.spill()?;
-            parts.push(r);
+        if let Some(r) = self.compile_kwdefaults(f)? {
+            parts[nparts] = r;
+            nparts += 1;
             flags |= 2;
         }
         let code_idx = self.function_body(f, scope, name)?;
-        let freenames = self.codes[code_idx]
-            .as_ref()
-            .map_or_default(|c| c.freenames.clone());
-        if !freenames.is_empty() {
-            let r = self.closure(&freenames)?;
-            parts.push(r);
+        if let Some(r) = self.compile_closure(code_idx)? {
+            parts[nparts] = r;
+            nparts += 1;
             flags |= 4;
         }
         // Move the parts to consecutive registers.
-        let base = self.slots(parts.len().max(1))?;
-        for (k, r) in parts.iter().enumerate() {
-            self.emit_rr(op::MOV, *r, base + u8::try_from(k).unwrap_or(0));
+        let base = self.slots(nparts.max(1))?;
+        for (k, &r) in parts[..nparts].iter().enumerate() {
+            self.emit_rr(op::MOV, r, base + u8::try_from(k).unwrap_or(0));
         }
         let idx = u16::try_from(code_idx).map_err(|_| too_many("more than 65535 functions"))?;
         self.at_pos(f.pos);
@@ -2361,6 +2331,64 @@ impl<'a> Compiler<'a> {
         self.byte(base);
         self.release(m);
         Ok(())
+    }
+
+    #[inline(never)]
+    fn compile_defaults(&mut self, f: &'a FuncDef) -> R<Option<u8>> {
+        let defaults: Vec<&'a Expr> = f
+            .params
+            .posonly
+            .iter()
+            .chain(&f.params.args)
+            .filter_map(|p| p.default.as_deref())
+            .collect();
+        if defaults.is_empty() {
+            Ok(None)
+        } else {
+            self.build_seq(&defaults, op::BUILD_TUPLE).map(Some)
+        }
+    }
+
+    #[inline(never)]
+    fn compile_kwdefaults(&mut self, f: &'a FuncDef) -> R<Option<u8>> {
+        let kwdefaults: Vec<(&'a str, &'a Expr)> = f
+            .params
+            .kwonly
+            .iter()
+            .filter_map(|p| p.default.as_deref().map(|d| (p.name.as_str(), d)))
+            .collect();
+        if kwdefaults.is_empty() {
+            return Ok(None);
+        }
+        // Keyed by the parameter's name as bound: mangled, like CPython's.
+        let private = self.st.scopes[self.ur().scope].private.clone();
+        let mm = self.mark();
+        let n = kwdefaults.len();
+        let base = self.slots(2 * n)?;
+        for (k, (pname, d)) in kwdefaults.iter().enumerate() {
+            let kr = base + u8::try_from(2 * k).unwrap_or(0);
+            let c = self.konst(Konst::Str(symtable::mangle(&private, pname).into_owned()))?;
+            self.emit_u(op::LDA_CONST, c);
+            self.emit_r(op::STAR, kr);
+            self.expr(d)?;
+            self.emit_r(op::STAR, kr + 1);
+        }
+        let k = u16::try_from(n).map_err(|_| too_many("this many defaults"))?;
+        self.emit_ru(op::BUILD_DICT, base, k);
+        self.release(mm);
+        self.spill().map(Some)
+    }
+
+    #[inline(never)]
+    fn compile_closure(&mut self, code_idx: usize) -> R<Option<u8>> {
+        let freenames = self.codes[code_idx]
+            .as_ref()
+            .map_or_default(|c| c.freenames.clone());
+        if freenames.is_empty() {
+            Ok(None)
+        } else {
+            self.closure(&freenames).map(Some)
+        }
     }
 
     /// The closure tuple for a child with these free variables, in a temp.
@@ -2485,7 +2513,9 @@ impl<'a> Compiler<'a> {
     fn expr(&mut self, e: &'a Expr) -> R<()> {
         self.enter(e.pos)?;
         let m = self.mark();
-        if chain_operand(e).and_then(chain_operand).is_some() {
+        if let ExprKind::Lambda(f) = &e.kind {
+            self.make_function(f, "<lambda>")?;
+        } else if chain_operand(e).and_then(chain_operand).is_some() {
             self.chain(e)?;
         } else {
             self.expr_inner(e)?;
