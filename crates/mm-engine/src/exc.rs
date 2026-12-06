@@ -43,12 +43,17 @@ const MAX_STRING: usize = 40;
 const MOVE_COST: usize = 2;
 const CASE_COST: usize = 1;
 
-#[cold]
-#[inline(never)]
+#[inline]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn sub_cost(a: char, b: char) -> usize {
     if a == b {
         0
+    } else if a.is_ascii() && b.is_ascii() {
+        if a.eq_ignore_ascii_case(&b) {
+            CASE_COST
+        } else {
+            MOVE_COST
+        }
     } else if a.to_lowercase().eq(b.to_lowercase()) {
         CASE_COST
     } else {
@@ -64,7 +69,16 @@ fn levenshtein(a: &str, b: &str, max_cost: usize) -> usize {
     if a == b {
         return 0;
     }
-    let (na, nb) = (a.chars().count(), b.chars().count());
+    let na = if a.is_ascii() {
+        a.len()
+    } else {
+        a.chars().count()
+    };
+    let nb = if b.is_ascii() {
+        b.len()
+    } else {
+        b.chars().count()
+    };
     let pre = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
     let post = a
         .chars()

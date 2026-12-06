@@ -349,10 +349,7 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         && (4 * n) as u64 >= BIG
     {
         // Only the items' tags are read here; their lengths in steps.
-        let strs = vm
-            .seq_words(seq)
-            .iter()
-            .all(|&w| Vm::val_from_bits(w).is_some_and(Vm::is_str));
+        let strs = vm.seq_words(seq).iter().all(|&w| Value::is_str_bits(w));
         vm.burn(n as u64 / 8);
         if strs {
             return join_big(vm, sep, seq);
@@ -363,7 +360,7 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         // stops short of at its first instance: one scan testing both cost
         // every join of strs 2 Ir an item [M].
         if vm.seq_words(seq).iter().all(|&w| {
-            Vm::val_from_bits(w).is_some_and(|v| Vm::is_str(v) || v.is_obj_kind(ty::INST as u8))
+            Value::from_bits(w).is_some_and(|v| Vm::is_str(v) || v.is_obj_kind(ty::INST as u8))
         }) {
             let args = alloc::vec![sep, seq];
             return vm.prelude_request("_str_join_values", args, crate::cont::Cont::None);
@@ -2485,19 +2482,21 @@ struct Walk {
     /// ends: a charge over 64 units makes the next safepoint check the
     /// clock (`Vm::burn`).
     owed: u64,
+    /// Current slice's work ceiling (`STEP_WORK` without `park_poll`, else
+    /// stepped in `1 << 14` slices in `Walk::run`).
+    limit: u64,
 }
 
 impl Walk {
-    /// Whether the step has done its work (or yielded early on a park request).
+    /// Whether the current slice has done its work.
     fn spent(&self, vm: &Vm) -> bool {
-        let done = vm.limits.work.get().wrapping_sub(self.start) + self.owed;
-        vm.step_should_yield(done)
+        vm.limits.work.get().wrapping_sub(self.start) + self.owed >= self.limit
     }
 
-    /// The fuel units left in the step (at least one).
+    /// The fuel units left in the current slice (at least one).
     fn left(&self, vm: &Vm) -> usize {
         let done = vm.limits.work.get().wrapping_sub(self.start) + self.owed;
-        usize::try_from(STEP_WORK.saturating_sub(done))
+        usize::try_from(self.limit.saturating_sub(done))
             .unwrap_or(1)
             .max(1)
     }
@@ -2515,15 +2514,28 @@ impl Walk {
 
     #[cfg_attr(mm_shipped, optimize(size))]
     fn run(&mut self, vm: &mut Vm) -> Result<Option<Value>, Raised> {
-        let r = match self.op {
-            op::STR_FILL | op::STR_JOIN => fill_run(vm, self),
-            op::STR_REPLACE => replace_run(vm, self),
-            op::STR_SPLIT => split_run(vm, self),
-            op::STR_MAP => map_run(vm, self),
-            _ => scan_run(vm, self),
-        };
-        vm.burn(core::mem::take(&mut self.owed));
-        r
+        self.limit = vm.step_slice_limit();
+        loop {
+            let r = match self.op {
+                op::STR_FILL | op::STR_JOIN => fill_run(vm, self),
+                op::STR_REPLACE => replace_run(vm, self),
+                op::STR_SPLIT => split_run(vm, self),
+                op::STR_MAP => map_run(vm, self),
+                _ => scan_run(vm, self),
+            };
+            vm.burn(core::mem::take(&mut self.owed));
+            let Ok(None) = r else {
+                return r;
+            };
+            if self.limit >= STEP_WORK {
+                return Ok(None);
+            }
+            let done = vm.limits.work.get().wrapping_sub(self.start);
+            let Some(next) = vm.step_next_slice(done, self.limit) else {
+                return Ok(None);
+            };
+            self.limit = next;
+        }
     }
 }
 
@@ -2536,6 +2548,7 @@ fn walk(vm: &mut Vm, op: u8, v: [Value; 4], w: [u64; 7]) -> Result<Value, Raised
         w,
         start: vm.limits.work.get(),
         owed: 0,
+        limit: STEP_WORK,
     };
     match k.run(vm)? {
         Some(x) => Ok(x),
@@ -2566,6 +2579,7 @@ impl Vm {
             w: raw,
             start: self.limits.work.get(),
             owed: 0,
+            limit: STEP_WORK,
         };
         match k.run(self) {
             Ok(Some(x)) => Ok(Step::Done(x)),
@@ -3537,6 +3551,14 @@ fn sigma_probe(cs: &[char]) -> bool {
 /// ignorable), as CPython's `lower_ucs4` reads them for `Σ`'s context:
 /// std's final-sigma rule's, probed once per char a step, `misses`
 /// counting probes, with Unicode 16's for `sigma_after_16`'s.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        clippy::inline_always,
+        reason = "single runtime caller map_chars (plus UCD test wrapper char_class); out-of-line adds +1.5M Ir on non-ASCII str.lower()"
+    )
+)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 fn class(c: char, cache: &mut [(u32, u8); 64], misses: &mut u64) -> (bool, bool) {
     if c.is_ascii() {
         return (
@@ -3683,18 +3705,29 @@ fn translate_char(
 }
 
 /// An ASCII case map of ASCII `text`, at byte `at` of its str.
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
 fn ascii_map(kind: i64, text: &str, at: usize, st: &mut u64, out: &mut String) {
-    for (x, b) in text.bytes().enumerate() {
-        let up = match kind {
-            mk::UPPER => true,
-            mk::TITLE => {
-                let up = *st & 1 == 0;
-                *st = u64::from(b.is_ascii_alphabetic());
-                up
+    if kind != mk::TITLE {
+        let start = out.len();
+        out.push_str(text);
+        if let Some(s) = out.get_mut(start..) {
+            if kind == mk::UPPER {
+                s.make_ascii_uppercase();
+            } else {
+                s.make_ascii_lowercase();
+                if kind == mk::CAPITALIZE
+                    && at == 0
+                    && let Some(first) = s.get_mut(..1)
+                {
+                    first.make_ascii_uppercase();
+                }
             }
-            mk::CAPITALIZE => at + x == 0,
-            _ => false,
-        };
+        }
+        return;
+    }
+    for b in text.bytes() {
+        let up = *st & 1 == 0;
+        *st = u64::from(b.is_ascii_alphabetic());
         out.push(char::from(if up {
             b.to_ascii_uppercase()
         } else {
@@ -3830,43 +3863,21 @@ fn map_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
             let q = building.then(|| u8::try_from(k.v[1].as_int().unwrap_or(0)).unwrap_or(b'\''));
             repr_text(&text, q, kind != mk::REPR, ba == 1, &mut st, &mut buf);
         } else {
-            for (x, c) in text.char_indices() {
-                let (ign, cased) = if lowering {
-                    class(c, &mut cache, &mut misses)
-                } else {
-                    (true, false)
-                };
-                if lowering && !ign && part != 0 {
-                    if !cased && building {
-                        final_sigma(vm, k.v[3], o, part - 1, &mut buf)?;
-                    }
-                    part = 0;
-                }
-                let room = (n * 4).saturating_sub(buf.len());
-                let mut sigma = false;
-                if room == 0
-                    || !map_char(
-                        vm,
-                        k,
-                        c,
-                        i + x,
-                        &mut st,
-                        &mut part,
-                        room,
-                        &mut buf,
-                        &mut sigma,
-                    )?
-                {
-                    done = x;
-                    break;
-                }
-                if sigma && st & 2 != 0 {
-                    part = o + buf.len() - 1;
-                }
-                if lowering && !ign {
-                    st = st & !2 | u64::from(cased) << 1;
-                }
-            }
+            done = map_chars(
+                vm,
+                k,
+                &text,
+                i,
+                o,
+                n,
+                lowering,
+                building,
+                &mut st,
+                &mut part,
+                &mut cache,
+                &mut misses,
+                &mut buf,
+            )?;
         }
         k.owed += ((if fast { done / CHAR_UNIT } else { done }) + buf.len() / UNIT) as u64
             + misses * 8
@@ -3886,11 +3897,59 @@ fn map_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     }
 }
 
+/// Maps non-ASCII, non-quoted chars of `text` into `buf`, returning bytes consumed.
+#[allow(clippy::too_many_arguments, reason = "one map_run slice's state")]
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+fn map_chars(
+    vm: &mut Vm,
+    k: &Walk,
+    text: &str,
+    i: usize,
+    o: usize,
+    n: usize,
+    lowering: bool,
+    building: bool,
+    st: &mut u64,
+    part: &mut usize,
+    cache: &mut [(u32, u8); 64],
+    misses: &mut u64,
+    buf: &mut String,
+) -> Result<usize, Raised> {
+    let mut done = text.len();
+    for (x, c) in text.char_indices() {
+        let (ign, cased) = if lowering {
+            class(c, cache, misses)
+        } else {
+            (true, false)
+        };
+        if lowering && !ign && *part != 0 {
+            if !cased && building {
+                final_sigma(vm, k.v[3], o, *part - 1, buf)?;
+            }
+            *part = 0;
+        }
+        let room = (n * 4).saturating_sub(buf.len());
+        let mut sigma = false;
+        if room == 0 || !map_char(vm, k, c, i + x, st, part, room, buf, &mut sigma)? {
+            done = x;
+            break;
+        }
+        if sigma && *st & 2 != 0 {
+            *part = o + buf.len() - 1;
+        }
+        if lowering && !ign {
+            *st = *st & !2 | u64::from(cased) << 1;
+        }
+    }
+    Ok(done)
+}
+
 /// Appends the text of `text` as a quoted repr shows it, quoted by `quote`
 /// (`None` while sizing: the quotes are counted in `st`, bit 0 for a `"`
 /// and the rest the `'`s, and appended as they are); `ascii` for
 /// `ascii()`, which escapes every non-ASCII char too.
 /// A bytearray's (`ba`) escapes every `'`, whatever its quote, as CPython's.
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
 fn repr_text(text: &str, quote: Option<u8>, ascii: bool, ba: bool, st: &mut u64, out: &mut String) {
     let q = quote.map_or('\0', char::from);
     let mut w = crate::text::ReprWriter::new(out, usize::MAX);
@@ -4227,6 +4286,7 @@ fn strip_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
         // A unit per 64 bytes of `chars` read into the bitmap.
         k.owed += (to / UNIT).saturating_sub(from / UNIT) as u64;
         if to < len {
+            k.limit = STEP_WORK;
             return Ok(None);
         }
     }

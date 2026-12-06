@@ -577,7 +577,7 @@ fn sha512(st: &mut [u64; 25], blk: &[u8]) {
     }
 }
 
-#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
+#[cfg(target_arch = "wasm32")]
 fn keccak(a: &mut [u64; 25]) {
     for rc in KECCAK_RC {
         let mut c = [0u64; 5];
@@ -605,6 +605,68 @@ fn keccak(a: &mut [u64; 25]) {
         }
         a[0] ^= rc;
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(mm_shipped, optimize(speed))]
+fn keccak(a: &mut [u64; 25]) {
+    let mut s = *a;
+    for rc in KECCAK_RC {
+        let c0 = s[0] ^ s[5] ^ s[10] ^ s[15] ^ s[20];
+        let c1 = s[1] ^ s[6] ^ s[11] ^ s[16] ^ s[21];
+        let c2 = s[2] ^ s[7] ^ s[12] ^ s[17] ^ s[22];
+        let c3 = s[3] ^ s[8] ^ s[13] ^ s[18] ^ s[23];
+        let c4 = s[4] ^ s[9] ^ s[14] ^ s[19] ^ s[24];
+        let d0 = c4 ^ c1.rotate_left(1);
+        let d1 = c0 ^ c2.rotate_left(1);
+        let d2 = c1 ^ c3.rotate_left(1);
+        let d3 = c2 ^ c4.rotate_left(1);
+        let d4 = c3 ^ c0.rotate_left(1);
+        macro_rules! xor_row {
+            ($b:expr) => {
+                s[$b] ^= d0;
+                s[$b + 1] ^= d1;
+                s[$b + 2] ^= d2;
+                s[$b + 3] ^= d3;
+                s[$b + 4] ^= d4;
+            };
+        }
+        xor_row!(0);
+        xor_row!(5);
+        xor_row!(10);
+        xor_row!(15);
+        xor_row!(20);
+        let mut t = s[1];
+        macro_rules! rho_pi {
+            ($($i:expr),* $(,)?) => {
+                $(
+                    let j = KECCAK_PI[$i];
+                    t = core::mem::replace(&mut s[j], t.rotate_left(KECCAK_ROT[$i]));
+                )*
+            };
+        }
+        rho_pi!(
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22
+        );
+        s[KECCAK_PI[23]] = t.rotate_left(KECCAK_ROT[23]);
+        macro_rules! chi_row {
+            ($b:expr) => {
+                let [r0, r1, r2, r3, r4] = [s[$b], s[$b + 1], s[$b + 2], s[$b + 3], s[$b + 4]];
+                s[$b] = r0 ^ (!r1 & r2);
+                s[$b + 1] = r1 ^ (!r2 & r3);
+                s[$b + 2] = r2 ^ (!r3 & r4);
+                s[$b + 3] = r3 ^ (!r4 & r0);
+                s[$b + 4] = r4 ^ (!r0 & r1);
+            };
+        }
+        chi_row!(0);
+        chi_row!(5);
+        chi_row!(10);
+        chi_row!(15);
+        chi_row!(20);
+        s[0] ^= rc;
+    }
+    *a = s;
 }
 
 /// BLAKE2's mixing rounds over `v` with message `m` (generic over the

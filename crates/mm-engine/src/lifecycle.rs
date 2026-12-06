@@ -498,6 +498,8 @@ impl Vm {
     /// Returns whether it collected.
     #[cold]
     pub(crate) fn reclaim_code(&mut self) -> bool {
+        let live_bit: u32 = 1 << 31;
+        let idx_mask: u32 = !live_bit;
         if !self.sched.tasks.is_empty() || self.exec.saved.is_some() || self.exec.request.is_some()
         {
             return false;
@@ -505,14 +507,21 @@ impl Vm {
         // Synthesized functions are hidden from tracebacks like the prelude,
         // but only live functions keep their code. Bundled source and the
         // continuation trampoline remain available for future cells.
-        for (i, c) in Arc::make_mut(&mut self.code.codes).iter_mut().enumerate() {
-            if let Some(c) = unique(c) {
-                c.reclaim_live =
-                    i == self.exec.tramp as usize || (c.prelude && c.source != u32::MAX);
-            }
-        }
-        if self.code.codes.iter().all(|c| c.reclaim_live) && self.code.shapes.len() <= 1 {
+        let n = self.code.codes.len();
+        let all_kept = self
+            .code
+            .codes
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == self.exec.tramp as usize || (c.prelude && c.source != u32::MAX));
+        if all_kept && self.code.shapes.len() <= 1 {
             return false;
+        }
+        let mut map = alloc::vec![0u32; n];
+        for (i, c) in self.code.codes.iter().enumerate() {
+            if i == self.exec.tramp as usize || (c.prelude && c.source != u32::MAX) {
+                map[i] = live_bit;
+            }
         }
         self.exec.stack.fill(Value::UNDEFINED);
         self.exec.consumed.clear();
@@ -544,36 +553,26 @@ impl Vm {
             }
             .and_then(|n| usize::try_from(n).ok());
             if let Some(base) = ci.and_then(|ci| vm.code.codes.get(ci).map(|c| c.module_base))
-                && let Some(c) = Arc::make_mut(&mut vm.code.codes)
-                    .get_mut(base as usize)
-                    .and_then(unique)
+                && let Some(m) = map.get_mut(base as usize)
             {
-                c.reclaim_live = true;
+                *m |= live_bit;
             }
         });
-        for i in 0..self.code.codes.len() {
-            let live = self
-                .code
-                .codes
-                .get(self.code.codes[i].module_base as usize)
-                .is_some_and(|c| c.reclaim_live);
-            if let Some(c) = unique(&mut Arc::make_mut(&mut self.code.codes)[i]) {
-                c.reclaim_live |= live;
+        for i in 0..n {
+            let base = self.code.codes[i].module_base as usize;
+            if map.get(base).is_some_and(|&m| m & live_bit != 0) {
+                map[i] |= live_bit;
             }
         }
 
-        // Workspace belongs to the already admitted records, so reclamation
-        // does not need additional budget when the session is full. Prefix
-        // counts also map exclusive ends of prelude/stdlib ranges.
+        // Prefix counts also map exclusive ends of prelude/stdlib ranges.
         let mut count = 0u32;
-        for c in Arc::make_mut(&mut self.code.codes)
-            .iter_mut()
-            .filter_map(unique)
-        {
-            c.reclaim_index = count;
-            count += u32::from(c.reclaim_live);
+        for m in &mut map {
+            let live = *m & live_bit;
+            *m = live | count;
+            count += u32::from(live != 0);
         }
-        let codes_changed = count as usize != self.code.codes.len();
+        let codes_changed = count as usize != n;
         let shapes_changed = self.map_shapes();
         if !codes_changed && !shapes_changed {
             return true;
@@ -583,12 +582,10 @@ impl Vm {
         self.heap.idle_collected = false;
         // Dropping only trailing records does not change any live reference.
         // This is the usual case for transient cells; avoid a second heap scan.
-        let codes_moved = self
-            .code
-            .codes
+        let codes_moved = map
             .iter()
             .enumerate()
-            .any(|(i, c)| c.reclaim_live && c.reclaim_index as usize != i);
+            .any(|(i, &m)| m & live_bit != 0 && (m & idx_mask) as usize != i);
         let shapes_moved = self
             .code
             .shapes
@@ -613,14 +610,14 @@ impl Vm {
                     // allocation, GC, callback or snapshot can observe this tag.
                     if let Some(n) = vm.slot(r, i).as_int()
                         && n >= 0
-                        && let Some(c) = vm.code.codes.get((n >> 28) as usize)
+                        && let Some(&m) = map.get((n >> 28) as usize)
                         && let Some(v) =
-                            Value::int(!((i64::from(c.reclaim_index) << 28) | (n & 0x0fff_ffff)))
+                            Value::int(!((i64::from(m & idx_mask) << 28) | (n & 0x0fff_ffff)))
                     {
                         vm.set_slot(r, i, v);
                     }
-                } else if let Some(c) = vm.code.codes.get(vm.raw(r, i) as usize) {
-                    vm.set_raw(r, i, u64::from(c.reclaim_index));
+                } else if let Some(&m) = map.get(vm.raw(r, i) as usize) {
+                    vm.set_raw(r, i, u64::from(m & idx_mask));
                 }
             });
         }
@@ -642,12 +639,7 @@ impl Vm {
             let _ = self.reserve_code(0);
             return true;
         }
-        let remap = |ci: u32| {
-            self.code
-                .codes
-                .get(ci as usize)
-                .map_or(count, |c| c.reclaim_index)
-        };
+        let remap = |ci: u32| map.get(ci as usize).map_or(count, |&m| m & idx_mask);
         self.exec.tramp = remap(self.exec.tramp);
         for (first, end, entry) in self.modules.std_codes.iter_mut().flatten() {
             *first = remap(*first);
@@ -656,7 +648,7 @@ impl Vm {
         }
         self.code
             .synth
-            .retain(|&ci| self.code.codes[ci as usize].reclaim_live);
+            .retain(|&ci| map[ci as usize] & live_bit != 0);
         for ci in &mut self.code.synth {
             *ci = remap(*ci);
         }
@@ -664,8 +656,10 @@ impl Vm {
         for s in &mut self.code.sources {
             s.reclaim_index = u32::MAX;
         }
-        for c in self.code.codes.iter().filter(|c| c.reclaim_live) {
-            if let Some(s) = self.code.sources.get_mut(c.source as usize) {
+        for (i, c) in self.code.codes.iter().enumerate() {
+            if map[i] & live_bit != 0
+                && let Some(s) = self.code.sources.get_mut(c.source as usize)
+            {
                 s.reclaim_index = 0;
             }
         }
@@ -676,39 +670,49 @@ impl Vm {
                 next += 1;
             }
         }
-        // Read mappings before compacting either table. No frames exist
-        // between cells: the table uniquely owns its codes.
-        for i in 0..self.code.codes.len() {
-            let c = &self.code.codes[i];
-            let base = self.code.codes[c.module_base as usize].reclaim_index;
+        // Read mappings before compacting either table. Copy-on-write only
+        // clones a shared `CodeObj` (from a forked template) if its module or
+        // source index actually moved.
+        let codes = Arc::make_mut(&mut self.code.codes);
+        for (i, code) in codes.iter_mut().enumerate() {
+            if map[i] & live_bit == 0 {
+                continue;
+            }
+            let base = map[code.module_base as usize] & idx_mask;
             let source = self
                 .code
                 .sources
-                .get(c.source as usize)
+                .get(code.source as usize)
                 .map_or(u32::MAX, |s| s.reclaim_index);
-            if let Some(c) = unique(&mut Arc::make_mut(&mut self.code.codes)[i]) {
+            if code.module_base != base || code.source != source {
+                let c = Arc::make_mut(code);
                 c.module_base = base;
                 c.source = source;
             }
         }
         self.code.code_sums = (0, 0, 0);
-        Arc::make_mut(&mut self.code.codes).retain(|c| c.reclaim_live);
+        let mut idx = 0usize;
+        codes.retain(|_| {
+            let keep = map[idx] & live_bit != 0;
+            idx += 1;
+            keep
+        });
         // The codes are renumbered: a dead set the collection above (or an
         // earlier one) cached under an old index would be another code's.
         // Nothing between that collection and here collects.
         self.gc.dead_cache.clear();
         self.code.sources.retain(|s| s.reclaim_index != u32::MAX);
         self.code.ics.clear();
-        for c in Arc::make_mut(&mut self.code.codes)
-            .iter_mut()
-            .filter_map(unique)
-        {
-            c.ic_base = u32::try_from(self.code.ics.len()).unwrap_or(u32::MAX);
+        for code in codes.iter_mut() {
+            let base = u32::try_from(self.code.ics.len()).unwrap_or(u32::MAX);
+            if code.ic_base != base {
+                Arc::make_mut(code).ic_base = base;
+            }
             self.code
                 .ics
-                .extend(core::iter::repeat_n(Ic::Empty, c.code.n_ics as usize));
+                .extend(core::iter::repeat_n(Ic::Empty, code.code.n_ics as usize));
         }
-        Arc::make_mut(&mut self.code.codes).shrink_to_fit();
+        codes.shrink_to_fit();
         self.code.sources.shrink_to_fit();
         self.code.ics.shrink_to_fit();
         self.code.synth.shrink_to_fit();
@@ -789,12 +793,4 @@ impl Vm {
         });
         self.code.shapes.shrink_to_fit();
     }
-}
-
-/// The code record to update in place: between cells the table owns its
-/// codes uniquely. Outlined: `Arc::get_mut`'s uniqueness check is several
-/// instructions, and reclamation calls it from five places.
-#[inline(never)]
-fn unique(code: &mut Arc<CodeObj>) -> Option<&mut CodeObj> {
-    Arc::get_mut(code)
 }

@@ -437,7 +437,7 @@ fn dump_start(
     let mut out = Out::default();
     let mut stack: NativeVec<Level> = NativeVec::default();
     let mut active = NativeIds::default();
-    let ended = encode(
+    let ended = encode_step(
         vm,
         enc,
         Some(root),
@@ -575,18 +575,12 @@ fn move_text(
         let res = vm.heap.alloc_bytes(&[]);
         vm.hx(res)?
     };
-    let mut at = usize::try_from(raw[dw::MOVED]).unwrap_or(usize::MAX);
+    let at = usize::try_from(raw[dw::MOVED]).unwrap_or(usize::MAX);
     let end = len.min(at.saturating_add(MOVE_STEP));
-    let mut buf = [0u8; 1 << 14];
-    while at < end {
-        let k = (end - at).min(buf.len());
-        match vm.heap.bytes(old).ok().and_then(|b| b.get(at..at + k)) {
-            Some(src) => buf[..k].copy_from_slice(src),
-            None => return Err(vm.bad_step()),
-        }
-        if let Ok(b) = vm.heap.append_bytes(nb, &buf[..k], room) {
-            nb = b;
-        } else {
+    let k = end.saturating_sub(at);
+    match vm.heap.append_bytes_from(nb, old, at, k, room) {
+        Ok(b) => nb = b,
+        Err(mm_core::Error::OutOfMemory) => {
             // No room for both blocks: grow in place, raising nothing for
             // the move (a failure there records its own refusal).
             vm.heap.take_refused();
@@ -595,11 +589,11 @@ fn move_text(
             put(vm, text, raw, &[], need)?;
             return Ok(());
         }
-        at += k;
+        Err(_) => return Err(vm.bad_step()),
     }
-    vm.burn((end - usize::try_from(raw[dw::MOVED]).unwrap_or(0)) as u64 / 64);
-    if at < len {
-        (*next, raw[dw::MOVED]) = (Value::from_byte_ref(nb), at as u64);
+    vm.burn(k as u64 / 64);
+    if end < len {
+        (*next, raw[dw::MOVED]) = (Value::from_byte_ref(nb), end as u64);
     } else {
         (*text, *next) = (Value::from_byte_ref(nb), Value::NONE);
         (raw[dw::ROOM], raw[dw::MOVED]) = (room as u64, 0);
@@ -665,7 +659,7 @@ impl Vm {
         }
         self.burn(stack.len() as u64 / 4);
         let mut out = Out::default();
-        let ended = encode(self, &enc, None, &mut stack, &mut active, &mut out, w0)?;
+        let ended = encode_step(self, &enc, None, &mut stack, &mut active, &mut out, w0)?;
         self.burn(out.len() as u64 / 64);
         append(self, &out, &mut text, &mut raw)?;
         let r = match ended {
@@ -922,8 +916,38 @@ fn newline(vm: &mut Vm, out: &mut Out, indent: &str, level: usize) -> Result<(),
     Ok(())
 }
 
+/// Runs [`encode`] in `1 << 14` slices when a `park_poll` callback is
+/// installed, or in one `STEP_WORK` slice otherwise.
+fn encode_step(
+    vm: &mut Vm,
+    enc: &Enc,
+    mut root: Option<Value>,
+    stack: &mut NativeVec<Level>,
+    active: &mut NativeIds,
+    out: &mut Out,
+    w0: u64,
+) -> Result<Ended, Raised> {
+    let mut limit = vm.step_slice_limit();
+    loop {
+        let ended = encode(vm, enc, root.take(), stack, active, out, w0, limit)?;
+        if !matches!(ended, Ended::More) || limit >= STEP_WORK {
+            return Ok(ended);
+        }
+        let done = vm.limits.work.get().wrapping_sub(w0);
+        let Some(next) = vm.step_next_slice(done, limit) else {
+            return Ok(Ended::More);
+        };
+        limit = next;
+    }
+}
+
 /// Encodes `root` (or goes on with `stack`) into `out` until the text is
-/// complete or the step that started at work `w0` is spent.
+/// complete or the slice's `limit` since `w0` is reached.
+#[inline(never)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "encoder state plus slice ceiling"
+)]
 fn encode(
     vm: &mut Vm,
     enc: &Enc,
@@ -932,6 +956,7 @@ fn encode(
     active: &mut NativeIds,
     out: &mut Out,
     w0: u64,
+    limit: u64,
 ) -> Result<Ended, Raised> {
     // Native encoding neither collects nor runs user code. Container storage
     // stays valid until the step ends or hands the operation to Python.
@@ -939,7 +964,7 @@ fn encode(
     let mut work: u64 = 0;
     // Work and output already charged: each charge covers what came since
     // the last (charging the whole output each time was quadratic).
-    let (mut paid, mut charged) = (0, 0);
+    let (mut paid, mut charged) = (0, out.len());
     macro_rules! end {
         ($e:expr) => {{
             vm.burn(work - paid);
@@ -953,7 +978,7 @@ fn encode(
         () => {
             vm.burn(work - paid + (out.len() - charged) as u64 / 64);
             (paid, charged) = (work, out.len());
-            if vm.step_should_yield(vm.limits.work.get().wrapping_sub(w0)) && !stack.is_empty() {
+            if vm.limits.work.get().wrapping_sub(w0) >= limit && !stack.is_empty() {
                 end!(Ended::More);
             }
         };

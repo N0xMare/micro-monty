@@ -16,6 +16,7 @@ use mm_parse::lines::Lines;
 const MAX_SOURCE: usize = 64 * 1024;
 
 /// `tokenize._tokens(source)`.
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 pub(crate) fn tokens(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let src = vm.arg_o(&a, 0);
     if !Vm::is_str(src) {

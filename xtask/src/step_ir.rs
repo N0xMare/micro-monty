@@ -639,10 +639,31 @@ fn measure(
     wanted: &dyn Fn(&str) -> bool,
 ) -> Result<(floors::Counts, BTreeMap<String, Row>), String> {
     let mut listed = BTreeMap::new();
-    // (libc, binary, row): every bounded row.
-    let mut jobs: Vec<(&str, &Path, Row)> = Vec::new();
+    // Stage one copy of each binary inside `scratch_root()` before spawning
+    // parallel workers so per-row `fs::hard_link` stays on the same filesystem
+    // even when `/tmp` is a separate mount (e.g. tmpfs or overlayfs), avoiding
+    // both redundant multi-GB copies and the Linux multithreaded `ETXTBSY`
+    // race when `fs::copy` overlaps another thread's `Command::spawn`.
+    let root_scratch = scratch_root();
+    fs::create_dir_all(&root_scratch).map_err(|e| format!("{}: {e}", root_scratch.display()))?;
+    let mut staged: Vec<PathBuf> = Vec::with_capacity(binaries.len());
+    // (libc, staged_idx, row): every bounded row.
+    let mut jobs: Vec<(&str, usize, Row)> = Vec::new();
     for (libc, binary) in binaries {
-        let rows: Vec<Row> = tagged(&test(binary, pinned(libc))?, "step-ir\t")
+        let local_bin = root_scratch.join(format!("bin-{libc}"));
+        let _ = fs::remove_file(&local_bin);
+        fs::hard_link(binary, &local_bin)
+            .or_else(|_| fs::copy(binary, &local_bin).map(|_| ()))
+            .map_err(|e| {
+                format!(
+                    "cannot stage {} at {}: {e}",
+                    binary.display(),
+                    local_bin.display()
+                )
+            })?;
+        let bin_idx = staged.len();
+        staged.push(local_bin);
+        let rows: Vec<Row> = tagged(&test(&staged[bin_idx], pinned(libc))?, "step-ir\t")
             .into_iter()
             .filter_map(|f| match f[..] {
                 [index, hash, kind, shown] => Some(Row {
@@ -663,16 +684,16 @@ fn measure(
         jobs.extend(
             rows.iter()
                 .filter(|r| r.bounded && wanted(&format!("{libc}/{}", r.hash)))
-                .map(|r| (*libc, binary.as_path(), r.clone())),
+                .map(|r| (*libc, bin_idx, r.clone())),
         );
         listed.extend(rows.into_iter().map(|r| (format!("{libc}/{}", r.hash), r)));
     }
     // The plan, natively, a row a process: its targets and its wall time.
     let plans = parallel(jobs.len(), |i| {
-        let (libc, binary, row) = &jobs[i];
+        let (libc, bin_idx, row) = &jobs[i];
         let start = std::time::Instant::now();
         let out = test(
-            binary,
+            &staged[*bin_idx],
             &[pinned(libc), &[("MM_STEP_ROWS", &row.index)]].concat(),
         )?;
         let picked = tagged(&out, "step-ir-plan\t")
@@ -704,7 +725,7 @@ fn measure(
     order.sort_by_key(|o| std::cmp::Reverse(o.0));
     let results = parallel(order.len(), |k| {
         let (_, i, spec) = &order[k];
-        count(valgrind, jobs[*i].0, jobs[*i].1, spec)
+        count(valgrind, jobs[*i].0, &staged[jobs[*i].1], spec)
     });
     let mut counts = floors::Counts::new();
     for ((_, i, _), result) in order.iter().zip(results) {

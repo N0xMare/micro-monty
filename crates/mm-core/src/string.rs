@@ -1284,7 +1284,10 @@ impl Heap {
         // few entries); a long cluster out of order is sorted at its end.
         let (mut from, mut unsorted) = (0, false);
         for part in [first, wrapped] {
-            for &w in part {
+            let mut idx = 0;
+            while idx < part.len() {
+                let w = part[idx];
+                idx += 1;
                 let Some(r) = Value(w).as_str_ref() else {
                     if unsorted {
                         let n = words.len() - from;
@@ -1292,6 +1295,7 @@ impl Heap {
                         unsorted = false;
                     }
                     from = words.len();
+                    idx = skip_empty_quads(part, idx);
                     continue;
                 };
                 // (Only a forged table holds more entries than its count.)
@@ -1301,8 +1305,9 @@ impl Heap {
                 // An entry is a live string with its hash (the prune and
                 // a checked restore keep it so): read by that guard.
                 #[allow(clippy::cast_possible_truncation, reason = "masked to the table size")]
-                let key =
-                    (self.str_hash_word(r).unwrap_or(0) as usize).wrapping_sub(origin) & new_mask;
+                let key = (bytes_str_hash(&self.bytes, r).unwrap_or(0) as usize)
+                    .wrapping_sub(origin)
+                    & new_mask;
                 let word = (key as u64) << 40 | w & ((1 << 40) - 1);
                 let mut at = words.len();
                 words.push(word);
@@ -1343,25 +1348,42 @@ impl Heap {
             // Taken only in a forged table, whose entries are not where
             // probes look: the next free slot then, of one pass over the
             // table for all of them (`spill` never goes back).
-            if entries.get(at & mask).is_some_and(occupied) {
+            let slot = entries.get_mut(at & mask).ok_or(Error::BadSlot)?;
+            if occupied(slot) {
                 while entries.get(spill).is_some_and(occupied) {
                     spill += 1;
                 }
-                at = spill;
+                *entries.get_mut(spill & mask).ok_or(Error::BadSlot)? = entry_of(word);
+            } else {
+                *slot = entry_of(word);
             }
-            *entries.get_mut(at & mask).ok_or(Error::BadSlot)? = entry_of(word);
         }
         self.intern_table = Some(table);
-        // Clear the retired table in place without dirtying its segment: if it
-        // lives in a sealed segment, minor GC and snapshot checks only skip the
-        // current `self.intern_table`, so a retired table must hold zero
-        // `HI_STR` references.
+        if self.words.is_sealed(space::split(old.raw()).0) {
+            self.retire_sealed_intern_table(old)?;
+        }
+        Ok(table)
+    }
+
+    /// Retires an old intern table living in a sealed segment without dirtying
+    /// it. A dedicated large segment holds only this table and is unsealed in
+    /// O(1) so the next minor GC reclaims it; a normal sealed segment has the
+    /// table's entries cleared to `UNDEFINED` in place so `rescan_sealed` and
+    /// checked snapshot restore see zero young `HI_STR` references.
+    #[cold]
+    #[inline(never)]
+    fn retire_sealed_intern_table(&mut self, old: Ref) -> Result<(), Error> {
+        let seg = space::split(old.raw()).0;
+        if self.words.segs.get(seg).is_some_and(|s| s.large) {
+            self.words.unseal_large_seg(seg);
+            return Ok(());
+        }
         let old_slots = self.intern_slots_mut_clean(old)?;
         if let Some((head, entries)) = old_slots.split_first_mut() {
             *head = Value::int(0).map_or(0, Value::to_bits);
             entries.fill(Value::UNDEFINED.0);
         }
-        Ok(table)
+        Ok(())
     }
 
     /// After marking, remove dead strings in place, with no tombstones and
@@ -1387,15 +1409,15 @@ impl Heap {
     /// The count is written even then: nothing reads the dirty flag that
     /// write sets, since the mark is idle here and the next one clears
     /// every segment's flag as it starts.
-    pub(crate) fn prune_intern(&mut self) -> Result<(), Error> {
+    pub(crate) fn prune_intern(&mut self, minor: bool) -> Result<(), Error> {
         let Some(table) = self.intern_table else {
             return Ok(());
         };
         let mut count = self.interned_count();
         let mut from = 0;
-        while let Some(dead) = self.next_dead_interned(table, from)? {
+        while let Some(dead) = self.next_dead_interned(table, from, minor)? {
             let (base, len, after) = self.cluster_of(table, dead)?;
-            count = count.saturating_sub(self.lay_out_cluster(table, base, len)?);
+            count = count.saturating_sub(self.lay_out_cluster(table, base, len, minor)?);
             from = after;
         }
         let slots = self.intern_slots_mut_clean(table)?;
@@ -1408,22 +1430,32 @@ impl Heap {
     /// entry is dead (an object whose mark bit is clear), read from the
     /// table's words with one validation. `from` may lie past the table:
     /// a cluster that wraps ends after its last slot.
-    fn next_dead_interned(&self, table: Ref, from: usize) -> Result<Option<usize>, Error> {
+    #[inline(never)]
+    fn next_dead_interned(
+        &self,
+        table: Ref,
+        from: usize,
+        minor: bool,
+    ) -> Result<Option<usize>, Error> {
         let entries = self.slot_words(table)?.get(1 + from..).unwrap_or(&[]);
-        let dead = entries
-            .iter()
-            .position(|&w| Value(w).as_str_ref().is_some_and(|r| !self.str_marked(r)));
-        Ok(dead.map(|n| from + n))
-    }
-
-    fn str_marked(&self, r: ByteRef) -> bool {
-        let (seg, off) = space::split(r.raw());
-        self.bytes.is_sealed(seg)
-            || self
-                .bytes
-                .marks
-                .get(seg)
-                .is_some_and(|m| space::bit(m, off))
+        let empty = Value::UNDEFINED.0;
+        let check_sealed = minor && self.bytes.has_sealed();
+        let bytes = &self.bytes;
+        let mut idx = 0;
+        while idx < entries.len() {
+            let w = entries[idx];
+            if w == empty {
+                idx = skip_empty_quads(entries, idx + 1);
+                continue;
+            }
+            if let Some(r) = Value(w).as_str_ref()
+                && !bytes_str_marked(bytes, r, check_sealed)
+            {
+                return Ok(Some(from + idx));
+            }
+            idx += 1;
+        }
+        Ok(None)
     }
 
     /// The cluster of slot `at`: its first slot, its length, and the
@@ -1457,33 +1489,51 @@ impl Heap {
     /// each to its bucket or right after the one before it, the earliest
     /// slot a probe for it reaches: a table every lookup reads as before,
     /// in O(len log len) whatever the buckets.
-    fn lay_out_cluster(&mut self, table: Ref, base: usize, len: usize) -> Result<u32, Error> {
-        let mask = (self.table_cap(table)? as usize).wrapping_sub(1);
-        #[allow(clippy::cast_possible_truncation, reason = "masked to the table size")]
-        let slot = |i: usize| 1 + ((base + i) & mask) as u32;
+    fn lay_out_cluster(
+        &mut self,
+        table: Ref,
+        base: usize,
+        len: usize,
+        minor: bool,
+    ) -> Result<u32, Error> {
+        let cap = self.table_cap(table)? as usize;
+        let mask = cap.wrapping_sub(1);
+        let check_sealed = minor && self.bytes.has_sealed();
+        // Borrow `words` and `bytes` disjointly so the entire survivor loop
+        // reads and writes `entries` directly with one header validation.
+        let (s, off) = self.words.block_mut(table.raw()).ok_or(Error::BadRef)?;
+        let h = Header::from_word(s.data.read(off).ok_or(Error::BadRef)?);
+        if h.type_id() != types::INTERN_TABLE {
+            return Err(Error::BadType);
+        }
+        let slots = s
+            .data
+            .get_mut(off + 1..off + 1 + h.len() as usize)
+            .ok_or(Error::BadSlot)?;
+        let entries = slots.get_mut(1..).ok_or(Error::BadSlot)?;
+        let bytes = &self.bytes;
         // The survivors move to the cluster's end, each as its bucket's
         // distance from `base` over its entry's kind byte and reference.
         let mut first = len;
         for i in (0..len).rev() {
-            let entry = self.get(table, slot(i))?;
+            let entry = Value(*entries.get((base + i) & mask).ok_or(Error::BadSlot)?);
             let Some(r) = entry.as_str_ref() else {
                 continue;
             };
-            if !self.str_marked(r) {
+            if !bytes_str_marked(bytes, r, check_sealed) {
                 continue;
             }
             // A forged table's entry may have no hash to read.
-            let hash = self.str_hash_word(r).unwrap_or(0);
+            let hash = bytes_str_hash(bytes, r).unwrap_or(0);
             #[allow(clippy::cast_possible_truncation, reason = "masked to the table size")]
             let distance = (hash as usize).wrapping_sub(base) & mask;
             first -= 1;
             let kind = u64::from(entry.str_kind().unwrap_or(0));
             let word = (distance as u64) << 40 | kind << 32 | u64::from(r.raw());
-            let slots = self.intern_slots_mut_clean(table)?;
-            *slots.get_mut(slot(first) as usize).ok_or(Error::BadSlot)? = word;
+            *entries
+                .get_mut((base + first) & mask)
+                .ok_or(Error::BadSlot)? = word;
         }
-        let slots = self.intern_slots_mut_clean(table)?;
-        let entries = slots.get_mut(1..).ok_or(Error::BadSlot)?;
         for i in 0..first {
             if let Some(e) = entries.get_mut((base + i) & mask) {
                 *e = Value::UNDEFINED.0;
@@ -1521,6 +1571,44 @@ impl Heap {
     }
 }
 
+/// Advances `idx` past contiguous 4-slot runs of `Value::UNDEFINED` in an
+/// intern table slice.
+#[inline]
+fn skip_empty_quads(slice: &[u64], mut idx: usize) -> usize {
+    let empty = Value::UNDEFINED.0;
+    while idx + 4 <= slice.len() {
+        let c = &slice[idx..idx + 4];
+        if ((c[0] ^ empty) | (c[1] ^ empty) | (c[2] ^ empty) | (c[3] ^ empty)) != 0 {
+            break;
+        }
+        idx += 4;
+    }
+    idx
+}
+
+#[inline]
+fn bytes_str_marked(bytes: &space::Space<Vec<u8>>, r: ByteRef, check_sealed: bool) -> bool {
+    let (seg, off) = space::split(r.raw());
+    (check_sealed && bytes.is_sealed(seg))
+        || bytes.marks.get(seg).is_some_and(|m| space::bit(m, off))
+}
+
+#[inline]
+fn bytes_str_hash(bytes: &space::Space<Vec<u8>>, r: ByteRef) -> Result<u64, Error> {
+    let (s, off) = bytes.block(r.raw()).ok_or(Error::BadRef)?;
+    let h = s.data.read(off).ok_or(Error::BadRef)?;
+    if h & 0xFFFF != space::STR_BLOCK {
+        return Err(Error::BadType);
+    }
+    let start = (off + 1) * 8;
+    let at = start + (header_len(h) as usize).div_ceil(8) * 8;
+    s.data
+        .get(at..at + 8)
+        .and_then(|w| <[u8; 8]>::try_from(w).ok())
+        .map(u64::from_le_bytes)
+        .ok_or(Error::BadRef)
+}
+
 /// The kind byte of the intern table entry of a string of hash `hash`:
 /// the hash's top byte, which no table size takes for the slot. A lookup
 /// reads a string only where it matches (one entry in 256 of another
@@ -1555,6 +1643,16 @@ const SORT_IN_PLACE: usize = 16;
 /// O(n log n) for any input: a heapsort, past the few words of an
 /// ordinary cluster, which an insertion sort orders faster.
 fn sort_words(e: &mut [u64], first: usize, n: usize, wrap: usize) {
+    // Non-wrapping clusters (and `grow_interned`'s flat `words` buffer) are a
+    // contiguous slice: `sort_unstable` runs in O(n) on nearly-sorted clusters
+    // with O(1) stack space and zero heap allocation.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(end) = first.checked_add(n)
+        && let Some(slice) = e.get_mut(first..end)
+    {
+        slice.sort_unstable();
+        return;
+    }
     let at = |i: usize| (first + i) & wrap;
     let word = |e: &[u64], i: usize| e.get(at(i)).copied().unwrap_or(0);
     if n <= 16 {

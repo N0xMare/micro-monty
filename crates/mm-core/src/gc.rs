@@ -62,10 +62,8 @@ impl Tracer<'_> {
             mark_value_minor(
                 &self.words.segs,
                 &mut self.words.marks,
-                &self.words.sealed,
                 &self.bytes.segs,
                 &mut self.bytes.marks,
-                &self.bytes.sealed,
                 self.stack,
                 v.0,
             );
@@ -102,8 +100,21 @@ impl Tracer<'_> {
     /// Several root values.
     #[inline(never)]
     pub fn values(&mut self, vs: &[Value]) {
-        for &v in vs {
-            self.value(v);
+        if self.minor {
+            for &v in vs {
+                self.value(v);
+            }
+        } else {
+            for &v in vs {
+                mark_value(
+                    &self.words.segs,
+                    &mut self.words.marks,
+                    &self.bytes.segs,
+                    &mut self.bytes.marks,
+                    self.stack,
+                    v.0,
+                );
+            }
         }
     }
 
@@ -113,12 +124,7 @@ impl Tracer<'_> {
     #[inline(never)]
     pub fn object_prefix(&mut self, r: Ref, n: u32) {
         let marked = if self.minor {
-            try_mark_minor(
-                &self.words.segs,
-                &mut self.words.marks,
-                &self.words.sealed,
-                r.raw(),
-            )
+            try_mark_minor(&self.words.segs, &mut self.words.marks, r.raw())
         } else {
             try_mark(&self.words.segs, &mut self.words.marks, r.raw())
         };
@@ -228,29 +234,38 @@ fn drain(words: &mut Words, bytes: &mut Bytes, stack: &mut Vec<u32>) {
     }
 }
 
-/// Like [`try_mark`], skipping any address inside a sealed segment.
+/// Like [`try_mark`], skipping any address inside a sealed segment (via its
+/// runtime [`Seg::sealed_flag`] mirror, synced at the start of `collect_minor`).
 #[inline]
-fn try_mark_minor<S>(segs: &[Seg<S>], marks: &mut [Box<[u64]>], sealed: &[u64], a: u32) -> bool {
-    let (seg, _) = split(a);
-    if !sealed.is_empty() && crate::space::bit(sealed, seg) {
+fn try_mark_minor<S: Store>(segs: &[Seg<S>], marks: &mut [Box<[u64]>], a: u32) -> bool {
+    let (seg, off) = split(a);
+    let Some(s) = segs.get(seg) else {
+        return false;
+    };
+    if s.sealed_flag() || !crate::space::bit(&s.starts, off) {
         return false;
     }
-    try_mark(segs, marks, a)
+    let Some(w) = marks.get_mut(seg).and_then(|m| m.get_mut(off >> 6)) else {
+        return false;
+    };
+    let bit = 1 << (off & 63);
+    if *w & bit != 0 {
+        return false;
+    }
+    *w |= bit;
+    true
 }
 
 #[allow(
-    clippy::too_many_arguments,
     clippy::inline_always,
-    reason = "split space fields so borrows stay disjoint inside the tight minor mark loop; out-of-line spills 8 args per slot"
+    reason = "matches mark_value: keeps minor mark loop register-resident without spilling args"
 )]
 #[inline(always)]
 fn mark_value_minor(
     wsegs: &[Seg<Vec<u64>>],
     wmarks: &mut [Box<[u64]>],
-    wsealed: &[u64],
     bsegs: &[Seg<Vec<u8>>],
     bmarks: &mut [Box<[u64]>],
-    bsealed: &[u64],
     stack: &mut Vec<u32>,
     w: u64,
 ) {
@@ -261,12 +276,12 @@ fn mark_value_minor(
     let a = w as u32;
     match w >> 48 {
         HI_REF => {
-            if try_mark_minor(wsegs, wmarks, wsealed, a) {
+            if try_mark_minor(wsegs, wmarks, a) {
                 stack.push(a);
             }
         }
         HI_BYTES | HI_STR => {
-            try_mark_minor(bsegs, bmarks, bsealed, a);
+            try_mark_minor(bsegs, bmarks, a);
         }
         _ => {}
     }
@@ -291,10 +306,8 @@ fn drain_minor(words: &mut Words, bytes: &mut Bytes, stack: &mut Vec<u32>) {
             mark_value_minor(
                 &words.segs,
                 &mut words.marks,
-                &words.sealed,
                 &bytes.segs,
                 &mut bytes.marks,
-                &bytes.sealed,
                 stack,
                 w,
             );
@@ -344,22 +357,32 @@ fn rescan_sealed(
                     continue;
                 };
                 for &val in slots {
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        reason = "low 32 bits are the reference"
-                    )]
-                    let target = val as u32;
-                    let (tseg, _) = split(target);
                     match val >> 48 {
-                        HI_REF if !words.is_sealed(tseg) => {
-                            points_young = true;
-                            if try_mark(&words.segs, &mut words.marks, target) {
-                                stack.push(target);
+                        HI_REF => {
+                            #[allow(
+                                clippy::cast_possible_truncation,
+                                reason = "low 32 bits are the reference"
+                            )]
+                            let target = val as u32;
+                            let (tseg, _) = split(target);
+                            if words.segs.get(tseg).is_some_and(|ts| !ts.sealed_flag()) {
+                                points_young = true;
+                                if try_mark(&words.segs, &mut words.marks, target) {
+                                    stack.push(target);
+                                }
                             }
                         }
-                        HI_BYTES | HI_STR if !bytes.is_sealed(tseg) => {
-                            points_young = true;
-                            try_mark(&bytes.segs, &mut bytes.marks, target);
+                        HI_BYTES | HI_STR => {
+                            #[allow(
+                                clippy::cast_possible_truncation,
+                                reason = "low 32 bits are the reference"
+                            )]
+                            let target = val as u32;
+                            let (tseg, _) = split(target);
+                            if bytes.segs.get(tseg).is_some_and(|ts| !ts.sealed_flag()) {
+                                points_young = true;
+                                try_mark(&bytes.segs, &mut bytes.marks, target);
+                            }
                         }
                         _ => {}
                     }
@@ -1056,9 +1079,13 @@ impl Heap {
         let sealed_bytes = w_sealed + b_sealed;
         let live = self.live_now();
         // Only run minor GC when sealed segments hold a meaningful share of
-        // the live heap; otherwise the minor-mark barrier overhead outweighs
-        // what is skipped.
-        if sealed_bytes < SEAL_MIN_LIVE || sealed_bytes.saturating_mul(3) < live {
+        // the live heap, and when a large young word allocation (>= 8 MiB)
+        // hasn't dwarfed the sealed word generation (where minor-mark barrier
+        // and rescan overhead outweigh what is skipped).
+        if sealed_bytes < SEAL_MIN_LIVE
+            || sealed_bytes.saturating_mul(3) < live
+            || (w_unsealed >= 8 * SEAL_MIN_LIVE && w_sealed.saturating_mul(3) < w_unsealed)
+        {
             return false;
         }
         if self.inc.slice != 0 {
@@ -1081,6 +1108,8 @@ impl Heap {
         roots: &mut dyn FnMut(&mut Tracer<'_>),
         weak: &mut dyn FnMut(&mut Tracer<'_>),
     ) -> GcStats {
+        self.words.sync_sealed_flags();
+        self.bytes.sync_sealed_flags();
         self.mark_roots_as(roots, true, true);
         let mut stack = core::mem::take(&mut self.mark_stack);
         rescan_sealed(
@@ -1174,11 +1203,15 @@ impl Heap {
             drain(&mut self.words, &mut self.bytes, &mut stack);
         }
         // Remove weak entries before their addresses can be reused by sweep.
-        let _ = self.prune_intern();
+        let _ = self.prune_intern(minor);
         let mut objects = self.words.sealed_objects;
         for (idx, m) in self.words.marks.iter().enumerate() {
-            if !self.words.is_sealed(idx) {
-                objects += crate::space::bitmap_popcount(m);
+            if !self.words.is_sealed(idx)
+                && let Some(s) = self.words.segs.get(idx)
+                && s.present
+            {
+                let top_words = s.top.div_ceil(64);
+                objects += crate::space::bitmap_popcount(m.get(..top_words).unwrap_or(m));
             }
         }
         self.objects = objects;

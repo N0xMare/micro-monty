@@ -228,12 +228,35 @@ fn glob(pat: &[u8], s: &[u8]) -> bool {
 /// Whether `msg` names an awaitable as a wrong value's type.
 fn awaitable_named(msg: &str) -> bool {
     let m = msg.as_bytes();
+    let templates = AWAIT_TEMPLATES.as_bytes();
+    let mut rows = [(&b""[..], &b""[..]); 24];
+    let mut nrows = 0;
+    let mut p = 0;
+    while p <= templates.len() && nrows < rows.len() {
+        let mut sep = p;
+        while sep < templates.len() && templates[sep] != 0 && templates[sep] != b'\n' {
+            sep += 1;
+        }
+        let mut end = sep;
+        while end < templates.len() && templates[end] != b'\n' {
+            end += 1;
+        }
+        if sep < end {
+            rows[nrows] = (&templates[p..sep], &templates[sep + 1..end]);
+            nrows += 1;
+        }
+        if end == templates.len() {
+            break;
+        }
+        p = end + 1;
+    }
+    let rows = &rows[..nrows];
     AWAITABLES.iter().any(|name| {
-        m.windows(name.len()).enumerate().any(|(i, w)| {
-            w == name.as_bytes()
-                && AWAIT_TEMPLATES.split('\n').any(|row| {
-                    let (before, after) = row.split_once('\0').unwrap_or(("", ""));
-                    glob(before.as_bytes(), &m[..i]) && glob(after.as_bytes(), &m[i + name.len()..])
+        let nb = name.as_bytes();
+        m.windows(nb.len()).enumerate().any(|(i, w)| {
+            w == nb
+                && rows.iter().any(|&(before, after)| {
+                    glob(before, &m[..i]) && glob(after, &m[i + nb.len()..])
                 })
         })
     })
@@ -358,8 +381,12 @@ fn name_hint_text(vm: &mut Vm, name: Value, frame: Option<(Value, Value)>) -> Op
                 if *n <= MAX_CANDIDATES {
                     cands.push(c);
                 }
-                if let Some(i) = mm_engine::prelude::AS_BUILTINS.iter().position(|&e| e == c) {
-                    *has |= 1 << i;
+                let cb = c.as_bytes();
+                for (i, &e) in mm_engine::prelude::AS_BUILTINS.iter().enumerate() {
+                    if e.as_bytes() == cb {
+                        *has |= 1 << i;
+                        break;
+                    }
                 }
             }
             let (mut cands, mut n, mut has) = (Vec::new(), 0, 0u32);
@@ -487,32 +514,84 @@ fn display_width(line: &str, offset: usize) -> usize {
     line.chars().take(offset).map(char_width).sum()
 }
 
+#[inline]
+fn is_ascii_ws(b: u8) -> bool {
+    b == b' ' || (0x09..=0x0d).contains(&b)
+}
+
+fn is_blank(s: &str) -> bool {
+    if s.is_ascii() {
+        s.bytes().all(is_ascii_ws)
+    } else {
+        s.trim().is_empty()
+    }
+}
+
+fn trim_end_fast(s: &str) -> &str {
+    if s.is_ascii() {
+        let b = s.as_bytes();
+        let mut end = b.len();
+        while end > 0 && is_ascii_ws(b[end - 1]) {
+            end -= 1;
+        }
+        &s[..end]
+    } else {
+        s.trim_end()
+    }
+}
+
+fn trim_start_fast(s: &str) -> &str {
+    if s.is_ascii() {
+        let b = s.as_bytes();
+        let mut start = 0;
+        while start < b.len() && is_ascii_ws(b[start]) {
+            start += 1;
+        }
+        &s[start..]
+    } else {
+        s.trim_start()
+    }
+}
+
+fn push_rep(out: &mut String, ch: u8, mut n: usize) {
+    let chunk = match ch {
+        b'^' => "^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+        b'~' => "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+        _ => "                                ",
+    };
+    while n > 0 {
+        let take = n.min(chunk.len());
+        out.push_str(&chunk[..take]);
+        n -= take;
+    }
+}
+
 /// `textwrap.dedent`.
 fn dedent(lines: &[String]) -> Vec<String> {
-    let mut margin: Option<String> = None;
+    let mut margin: Option<&[u8]> = None;
     for l in lines {
-        if l.trim().is_empty() {
+        if is_blank(l) {
             continue;
         }
-        let ws: String = l.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let b = l.as_bytes();
+        let n = b.iter().take_while(|&&c| c == b' ' || c == b'\t').count();
+        let ws = &b[..n];
         margin = Some(match margin {
             None => ws,
-            Some(m) => m
-                .chars()
-                .zip(ws.chars())
-                .take_while(|(a, b)| a == b)
-                .map(|(a, _)| a)
-                .collect(),
+            Some(m) => {
+                let common = m.iter().zip(ws).take_while(|(a, b)| a == b).count();
+                &m[..common]
+            }
         });
     }
-    let m = margin.unwrap_or_default();
+    let mlen = margin.map_or(0, <[u8]>::len);
     lines
         .iter()
         .map(|l| {
-            if l.trim().is_empty() {
+            if is_blank(l) {
                 String::new()
             } else {
-                l.strip_prefix(m.as_str()).unwrap_or(l).to_string()
+                l.get(mlen..).unwrap_or(l).to_string()
             }
         })
         .collect()
@@ -535,15 +614,7 @@ fn line_ranges<'c>(vm: &Vm, ci: u32, cache: &'c mut LineCache) -> &'c [(usize, u
         i
     } else {
         let text = vm.source_by_index(src).map_or("", |s| s.text.as_str());
-        let base = text.as_ptr() as usize;
-        let ranges = mm_compile::source_lines(text)
-            .map(|l| {
-                (
-                    l.as_ptr() as usize - base,
-                    l.as_ptr() as usize - base + l.len(),
-                )
-            })
-            .collect();
+        let ranges = mm_compile::source_line_ranges(text);
         cache.push((src, ranges));
         cache.len() - 1
     };
@@ -581,10 +652,10 @@ fn format_frame(vm: &Vm, ci: u32, pc: u32, lines: &mut LineCache) -> String {
     let mut orig: Vec<String> = Vec::new();
     for l in p.line..=end_line {
         let t = source_line(vm, ci, l, lines).unwrap_or("");
-        orig.push(t.trim_end().to_string());
+        orig.push(trim_end_fast(t).to_string());
     }
     let ded = dedent(&orig);
-    if ded.iter().all(|l| l.trim().is_empty()) {
+    if ded.iter().all(|l| is_blank(l)) {
         return row;
     }
     let first = &orig[0];
@@ -620,9 +691,20 @@ fn format_frame(vm: &Vm, ci: u32, pc: u32, lines: &mut LineCache) -> String {
     } else if has_anchor {
         true
     } else {
-        let before: String = all[0].chars().take(start).collect();
-        let after: String = all[all.len() - 1].chars().skip(end).collect();
-        !before.trim_start().is_empty() || !after.trim_end().is_empty()
+        let has_before = if all[0].is_ascii() {
+            let cut = start.min(all[0].len());
+            !is_blank(&all[0][..cut])
+        } else {
+            all[0].chars().take(start).any(|c| !c.is_whitespace())
+        };
+        let last = &all[all.len() - 1];
+        let has_after = if last.is_ascii() {
+            let cut = end.min(last.len());
+            !is_blank(&last[cut..])
+        } else {
+            last.chars().skip(end).any(|c| !c.is_whitespace())
+        };
+        has_before || has_after
     };
     let n = all.len();
     let mut marks = vec![0, n - 1];
@@ -638,24 +720,37 @@ fn format_frame(vm: &Vm, ci: u32, pc: u32, lines: &mut LineCache) -> String {
         if !show {
             return;
         }
-        let num_spaces = char_len(&all[k]) - char_len(all[k].trim_start());
+        let num_spaces = char_len(&all[k]) - char_len(trim_start_fast(&all[k]));
         let num_carets = if k == n - 1 {
             dp_end
         } else {
             display_width(&all[k], char_len(&all[k]))
         };
-        let mut carets = String::with_capacity(num_carets);
-        for col in 0..num_carets {
-            if col < num_spaces || (k == 0 && col < dp_start) {
-                carets.push(' ');
-            } else if has_anchor
-                && (k > al || (k == al && col >= al_off))
-                && (k < ar || (k == ar && col < ar_off))
-            {
-                carets.push(secondary);
-            } else {
-                carets.push(primary);
-            }
+        let mut carets = String::with_capacity(num_carets + 1);
+        let lead = if k == 0 {
+            num_spaces.max(dp_start)
+        } else {
+            num_spaces
+        }
+        .min(num_carets);
+        push_rep(&mut carets, b' ', lead);
+        if has_anchor {
+            use core::cmp::Ordering;
+            let a_start = match k.cmp(&al) {
+                Ordering::Greater => lead,
+                Ordering::Equal => al_off.max(lead).min(num_carets),
+                Ordering::Less => num_carets,
+            };
+            let a_end = match k.cmp(&ar) {
+                Ordering::Less => num_carets,
+                Ordering::Equal => ar_off.max(a_start).min(num_carets),
+                Ordering::Greater => a_start,
+            };
+            push_rep(&mut carets, primary as u8, a_start - lead);
+            push_rep(&mut carets, secondary as u8, a_end - a_start);
+            push_rep(&mut carets, primary as u8, num_carets - a_end);
+        } else {
+            push_rep(&mut carets, primary as u8, num_carets - lead);
         }
         carets.push('\n');
         result.push(carets);

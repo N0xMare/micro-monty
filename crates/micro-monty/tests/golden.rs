@@ -866,10 +866,37 @@ fn template_fork_idle_matches_checked_restore() {
         s_checked.snapshot().expect("snap checked")
     );
 
-    // Mutate `s_cap`, then `reset_to` both templates and verify clean state.
-    assert!(run_to_end(&mut s_cap, &e, "DATA.append(99)", "mut.py"));
-    s_cap.reset_to(&t_cap).expect("reset_to capture");
-    assert_eq!(s_cap.start(&code), p_checked);
+    // Mutate `s_cap`, then `reset_to` both templates across enough uses to
+    // exercise both the cold restore path and the promoted cached-fork path.
+    for _ in 0..5 {
+        assert!(run_to_end(&mut s_cap, &e, "DATA.append(99)", "mut.py"));
+        s_cap.reset_to(&t_cap).expect("reset_to capture");
+        assert_eq!(s_cap.start(&code), p_checked);
+        assert_eq!(
+            s_cap.snapshot().expect("snap reset_to cap"),
+            s_checked.snapshot().expect("snap checked")
+        );
+    }
+    let mut s_cap_cached = t_cap.instantiate().expect("instantiate promoted capture");
+    assert_eq!(s_cap_cached.start(&code), p_checked);
+    assert_eq!(
+        s_cap_cached.snapshot().expect("snap promoted cap"),
+        s_checked.snapshot().expect("snap checked")
+    );
+    // Delete a setup function and trigger code reclamation on a forked copy;
+    // the template's shared `Arc<CodeObj>` records must stay intact.
+    assert!(run_to_end(
+        &mut s_cap_cached,
+        &e,
+        "del inc\nfor _ in range(30):\n    def tmp(x): return x + 1\n    del tmp\n",
+        "reclaim.py",
+    ));
+    let mut s_after = t_cap.instantiate().expect("instantiate after reclaim");
+    assert_eq!(s_after.start(&code), p_checked);
+    assert_eq!(
+        s_after.snapshot().expect("snap after reclaim"),
+        s_checked.snapshot().expect("snap checked")
+    );
     assert!(run_to_end(&mut s_cap, &e, "DATA.append(99)", "mut2.py"));
     s_cap.reset_to(&t_img).expect("reset_to from_image");
     assert_eq!(s_cap.start(&code), p_checked);

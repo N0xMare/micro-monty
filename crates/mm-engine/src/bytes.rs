@@ -199,6 +199,16 @@ impl Vm {
         Vm::is_bytes(v) || Vm::is_bytearray(v)
     }
 
+    /// Whether every word in sequence `seq` is a `bytes` or `bytearray` value.
+    #[doc(hidden)]
+    pub fn all_bytes_like(&self, seq: Value) -> bool {
+        self.seq_words(seq).iter().all(|&w| {
+            Value::from_bits(w).is_some_and(|v| {
+                v.is_obj_kind(ty::BYTES as u8) || v.is_obj_kind(ty::BYTEARRAY as u8)
+            })
+        })
+    }
+
     /// The data of a `bytes` or `bytearray` value (empty for anything else).
     #[cfg_attr(mm_shipped, optimize(size))]
     #[doc(hidden)]
@@ -1580,15 +1590,36 @@ impl Vm {
     }
 
     /// Fuel units left in the step that started at `start`.
-    #[cfg_attr(mm_shipped, optimize(size))]
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        allow(
+            clippy::inline_always,
+            reason = "called inside opt-level=z mm-natives byte jobs; zero slow calls when park_poll is None"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
     #[doc(hidden)]
     pub fn job_left(&self, start: u64) -> u64 {
         let spent = self.limits.work.get().wrapping_sub(start);
         if spent >= crate::nstep::STEP_WORK {
             return 0;
         }
-        if spent >= (1 << 14) && self.poll_park() {
-            return 0;
+        if self.host.park_poll.is_some() && spent >= (1 << 14) {
+            return self.job_left_slow(spent);
+        }
+        crate::nstep::STEP_WORK - spent
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn job_left_slow(&self, spent: u64) -> u64 {
+        let now = self.limits.work.get();
+        if now.wrapping_sub(self.host.last_park_poll.get()) >= (1 << 14) {
+            self.host.last_park_poll.set(now);
+            if self.poll_park() {
+                return 0;
+            }
         }
         crate::nstep::STEP_WORK - spent
     }
@@ -2040,10 +2071,36 @@ impl Vm {
     }
 
     /// Byte work left in this step.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        allow(
+            clippy::inline_always,
+            reason = "called inside opt-level=z mm-natives byte jobs; out-of-line adds +2M Ir"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
     #[doc(hidden)]
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn job_room(&self, start: u64) -> usize {
         usize::try_from(self.job_left(start) * 64).unwrap_or(usize::MAX)
+    }
+
+    /// Byte work left up to slice ceiling `limit` in the step that started at
+    /// `start` (zero `park_poll` checks inside hot byte job loops).
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        allow(
+            clippy::inline_always,
+            reason = "called inside opt-level=z mm-natives byte jobs; avoids park_poll load per match"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn job_room_to(&self, start: u64, limit: u64) -> usize {
+        let spent = self.limits.work.get().wrapping_sub(start);
+        usize::try_from(limit.saturating_sub(spent) * 64).unwrap_or(usize::MAX)
     }
 
     /// A [`job::INTS`] job: items `W_I..W_END` of a list, tuple or set

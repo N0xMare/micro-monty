@@ -68,6 +68,7 @@ pub(crate) fn a2b_base64(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// A window `d` of a base64 decode (`first` if it starts the data): the
 /// quad position, the bits left over and the pad count carried in `st`.
 /// `Some` when it ends the decode: a message, or nothing more to read.
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 pub(crate) fn b64_feed(
     vm: &mut Vm,
     d: &[u8],

@@ -58,6 +58,34 @@ not_enabled\0\0'{module}' is not enabled in this build of micro-monty\n\
 asyncio\0\0micro-monty's asyncio has {names}; pass coroutines to asyncio.gather\n\
 os\0\0Use a tool for files, environment variables and commands";
 
+#[allow(clippy::cast_possible_truncation, reason = "GROUPS_BLOB is ~1.2 KiB")]
+const fn group_offsets() -> [[u16; 4]; 12] {
+    let b = GROUPS_BLOB.as_bytes();
+    let mut out = [[0u16; 4]; 12];
+    let mut start = 0usize;
+    let mut row = 0usize;
+    while row < 12 {
+        let mut end = start;
+        while end < b.len() && b[end] != b'\n' {
+            end += 1;
+        }
+        let mut p1 = start;
+        while p1 < end && b[p1] != 0 {
+            p1 += 1;
+        }
+        let mut p2 = if p1 < end { p1 + 1 } else { end };
+        while p2 < end && b[p2] != 0 {
+            p2 += 1;
+        }
+        out[row] = [start as u16, p1 as u16, p2 as u16, end as u16];
+        start = if end < b.len() { end + 1 } else { end };
+        row += 1;
+    }
+    out
+}
+
+static GROUP_OFFSETS: [[u16; 4]; 12] = group_offsets();
+
 impl HintGroup {
     /// Every group.
     pub const ALL: [HintGroup; 12] = [
@@ -77,10 +105,13 @@ impl HintGroup {
 
     #[cfg_attr(mm_shipped, optimize(size))]
     fn row(self) -> (&'static str, &'static str, &'static str) {
-        let line = GROUPS_BLOB.split('\n').nth(self as usize).unwrap_or("");
-        let (key, rest) = line.split_once('\0').unwrap_or(("", ""));
-        let (mods, text) = rest.split_once('\0').unwrap_or(("", ""));
-        (key, mods, text)
+        let [start, p1, p2, end] = GROUP_OFFSETS[self as usize];
+        let (start, p1, p2, end) = (start as usize, p1 as usize, p2 as usize, end as usize);
+        (
+            GROUPS_BLOB.get(start..p1).unwrap_or(""),
+            GROUPS_BLOB.get((p1 + 1).min(end)..p2).unwrap_or(""),
+            GROUPS_BLOB.get((p2 + 1).min(end)..end).unwrap_or(""),
+        )
     }
 
     /// The group's key (what `_mm.hint` takes).

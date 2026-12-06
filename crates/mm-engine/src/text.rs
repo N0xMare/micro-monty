@@ -146,10 +146,29 @@ fn nearest_shortest(f: f64, digits: &mut String, exp: i32) -> bool {
         Some(last + 1).filter(|&c| c <= b'9'),
     ];
     let parses = |d: u8| -> bool {
-        let mut t = String::from(&digits[..n - 1]);
-        t.push(char::from(d));
-        let _ = write!(t, "e{q}");
-        t.parse::<f64>().ok() == Some(f)
+        let mut buf = [0u8; 40];
+        let mut len = n - 1;
+        let head = &digits.as_bytes()[..len];
+        if len + 16 > buf.len() {
+            let mut t = String::from(&digits[..len]);
+            t.push(char::from(d));
+            let _ = write!(t, "e{q}");
+            return t.parse::<f64>().ok() == Some(f);
+        }
+        buf[..len].copy_from_slice(head);
+        buf[len] = d;
+        len += 1;
+        buf[len] = b'e';
+        len += 1;
+        let mut ebuf = [0u8; 20];
+        let k = i64_digits(i64::from(q), &mut ebuf);
+        let eb = &ebuf[k..];
+        buf[len..len + eb.len()].copy_from_slice(eb);
+        len += eb.len();
+        core::str::from_utf8(&buf[..len])
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            == Some(f)
     };
     let alts: Vec<u8> = candidates
         .iter()

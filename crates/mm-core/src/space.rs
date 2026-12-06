@@ -398,6 +398,90 @@ impl Space<Vec<u8>> {
         self.committed = self.committed - old + new;
         Ok(())
     }
+
+    /// Like [`Space::append_large`], copying `n` bytes directly from block
+    /// `src` at offset `from` without an intermediate stack buffer.
+    pub(crate) fn append_large_from(
+        &mut self,
+        dst: u32,
+        src: u32,
+        from: usize,
+        n: usize,
+        reserve: usize,
+        avail: u64,
+    ) -> Result<(), Error> {
+        let (didx, doff) = split(dst);
+        let (sidx, soff) = split(src);
+        if didx == sidx {
+            return Err(Error::BadRef);
+        }
+        let (src_start, src_end) = {
+            let s = self
+                .segs
+                .get(sidx)
+                .filter(|s| s.present)
+                .ok_or(Error::BadRef)?;
+            let h = s.data.read(soff).ok_or(Error::BadRef)?;
+            let slen = header_len(h) as usize;
+            let end = from
+                .checked_add(n)
+                .filter(|&e| e <= slen)
+                .ok_or(Error::BadRef)?;
+            let base = (soff + 1) * 8;
+            (base + from, base + end)
+        };
+        let (len, end, units, cap, old, new) = {
+            let s = self
+                .segs
+                .get_mut(didx)
+                .filter(|s| s.present && s.large && doff == 0)
+                .ok_or(Error::BadRef)?;
+            let len = header_len(s.data.read(0).ok_or(Error::BadRef)?) as usize;
+            let end = len
+                .checked_add(n)
+                .and_then(|e| u32::try_from(e).ok())
+                .ok_or(Error::OutOfMemory)?;
+            let units = <Vec<u8> as Store>::units_for(end);
+            let room = u32::try_from(reserve).unwrap_or(u32::MAX);
+            let cap = <Vec<u8> as Store>::units_for(room).max(units) + STR_TAIL_UNITS;
+            let held = if cap * 8 > s.data.capacity() {
+                s.data.capacity() as u64
+            } else {
+                0
+            };
+            let (old, new) = (s.cost(), cap as u64 * 8 + LARGE_OVERHEAD);
+            if over_cap(cap - STR_TAIL_UNITS) || (new + held > old && new + held - old > avail) {
+                return Err(Error::OutOfMemory);
+            }
+            #[cfg(feature = "budget-fault-injection")]
+            if crate::budget_fault::reject((new + held).saturating_sub(old)) {
+                return Err(Error::OutOfMemory);
+            }
+            s.data.truncate(8 + len);
+            if cap * 8 > s.data.capacity() {
+                s.data.reserve_exact(cap * 8 - s.data.len());
+            } else {
+                s.data.shrink_to(cap * 8);
+            }
+            (len, end, units, cap, old, new)
+        };
+        let _ = len;
+        let (dst_seg, src_seg) = if didx < sidx {
+            let (left, right) = self.segs.split_at_mut(sidx);
+            (&mut left[didx], &right[0])
+        } else {
+            let (left, right) = self.segs.split_at_mut(didx);
+            (&mut right[0], &left[sidx])
+        };
+        let slice = src_seg.data.get(src_start..src_end).ok_or(Error::BadRef)?;
+        dst_seg.data.extend_from_slice(slice);
+        dst_seg.data.resize(units * 8, 0);
+        dst_seg.data.write(0, 1 | u64::from(end) << 32);
+        dst_seg.cap = u32::try_from(cap).unwrap_or(0);
+        (dst_seg.top, dst_seg.used) = (units, units);
+        self.committed = self.committed - old + new;
+        Ok(())
+    }
 }
 
 impl Space<Vec<u8>> {
@@ -569,6 +653,22 @@ impl<S: Store> Seg<S> {
     #[inline]
     pub(crate) fn aged(&self) -> bool {
         self.state & SEG_AGED != 0
+    }
+
+    /// Runtime mirror of the segment's bit in `Space::sealed` (bit 2 of
+    /// `state`, never written to snapshots; synced before every minor GC).
+    #[inline]
+    pub(crate) fn sealed_flag(&self) -> bool {
+        self.state & 4 != 0
+    }
+
+    #[inline]
+    pub(crate) fn set_sealed_flag(&mut self, on: bool) {
+        if on {
+            self.state |= 4;
+        } else {
+            self.state &= !4;
+        }
     }
 
     /// Committed units. A normal segment's bitmaps have a bit for each; it
@@ -963,6 +1063,44 @@ impl<S: Store> Space<S> {
     pub(crate) fn clear_sealed(&mut self) {
         self.sealed.clear();
         self.sealed_objects = 0;
+        for s in &mut self.segs {
+            s.set_sealed_flag(false);
+        }
+    }
+
+    /// Unseals a single dedicated large segment (`s.large == true`), clearing
+    /// its bit in `self.sealed` (trimming trailing zero words to stay canonical)
+    /// and decrementing `sealed_objects`.
+    pub(crate) fn unseal_large_seg(&mut self, idx: usize) {
+        if !self.is_sealed(idx) {
+            return;
+        }
+        clear_bit(&mut self.sealed, idx);
+        while self.sealed.last() == Some(&0) {
+            self.sealed.pop();
+        }
+        if let Some(s) = self.segs.get_mut(idx) {
+            s.set_sealed_flag(false);
+            s.dirty &= !DIRTY_OLD;
+        }
+        if S::IS_WORDS {
+            self.sealed_objects = self.sealed_objects.saturating_sub(1);
+        }
+    }
+
+    /// Mirrors `self.sealed` into each segment's runtime `state` flag (bit 2)
+    /// so `try_mark_minor` checks it on the already-loaded `Seg` without an
+    /// extra bitmap lookup. Needed after snapshot restore.
+    pub(crate) fn sync_sealed_flags(&mut self) {
+        if self.sealed.is_empty() {
+            for s in &mut self.segs {
+                s.set_sealed_flag(false);
+            }
+            return;
+        }
+        for (idx, s) in self.segs.iter_mut().enumerate().skip(1) {
+            s.set_sealed_flag(bit(&self.sealed, idx));
+        }
     }
 
     /// `(unsealed_bytes, sealed_bytes, dirty_sealed_bytes)` in one pass over
@@ -1551,6 +1689,7 @@ impl<S: Store> Space<S> {
                 let all_live = s.large
                     || (s.used == s.top && s.starts.iter().zip(m.iter()).all(|(a, b)| a & !b == 0));
                 let mut sealed_now = false;
+                let mut sealed_objs: Option<usize> = None;
                 if all_live {
                     if can_seal && seal_bit(&mut self.sealed, idx) {
                         sealed_now = true;
@@ -1564,11 +1703,17 @@ impl<S: Store> Space<S> {
                         continue;
                     }
                     let all_setup = matches!(seal, Seal::Setup { all: true, .. });
-                    if can_seal && (all_setup || (!is_bump && bitmap_mostly_live(&s.starts, m))) {
-                        let live = walk_sealed(s, m, &mut out);
+                    let top_words = s.top.div_ceil(64);
+                    let starts_used = s.starts.get(..top_words).unwrap_or(&s.starts);
+                    let marks_used = m.get(..top_words).unwrap_or(m);
+                    if can_seal
+                        && (all_setup || (!is_bump && bitmap_mostly_live(starts_used, marks_used)))
+                    {
+                        let (live, objs) = walk_sealed(s, m, &mut out);
                         s.used = live;
                         if (all_setup || live * 2 >= s.cap()) && seal_bit(&mut self.sealed, idx) {
                             sealed_now = true;
+                            sealed_objs = Some(objs);
                         } else {
                             // Sealing declined after `walk_sealed` (fill fell
                             // below 50% or bitmap growth OOM'd): list the free
@@ -1591,6 +1736,7 @@ impl<S: Store> Space<S> {
                     s.state &= !SEG_AGED;
                 }
                 if sealed_now {
+                    s.set_sealed_flag(true);
                     if is_bump {
                         // Retire `bump` without listing its tail: turn any
                         // unused tail into a valid unlisted free hole so the
@@ -1605,7 +1751,10 @@ impl<S: Store> Space<S> {
                     }
                     if S::IS_WORDS {
                         s.dirty |= DIRTY_OLD;
-                        self.sealed_objects += bitmap_popcount(&s.starts);
+                        self.sealed_objects += sealed_objs.unwrap_or_else(|| {
+                            let top_words = s.top.div_ceil(64);
+                            bitmap_popcount(s.starts.get(..top_words).unwrap_or(&s.starts))
+                        });
                     }
                 }
                 out.live_units += s.used as u64;
@@ -1824,15 +1973,15 @@ fn seal_bit(sealed: &mut Vec<u64>, idx: usize) -> bool {
 
 /// Sweeps a candidate segment for sealing without touching `free_lists`:
 /// clears unmarked start bits, coalesces every dead gap into a valid unlisted
-/// free-block header, updates `out.freed_units`, and returns live units.
+/// free-block header, updates `out.freed_units`, and returns `(live_units, live_objects)`.
 /// Kept out of line so [`walk`]'s hot loop keeps its register allocation.
-#[cold]
 #[inline(never)]
-fn walk_sealed<S: Store>(s: &mut Seg<S>, marks: &[u64], out: &mut Sweep) -> usize {
+fn walk_sealed<S: Store>(s: &mut Seg<S>, marks: &[u64], out: &mut Sweep) -> (usize, usize) {
     let top = s.top;
     let used = s.used;
     let mut free = 0;
     let mut gaps = 0;
+    let mut objs = 0;
     'words: for w in 0..top.div_ceil(64) {
         let (Some(st), Some(&mk)) = (s.starts.get(w).copied(), marks.get(w)) else {
             break;
@@ -1853,6 +2002,7 @@ fn walk_sealed<S: Store>(s: &mut Seg<S>, marks: &[u64], out: &mut Sweep) -> usiz
                 }
                 break 'words;
             }
+            objs += 1;
             if off > free {
                 gaps += off - free;
                 s.data.write(free, u64::from(S::free_len(off - free)) << 32);
@@ -1865,29 +2015,61 @@ fn walk_sealed<S: Store>(s: &mut Seg<S>, marks: &[u64], out: &mut Sweep) -> usiz
     if free < top {
         s.data.write(free, u64::from(S::free_len(top - free)) << 32);
     }
-    live
+    (live, objs)
 }
 
 /// Counts set bits in a bitmap. Kept non-generic and out of line so one copy
-/// serves both spaces, `Heap::objects`, and snapshot restore.
+/// serves both spaces, `Heap::objects`, and snapshot restore. On baseline
+/// native targets without hardware `popcnt`, batches 4 words per SWAR multiply
+/// and skips 4-word all-zero runs (fast on both sparse and dense bitmaps).
 #[inline(never)]
 pub(crate) fn bitmap_popcount(words: &[u64]) -> usize {
-    let mut n = 0usize;
-    for &w in words {
-        n += w.count_ones() as usize;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        #[inline]
+        const fn pop_bytes(mut w: u64) -> u64 {
+            w -= (w >> 1) & 0x5555_5555_5555_5555;
+            w = (w & 0x3333_3333_3333_3333) + ((w >> 2) & 0x3333_3333_3333_3333);
+            (w + (w >> 4)) & 0x0f0f_0f0f_0f0f_0f0f
+        }
+        let mut n = 0usize;
+        let (chunks, rest) = words.as_chunks::<4>();
+        for &[a, b, c, d] in chunks {
+            if (a | b | c | d) != 0 {
+                // Each byte holds at most 8, so 4 summed bytes hold at most 32 <= 255.
+                let sum = pop_bytes(a) + pop_bytes(b) + pop_bytes(c) + pop_bytes(d);
+                n += (sum.wrapping_mul(0x0101_0101_0101_0101) >> 56) as usize;
+            }
+        }
+        for &w in rest {
+            if w != 0 {
+                n += w.count_ones() as usize;
+            }
+        }
+        n
     }
-    n
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut n = 0usize;
+        for &w in words {
+            n += w.count_ones() as usize;
+        }
+        n
+    }
 }
 
-/// Whether a segment has at least as many marked (live) objects as unmarked
-/// (dead) objects. Non-generic and cold so `Space::sweep` stays compact.
-#[cold]
+/// Fast heuristic before [`walk_sealed`]: samples every 16th bitmap word
+/// (256 samples across a 256 KiB segment) to check whether at least half of
+/// the segment's objects survived; the exact `live * 2 >= cap` check runs
+/// immediately after `walk_sealed` and falls back to [`walk`] if declined.
 #[inline(never)]
 fn bitmap_mostly_live(starts: &[u64], marks: &[u64]) -> bool {
     let (mut live, mut dead) = (0usize, 0usize);
-    for (&st, &mk) in starts.iter().zip(marks.iter()) {
-        live += (st & mk).count_ones() as usize;
-        dead += (st & !mk).count_ones() as usize;
+    for (&st, &mk) in starts.iter().zip(marks.iter()).step_by(16) {
+        if st != 0 {
+            live += (st & mk).count_ones() as usize;
+            dead += (st & !mk).count_ones() as usize;
+        }
     }
     live >= dead
 }

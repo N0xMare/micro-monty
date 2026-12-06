@@ -55,34 +55,23 @@ fn u32_at(b: &[u8], i: usize) -> u32 {
 }
 
 /// The value of the range holding `cp` in a `start << shift | value` table.
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn range_value(t: &[u8], shift: u32, cp: u32) -> u32 {
-    let n = t.len() / 4;
-    let (mut lo, mut hi) = (0, n);
-    while lo < hi {
-        let mid = usize::midpoint(lo, hi);
-        if u32_at(t, mid) >> shift <= cp {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    u32_at(t, lo.saturating_sub(1)) & ((1 << shift) - 1)
+    let entries = t.as_chunks::<4>().0;
+    let lo = entries.partition_point(|&b| u32::from_le_bytes(b) >> shift <= cp);
+    entries
+        .get(lo.saturating_sub(1))
+        .map_or(0, |&b| u32::from_le_bytes(b))
+        & ((1 << shift) - 1)
 }
 
 /// The index of the entry whose `entry & mask == cp` in a sorted table.
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn find_key(t: &[u8], mask: u32, cp: u32) -> Option<usize> {
-    let n = t.len() / 4;
-    let (mut lo, mut hi) = (0, n);
-    while lo < hi {
-        let mid = usize::midpoint(lo, hi);
-        let k = u32_at(t, mid) & mask;
-        match k.cmp(&cp) {
-            core::cmp::Ordering::Less => lo = mid + 1,
-            core::cmp::Ordering::Greater => hi = mid,
-            core::cmp::Ordering::Equal => return Some(mid),
-        }
-    }
-    None
+    let entries = t.as_chunks::<4>().0;
+    entries
+        .binary_search_by_key(&cp, |&b| u32::from_le_bytes(b) & mask)
+        .ok()
 }
 
 /// General category of Unicode code point `cp`.
@@ -127,6 +116,7 @@ fn numeric_of(c: char) -> Option<f64> {
 }
 
 /// The one-level decomposition of `cp`: (tag index, 0 canonical; chars).
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn decomp_of(cp: u32) -> Option<(u32, Vec<char>)> {
     if (S_BASE..S_BASE + S_COUNT).contains(&cp) {
         let s = cp - S_BASE;

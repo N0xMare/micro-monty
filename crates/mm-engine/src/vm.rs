@@ -2002,14 +2002,14 @@ impl Vm {
                 },
             },
             code: CodeState {
-                // Each code object is copied, not shared: code reclamation
-                // marks and renumbers only codes it owns alone (`Arc::get_mut`),
-                // so a shared one would be left out of a copy's compaction and
-                // its image (a corrupt `code values` on restore [M]). A new
-                // session holds only the trampoline.
+                // Share `Arc<CodeObj>` with the source VM: `reclaim_code`
+                // tracks liveness in a side remap table and only calls
+                // `Arc::make_mut` on a code record if its indices shift, so
+                // `fork_idle` avoids deep-cloning every code object and its
+                // constant/name tables. Preserve capacity for `code_charge`.
                 codes: {
                     let mut copy = Vec::with_capacity(codes.capacity());
-                    copy.extend(codes.iter().map(|c| Arc::new(CodeObj::clone(c))));
+                    copy.extend(codes.iter().cloned());
                     Arc::new(copy)
                 },
                 ics: copy_vec(ics),
@@ -3205,13 +3205,65 @@ impl Vm {
         false
     }
 
-    /// Mid-native step yield check: yields at `STEP_WORK` (131,072), or on a
-    /// `1 << 14` (16,384) work cadence when a park is requested. Hot callers pay
-    /// one immediate comparison (`spent < 1 << 14`) with no extra loop register.
+    /// Initial work ceiling for a chunked native step: `STEP_WORK` when no
+    /// host `park_poll` callback is installed (so inner loops need zero
+    /// `park_poll` checks or calls), or `1 << 14` (16,384) when one is
+    /// installed so the outer loop polls `park_poll` mid-step.
     #[inline]
     #[doc(hidden)]
+    #[must_use]
+    pub fn step_slice_limit(&self) -> u64 {
+        if self.host.park_poll.is_some() {
+            1 << 14
+        } else {
+            crate::nstep::STEP_WORK
+        }
+    }
+
+    /// Advances a chunked native step's slice ceiling after work reached
+    /// `limit` (`limit < STEP_WORK`). Polls `park_poll` and returns the next
+    /// slice ceiling, or `None` if the step is spent or a park was requested.
+    #[cold]
+    #[inline(never)]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn step_next_slice(&self, done: u64, limit: u64) -> Option<u64> {
+        if limit >= crate::nstep::STEP_WORK || done >= crate::nstep::STEP_WORK || self.poll_park() {
+            return None;
+        }
+        self.host.last_park_poll.set(self.limits.work.get());
+        Some(
+            done.max(limit)
+                .saturating_add(1 << 14)
+                .min(crate::nstep::STEP_WORK),
+        )
+    }
+
+    /// Like [`Vm::step_next_slice`], computing `done` from `start`.
+    #[cold]
+    #[inline(never)]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn step_next_slice_from(&self, start: u64, limit: u64) -> Option<u64> {
+        self.step_next_slice(self.limits.work.get().wrapping_sub(start), limit)
+    }
+
+    /// Mid-native step yield check: yields at `STEP_WORK` (131,072), or on a
+    /// `1 << 14` (16,384) work cadence when a host `park_poll` callback is
+    /// installed. Without `park_poll`, hot loops keep zero extra live registers
+    /// and never enter the slow path until `STEP_WORK`.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        allow(
+            clippy::inline_always,
+            reason = "callers are size-optimized chunked loops; out-of-line adds +1-2M Ir per step"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
+    #[doc(hidden)]
     pub fn step_should_yield(&self, spent: u64) -> bool {
-        if spent < (1 << 14) {
+        if spent < crate::nstep::STEP_WORK && self.host.park_poll.is_none() {
             return false;
         }
         self.step_should_yield_slow(spent)
@@ -3223,11 +3275,11 @@ impl Vm {
         if spent >= crate::nstep::STEP_WORK {
             return true;
         }
+        if spent < (1 << 14) {
+            return false;
+        }
         if self.host.park.load(core::sync::atomic::Ordering::Relaxed) {
             return true;
-        }
-        if self.host.park_poll.is_none() {
-            return false;
         }
         let now = self.limits.work.get();
         if now.wrapping_sub(self.host.last_park_poll.get()) < (1 << 14) {

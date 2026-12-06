@@ -451,7 +451,8 @@ fn decode_with(n: usize, lit0: &Huff, lit1: &Huff, dist: &Huff, body: &[u8]) -> 
     let mut prev = 0u8;
     while pos < dst.len() {
         let (hi, e) = if two_ctx {
-            loop {
+            let mut hit = None;
+            for slot in &mut dst[pos..] {
                 if nb < 15 {
                     (buf, nb, at) = refill(body, buf, nb, at);
                 }
@@ -460,44 +461,49 @@ fn decode_with(n: usize, lit0: &Huff, lit1: &Huff, dist: &Huff, body: &[u8]) -> 
                 #[allow(clippy::cast_possible_truncation, reason = "masked to FAST bits")]
                 let e = t[(buf as usize) & ((1 << FAST) - 1)];
                 if e.wrapping_sub(1) >= 0x0fff {
-                    break (hi, e);
+                    hit = Some((hi, e));
+                    break;
                 }
                 let l = u32::from(e & 15);
                 buf >>= l;
                 nb -= l;
                 #[allow(clippy::cast_possible_truncation, reason = "e < 0x1000")]
                 let b = (e >> 4) as u8;
-                dst[pos] = b;
+                *slot = b;
                 prev = b;
                 pos += 1;
-                if pos >= dst.len() {
-                    return Some(out);
-                }
             }
+            let Some(pair) = hit else {
+                return Some(out);
+            };
+            pair
         } else {
             // Fast 1-context literal run: skips context tracking and tests both
             // fast-table hit (`e != 0`) and literal (`s < 256`) in one compare.
-            loop {
+            let mut hit = None;
+            for slot in &mut dst[pos..] {
                 if nb < 15 {
                     (buf, nb, at) = refill(body, buf, nb, at);
                 }
                 #[allow(clippy::cast_possible_truncation, reason = "masked to FAST bits")]
                 let e = t0[(buf as usize) & ((1 << FAST) - 1)];
                 if e.wrapping_sub(1) >= 0x0fff {
-                    break (false, e);
+                    hit = Some(e);
+                    break;
                 }
                 let l = u32::from(e & 15);
                 buf >>= l;
                 nb -= l;
                 #[allow(clippy::cast_possible_truncation, reason = "e < 0x1000")]
                 {
-                    dst[pos] = (e >> 4) as u8;
+                    *slot = (e >> 4) as u8;
                 }
                 pos += 1;
-                if pos >= dst.len() {
-                    return Some(out);
-                }
             }
+            let Some(e) = hit else {
+                return Some(out);
+            };
+            (false, e)
         };
         let (s, l) = if e != 0 {
             (usize::from(e >> 4), u32::from(e & 15))
@@ -547,7 +553,10 @@ fn decode_with(n: usize, lit0: &Huff, lit1: &Huff, dist: &Huff, body: &[u8]) -> 
         if back > pos || pos + len > dst.len() {
             return None;
         }
-        if back >= len {
+        if back >= 8 && len <= 8 && pos + 8 <= dst.len() {
+            let (head, tail) = dst.split_at_mut(pos);
+            tail[..8].copy_from_slice(&head[pos - back..pos - back + 8]);
+        } else if back >= len {
             dst.copy_within(pos - back..pos - back + len, pos);
         } else {
             for j in pos..pos + len {

@@ -1619,7 +1619,7 @@ impl Vm {
         for (o, g) in w[7..].as_chunks_mut::<5>().0.iter_mut().zip(segs) {
             *o = g.words();
         }
-        if let Some(v) = self.seq_build_run(&r, &mut w)? {
+        if let Some(v) = self.seq_build_slices(&r, &mut w)? {
             return Ok(v);
         }
         self.chunk_rest(crate::nstep::op::SEQ_BUILD, &r, &w)
@@ -1635,18 +1635,46 @@ impl Vm {
         };
         let mut w: Build = [0; 22];
         w.copy_from_slice(&raw[1..]);
-        if let Some(v) = self.seq_build_run(&r, &mut w)? {
+        if let Some(v) = self.seq_build_slices(&r, &mut w)? {
             return Ok(Step::Done(v));
         }
         self.nstate_put(state, 1, &w);
         Ok(Step::More)
     }
 
-    /// Batches of build `w` on registers `r` until done (its value) or a
-    /// step's work is spent (`None`, `w` updated).
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn seq_build_run(&mut self, r: &[Value; 6], w: &mut Build) -> Result<Option<Value>, Raised> {
+    /// Runs [`Vm::seq_build_run`] in `1 << 14` slices when a `park_poll`
+    /// callback is installed, or in one `STEP_WORK` slice otherwise.
+    fn seq_build_slices(&mut self, r: &[Value; 6], w: &mut Build) -> Result<Option<Value>, Raised> {
         let start = self.limits.work.get();
+        let mut limit = self.step_slice_limit();
+        let mut moved = 0u64;
+        loop {
+            if let Some(v) = self.seq_build_run(r, w, start, limit, &mut moved)? {
+                return Ok(Some(v));
+            }
+            if limit >= crate::nstep::STEP_WORK {
+                return Ok(None);
+            }
+            let done = self.limits.work.get().wrapping_sub(start).max(moved);
+            let Some(next) = self.step_next_slice(done, limit) else {
+                return Ok(None);
+            };
+            limit = next;
+        }
+    }
+
+    /// Batches of build `w` on registers `r` until done (its value) or the
+    /// slice's `limit` is reached (`None`, `w` updated).
+    #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
+    fn seq_build_run(
+        &mut self,
+        r: &[Value; 6],
+        w: &mut Build,
+        start: u64,
+        limit: u64,
+        moved_total: &mut u64,
+    ) -> Result<Option<Value>, Raised> {
         let mut units = 0u64;
         let (total, dstep) = (w[0], w[5].cast_signed());
         let [mut seg, mut pos, mut rep, mut at] = [w[1], w[2], w[3], w[4]];
@@ -1656,11 +1684,12 @@ impl Vm {
         let mut tmp = [Value::UNDEFINED; 256];
         // Items moved: a copy is charged a unit per 8, but a step moves at
         // most `STEP_WORK` of them (about a millisecond).
-        let mut moved = 0u64;
+        let mut moved = *moved_total;
         loop {
             let spent = units + self.limits.work.get().wrapping_sub(start);
-            if self.step_should_yield(spent.max(moved)) {
+            if spent >= limit || moved >= limit {
                 self.burn(units);
+                *moved_total = moved;
                 w[1..5].copy_from_slice(&[seg, pos, rep, at]);
                 return Ok(None);
             }
@@ -1697,7 +1726,7 @@ impl Vm {
                             .unwrap_or(Value::NONE)
                     } else {
                         let x = usize::try_from(i).ok().and_then(|i| words.get(i));
-                        x.and_then(|&x| Vm::val_from_bits(x)).unwrap_or(Value::NONE)
+                        x.and_then(|&x| Value::from_bits(x)).unwrap_or(Value::NONE)
                     };
                     k += 1;
                     pos += 1;
@@ -3038,7 +3067,10 @@ impl Vm {
                 return Ok(None);
             };
             // Iterator slots: [seq; kind, a, b, c].
-            let Ok(&[seq, kind, a, ..]) = self.heap.slot_words(r) else {
+            let Ok(words) = self.heap.slot_words(r) else {
+                return Ok(None);
+            };
+            let &[seq, kind, a, ..] = words else {
                 return Ok(None);
             };
             let seq = Value::from_bits(seq).unwrap_or(Value::NONE);
@@ -3068,7 +3100,14 @@ impl Vm {
                     return Ok(None);
                 }
                 it::BYTES | it::BYTEARRAY => {
-                    let data = self.bytes_data(seq);
+                    let data = if kind == it::BYTES {
+                        self.vslot_hot(seq, 0)
+                            .as_byte_ref()
+                            .and_then(|b| self.heap.bytes(b).ok())
+                            .unwrap_or(&[])
+                    } else {
+                        self.bytearray_data(seq)
+                    };
                     let i = usize::try_from(a).unwrap_or(usize::MAX);
                     let Some(&c) = data.get(i) else {
                         // A bytearray that grows later is not read again.
@@ -3118,7 +3157,8 @@ impl Vm {
                     if a == DEAD {
                         return Ok(None);
                     }
-                    let expect = self.raw_hot(r, 3);
+                    let expect = words.get(3).copied().unwrap_or(0);
+                    let yielded = words.get(4).copied().unwrap_or(0);
                     if self.dict_len(seq) as u64 != expect {
                         // Sticky, as in CPython.
                         self.set_raw_hot(r, 3, u64::MAX);
@@ -3136,7 +3176,6 @@ impl Vm {
                             }
                             // CPython's second guard: a live entry after all
                             // `len` were handed out means keys were replaced.
-                            let yielded = self.raw_hot(r, 4);
                             if yielded >= expect {
                                 self.set_raw_hot(r, 2, DEAD);
                                 return Err(self.err(
@@ -3144,8 +3183,10 @@ impl Vm {
                                     "dictionary keys changed during iteration",
                                 ));
                             }
-                            self.set_raw_hot(r, 4, yielded + 1);
-                            self.set_raw_hot(r, 2, (i + 1) as u64);
+                            if let Ok([_, pos, _, yld, ..]) = self.heap.raw_words_mut(r) {
+                                *pos = (i + 1) as u64;
+                                *yld = yielded + 1;
+                            }
                             return Ok(Some(match kind {
                                 it::DICT_KEYS => k,
                                 it::DICT_VALUES => v,
@@ -3164,8 +3205,9 @@ impl Vm {
                     if a == DEAD {
                         return Ok(None);
                     }
+                    let expect = words.get(3).copied().unwrap_or(0);
                     // CPython's reverse iterator checks the size only.
-                    if self.dict_len(seq) as u64 != self.raw_hot(r, 3) {
+                    if self.dict_len(seq) as u64 != expect {
                         self.set_raw_hot(r, 3, u64::MAX);
                         return Err(
                             self.err(T::RuntimeError, "dictionary changed size during iteration")

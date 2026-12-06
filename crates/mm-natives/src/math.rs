@@ -814,6 +814,7 @@ impl MathFoldVm for Vm {
     /// One unit per item,
     /// charged at the end in one go, as `Vm::seq_in_scan` does (a charge
     /// over 64 units brings the next safepoint's check forward).
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn fold_run(
         &mut self,
         kind: u64,
@@ -830,6 +831,7 @@ impl MathFoldVm for Vm {
     }
 
     #[allow(clippy::too_many_arguments, reason = "one fold step's state")]
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn fold_items(
         &mut self,
         kind: u64,
@@ -841,14 +843,107 @@ impl MathFoldVm for Vm {
         priced: bool,
     ) -> Result<Option<Value>, Raised> {
         let start = self.limits.work.get();
+        // Fast slice path for pure small-int or pure float `sumprod`: borrows
+        // both sequences once per step instead of re-resolving `seq_words` on
+        // every pair, dropping back to the generic loop on the first fallback.
+        #[cfg(not(target_arch = "wasm32"))]
+        if kind == SUMPROD && (raw[0] & (INT_ON | FLT_ON) != 0) {
+            let budget = usize::try_from(
+                mm_engine::nstep::STEP_WORK
+                    .saturating_sub(*n + self.limits.work.get().wrapping_sub(start)),
+            )
+            .unwrap_or(0);
+            let p = self.seq_words(vals[0]);
+            let q = self.seq_words(vals[1]);
+            let avail = p.len().min(q.len());
+            let end = avail.min((*i).saturating_add(budget));
+            if *i < end {
+                let mut idx = *i;
+                if raw[0] & INT_ON != 0 {
+                    let mut acc = raw[1] as i64;
+                    let mut used = raw[0] & INT_USED != 0;
+                    while idx < end {
+                        let (Some(x), Some(y)) = (
+                            Value::from_bits(p[idx]).and_then(Value::as_int),
+                            Value::from_bits(q[idx]).and_then(Value::as_int),
+                        ) else {
+                            break;
+                        };
+                        let Some(next) = x.checked_mul(y).and_then(|m| acc.checked_add(m)) else {
+                            break;
+                        };
+                        acc = next;
+                        used = true;
+                        idx += 1;
+                    }
+                    raw[1] = acc as u64;
+                    if used {
+                        raw[0] |= INT_USED;
+                    } else if idx < end && raw[0] & FLT_ON != 0 {
+                        // First pair wasn't small ints and no int total needs
+                        // flushing: check if it's pure floats so float sumprod
+                        // stays on the fast slice loop immediately.
+                        if Value::from_bits(p[idx]).and_then(Value::as_float).is_some()
+                            && Value::from_bits(q[idx]).and_then(Value::as_float).is_some()
+                        {
+                            raw[0] &= !INT_ON;
+                        }
+                    }
+                }
+                if raw[0] & INT_ON == 0 && raw[0] & FLT_ON != 0 {
+                    let mut t0 = f64::from_bits(raw[2]);
+                    let mut t1 = f64::from_bits(raw[3]);
+                    let mut t2 = f64::from_bits(raw[4]);
+                    let mut used = raw[0] & FLT_USED != 0;
+                    while idx < end {
+                        let (Some(fx), Some(fy)) = (
+                            Value::from_bits(p[idx]).and_then(Value::as_float),
+                            Value::from_bits(q[idx]).and_then(Value::as_float),
+                        ) else {
+                            break;
+                        };
+                        let (ph, pl) = libm::two_prod(fx, fy);
+                        let sm = libm::two_sum(t0, ph);
+                        let r1 = libm::two_sum(t1, pl);
+                        let r2 = libm::two_sum(r1.0, sm.1);
+                        let n0 = sm.0;
+                        if !n0.is_finite() {
+                            break;
+                        }
+                        t0 = n0;
+                        t1 = r2.0;
+                        t2 += r1.1 + r2.1;
+                        used = true;
+                        idx += 1;
+                    }
+                    (raw[2], raw[3], raw[4]) = (t0.to_bits(), t1.to_bits(), t2.to_bits());
+                    if used {
+                        raw[0] |= FLT_USED;
+                    }
+                }
+                *n += (idx - *i) as u64;
+                *i = idx;
+            }
+        }
         let r = loop {
             if *n + self.limits.work.get().wrapping_sub(start) >= mm_engine::nstep::STEP_WORK {
                 return Ok(None);
             }
-            let item = |vm: &Vm, s: Value, i: usize| {
-                vm.seq_words(s).get(i).and_then(|&w| Value::from_bits(w))
+            let x = self
+                .seq_words(vals[0])
+                .get(*i)
+                .and_then(|&w| Value::from_bits(w));
+            let y = if kind == SUMPROD {
+                if vals[1] == vals[0] {
+                    x
+                } else {
+                    self.seq_words(vals[1])
+                        .get(*i)
+                        .and_then(|&w| Value::from_bits(w))
+                }
+            } else {
+                None
             };
-            let (x, y) = (item(self, vals[0], *i), item(self, vals[1], *i));
             *n += 1;
             let r = match kind {
                 FSUM => match x {
@@ -1014,6 +1109,7 @@ impl MathFoldVm for Vm {
     /// One pair of `sumprod` (`None`: the end, flushing the paths' totals
     /// into `vals[2]`); `raw` holds the flags, the int total and the float
     /// triple.
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn sumprod_add(
         &mut self,
         pair: Option<(Value, Value)>,

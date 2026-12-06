@@ -168,6 +168,15 @@ impl Value {
         if ok { Some(Value(bits)) } else { None }
     }
 
+    /// Whether `bits` is a valid encoding of a `str` value (`HI_STR`,
+    /// `types::STR` kind byte, zeroed unused bits). Equivalent to
+    /// `Value::from_bits(bits).is_some_and(Value::is_str)` in one shift+cmp.
+    #[inline]
+    #[must_use]
+    pub const fn is_str_bits(bits: u64) -> bool {
+        (bits >> 32) == (HI_STR << 16 | crate::heap::types::STR as u64)
+    }
+
     /// The raw encoding.
     #[must_use]
     pub const fn to_bits(self) -> u64 {

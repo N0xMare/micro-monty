@@ -1198,6 +1198,66 @@ impl Heap {
         Ok(b)
     }
 
+    /// Like [`Heap::append_bytes`], copying `n` bytes directly from `src` at
+    /// offset `from` without an intermediate stack buffer.
+    pub fn append_bytes_from(
+        &mut self,
+        dst: ByteRef,
+        src: ByteRef,
+        from: usize,
+        n: usize,
+        reserve: usize,
+    ) -> Result<ByteRef, Error> {
+        let slen = self.bytes(src)?.len();
+        if from.checked_add(n).is_none_or(|e| e > slen) {
+            return Err(Error::BadRef);
+        }
+        let len = self.bytes(dst)?.len();
+        let large = |k: usize| {
+            u32::try_from(k).map_or(true, |k| <Vec<u8> as Store>::units_for(k) >= LARGE_UNITS)
+        };
+        let (b, from, rem) = if large(len) {
+            (dst, from, n)
+        } else if n == 0 {
+            return Ok(dst);
+        } else {
+            let promote = (LARGE_UNITS * 8 - 8).saturating_sub(len).min(n);
+            let first_end = len.checked_add(promote).ok_or(Error::OutOfMemory)?;
+            let nb = self.alloc_bytes_zeroed(first_end)?;
+            self.copy_bytes(dst, 0, nb, 0, len)?;
+            self.copy_bytes(src, from, nb, len, promote)?;
+            if !large(first_end) {
+                return Ok(nb);
+            }
+            (nb, from + promote, n - promote)
+        };
+        let avail = self.available_bytes();
+        if let Err(e) = self
+            .bytes
+            .append_large_from(b.0, src.0, from, rem, reserve, avail)
+        {
+            return Err(if e == Error::OutOfMemory {
+                let want = (len + n).max(reserve) as u64;
+                let want = if want > MAX_OBJECT_BYTES {
+                    want
+                } else {
+                    want + (space::STR_TAIL_UNITS * 8) as u64
+                };
+                self.refuse(
+                    if want > MAX_OBJECT_BYTES + (space::STR_TAIL_UNITS * 8) as u64 {
+                        u64::MAX
+                    } else {
+                        want
+                    },
+                )
+            } else {
+                e
+            });
+        }
+        self.stats.allocated_since_gc += rem as u64;
+        Ok(b)
+    }
+
     /// The data of byte block `b`.
     pub fn bytes(&self, b: ByteRef) -> Result<&[u8], Error> {
         let (s, off) = self.bytes.block(b.0).ok_or(Error::BadRef)?;

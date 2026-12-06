@@ -67,12 +67,35 @@ pub fn source_lines(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = Some(text);
     core::iter::from_fn(move || {
         let t = rest?;
-        let Some(i) = t.find(['\n', '\r']) else {
+        let Some(i) = t.as_bytes().iter().position(|&b| b == b'\n' || b == b'\r') else {
             rest = None;
             return Some(t);
         };
-        let n = if t[i..].starts_with("\r\n") { 2 } else { 1 };
+        let n = usize::from(t.as_bytes().get(i..i + 2) == Some(b"\r\n")) + 1;
         rest = t.get(i + n..);
         t.get(..i)
     })
+}
+
+/// Byte `(start, end)` ranges of [`source_lines`] in `text`, compiled at
+/// `mm-compile`'s optimization level so size-optimized callers (`mm-natives`)
+/// do not monomorphize UTF-8 character iterators over source text.
+#[must_use]
+pub fn source_line_ranges(text: &str) -> alloc::vec::Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut out = alloc::vec::Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' || b == b'\r' {
+            out.push((start, i));
+            i += 1 + usize::from(b == b'\r' && bytes.get(i + 1) == Some(&b'\n'));
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push((start, bytes.len()));
+    out
 }

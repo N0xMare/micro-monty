@@ -1059,8 +1059,17 @@ impl Session {
             put_exception(out, &e);
             return Ok(EV_ERROR);
         }
-        if let Err(e) = self.check_resume_phase(tag, &batch_calls) {
+        if let Err(e) = self.check_resume_phase(tag) {
             return Err(WireResumeErr::Resume(e));
+        }
+        if tag == 4 {
+            let mut first = None;
+            let mut seen = Vec::new();
+            for &call in &batch_calls {
+                if let Err(e) = self.check_resume_batch_call(call, &mut first, &mut seen) {
+                    return Err(WireResumeErr::Resume(e));
+                }
+            }
         }
 
         let mut reserved = self

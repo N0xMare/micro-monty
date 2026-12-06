@@ -456,10 +456,7 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if let Some(n) = vm.seq_items_len(it)
         && (4 * n) as u64 >= JOIN_BIG
     {
-        let all = vm
-            .seq_words(it)
-            .iter()
-            .all(|&w| Value::from_bits(w).is_some_and(Vm::is_bytes_like));
+        let all = vm.all_bytes_like(it);
         vm.burn(n as u64 / 8);
         if all {
             return vm.vm_join_bytes(sep, it);
@@ -520,19 +517,48 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(result)
 }
 
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn byte_set(bytes: &[u8]) -> [u64; 4] {
     let mut bits = [0u64; 4];
-    if bytes.len() <= 256 {
-        for &c in bytes {
-            bits[usize::from(c >> 6)] |= 1 << (c & 63);
-        }
-    } else {
+    #[cfg(not(target_arch = "wasm32"))]
+    if bytes.len() > 256 {
         let mut seen = [0u8; 256];
         let (chunks, rest) = bytes.as_chunks::<16>();
-        for chunk in chunks {
-            for &c in chunk {
-                seen[usize::from(c)] = 1;
-            }
+        for &[
+            c0,
+            c1,
+            c2,
+            c3,
+            c4,
+            c5,
+            c6,
+            c7,
+            c8,
+            c9,
+            c10,
+            c11,
+            c12,
+            c13,
+            c14,
+            c15,
+        ] in chunks
+        {
+            seen[usize::from(c0)] = 1;
+            seen[usize::from(c1)] = 1;
+            seen[usize::from(c2)] = 1;
+            seen[usize::from(c3)] = 1;
+            seen[usize::from(c4)] = 1;
+            seen[usize::from(c5)] = 1;
+            seen[usize::from(c6)] = 1;
+            seen[usize::from(c7)] = 1;
+            seen[usize::from(c8)] = 1;
+            seen[usize::from(c9)] = 1;
+            seen[usize::from(c10)] = 1;
+            seen[usize::from(c11)] = 1;
+            seen[usize::from(c12)] = 1;
+            seen[usize::from(c13)] = 1;
+            seen[usize::from(c14)] = 1;
+            seen[usize::from(c15)] = 1;
         }
         for &c in rest {
             seen[usize::from(c)] = 1;
@@ -542,6 +568,10 @@ fn byte_set(bytes: &[u8]) -> [u64; 4] {
                 *word |= u64::from(byte) << i;
             }
         }
+        return bits;
+    }
+    for &c in bytes {
+        bits[usize::from(c >> 6)] |= 1 << (c & 63);
     }
     bits
 }
@@ -956,12 +986,13 @@ fn job_replace(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Ra
     let (src, old, new) = (j.v[0], j.v[1], j.v[3]);
     let n = vm.bytes_data(src).len();
     let m = vm.bytes_data(old).len();
+    let mut limit = vm.step_slice_limit();
     if j.w[W_PASS] == 0 {
         if m == 0 {
             j.w[W_C] = j.w[W_A].min(n as u64 + 1);
         }
         while j.w[W_C] < j.w[W_A] && m > 0 {
-            let mut work = vm.job_room(start);
+            let mut work = vm.job_room_to(start, limit);
             let before = work;
             let r = seek(
                 vm.bytes_data(src),
@@ -972,7 +1003,12 @@ fn job_replace(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Ra
             );
             vm.burn((before - work).div_ceil(64) as u64);
             match r {
-                Hit::More => return Ok(None),
+                Hit::More => {
+                    let Some(next) = vm.step_next_slice_from(start, limit) else {
+                        return Ok(None);
+                    };
+                    limit = next;
+                }
                 Hit::Gone => break,
                 Hit::At(_) => j.w[W_C] += 1,
             }
@@ -996,9 +1032,13 @@ fn job_replace(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Ra
     };
     let mut o = j.at(W_O);
     let r = loop {
-        let room = vm.job_room(start);
+        let room = vm.job_room_to(start, limit);
         if room == 0 {
-            break None;
+            let Some(next) = vm.step_next_slice_from(start, limit) else {
+                break None;
+            };
+            limit = next;
+            continue;
         }
         let i = j.at(W_I);
         if j.w[W_C] >= j.w[W_A + 1] {
@@ -1330,41 +1370,32 @@ fn fill_feed(
             }
             Ok(Feed::Used(k))
         }
-        job::HEX => {
-            let (sep, per, group) = (j.w[W_A], j.w[W_A + 1] as i64, j.at(W_A + 2).max(1));
-            let n = j.at(W_END) - j.at(W_I0);
-            for (t, &c) in inb[..k].iter().enumerate() {
-                let at = i - j.at(W_I0) + t;
-                if sep != 0 && at > 0 && per != 0 {
-                    let edge = if per > 0 {
-                        (n - at).is_multiple_of(group)
-                    } else {
-                        at.is_multiple_of(group)
-                    };
-                    if edge {
-                        out.byte(vm, (sep - 1) as u8)?;
-                    }
-                }
-                out.byte(vm, DIGITS[usize::from(c >> 4)])?;
-                out.byte(vm, DIGITS[usize::from(c & 15)])?;
-            }
-            Ok(Feed::Used(k))
-        }
+        job::HEX => hex_feed(vm, j, &inb[..k], i, out),
         #[cfg(feature = "binascii")]
         job::B64E => {
+            let b64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             let mut p = 0;
-            while p < k {
-                let c = &inb[p..(p + 3).min(inb.len())];
-                if c.len() < 3 && !last {
-                    break;
-                }
-                let w = (u32::from(c[0]) << 16)
-                    | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
-                    | u32::from(*c.get(2).unwrap_or(&0));
+            while p < k && p + 3 <= inb.len() {
+                let w = (u32::from(inb[p]) << 16)
+                    | (u32::from(inb[p + 1]) << 8)
+                    | u32::from(inb[p + 2]);
+                let q = [
+                    b64[((w >> 18) & 63) as usize],
+                    b64[((w >> 12) & 63) as usize],
+                    b64[((w >> 6) & 63) as usize],
+                    b64[(w & 63) as usize],
+                ];
+                out.put(vm, &q)?;
+                p += 3;
+            }
+            if p < k && last {
+                let c = &inb[p..];
+                let w = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8);
                 let mut q = [b'='; 4];
-                for (t, x) in q.iter_mut().enumerate().take(c.len() + 1) {
-                    *x = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-                        [((w >> (18 - 6 * t)) & 63) as usize];
+                q[0] = b64[((w >> 18) & 63) as usize];
+                q[1] = b64[((w >> 12) & 63) as usize];
+                if c.len() == 2 {
+                    q[2] = b64[((w >> 6) & 63) as usize];
                 }
                 out.put(vm, &q)?;
                 p += c.len();
@@ -1396,6 +1427,28 @@ fn fill_feed(
         job::ENCODE => encode_feed(vm, j, inb, k, i, out),
         _ => Err(vm.bad_step()),
     }
+}
+
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
+fn hex_feed(vm: &mut Vm, j: &Job, inb: &[u8], i: usize, out: &mut Out) -> Result<Feed, Raised> {
+    let (sep, per, group) = (j.w[W_A], j.w[W_A + 1] as i64, j.at(W_A + 2).max(1));
+    let n = j.at(W_END) - j.at(W_I0);
+    for (t, &c) in inb.iter().enumerate() {
+        let at = i - j.at(W_I0) + t;
+        if sep != 0 && at > 0 && per != 0 {
+            let edge = if per > 0 {
+                (n - at).is_multiple_of(group)
+            } else {
+                at.is_multiple_of(group)
+            };
+            if edge {
+                out.byte(vm, (sep - 1) as u8)?;
+            }
+        }
+        out.byte(vm, DIGITS[usize::from(c >> 4)])?;
+        out.byte(vm, DIGITS[usize::from(c & 15)])?;
+    }
+    Ok(Feed::Used(inb.len()))
 }
 
 fn fromhex_feed(

@@ -186,8 +186,18 @@ fn is_space_uni(c: u32) -> bool {
     (0x1C..=0x1F).contains(&c) || char::from_u32(c).is_some_and(char::is_whitespace)
 }
 
+#[inline]
 fn is_word_uni(c: u32) -> bool {
-    c == u32::from(b'_') || char::from_u32(c).is_some_and(char::is_alphanumeric)
+    if c < 0x80 {
+        return (c as u8).is_ascii_alphanumeric() || c == u32::from(b'_');
+    }
+    is_word_uni_slow(c)
+}
+
+#[cold]
+#[inline(never)]
+fn is_word_uni_slow(c: u32) -> bool {
+    char::from_u32(c).is_some_and(char::is_alphanumeric)
 }
 
 fn is_word_ascii(c: u32) -> bool {
@@ -245,6 +255,12 @@ impl Subj<'_> {
         if !self.text || b0 < 0x80 {
             return Some((u32::from(b0), pos + 1));
         }
+        self.next_utf8(pos, b0)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn next_utf8(&self, pos: usize, b0: u8) -> Option<(u32, usize)> {
         let n = if b0 >= 0xF0 {
             4
         } else if b0 >= 0xE0 {
@@ -266,19 +282,26 @@ impl Subj<'_> {
         if pos == 0 {
             return None;
         }
-        let mut p = pos - 1;
-        if self.text {
-            while p > 0 && self.b.get(p).is_some_and(|&x| x & 0xC0 == 0x80) {
-                p -= 1;
-            }
+        let p = pos - 1;
+        let b0 = *self.b.get(p)?;
+        if !self.text || b0 < 0x80 {
+            return Some((u32::from(b0), p));
         }
-        let save = self.end;
-        let s = Subj {
-            b: self.b,
-            text: self.text,
-            end: save.max(pos),
-        };
-        s.next(p).map(|(c, _)| (c, p))
+        self.prev_utf8(pos)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prev_utf8(&self, pos: usize) -> Option<(u32, usize)> {
+        let mut p = pos - 1;
+        while p > 0 && self.b.get(p).is_some_and(|&x| x & 0xC0 == 0x80) {
+            p -= 1;
+        }
+        let b0 = *self.b.get(p)?;
+        if b0 < 0x80 {
+            return Some((u32::from(b0), p));
+        }
+        self.next_utf8(p, b0).map(|(c, _)| (c, p))
     }
 }
 
@@ -335,6 +358,7 @@ impl Run {
     }
 
     #[inline]
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn set_reg(&mut self, slot: usize, v: u32) {
         let Some(old) = self.regs.get(slot).copied() else {
             return;
@@ -565,6 +589,7 @@ impl Run {
     /// Runs the attempt until it matches (`Some(true)`), fails
     /// (`Some(false)`) or the slice ends (`None`).
     #[inline(never)]
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn attempt(
         &mut self,
         code: &[u32],
@@ -1002,7 +1027,15 @@ impl Item {
         }
     }
 
-    #[inline]
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        allow(
+            clippy::inline_always,
+            reason = "only two call sites; out-of-line under mm-natives opt-level=z adds +12M Ir on re.findall"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
     fn test(self, code: &[u32], pc: usize, c: u32, steps: &mut u64) -> bool {
         match self {
             Item::Char(l) => c == l,
@@ -1339,6 +1372,7 @@ fn run_slice(
 /// above; `saved`, `must_advance` and `hint` continue an earlier slice.
 #[allow(clippy::too_many_arguments, reason = "`_exec`'s arguments")]
 #[inline(never)]
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn exec_slice(
     vm: &mut Vm,
     code_v: Value,
