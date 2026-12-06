@@ -7,22 +7,28 @@ Objects (`workerd`). It follows the reference wasmtime host
 on the shipped guest. `docs/user-guide.md` covers embedding the guest in
 general.
 
-No build step is needed for local development: `src/{abi,host,driver,core}.ts`
-use erasable TypeScript syntax only, so Node (≥ 23.6) runs them directly and
-bundlers (Wrangler's esbuild) strip types. `npm run build` emits publishable
-`.js` and `.d.ts` files into `dist/` (with `workerd` and `./core` export
-conditions); `package.json` remains `"private": true` until release.
+No build step is needed for local development: `src/*.ts` use erasable
+TypeScript syntax only, so Node (≥ 23.6) runs them and the test suite directly
+and bundlers (Wrangler's esbuild) strip types. `npm run build` emits publishable
+`.js` and `.d.ts` files into `dist/` (supporting Node ≥ 20, Deno, Bun, browsers
+via the `browser` export condition, Cloudflare Workers via `workerd`, and
+runtime-agnostic custom guest loading via `./core` + `./guest.wasm`);
+`package.json` remains `"private": true` until release.
 
 | File | What |
 |---|---|
 | `src/abi.ts` | The `mm-wasm` v5 codec (`crates/mm-wasm-abi`): names, codes, `valueTag`, values, options record, modules, resumes, progress and errors. Decoders refuse unknown tags. |
 | `src/host.ts` | `Runtime` (loaded builds, keyed by build id) and `Session` (one instance each, or K per instance as an opt-in), mirroring `mm_wasm_host`. |
 | `src/driver.ts` | The async code-mode loop: sync-by-default async JS tools (`x = tool(...)`), opt-in `{ fn, async: true }` / `async` futures for `asyncio.gather`, fuel slices with yields and a budget. |
-| `src/core.ts` | Runtime-agnostic barrel re-exporting `host.ts` and `driver.ts` (zero `node:*` or `.wasm` imports). |
+| `src/core.ts` | Runtime-agnostic barrel (`@micro-monty/wasm/core`) re-exporting `host.ts` and `driver.ts` (zero `node:*` or `.wasm` imports). |
 | `src/index.ts` | Default Node entrypoint adding `createRuntime()` backed by `guests/mm_wasm_guest_codemode_bundle.wasm`. |
+| `src/browser.ts` | `browser` entrypoint fetching `guests/mm_wasm_guest_codemode_bundle.wasm` via `fetch` / `WebAssembly.compileStreaming` with zero `node:*` imports. |
 | `src/workerd.ts` | `workerd` entrypoint statically importing `guests/mm_wasm_guest_codemode_bundle.wasm` with zero `node:*` imports. |
 | `test/host.test.ts` | The reference host's scenarios (`parity.rs`, `upgrade.rs`) with absolute checks. |
-| `scripts/build-guests.py` | Builds the shipped guests (`default`, `bundle`, `codemode`, `codemode-bundle`) plus `core35` and `nostdlib`. |
+| `test/package.test.ts` | Packaging hygiene checks (`LICENSE`/`THIRD_PARTY.md` sync, `exports`/`files` consistency, zero `node:*` imports in core/browser/workerd). |
+| `scripts/build-guests.py` | Builds the shipped guests (`default`, `bundle`, `codemode`, `codemode-bundle`) plus `core35` and `nostdlib`, or only `mm_wasm_guest_codemode_bundle.wasm` with `--npm-guest`. |
+| `scripts/check-pack.mjs` | `prepack` check verifying `dist/`, synced non-symlink `LICENSE`/`THIRD_PARTY.md`, and the bundled `.wasm` guest before `npm pack`. |
+| `scripts/verify-tarball.mjs` | Inspects a packed `.tgz` (exact allowlist, zero symlinks) and runs Node + TypeScript consumer smoke tests against it. |
 | `bench/` | Measurements in Node and workerd against pi's codemode on quickjs-wasi; a run writes `bench/results/<date>/` (the earlier runs' data is at `da1c21b5`, and on the `evidence` branch of the private archive `N0xMare/micro-monty-archive`). |
 
 ## Use
@@ -237,14 +243,40 @@ V8 has no epoch interruption and no store limits, so:
 - **Memory** is capped by the session's `limits.memory` (the arena); linear
   memory grows a little past it and never shrinks while the instance lives.
 
-## Tests
+## Tests and packaging
 
 ```bash
 npm install
-npm run guests        # cargo xtask size, then the core35 and no-stdlib builds (worktrees)
-npm test              # node --test
+npm run guests        # cargo xtask size --head, plus core35 and nostdlib (portable worktrees)
+npm test              # node --test (requires Node >= 23.6 for direct .ts execution)
 npm run typecheck     # tsc (TypeScript 7)
 ```
+
+To build and verify the publishable `@micro-monty/wasm` tarball without
+building the extra benchmark variants:
+
+```bash
+npm run guest:npm     # builds and stages guests/mm_wasm_guest_codemode_bundle.wasm only
+npm pack --dry-run    # runs build + prepack checks (dist/, synced LICENSE/THIRD_PARTY.md, guest)
+tgz=$(npm pack --pack-destination /tmp | tail -n1)
+node scripts/verify-tarball.mjs "/tmp/$tgz"
+```
+
+Package entrypoints (compiled `dist/` supports Node ≥ 20):
+
+- `@micro-monty/wasm`: default Node/Deno/Bun entrypoint (`dist/index.js`),
+  Cloudflare Workers (`workerd` condition → `dist/workerd.js`), and browsers /
+  browser bundlers (`browser` condition → `dist/browser.js`), all exporting
+  `createRuntime()` wired to the bundled `mm_wasm_guest_codemode_bundle.wasm`.
+- `@micro-monty/wasm/core`: runtime-agnostic `Runtime` and `run` (zero `node:*`
+  or `.wasm` imports) for loading custom guest builds or managing
+  `WebAssembly.Module` compilation yourself.
+- `@micro-monty/wasm/guest.wasm`: the packaged
+  `mm_wasm_guest_codemode_bundle.wasm` asset.
+
+`LICENSE` and `THIRD_PARTY.md` are concrete copies synced with the repository
+root (checked by `test/package.test.ts` and `scripts/check-pack.mjs`) because
+`npm pack` omits symlinks. `package.json` stays `"private": true` until release.
 
 ## Measurements
 

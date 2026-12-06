@@ -10,6 +10,14 @@ declare module "cloudflare:workers" {
 declare module "pi-codemode" {
 	export const InlineCodemodeSandbox: unknown;
 }
+declare module "*data.gen.json" {
+	const data: unknown[];
+	export default data;
+}
+declare module "*programs.gen.json" {
+	const programs: { name: string; py: string; expected: string }[];
+	export default programs;
+}
 interface SqlCursor<T> {
 	one(): T;
 	toArray(): T[];

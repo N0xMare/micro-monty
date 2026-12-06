@@ -26,6 +26,11 @@ name: Release
 #   `mm_wasm_guest_codemode`, the default guest with the facade's
 #   `codemode` module preset (its own build id), and the code-mode bundle
 #   guest `mm_wasm_guest_codemode_bundle` (`codemode` + `host-bundle`).
+# - The `@micro-monty/wasm` npm tarball (`micro-monty-wasm-<version>.tgz`),
+#   packaging `hosts/js`'s compiled `dist/` with the shipped
+#   `mm_wasm_guest_codemode_bundle` guest from the `wasm` job, verified by
+#   `npm test`, `npm pack --dry-run` and `hosts/js/scripts/verify-tarball.mjs`
+#   (no `npm publish` while `hosts/js/package.json` is `"private": true`).
 # - SHA256SUMS, and release notes listing each binary's snapshot build_id
 #   (`mm version`, `mm-cell-worker --version`, the wasip1 round trip).
 on:
@@ -193,8 +198,71 @@ jobs:
           path: out/
           if-no-files-found: error
 
+  npm:
+    name: npm (@micro-monty/wasm)
+    needs: [wasm]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: hosts/js/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: wasm
+          path: wasm-artifacts
+      - name: Stage shipped guests
+        run: |
+          mkdir -p hosts/js/guests
+          cp wasm-artifacts/mm_wasm_guest-wasm32-unknown-unknown.wasm \
+            hosts/js/guests/default.wasm
+          cp wasm-artifacts/mm_wasm_guest_bundle-wasm32-unknown-unknown.wasm \
+            hosts/js/guests/bundle.wasm
+          cp wasm-artifacts/mm_wasm_guest_codemode-wasm32-unknown-unknown.wasm \
+            hosts/js/guests/codemode.wasm
+          cp wasm-artifacts/mm_wasm_guest_codemode_bundle-wasm32-unknown-unknown.wasm \
+            hosts/js/guests/codemode-bundle.wasm
+          cp wasm-artifacts/mm_wasm_guest_codemode_bundle-wasm32-unknown-unknown.wasm \
+            hosts/js/guests/mm_wasm_guest_codemode_bundle.wasm
+      - name: Check package version on tags
+        if: github.ref_type == 'tag'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          pkg_version=$(node -p "JSON.parse(require('node:fs').readFileSync('hosts/js/package.json', 'utf8')).version")
+          if [ "$REF_NAME" != "v$pkg_version" ]; then
+            echo "tag $REF_NAME does not match hosts/js/package.json version $pkg_version" >&2
+            exit 1
+          fi
+      - name: Install, typecheck, build and test (@micro-monty/wasm)
+        working-directory: hosts/js
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          MM_GUEST=default MM_GUEST_OLD=codemode npm test
+          MM_GUEST=bundle MM_GUEST_OLD=codemode-bundle npm test
+      # No `npm publish` while hosts/js/package.json keeps `"private": true`.
+      - name: Pack and verify tarball
+        working-directory: hosts/js
+        run: |
+          mkdir -p ../../out-npm
+          npm pack --dry-run
+          tgz=$(npm pack --pack-destination ../../out-npm | tail -n1)
+          tarball="../../out-npm/$tgz"
+          test -f "$tarball"
+          tar -tvzf "$tarball"
+          node scripts/verify-tarball.mjs "$tarball"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm
+          path: out-npm/
+          if-no-files-found: error
+
   release:
-    needs: [native, wasm]
+    needs: [native, wasm, npm]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -209,7 +277,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           mkdir dist
-          cp parts/native-*/*.tar.gz parts/wasm/*.wasm dist/
+          cp parts/native-*/*.tar.gz parts/wasm/*.wasm parts/npm/*.tgz dist/
           (cd dist && sha256sum -- * > SHA256SUMS)
           version=$(cat parts/native-x86_64-unknown-linux-gnu/version.txt)
           if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "v$version" ]; then

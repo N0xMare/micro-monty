@@ -21,11 +21,17 @@
 		"micro-monty"
 	],
 	"sideEffects": false,
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
 	"exports": {
 		".": {
 			"workerd": {
 				"types": "./dist/workerd.d.ts",
 				"default": "./dist/workerd.js"
+			},
+			"browser": {
+				"types": "./dist/browser.d.ts",
+				"default": "./dist/browser.js"
 			},
 			"types": "./dist/index.d.ts",
 			"default": "./dist/index.js"
@@ -44,11 +50,13 @@
 		"README.md"
 	],
 	"engines": {
-		"node": ">=23.6"
+		"node": ">=20"
 	},
 	"scripts": {
-		"build": "tsc -p tsconfig.build.json",
+		"build": "node -e \"import('node:fs').then((m) => m.rmSync('dist', { recursive: true, force: true }))\" && tsc -p tsconfig.build.json",
 		"guests": "python3.14 -I scripts/build-guests.py",
+		"guest:npm": "python3.14 -I scripts/build-guests.py --npm-guest",
+		"prepack": "npm run build && node scripts/check-pack.mjs",
 		"test": "node --test --expose-gc test/*.test.ts",
 		"typecheck": "tsc -p tsconfig.json"
 	},
