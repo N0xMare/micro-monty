@@ -1,7 +1,11 @@
 # fuzz/
 
-Its own cargo workspace: the libFuzzer targets in `fuzz_targets/` and the
-standalone checkers in `src/bin/`, which are not fuzz targets. Each checker
+Its own cargo workspace: the libFuzzer targets in `fuzz_targets/` (including
+`snapshot_restore` with pick `0xF5` for sealed-setup/minor-GC images,
+`logical_state` for `MMSTATE\0\x01` `export_state`/`import_state`, `wasm_abi`
+for ABI v6 wire codecs + `STR_VIEW`/`BYTES_VIEW`, and `wasm_wire_v6` for the
+live ABI v6 wire/reserve/view state machine) and the standalone checkers in
+`src/bin/`, which are not fuzz targets. Each checker
 needs its feature, so `cargo fuzz build` skips them. `memory_probes` is in
 `cargo xtask check` (docs/spec.md §11). The sweeps below are in no tier
 and run by hand: before a tag, and after a change to how natives charge

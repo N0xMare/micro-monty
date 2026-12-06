@@ -1,29 +1,49 @@
 # micro-monty
 
-micro-monty is a small, fast, durable Python 3.14 subset engine in Rust,
+micro-monty is a small, fast, durable Python 3.14 subset engine in safe Rust,
 built for code mode: LLM agents that call tools by writing Python cells.
 It has no ambient I/O; files, network, clocks and randomness reach Python
 only through functions the host provides. A running cell can stop at any
 safepoint, at any call depth, and continue later, in the same process or
-from a snapshot in another process or on another target. Memory, fuel,
-recursion and output are bounded per session.
+from a snapshot in another process or on another target. Idle sessions can
+also export and import build-independent logical state (`MMSTATE`) across
+engine upgrades. Memory, fuel, recursion and output are bounded per session,
+with young-segment / sealed-setup minor GC keeping long-lived setup state
+out of per-turn collection pauses.
 
 It is inspired by [Monty](https://github.com/pydantic/monty), Pydantic's
 Python interpreter in Rust for the same job, and runs Monty's test corpus
 as part of its conformance gate.
 
-## Size and specs
+## Size, speed and specs
 
-Measured on v0.0.4 (the release commit, on `a29c5a2` and its landing) [M]:
+Measured on `main` (`49067d0`, heading toward v0.0.5) [M]:
 
-- `hello.wasm` 2,247,358 B, native `hello` 2,414,904 B (stripped, the whole
-  engine and its default stdlib).
-- About 95 KB per set-up session, and 0.10 ms for a new session plus setup
-  (measured on v0.0.1; not re-measured since).
-- Durable snapshots: a cell parked anywhere restores in a new process,
-  natively or on either wasm target, on a build with the same build id.
-- 100% of the model-written code-mode solutions that pass on CPython pass
-  on micro-monty (1,722 of 1,722, `conformance/codemode`).
+- **Shipped binary sizes (stripped, `opt-level`, `-Cpanic=immediate-abort`):**
+  - Native `hello`: **2,219,704 B** (`-194,672 B` vs v0.0.4).
+  - `hello.wasm` (`wasm32-unknown-unknown`): **2,065,047 B** (`-182,374 B` vs v0.0.4).
+  - Default Wasm guest `mm_wasm_guest.wasm`: **2,152,669 B** raw (**1,113,453 B** gzip-9 / **957,670 B** brotli-11).
+  - Code-mode bundle Wasm guest `mm_wasm_guest_codemode_bundle.wasm`: **1,962,676 B** raw (**929,431 B** gzip-9 / **777,638 B** brotli-11); minimal `nostdlib` guest **1,706,998 B** raw (**612,886 B** brotli-11).
+- **Speed vs CPython 3.14.7 (`bench/`, Core Ultra 7 265K, pinned):** **12 of 17**
+  benchmarks beat CPython 3.14.7 on wall-clock median (`startup` 6.94× at 0.81 ms,
+  `aio` 3.07×, `loop` 2.92×, `json` 1.98×, `floats` 1.83×, `closure` 1.76×,
+  `fib` 1.37×, `str` 1.33×, `dict` 1.29×, `generators` 1.05×, `sort` 1.02×,
+  `classes` 1.02×). Sealed-setup minor GC cuts 24 MiB setup-churn worst-step
+  latency by **36.6×** (`18.65 ms → 0.51 ms`).
+- **Session footprint & templates:** about 95 KB per set-up session and 0.10 ms
+  for a new session plus setup [M, v0.0.1; not re-measured since]; native
+  `SessionTemplate` caches a post-restore idle VM for fast `memcpy`-fork
+  instantiation and `reset_to`.
+- **Durable & logical snapshots:** a cell parked anywhere restores in a new
+  process, natively or across targets (`native ↔ wasm32-wasip1`), on a build
+  with the same `build_id` (1,761/1,761 native runs across 217,208 parks and
+  990/990 cross-target runs). Between cells, `Session::export_state` /
+  `Session::import_state` serialize build-independent logical state (`MMSTATE`)
+  with cycles, sharing, `datetime.*`, and `Decimal`.
+- **Conformance:** 100% of the model-written code-mode solutions that pass on
+  CPython pass on micro-monty (`1,722/1,722`, `conformance/codemode`), plus
+  `495/495` own cases, `726/726` Monty corpus gate parity, and `160` recorded
+  real agent sessions (`2,841` cells).
 
 ## Platforms
 
@@ -69,9 +89,14 @@ protocol of [plak](https://github.com/N0xMare/plak), an open-source agent
 harness; [spec §10.2](docs/spec.md)) are attached to each
 [GitHub release](https://github.com/N0xMare/micro-monty/releases) for Linux
 and macOS, x86_64 and arm64 each, with SHA256SUMS. From v0.0.4, the
-GNU/Linux archives require glibc 2.36 or newer. Releases after v0.0.1 also
-attach the two mm-wasm guests. From source, with the toolchain pinned in
-`rust-toolchain.toml`:
+GNU/Linux archives require glibc 2.36 or newer. Releases also attach the
+`mm-wasm` ABI v6 guest modules (default, bundle, codemode, and codemode-bundle:
+4-export `mm_call` dispatcher, direct wire streaming, opt-in zero-copy
+`DIRECT_VIEWS` + `OP_RESERVE_*`, fallible `mm_input` OOM reserve, and `MMSTATE`
+idle logical snapshots) and the `@micro-monty/wasm` tarball from
+[hosts/js/](hosts/js/README.md) (zero-dependency TypeScript/ESM host for Node,
+Deno, Bun, browsers, and Cloudflare Workers / `workerd`). From source, with the
+toolchain pinned in `rust-toolchain.toml`:
 
 ```bash
 cargo build --release -p mm-cli --bin mm

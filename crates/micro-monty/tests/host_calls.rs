@@ -2048,3 +2048,45 @@ asyncio.run(main())
     );
     assert!(sleep_calls.iter().any(|(_, d)| *d <= 0.0));
 }
+
+#[path = "../../../fuzz/fuzz_targets/wasm_wire_v6_input.rs"]
+mod wasm_wire_v6_fuzz_input;
+
+#[test]
+fn fuzzed_wasm_wire_v6_sequences_never_panic() {
+    // Representative deterministic action sequences exercising DIRECT_VIEWS,
+    // lenient re.Match host calls, OP_RESERVE_* + RESERVED_HANDLE (valid,
+    // duplicate, OOM, invalid phase), pending_to_wire, snapshot materialization,
+    // minor-GC setup_done, export_state/import_state, and raw resume_wire noise.
+    let seeds: &[&[u8]] = &[
+        // Direct views on, run large str/bytes cell, snapshot, export/import, reset.
+        &[0x06, 0x01, 0x07, 0x0A, 0x08, 0x19, 0x0B, 0x0D],
+        // Lenient re.Match HostCall -> reserve str/bytes -> duplicate handle -> valid handle -> complete.
+        &[0x06, 0x11, 0x72, 0x92, 0x15, 0x05, 0x35, 0x07, 0x0A],
+        // Async waiting + Future + Resolve with RESERVED_HANDLE + OOM reserve + release.
+        &[0x06, 0x21, 0x16, 0xC2, 0x52, 0x76, 0x03, 0x0A, 0x0C, 0x0D],
+        // Fuel park + Continue + setup_done + invalid-phase reserve + raw garbage resume.
+        &[
+            0x05, 0x31, 0x0B, 0x32, 0x26, 0x44, 0xFF, 0x01, 0x13, 0x00, 0x00, 0x00, 0x00, 0x08,
+        ],
+        // Tight 512 KiB memory stress across all cells, reserves, views, and resets.
+        &[
+            0x04, 0x51, 0xB2, 0xF2, 0x25, 0x06, 0x18, 0x19, 0x00, 0x10, 0x41, 0x0A,
+        ],
+    ];
+    for seed in seeds {
+        wasm_wire_v6_fuzz_input::run(seed);
+    }
+    // Pseudo-random deterministic sweep of 64 varied sequences.
+    let mut rng: u64 = 0x5EED_0005_AB16_CAFE;
+    for _ in 0..64 {
+        let mut seq = Vec::with_capacity(40);
+        for _ in 0..40 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            seq.push((rng & 0xFF) as u8);
+        }
+        wasm_wire_v6_fuzz_input::run(&seq);
+    }
+}

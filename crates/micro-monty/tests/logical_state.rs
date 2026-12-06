@@ -1034,3 +1034,63 @@ fn xxh64(data: &[u8], seed: u64) -> u64 {
     h = h.wrapping_mul(P3);
     h ^ (h >> 32)
 }
+
+#[cfg(all(feature = "mod-datetime", feature = "mod-decimal"))]
+#[path = "../../../fuzz/fuzz_targets/logical_state_input.rs"]
+mod logical_state_fuzz_input;
+
+#[cfg(all(feature = "mod-datetime", feature = "mod-decimal"))]
+#[test]
+fn fuzzed_logical_state_byte_flips_and_sabotage_hold_invariants() {
+    let seed = logical_state_fuzz_input::rich_seed();
+    assert!(
+        seed.len() > 64,
+        "rich seed unexpectedly short: {}",
+        seed.len()
+    );
+
+    // Unedited seed round-trips cleanly.
+    logical_state_fuzz_input::run(&[0x01]);
+    // Unedited seed under sabotaged builtins/stdlib never panics.
+    logical_state_fuzz_input::run(&[0x42]);
+
+    // Invert every byte of the rich MMSTATE body (with resealed checksum so
+    // every parser/validator branch is reached) plus truncated prefixes.
+    let body_len = seed.len().saturating_sub(8);
+    for pos in 0..body_len {
+        let [lo, hi] = u16::try_from(pos).unwrap().to_le_bytes();
+        // Mode 0x0D: mode=1 (mutate rich seed), mem=4 MiB (bits 2..4 = 3), reseal=true.
+        logical_state_fuzz_input::run(&[0x0D, lo, hi, 0xFF, 0x00]);
+        if pos % 7 == 0 {
+            // Truncation edit at `pos`.
+            logical_state_fuzz_input::run(&[0x0D, lo, hi, 0x00, 0xFF]);
+            // Sabotaged-environment mutation.
+            logical_state_fuzz_input::run(&[0x4E, lo, hi, 0x55, 0x00]);
+        }
+    }
+
+    // Raw edge inputs (empty, short, magic-only, bad version, huge counts).
+    for raw in [
+        &b""[..],
+        &b"MMSTATE\0"[..],
+        &b"MMSTATE\0\x01\x00\x00\x00\x00\x00\x00"[..],
+        &b"MMSTATE\0\x01\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00"[..],
+        &b"MMSTATE\0\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"[..],
+    ] {
+        let mut inp = vec![0x00];
+        inp.extend_from_slice(raw);
+        logical_state_fuzz_input::run(&inp);
+        inp[0] = 0x80; // without reseal
+        logical_state_fuzz_input::run(&inp);
+    }
+
+    // Mode 3: Python source export -> import -> export byte stability.
+    for src in [
+        "a = [1, 2]; a.append(a); d = {slice(1, 3): (1, frozenset({2}))}",
+        "def f(): pass\nx = 42\ny = (1, 'ok')",
+    ] {
+        let mut inp = vec![0x43]; // mode=3, StatePolicy::Skip
+        inp.extend_from_slice(src.as_bytes());
+        logical_state_fuzz_input::run(&inp);
+    }
+}

@@ -38,7 +38,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     let Some((&pick, rest)) = data.split_first() else {
         return;
     };
-    match pick % 18 {
+    match pick % 22 {
         0 => round(rest, a::get_value, a::put_value),
         1 => round(rest, a::get_options, a::put_options),
         2 => round(rest, a::get_module, a::put_module),
@@ -86,11 +86,51 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
             }
         }
         16 => round(rest, a::get_define_error, a::put_define_error),
-        _ => {
+        17 => {
             if let Some(code) = rest.first_chunk::<4>() {
                 let code = u32::from_le_bytes(*code);
                 if let Ok(phase) = a::phase_from_code(code) {
                     assert_eq!(a::phase_code(phase), code);
+                }
+            }
+        }
+        18 => round(rest, a::get_state_export, a::put_state_export),
+        19 => round(rest, a::get_state_error, a::put_state_error),
+        20 => {
+            if let Some(code) = rest.first_chunk::<4>() {
+                let code = u32::from_le_bytes(*code);
+                if let Ok(policy) = a::state_policy_from_code(code) {
+                    assert_eq!(a::state_policy_code(policy), code);
+                }
+            }
+        }
+        _ => {
+            // ABI v6 STR_VIEW / BYTES_VIEW decoders against a mock linear-memory
+            // slice split from `rest`: [mem_len_u8, mem_bytes..., payload...].
+            let Some((&mlen, body)) = rest.split_first() else {
+                return;
+            };
+            let split = usize::from(mlen).min(body.len());
+            let (mem, payload) = body.split_at(split);
+            if let Ok(v) = a::get_value_with_mem(&mut Reader::new(payload), mem) {
+                let mut out = Vec::new();
+                a::put_value(&mut out, &v);
+                let mut r = Reader::new(&out);
+                let _ = a::get_value(&mut r).expect("materialized view value decodes");
+                assert!(r.rest().is_empty(), "materialized view value leaves bytes");
+            }
+            if let Some((code, pbody)) = payload.split_first_chunk::<4>() {
+                let code = u32::from_le_bytes(*code);
+                if let Ok(p) = a::get_progress_with_mem(code, &mut Reader::new(pbody), mem) {
+                    let mut out = Vec::new();
+                    let c1 = a::put_progress(&mut out, &p);
+                    let mut r = Reader::new(&out);
+                    let _ =
+                        a::get_progress(c1, &mut r).expect("materialized view progress decodes");
+                    assert!(
+                        r.rest().is_empty(),
+                        "materialized view progress leaves bytes"
+                    );
                 }
             }
         }

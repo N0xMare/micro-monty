@@ -11,9 +11,7 @@
 
 #![allow(unsafe_code, reason = "GlobalAlloc; test code, see the module docs")]
 
-use micro_monty::{
-    Engine, EngineConfig, HostModule, HostValue, Limits, Progress, Resume, Session,
-};
+use micro_monty::{Engine, EngineConfig, HostModule, HostValue, Limits, Progress, Resume, Session};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -120,8 +118,10 @@ pub struct Measured {
     /// How the cell ended (or the compile error).
     pub outcome: String,
     /// The fuel the cell spent.
+    #[allow(dead_code, reason = "read by memory_bound, not memory_probes")]
     pub fuel: u64,
     /// The collections that ran while it did (`Session::gc_collections`).
+    #[allow(dead_code, reason = "read by memory_bound, not memory_probes")]
     pub collections: u64,
 }
 

@@ -65,6 +65,22 @@ const LAYOUT_PROGRAMS: [(&str, &str); 2] = [
     ),
 ];
 
+/// Pick 0xF5: sealed-setup + minor-GC state in flight (sealed segments with
+/// dirty cross-generation references, aged tenured segments, retired sealed
+/// intern table, and young churn parked mid-loop).
+const MINOR_GC_SETUP: &str = r"class Node:
+    def __init__(self, k, v):
+        self.k = k
+        self.v = v
+base = [Node(i, [i, str(i) * 4]) for i in range(300)]
+table = {f'k{i}': i for i in range(200)}
+";
+const MINOR_GC_CHURN: &str = r"for r in range(4):
+    table[f'dyn_{r}'] = [bytearray(1024) for _ in range(16)]
+    base[r].v = [f's_{r}_{j}' for j in range(60)]
+    tmp = [[j] * 8 for j in range(120)]
+";
+
 /// Which collector state a [`GC_PROGRAMS`] image is taken in.
 fn gc_state_reached(k: usize, s: &Session, parks: u32) -> bool {
     match k {
@@ -225,6 +241,20 @@ fn images(e: &Engine) -> Vec<Vec<u8>> {
             matches!(p, Progress::Parked { .. }),
             k == 1,
             "layout program {k}: {p:?}"
+        );
+        out.push(s.snapshot().expect("snapshot"));
+    }
+    // Pick 0xF5: sealed setup + minor-GC dirty/aged/retired-intern state.
+    {
+        let mut s = session(e);
+        let p = s.start(&e.compile(MINOR_GC_SETUP, "setup.py").expect("compiles"));
+        assert!(matches!(p, Progress::Complete(_)), "minor-gc setup: {p:?}");
+        s.setup_done();
+        s.set_fuel(Some(400));
+        let p = s.start(&e.compile(MINOR_GC_CHURN, "churn.py").expect("compiles"));
+        assert!(
+            matches!(p, Progress::Parked { .. }),
+            "minor-gc churn: {p:?}"
         );
         out.push(s.snapshot().expect("snapshot"));
     }
@@ -428,6 +458,8 @@ pub fn run(data: &[u8]) {
             PROGRAMS.len() + usize::from(pick - 0xF0)
         } else if (0xF3..0xF3 + u8::try_from(LAYOUT_PROGRAMS.len()).unwrap_or(0)).contains(&pick) {
             PROGRAMS.len() + GC_PROGRAMS.len() + usize::from(pick - 0xF3)
+        } else if pick == 0xF5 {
+            PROGRAMS.len() + GC_PROGRAMS.len() + LAYOUT_PROGRAMS.len()
         } else if forged.is_some() {
             usize::from(pick >> 2 & 3)
         } else {

@@ -107,6 +107,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "logical_state"
+path = "fuzz_targets/logical_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wasm_wire_v6"
+path = "fuzz_targets/wasm_wire_v6.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "memory_bound"
 path = "fuzz_targets/memory_bound.rs"
 test = false
