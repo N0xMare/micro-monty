@@ -5438,15 +5438,19 @@ impl Vm {
         self.set_freeze(s);
     }
 
-    /// Deletes string key `name` from dict `d` if present.
+    /// Deletes key `k` from dict `d` if present.
     #[doc(hidden)]
     #[inline(never)]
-    pub fn dict_del_str(&mut self, d: Value, name: &str) -> Result<(), Raised> {
-        let Some(k) = self.find_interned(name) else {
-            return Ok(());
-        };
+    pub fn dict_del_val(&mut self, d: Value, k: Value) -> Result<(), Raised> {
         let _ = self.dict_del(d, k)?;
         Ok(())
+    }
+
+    /// Whether `v` is a user-defined class laid out as a plain `object`
+    /// instance (not a builtin type or subclass of a builtin/exception type).
+    #[doc(hidden)]
+    pub fn is_plain_class(&self, v: Value) -> bool {
+        Self::is_class(v) && self.class_base_t(v) == T::object
     }
 
     /// Looks up interned string `s` without allocating.

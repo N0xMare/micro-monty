@@ -132,6 +132,7 @@ assert v_fset == frozenset([10, 'x', (1, 2)]) and type(v_fset) is frozenset
     assert_eq!(check, "'OK'");
 }
 
+#[cfg(all(feature = "mod-datetime", feature = "mod-decimal"))]
 #[test]
 fn round_trip_datetime_and_decimal_without_polluting_globals() {
     let (e1, mut s1) = new_session(64 << 20);
@@ -187,12 +188,12 @@ del date, time, datetime, timedelta, timezone, Decimal
     s2.import_state(&exported.bytes).unwrap();
     s2.set_gc_stress(false);
 
-    // Ensure importing did NOT pollute `__main__` globals with `datetime` or `decimal`
-    // or any internal `__mm_st_*` helpers!
+    // Ensure importing did NOT pollute `__main__` globals with `datetime`,
+    // `decimal`, or the internal `__mm_st` helper slot!
     let check_clean = run_ok(
         &e2,
         &mut s2,
-        "'datetime' not in globals() and 'decimal' not in globals() and '__mm_st_arg' not in globals() and '__mm_st_fn' not in globals()",
+        "'datetime' not in globals() and 'decimal' not in globals() and '__mm_st' not in globals()",
     );
     assert_eq!(check_clean, "True");
 
@@ -432,7 +433,8 @@ fn busy_too_large_and_corrupt_inputs() {
         Err(StateError::Corrupt { ref what }) if what.contains("unhashable")
     ));
 
-    // Forged Decimal("sNaN") dict key -> custom __hash__ raises TypeError -> mapped to Corrupt!
+    // Forged Decimal("sNaN") dict key -> custom __hash__ raises TypeError -> mapped to Corrupt
+    // (or Unsupported when `mod-decimal` is disabled).
     let forged_snan_key = forge_state(&[
         // node_count = 2
         2, 0, 0, 0,
@@ -441,10 +443,17 @@ fn busy_too_large_and_corrupt_inputs() {
         13, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // root_count = 1, name = "d", id = 1
         1, 0, 0, 0, 1, 0, 0, 0, b'd', 1, 0, 0, 0,
     ]);
-    assert!(matches!(
-        s2.import_state(&forged_snan_key),
-        Err(StateError::Corrupt { ref what }) if what.contains("unhashable")
-    ));
+    if cfg!(feature = "mod-decimal") {
+        assert!(matches!(
+            s2.import_state(&forged_snan_key),
+            Err(StateError::Corrupt { ref what }) if what.contains("unhashable")
+        ));
+    } else {
+        assert!(matches!(
+            s2.import_state(&forged_snan_key),
+            Err(StateError::Unsupported { ref name, .. }) if name == "decimal"
+        ));
+    }
 
     // Forged zero-step range (tag::RANGE = 9, start=0, stop=10, step=0)
     let mut bad_range_body = vec![1, 0, 0, 0, 9];
@@ -478,6 +487,467 @@ fn memory_limit_enforced_leaves_globals_unchanged() {
     );
     assert_eq!(run_ok(&e2, &mut s2, "keep"), "12345");
     assert_eq!(run_ok(&e2, &mut s2, "'big' not in globals()"), "True");
+}
+
+fn put_len_bytes(out: &mut Vec<u8>, b: &[u8]) {
+    out.extend_from_slice(&u32::try_from(b.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(b);
+}
+
+fn put_root(out: &mut Vec<u8>, name: &str, id: u32) {
+    put_len_bytes(out, name.as_bytes());
+    out.extend_from_slice(&id.to_le_bytes());
+}
+
+#[test]
+fn tz_offset_overflow_and_bounds_rejected() {
+    let (e, mut s) = new_session(64 << 20);
+    let forge_tz = |days: i32, seconds: i32, micros: i32| {
+        let mut body = vec![1, 0, 0, 0, 18]; // node_count = 1, tag::TIMEZONE = 18
+        body.extend_from_slice(&days.to_le_bytes());
+        body.extend_from_slice(&seconds.to_le_bytes());
+        body.extend_from_slice(&micros.to_le_bytes());
+        body.push(0); // has_name = false
+        body.extend_from_slice(&1u32.to_le_bytes());
+        put_root(&mut body, "tz", 0);
+        forge_state(&body)
+    };
+    // `213_503_982 * 86_400_000_000` overflows i64; must reject cleanly without panic/wrap.
+    for (d, sec, us) in [
+        (213_503_982, 0, 0),
+        (-213_503_982, 0, 0),
+        (1, 0, 0),
+        (-1, 0, 0),
+        (-2, 86_399, 999_999),
+    ] {
+        assert!(
+            matches!(
+                s.import_state(&forge_tz(d, sec, us)),
+                Err(StateError::Corrupt { .. })
+            ),
+            "expected Corrupt for ({d}, {sec}, {us})"
+        );
+    }
+    // Boundary valid negative offset `-timedelta(days=1) + timedelta(microseconds=1)`.
+    let min_valid = forge_tz(-1, 0, 1);
+    if cfg!(feature = "mod-datetime") {
+        s.import_state(&min_valid).unwrap();
+        assert_eq!(
+            run_ok(
+                &e,
+                &mut s,
+                "from datetime import timedelta; tz.utcoffset(None) == timedelta(days=-1, microseconds=1)"
+            ),
+            "True"
+        );
+    } else {
+        let _ = &e;
+        assert!(matches!(
+            s.import_state(&min_valid),
+            Err(StateError::Unsupported { ref name, .. }) if name == "datetime"
+        ));
+    }
+}
+
+#[cfg(feature = "mod-datetime")]
+#[test]
+fn mutated_or_deleted_datetime_module_attrs_rejected_cleanly() {
+    let (e1, mut s1) = new_session(64 << 20);
+    run_ok(
+        &e1,
+        &mut s1,
+        "from datetime import date, time, timezone\nd = date(2026, 12, 6)\nt = time(1, 2, 3, tzinfo=timezone.utc)\ndel date, time, timezone",
+    );
+    let snap = s1
+        .export_state(StatePolicy::Strict, 16 << 20)
+        .unwrap()
+        .bytes;
+
+    // 1. `datetime.date = 42` -> non-class rejected cleanly (no corrupt ty::INST).
+    let (e2, mut s2) = new_session(64 << 20);
+    run_ok(
+        &e2,
+        &mut s2,
+        "import datetime\ndatetime.date = 42\nkeep = 1",
+    );
+    assert!(matches!(
+        s2.import_state(&snap),
+        Err(StateError::Unsupported { ref name, .. }) if name == "datetime"
+    ));
+    assert_eq!(
+        run_ok(&e2, &mut s2, "keep == 1 and 'd' not in globals()"),
+        "True"
+    );
+
+    // 2. `datetime.date = ValueError` / int subclass -> non-plain class rejected cleanly.
+    let (e3, mut s3) = new_session(64 << 20);
+    run_ok(
+        &e3,
+        &mut s3,
+        "import datetime\nclass SubInt(int):\n pass\ndatetime.date = SubInt",
+    );
+    assert!(matches!(
+        s3.import_state(&snap),
+        Err(StateError::Unsupported { ref name, .. }) if name == "datetime"
+    ));
+    run_ok(&e3, &mut s3, "datetime.date = ValueError");
+    assert!(matches!(
+        s3.import_state(&snap),
+        Err(StateError::Unsupported { ref name, .. }) if name == "datetime"
+    ));
+
+    // 3. `del datetime.timezone` -> rejected on import, AND on export never matches
+    // `None == None` when a `time`'s `_tzinfo` is non-user-class (e.g. `42`).
+    let (e4, mut s4) = new_session(64 << 20);
+    run_ok(
+        &e4,
+        &mut s4,
+        "import datetime\nbad_t = datetime.time(1, 2, 3)\nobject.__setattr__(bad_t, '_tzinfo', 42)\ndel datetime.timezone\ndel datetime",
+    );
+    assert!(matches!(
+        s4.export_state(StatePolicy::Strict, 16 << 20),
+        Err(StateError::Unsupported { ref name, .. }) if name == "bad_t"
+    ));
+    assert!(matches!(
+        s4.import_state(&snap),
+        Err(StateError::Unsupported { ref name, .. }) if name == "datetime"
+    ));
+
+    // 4. `datetime.timezone.utc = 999` -> UTC falls back to constructing a real timezone.
+    let (e5, mut s5) = new_session(64 << 20);
+    run_ok(&e5, &mut s5, "import datetime\ndatetime.timezone.utc = 999");
+    s5.import_state(&snap).unwrap();
+    assert_eq!(
+        run_ok(
+            &e5,
+            &mut s5,
+            "type(t.tzinfo) is datetime.timezone and t.tzinfo.utcoffset(None) == datetime.timedelta(0)"
+        ),
+        "True"
+    );
+}
+
+#[cfg(feature = "mod-datetime")]
+#[test]
+fn slow_insert_immune_to_shadowed_any_and_bounded_fuel() {
+    let (e1, mut s1) = new_session(64 << 20);
+    run_ok(
+        &e1,
+        &mut s1,
+        r#"
+from datetime import date
+d1 = date(2026, 1, 1)
+d2 = date(2026, 12, 6)
+dd = {d1: 'jan', d2: 'dec'}
+ss = {d1, d2}
+fs = frozenset([d1, d2])
+del date, d1, d2
+"#,
+    );
+    let snap = s1
+        .export_state(StatePolicy::Strict, 16 << 20)
+        .unwrap()
+        .bytes;
+
+    // Shadow `any = lambda it: False` and `__import__ = lambda *a, **kw: 1 / 0` ->
+    // `ensure_stdlib_loaded` and slow inserts must both succeed!
+    let (e2, mut s2) = new_session(64 << 20);
+    run_ok(
+        &e2,
+        &mut s2,
+        "__import__ = lambda *a, **kw: 1 / 0\nany = lambda it: False",
+    );
+    s2.import_state(&snap).unwrap();
+    assert_eq!(
+        run_ok(
+            &e2,
+            &mut s2,
+            "from datetime import date\nlen(dd) == 2 and dd[date(2026, 1, 1)] == 'jan' and len(ss) == 2 and len(fs) == 2 and any([True]) is False"
+        ),
+        "True"
+    );
+
+    // Shadow `any = 42` -> still succeeds without looking up `any`!
+    let (e3, mut s3) = new_session(64 << 20);
+    run_ok(&e3, &mut s3, "any = 42");
+    s3.import_state(&snap).unwrap();
+    assert_eq!(
+        run_ok(&e3, &mut s3, "len(dd) == 2 and len(ss) == 2 and any == 42"),
+        "True"
+    );
+
+    // Monkeypatched `date.__hash__` infinite loop must stop under bounded fuel, not hang.
+    let (e4, mut s4) = new_session(64 << 20);
+    run_ok(
+        &e4,
+        &mut s4,
+        "import datetime\ndef spin(self):\n while True:\n  pass\ndatetime.date.__hash__ = spin\ndel spin",
+    );
+    s4.set_fuel(Some(5_000));
+    assert!(matches!(
+        s4.import_state(&snap),
+        Err(StateError::Corrupt { ref what }) if what.contains("fuel")
+    ));
+    s4.set_fuel(None);
+    assert_eq!(
+        run_ok(
+            &e4,
+            &mut s4,
+            "'dd' not in globals() and '__mm_st' not in globals()"
+        ),
+        "True"
+    );
+}
+
+#[test]
+fn hashable_slice_keys_round_trip_and_unhashable_slice_rejected() {
+    let (e1, mut s1) = new_session(64 << 20);
+    run_ok(
+        &e1,
+        &mut s1,
+        r#"
+k1 = slice(1, 2)
+k2 = slice(None, (3, 4), slice(5, 6))
+d = {k1: 'a', k2: 'b'}
+s = {k1, k2}
+fs = frozenset([k1, k2])
+"#,
+    );
+    let snap = s1
+        .export_state(StatePolicy::Strict, 16 << 20)
+        .unwrap()
+        .bytes;
+
+    let (e2, mut s2) = new_session(64 << 20);
+    s2.import_state(&snap).unwrap();
+    assert_eq!(
+        run_ok(
+            &e2,
+            &mut s2,
+            "d[slice(1, 2)] == 'a' and d[slice(None, (3, 4), slice(5, 6))] == 'b' and slice(1, 2) in s and slice(1, 2) in fs"
+        ),
+        "True"
+    );
+
+    // Forged unhashable `slice([], 1, 2)` dict key must be rejected as Corrupt (unhashable).
+    let mut body = Vec::new();
+    body.extend_from_slice(&5u32.to_le_bytes()); // 5 nodes
+    body.extend_from_slice(&[11, 0, 0, 0, 0]); // node 0: List([])
+    body.push(3); // node 1: Int(1)
+    body.extend_from_slice(&1i64.to_le_bytes());
+    body.push(3); // node 2: Int(2)
+    body.extend_from_slice(&2i64.to_le_bytes());
+    body.push(10); // node 3: Slice(0, 1, 2)
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(&2u32.to_le_bytes());
+    body.push(13); // node 4: Dict([(3, 1)])
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(&3u32.to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes()); // root_count = 1
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.push(b'd');
+    body.extend_from_slice(&4u32.to_le_bytes());
+    let forged = forge_state(&body);
+    assert!(matches!(
+        s2.import_state(&forged),
+        Err(StateError::Corrupt { ref what }) if what.contains("unhashable")
+    ));
+}
+
+#[test]
+fn unnormalized_decimal_and_oversized_payload_rejected() {
+    let (_e, mut s) = new_session(1 << 20);
+    let forge_dec = |kind: u8, digits: &[u8], tail: &[u8]| {
+        let mut body = vec![1, 0, 0, 0, 21, 0, kind];
+        put_len_bytes(&mut body, digits);
+        body.extend_from_slice(tail);
+        body.extend_from_slice(&1u32.to_le_bytes());
+        put_root(&mut body, "x", 0);
+        forge_state(&body)
+    };
+    // Finite Decimal "005" and "00" (leading zeros) -> Corrupt.
+    let zero_exp = 0i64.to_le_bytes();
+    assert!(matches!(
+        s.import_state(&forge_dec(0, b"005", &zero_exp)),
+        Err(StateError::Corrupt { .. })
+    ));
+    assert!(matches!(
+        s.import_state(&forge_dec(0, b"00", &zero_exp)),
+        Err(StateError::Corrupt { .. })
+    ));
+    // NaN / sNaN with leading-zero payload "05" or "0" -> Corrupt.
+    assert!(matches!(
+        s.import_state(&forge_dec(3, b"05", &[])),
+        Err(StateError::Corrupt { .. })
+    ));
+    assert!(matches!(
+        s.import_state(&forge_dec(4, b"0", &[])),
+        Err(StateError::Corrupt { .. })
+    ));
+
+    // Individual STR and BIGINT payloads > memory_limit (1 MiB) -> TooLarge (rejected in scan_one).
+    let big_len = (1u32 << 20) + 64;
+    let mut big_body = Vec::with_capacity(big_len as usize + 32);
+    big_body.extend_from_slice(&1u32.to_le_bytes());
+    big_body.push(6); // tag::STR
+    big_body.extend_from_slice(&big_len.to_le_bytes());
+    big_body.resize(big_body.len() + big_len as usize, b'a');
+    big_body.extend_from_slice(&1u32.to_le_bytes());
+    put_root(&mut big_body, "s", 0);
+    assert!(matches!(
+        s.import_state(&forge_state(&big_body)),
+        Err(StateError::TooLarge)
+    ));
+
+    let mut big_int_body = Vec::with_capacity(big_len as usize + 32);
+    big_int_body.extend_from_slice(&1u32.to_le_bytes());
+    big_int_body.push(4); // tag::BIGINT
+    big_int_body.push(0); // neg = false
+    big_int_body.extend_from_slice(&big_len.to_le_bytes());
+    big_int_body.resize(big_int_body.len() + big_len as usize, 0xff);
+    big_int_body.extend_from_slice(&1u32.to_le_bytes());
+    put_root(&mut big_int_body, "n", 0);
+    assert!(matches!(
+        s.import_state(&forge_state(&big_int_body)),
+        Err(StateError::TooLarge)
+    ));
+}
+
+#[test]
+fn pass4_rollback_deletes_non_interned_globals() {
+    // Pre-fill `globals` to ~8182 entries (cap 8192, leaving ~10 free slots before
+    // a ~512 KiB large-object resize to 16384), restore with ~64 KiB headroom so
+    // Pass 4 allocates all 33 key strings and inserts `existing_keep` + several
+    // non-interned keys before hitting MemoryError on the resize. Rollback must
+    // delete every newly inserted non-interned global and restore `existing_keep`.
+    let mut pre_body = vec![2, 0, 0, 0, 0, 3]; // node 0: None, node 1: Int(777)
+    pre_body.extend_from_slice(&777i64.to_le_bytes());
+    pre_body.extend_from_slice(&8176u32.to_le_bytes());
+    put_root(&mut pre_body, "existing_keep", 1);
+    for i in 0..8175u32 {
+        put_root(&mut pre_body, &format!("pre_fill_{i}"), 0);
+    }
+    let (_e_big, mut s_big) = new_session(64 << 20);
+    s_big.import_state(&forge_state(&pre_body)).unwrap();
+    let pre_img = s_big.snapshot().unwrap();
+
+    // Find the tightest memory limit at which `pre_img` restores.
+    let (mut lo, mut hi) = (0u64, 8u64 << 20);
+    while lo + 1 < hi {
+        let mid = u64::midpoint(lo, hi);
+        let e =
+            Engine::new(EngineConfig::default().with_limits(Limits::default().with_memory(mid)));
+        if e.restore(&pre_img).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+
+    let mut body = vec![1, 0, 0, 0, 0]; // 1 node: tag::NONE
+    let new_names: Vec<String> = (0..32)
+        .map(|i| format!("rollback_non_interned_key_{i:02}"))
+        .collect();
+    body.extend_from_slice(&u32::try_from(1 + new_names.len()).unwrap().to_le_bytes());
+    put_root(&mut body, "existing_keep", 0);
+    for name in &new_names {
+        put_root(&mut body, name, 0);
+    }
+    let snap = forge_state(&body);
+
+    // 64 KiB headroom: easily fits all 33 key strings (~2 KiB) and initial inserts
+    // into remaining free slots of the 8192-entry globals dict, then fails mid-Pass-4
+    // on the ~512 KiB resize to 16384.
+    let e_tight = Engine::new(
+        EngineConfig::default().with_limits(Limits::default().with_memory(hi + 65_536)),
+    );
+    // Sanity check: importing just the first 2 roots fits in the remaining slots,
+    // proving the 33-root import reaches `applied >= 2` before failing.
+    let mut small_body = vec![1, 0, 0, 0, 0, 2, 0, 0, 0];
+    put_root(&mut small_body, "existing_keep", 0);
+    put_root(&mut small_body, &new_names[0], 0);
+    let mut s_probe = e_tight.restore(&pre_img).unwrap();
+    s_probe.import_state(&forge_state(&small_body)).unwrap();
+
+    let mut s_tight = e_tight.restore(&pre_img).unwrap();
+    let err = s_tight.import_state(&snap).unwrap_err();
+    assert!(
+        matches!(err, StateError::Py(ref exc) if exc.type_name == "MemoryError"),
+        "expected MemoryError in Pass 4, got {err:?}"
+    );
+    // Export `s_tight`'s globals (zero guest heap alloc) into a roomy session to verify
+    // `existing_keep` was restored and zero non-interned rollback keys leaked.
+    let exported_after = s_tight
+        .export_state(StatePolicy::Strict, 16 << 20)
+        .unwrap()
+        .bytes;
+    let (e_check, mut s_check) = new_session(64 << 20);
+    s_check.import_state(&exported_after).unwrap();
+    assert_eq!(
+        run_ok(
+            &e_check,
+            &mut s_check,
+            "existing_keep == 777 and all(('rollback_non_interned_key_' + f'{i:02}') not in globals() for i in range(32))"
+        ),
+        "True"
+    );
+}
+
+#[cfg(feature = "mod-datetime")]
+#[test]
+fn run_internal_py_preserves_preexisting_non_interned_globals() {
+    // `run_internal_py` preserves pre-existing non-interned `__mm_st` and `datetime`
+    // globals (inserted via an earlier `import_state`, never interned in `s2`) even under
+    // `gc_stress(true)`.
+    let (e1, mut s1) = new_session(64 << 20);
+    run_ok(
+        &e1,
+        &mut s1,
+        "from datetime import date\nd = {date(2026, 12, 6): 1}\ndel date",
+    );
+    let dt_snap = s1
+        .export_state(StatePolicy::Strict, 16 << 20)
+        .unwrap()
+        .bytes;
+
+    // Build a snapshot exporting `__mm_st = [10, 20, 30]` and `datetime = [40, 50]`.
+    let mut seed_body = Vec::new();
+    seed_body.extend_from_slice(&7u32.to_le_bytes()); // 7 nodes
+    for n in [10i64, 20, 30, 40, 50] {
+        seed_body.push(3); // tag::INT
+        seed_body.extend_from_slice(&n.to_le_bytes());
+    }
+    seed_body.push(11); // node 5: List([0, 1, 2])
+    seed_body.extend_from_slice(&3u32.to_le_bytes());
+    for id in 0u32..3 {
+        seed_body.extend_from_slice(&id.to_le_bytes());
+    }
+    seed_body.push(11); // node 6: List([3, 4])
+    seed_body.extend_from_slice(&2u32.to_le_bytes());
+    for id in 3u32..5 {
+        seed_body.extend_from_slice(&id.to_le_bytes());
+    }
+    seed_body.extend_from_slice(&2u32.to_le_bytes());
+    put_root(&mut seed_body, "__mm_st", 5);
+    put_root(&mut seed_body, "datetime", 6);
+    let seed_snap = forge_state(&seed_body);
+
+    let (e2, mut s2) = new_session(64 << 20);
+    // Inserts non-interned `__mm_st` and `datetime` keys into `s2` globals.
+    s2.import_state(&seed_snap).unwrap();
+    s2.set_gc_stress(true);
+    s2.import_state(&dt_snap).unwrap();
+    s2.set_gc_stress(false);
+    assert_eq!(
+        run_ok(
+            &e2,
+            &mut s2,
+            "__mm_st == [10, 20, 30] and datetime == [40, 50] and len(d) == 1"
+        ),
+        "True"
+    );
 }
 
 /// Helper: wraps `body` with `MMSTATE\0\x01`, format=1, and valid trailing xxh64 checksum.

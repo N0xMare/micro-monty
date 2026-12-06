@@ -1105,8 +1105,9 @@ impl Heap {
     }
 
     /// Like [`Heap::intern_slots_mut`], without modifying `Seg::dirty`: used
-    /// by `prune_intern` at the end of a collection when no mark is active,
-    /// so pruning never self-redirties a sealed segment holding the table.
+    /// by `prune_intern` at the end of a collection when no mark is active and
+    /// by `grow_interned` to clear a retired table, so neither self-redirties
+    /// a sealed segment holding the table.
     fn intern_slots_mut_clean(&mut self, table: Ref) -> Result<&mut [u64], Error> {
         let (s, off) = self.words.block_mut(table.raw()).ok_or(Error::BadRef)?;
         let h = Header::from_word(s.data.read(off).ok_or(Error::BadRef)?);
@@ -1351,6 +1352,15 @@ impl Heap {
             *entries.get_mut(at & mask).ok_or(Error::BadSlot)? = entry_of(word);
         }
         self.intern_table = Some(table);
+        // Clear the retired table in place without dirtying its segment: if it
+        // lives in a sealed segment, minor GC and snapshot checks only skip the
+        // current `self.intern_table`, so a retired table must hold zero
+        // `HI_STR` references.
+        let old_slots = self.intern_slots_mut_clean(old)?;
+        if let Some((head, entries)) = old_slots.split_first_mut() {
+            *head = Value::int(0).map_or(0, Value::to_bits);
+            entries.fill(Value::UNDEFINED.0);
+        }
         Ok(table)
     }
 

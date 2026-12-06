@@ -1997,6 +1997,76 @@ mod tests {
     }
 
     #[test]
+    fn minor_gc_sealed_intern_table_growth_clears_retired_table_and_restores() {
+        let mut heap = Heap::new(HeapConfig {
+            memory_limit: 64 << 20,
+            ..HeapConfig::default()
+        });
+        let s_old = heap.intern("sealed_ident").unwrap_or(ByteRef(0));
+        let mut roots = alloc::vec![Value::from_str_ref(s_old)];
+        // Fill > 1.5 MiB so both `intern_table` and `s_old` get sealed.
+        for _ in 0..4000 {
+            let r = heap.alloc(types::FIRST_ENGINE, 0, 0, 50).unwrap_or(Ref(0));
+            roots.push(Value::from_ref(r, 0));
+        }
+        heap.request_seal();
+        heap.collect(&mut |t| t.values(&roots));
+        let old_table = heap.intern_table.unwrap_or(Ref(0));
+        let (old_tseg, _) = space::split(old_table.0);
+        let (s_old_seg, _) = space::split(s_old.0);
+        assert!(heap.words.is_sealed(old_tseg));
+        assert!(heap.bytes.is_sealed(s_old_seg));
+        assert_eq!(heap.words.segs[old_tseg].dirty & space::DIRTY_OLD, 0);
+
+        // Intern enough unrooted young strings to force `grow_interned`.
+        let young: Vec<ByteRef> = (0..64)
+            .map(|i| {
+                heap.intern(&alloc::format!("transient_young_{i}"))
+                    .unwrap_or(ByteRef(0))
+            })
+            .collect();
+        assert_ne!(
+            heap.intern_table,
+            Some(old_table),
+            "intern table must have grown"
+        );
+        // Retired sealed table must be cleared without dirtying its segment.
+        assert_eq!(heap.words.segs[old_tseg].dirty & space::DIRTY_OLD, 0);
+        let old_slots = heap.slot_words(old_table).unwrap_or(&[]);
+        assert_eq!(
+            old_slots.first().copied(),
+            Value::int(0).map(Value::to_bits)
+        );
+        assert!(old_slots[1..].iter().all(|&w| w == Value::UNDEFINED.0));
+
+        // Checked snapshot/restore must pass immediately after growth (no clean
+        // sealed segment holding young `HI_STR` refs in `old_table`).
+        assert!(restore(&heap, u64::MAX, true).is_ok());
+
+        // Minor GC drops all unrooted young strings while keeping `s_old`.
+        let no_str_roots = &roots[1..];
+        let stats = heap.collect_step(&mut |t| t.values(no_str_roots), &mut |_| {});
+        assert!(stats.is_some());
+        assert_eq!(heap.minor_runs(), 1);
+        assert_eq!(heap.interned_count(), 1);
+        assert_eq!(heap.words.segs[old_tseg].dirty & space::DIRTY_OLD, 0);
+        for &s in &young {
+            assert_eq!(
+                heap.str_bytes(s),
+                Err(Error::BadRef),
+                "young interned string must be freed, not pinned by retired table"
+            );
+        }
+
+        // Checked snapshot/restore after minor GC must pass `check_intern_table`
+        // and `check_mark` with zero dangling refs.
+        let mut restored = restore(&heap, u64::MAX, true).unwrap_or_default();
+        assert_eq!(restored.interned_count(), 1);
+        assert_eq!(restored.find_interned("sealed_ident"), Some(s_old));
+        assert!(restored.intern("fresh_after_restore").is_ok());
+    }
+
+    #[test]
     fn minor_gc_mutable_sealed_large_byte_block_accounting() {
         let mut heap = Heap::new(HeapConfig {
             memory_limit: 64 << 20,

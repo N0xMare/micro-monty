@@ -1000,7 +1000,7 @@ pub const JOB_WORDS: usize = 24;
 /// What a [`Job`] does (raw word 1 of its state).
 #[doc(hidden)]
 pub mod job {
-    /// Scans to one value ([`crate::vm::Vm::job_scan`]): `binascii`'s
+    /// Scans to one value (`mm-natives::bytesmod::job_scan`): `binascii`'s
     /// checksums, `hashlib` updates, the `is*` predicates.
     pub const CRC32: u8 = 0;
     pub const HQX: u8 = 1;
@@ -1017,7 +1017,7 @@ pub mod job {
     pub const REPEAT: u8 = 8;
     /// A slice with a step.
     pub const STRIDE: u8 = 9;
-    /// Window by window ([`crate::vm::Vm::job_fill`]); variable-length
+    /// Window by window (`mm-natives::bytesmod::job_fill`); variable-length
     /// results take a counting pass first.
     pub const MAP: u8 = 10;
     pub const TRANSLATE: u8 = 11;
@@ -1049,7 +1049,7 @@ pub mod job {
     /// sign padding.
     pub const PAD: u8 = 27;
     /// What a strict decode became at bytes it cannot decode, when its
-    /// error's `object` is a copy ([`crate::vm::Vm::job_decode_err`]).
+    /// error's `object` is a copy (`mm-natives::bytesmod::job_decode_err`).
     pub const DECODE_ERR: u8 = 28;
     /// Tuple affixes: pattern `W_C`, `W_O` of its bytes compared so far.
     pub const AFFIX: u8 = 29;

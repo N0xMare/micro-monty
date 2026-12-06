@@ -23,6 +23,10 @@ pub const STATE_FORMAT: u16 = 1;
 /// Maximum nesting depth of immutable composite containers on decode.
 const MAX_STATE_DEPTH: usize = 1000;
 
+/// Fuel cap for internal helper cells (`ensure_stdlib_loaded` and
+/// `run_slow_insert`) when the session has no tighter fuel limit.
+const INTERNAL_PY_FUEL: u64 = 100_000_000;
+
 /// Builtin module dunders skipped automatically without reporting in `skipped`.
 const SKIPPED_DUNDERS: [&str; 7] = [
     "__builtins__",
@@ -43,6 +47,7 @@ const E_RANGE: u8 = 3;
 const E_CYCLIC: u8 = 4;
 const E_UNHASH: u8 = 5;
 const E_CYC_UNHASH: u8 = 6;
+const E_FUEL: u8 = 7;
 
 /// How [`Session::export_state`] handles a global whose value graph contains
 /// an unsupported object (a function, class, module, generator, user object, …).
@@ -180,21 +185,24 @@ impl StdClasses {
     #[inline(never)]
     fn from_vm(vm: &Vm) -> Self {
         let mut out = StdClasses::default();
-        let get = |g, name| {
+        let get_cls = |g, name| {
             vm.find_interned_val(name)
                 .and_then(|k| vm.dict_get_str(g, k))
+                .filter(|&v| vm.is_plain_class(v))
         };
         if let Some(dt) = vm.std_module_globals("datetime") {
             const NAMES: [&str; 5] = ["timedelta", "date", "time", "datetime", "timezone"];
             for (slot, name) in out.dt.iter_mut().zip(NAMES) {
-                *slot = get(dt, name);
+                *slot = get_cls(dt, name);
             }
             if let Some(tz_cls) = out.dt[DT_TZ] {
-                out.timezone_utc = vm.class_attr_str(tz_cls, "utc");
+                out.timezone_utc = vm
+                    .class_attr_str(tz_cls, "utc")
+                    .filter(|&u| vm.user_class(u) == Some(tz_cls));
             }
         }
         if let Some(dec) = vm.std_module_globals("decimal") {
-            out.decimal = get(dec, "Decimal");
+            out.decimal = get_cls(dec, "Decimal");
         }
         out
     }
@@ -218,11 +226,17 @@ fn valid_timedelta(days: i32, seconds: i32, microseconds: i32) -> bool {
 
 fn valid_tz_offset(days: i32, seconds: i32, microseconds: i32) -> bool {
     valid_timedelta(days, seconds, microseconds)
-        && (i64::from(days) * 86_400_000_000
-            + i64::from(seconds) * 1_000_000
-            + i64::from(microseconds))
-        .abs()
-            < 86_400_000_000
+        && (days == 0 || (days == -1 && (seconds > 0 || microseconds > 0)))
+}
+
+fn valid_decimal_digits(kind: u8, digits: &[u8]) -> bool {
+    digits.iter().all(u8::is_ascii_digit)
+        && match kind {
+            0 | 1 => !digits.is_empty() && (digits.len() == 1 || digits[0] != b'0'),
+            2 => digits == b"0",
+            3 | 4 => digits.is_empty() || digits[0] != b'0',
+            _ => false,
+        }
 }
 
 fn valid_date(y: u16, m: u8, d: u8) -> bool {
@@ -521,7 +535,12 @@ impl<'a> Exporter<'a> {
             self.read_attrs(obj, 3..8, &mut fields[3..8])?;
             let tz = match self.vm.inst_get_str(obj, "_tzinfo") {
                 None | Some(Value::NONE) => None,
-                Some(tz) if self.vm.user_class(tz) == self.std.dt[DT_TZ] => Some(tz),
+                Some(tz)
+                    if let Some(tz_cls) = self.std.dt[DT_TZ]
+                        && self.vm.user_class(tz) == Some(tz_cls) =>
+                {
+                    Some(tz)
+                }
                 Some(tz) => {
                     self.fail = Some(join_parts(&[
                         "unsupported tzinfo '",
@@ -658,11 +677,12 @@ impl<'a> Exporter<'a> {
                         self.emit_date_or_time(v, dt_idx != DT_TIME, dt_idx != DT_DATE)
                     }
                     _ => {
-                        let Some(off) = self
-                            .vm
-                            .inst_get_str(v, "_offset")
-                            .filter(|&x| self.vm.user_class(x) == self.std.dt[DT_TD])
-                        else {
+                        let Some(off) = self.vm.inst_get_str(v, "_offset").filter(|&x| {
+                            let Some(td_cls) = self.std.dt[DT_TD] else {
+                                return false;
+                            };
+                            self.vm.user_class(x) == Some(td_cls)
+                        }) else {
                             return Err(self.fail_str("invalid stdlib value"));
                         };
                         let name = match self.vm.inst_get_str(v, "_name") {
@@ -694,7 +714,6 @@ impl<'a> Exporter<'a> {
                     .inst_get_str(v, "_int")
                     .filter(|&x| Vm::is_str(x))
                     .map(|x| self.vm.str_ref(x))
-                    .filter(|d| d.bytes().all(|b| b.is_ascii_digit()))
                 else {
                     return Err(self.fail_str("invalid stdlib value"));
                 };
@@ -722,6 +741,9 @@ impl<'a> Exporter<'a> {
                     } else {
                         return Err(self.fail_str("invalid stdlib value"));
                     };
+                if !valid_decimal_digits(kind, digits.as_bytes()) {
+                    return Err(self.fail_str("invalid stdlib value"));
+                }
                 self.emit(&[tag::DECIMAL, sign as u8, kind])?;
                 self.emit_len_bytes(None, digits.as_bytes())?;
                 if kind == 0 {
@@ -767,8 +789,16 @@ fn charge_u8(budget: &mut u64, bytes: u64) -> Result<(), u8> {
 }
 
 #[inline(never)]
-fn scan_bytes<'a>(r: &mut Reader<'a>, budget: &mut u64, utf8: bool) -> Result<&'a [u8], u8> {
+fn scan_bytes<'a>(
+    r: &mut Reader<'a>,
+    budget: &mut u64,
+    max_obj: u64,
+    utf8: bool,
+) -> Result<&'a [u8], u8> {
     let b = r.bytes().ok_or(E_MALFORMED)?;
+    if b.len() as u64 > max_obj {
+        return Err(E_TOO_LARGE);
+    }
     charge_u8(budget, b.len() as u64)?;
     if utf8 && core::str::from_utf8(b).is_err() {
         return Err(E_MALFORMED);
@@ -803,17 +833,17 @@ fn scan_date_time(r: &mut Reader<'_>, has_date: bool, has_time: bool) -> Result<
 
 /// Validates one node payload in place using 1-byte error codes.
 #[inline(never)]
-fn scan_one(r: &mut Reader<'_>, t: u8, budget: &mut u64) -> Result<(), u8> {
+fn scan_one(r: &mut Reader<'_>, t: u8, budget: &mut u64, max_obj: u64) -> Result<(), u8> {
     match t {
         tag::NONE | tag::FALSE | tag::TRUE => Ok(()),
         tag::INT | tag::FLOAT => r.take(8).map(|_| ()).ok_or(E_MALFORMED),
         tag::SLICE => r.take(12).map(|_| ()).ok_or(E_MALFORMED),
         tag::BIGINT => {
             r.bool().ok_or(E_MALFORMED)?;
-            scan_bytes(r, budget, false).map(|_| ())
+            scan_bytes(r, budget, max_obj, false).map(|_| ())
         }
-        tag::STR => scan_bytes(r, budget, true).map(|_| ()),
-        tag::BYTES | tag::BYTEARRAY => scan_bytes(r, budget, false).map(|_| ()),
+        tag::STR => scan_bytes(r, budget, max_obj, true).map(|_| ()),
+        tag::BYTES | tag::BYTEARRAY => scan_bytes(r, budget, max_obj, false).map(|_| ()),
         tag::RANGE => {
             read_i64(r).ok_or(E_MALFORMED)?;
             read_i64(r).ok_or(E_MALFORMED)?;
@@ -840,7 +870,7 @@ fn scan_one(r: &mut Reader<'_>, t: u8, budget: &mut u64) -> Result<(), u8> {
                 return Err(E_MALFORMED);
             }
             if t == tag::TIMEZONE && r.bool().ok_or(E_MALFORMED)? {
-                scan_bytes(r, budget, true)?;
+                scan_bytes(r, budget, max_obj, true)?;
             }
             Ok(())
         }
@@ -850,19 +880,17 @@ fn scan_one(r: &mut Reader<'_>, t: u8, budget: &mut u64) -> Result<(), u8> {
         tag::DECIMAL => {
             let sign = r.u8().ok_or(E_MALFORMED)?;
             let kind = r.u8().ok_or(E_MALFORMED)?;
-            let digits = scan_bytes(r, budget, true)?;
-            if sign > 1 || !digits.iter().all(u8::is_ascii_digit) {
+            let digits = scan_bytes(r, budget, max_obj, true)?;
+            if sign > 1 || !valid_decimal_digits(kind, digits) {
                 return Err(E_MALFORMED);
             }
             match kind {
-                0 if !digits.is_empty() => r.take(8).map(|_| ()).ok_or(E_MALFORMED),
-                1 if !digits.is_empty() => {
+                0 => r.take(8).map(|_| ()).ok_or(E_MALFORMED),
+                1 => {
                     r.bool().ok_or(E_MALFORMED)?;
-                    scan_bytes(r, budget, false).map(|_| ())
+                    scan_bytes(r, budget, max_obj, false).map(|_| ())
                 }
-                2 if digits == b"0" => Ok(()),
-                3 | 4 => Ok(()),
-                _ => Err(E_MALFORMED),
+                _ => Ok(()),
             }
         }
         _ => Err(E_MALFORMED),
@@ -889,6 +917,7 @@ fn scan_state(bytes: &[u8], memory_limit: u64) -> Result<ScannedState<'_>, State
     if mm_core::xxh64(body, 0) != u64::from_le_bytes(*trailer) {
         return Err(corrupt("checksum"));
     }
+    let max_obj = mm_core::MAX_OBJECT_BYTES.min(memory_limit);
     let mut budget = memory_limit.saturating_mul(2).max(64 << 10);
     let inner = (|| -> Result<ScannedState<'_>, u8> {
         let n_nodes = r.count(1).ok_or(E_MALFORMED)?;
@@ -897,14 +926,14 @@ fn scan_state(bytes: &[u8], memory_limit: u64) -> Result<ScannedState<'_>, State
         for _ in 0..n_nodes {
             let t = r.u8().ok_or(E_MALFORMED)?;
             let before = *r.rest_mut();
-            scan_one(&mut r, t, &mut budget)?;
+            scan_one(&mut r, t, &mut budget, max_obj)?;
             spans.push((t, &before[..before.len() - r.remaining()]));
         }
         let n_roots = r.count(8).ok_or(E_MALFORMED)?;
         charge_u8(&mut budget, n_roots as u64 * 16)?;
         let mut roots = Vec::with_capacity(n_roots);
         for _ in 0..n_roots {
-            let name = core::str::from_utf8(scan_bytes(&mut r, &mut budget, true)?)
+            let name = core::str::from_utf8(scan_bytes(&mut r, &mut budget, max_obj, true)?)
                 .map_err(|_| E_MALFORMED)?;
             roots.push((name, r.u32().ok_or(E_MALFORMED)?));
         }
@@ -924,6 +953,7 @@ fn code_to_err(code: u8) -> StateError {
         E_CYCLIC => corrupt("cyclic immutable container"),
         E_UNHASH => corrupt("unhashable key or set element"),
         E_CYC_UNHASH => corrupt("cyclic unhashable key or set element"),
+        E_FUEL => corrupt("fuel limit exceeded"),
         _ => corrupt("malformed"),
     }
 }
@@ -958,19 +988,10 @@ fn dfs_graph(
     stack.push((start, 0));
     while let Some((u, idx)) = stack.last_mut() {
         let (t, p) = spans[*u];
-        if hash_mode
-            && matches!(
-                t,
-                tag::LIST | tag::DICT | tag::SET | tag::BYTEARRAY | tag::SLICE
-            )
-        {
+        if hash_mode && matches!(t, tag::LIST | tag::DICT | tag::SET | tag::BYTEARRAY) {
             return Err(E_UNHASH);
         }
-        let recurse_this = if hash_mode {
-            matches!(t, tag::TUPLE | tag::FROZENSET)
-        } else {
-            matches!(t, tag::TUPLE | tag::FROZENSET | tag::SLICE)
-        };
+        let recurse_this = matches!(t, tag::TUPLE | tag::FROZENSET | tag::SLICE);
         let child = if recurse_this {
             span_child(t, p, *idx)
         } else {
@@ -1281,15 +1302,15 @@ impl Session {
         let mut prev_roots = Vec::with_capacity(roots.len());
         for &(name, _) in roots {
             let k = cold_vm::new_str(&mut self.vm, name).map_err(|_| E_PY)?;
-            prev_roots.push((name, k, self.vm.dict_get_str(globals, k)));
+            prev_roots.push((k, self.vm.dict_get_str(globals, k)));
         }
-        for (applied, (&(_, id), &(_, k, _))) in roots.iter().zip(&prev_roots).enumerate() {
+        for (applied, (&(_, id), &(k, _))) in roots.iter().zip(&prev_roots).enumerate() {
             if cold_vm::dict_set(&mut self.vm, globals, k, vals[id as usize]).is_err() {
-                for &(name, pk, prev) in prev_roots[..applied].iter().rev() {
+                for &(pk, prev) in prev_roots[..applied].iter().rev() {
                     if let Some(old) = prev {
                         let _ = cold_vm::dict_set(&mut self.vm, globals, pk, old);
                     } else {
-                        let _ = self.vm.dict_del_str(globals, name);
+                        let _ = self.vm.dict_del_val(globals, pk);
                     }
                 }
                 return Err(E_PY);
@@ -1517,61 +1538,80 @@ impl Session {
     /// Runs a short internal helper cell on this idle session without leaving
     /// traces in globals, fuel counters, or call log.
     #[inline(never)]
-    fn run_internal_py(
-        &mut self,
-        src: &str,
-        arg: Option<Value>,
-        restore_name: &str,
-    ) -> Result<(), u8> {
+    fn run_internal_py(&mut self, src: &str, arg: Option<Value>) -> Result<(), u8> {
         let globals = self.vm.globals_val();
-        let saved = self
-            .vm
-            .find_interned_val(restore_name)
-            .and_then(|k| self.vm.dict_get_str(globals, k));
-        if let Some(a) = arg {
-            let k = self.vm.intern(restore_name).map_err(|_| E_PY)?;
-            cold_vm::dict_set(&mut self.vm, globals, k, a).map_err(|_| E_PY)?;
+        let k = self.vm.intern("__mm_st").map_err(|_| E_PY)?;
+        let saved = self.vm.dict_get_str(globals, k);
+        // Root `arg`, `saved`, and `k` in `globals[k]` across `load` and `run`
+        // so GC (including `gc_stress` and `between_cells` OOM retries) cannot
+        // collect any of them while the helper cell executes.
+        let slot = if let Some(a) = arg {
+            cold_vm::alloc_tuple(&mut self.vm, &[a, saved.unwrap_or(Value::NONE), k])
+        } else {
+            cold_vm::alloc_tuple(&mut self.vm, &[saved.unwrap_or(Value::NONE), k])
         }
+        .map_err(|_| E_PY)?;
+        cold_vm::dict_set(&mut self.vm, globals, k, slot).map_err(|_| E_PY)?;
+
         let saved_fuel = self.vm.fuel();
         let saved_next_fuel = self.next_fuel;
         let saved_fuel_total = self.fuel_total;
         let saved_ret = self.returns_last_expr;
         let saved_want = self.want_value;
+        let saved_gc_yield = self.vm.set_gc_yield(false);
 
-        let code = Engine::compile_unguarded(src, "<state>").map_err(|_| E_MALFORMED)?;
-        self.vm.set_fuel(None);
-        self.next_fuel = None;
-        self.fuel_total = None;
-        self.returns_last_expr = false;
-        self.want_value = false;
-        self.vm.set_want_completion_text(false);
+        let grant = self.next_fuel.unwrap_or(self.cell_fuel);
+        let grant = match self.fuel_total {
+            Some(total) => Some(grant.map_or(total, |g| g.min(total))),
+            None => grant,
+        };
+        let cap = grant.map_or(INTERNAL_PY_FUEL, |g| g.min(INTERNAL_PY_FUEL));
 
-        let outcome = match self.vm.load(&code.program, &code.filename, &code.source) {
-            Ok(ep) => match self.vm.run(ep) {
-                mm_engine::Exit::Complete(_) => Ok(()),
-                mm_engine::Exit::Error => {
-                    if arg.is_some() && self.vm.type_name(self.vm.exception()) == "TypeError" {
-                        self.vm.clear_exc();
-                        Err(E_UNHASH)
-                    } else {
-                        Err(E_PY)
-                    }
+        let outcome = match Engine::compile_unguarded(src, "<state>") {
+            Ok(code) => {
+                self.vm.set_fuel(Some(cap));
+                self.next_fuel = None;
+                self.fuel_total = None;
+                self.returns_last_expr = false;
+                self.want_value = false;
+                self.vm.set_want_completion_text(false);
+
+                match self.vm.load(&code.program, &code.filename, &code.source) {
+                    Ok(ep) => match self.vm.run(ep) {
+                        mm_engine::Exit::Complete(_) => Ok(()),
+                        mm_engine::Exit::Error => {
+                            if arg.is_some()
+                                && self.vm.type_name(self.vm.exception()) == "TypeError"
+                            {
+                                self.vm.clear_exc();
+                                Err(E_UNHASH)
+                            } else {
+                                Err(E_PY)
+                            }
+                        }
+                        mm_engine::Exit::Parked(mm_engine::ParkReason::Fuel) => {
+                            let _ = self.vm.cancel();
+                            self.vm.clear_exc();
+                            Err(E_FUEL)
+                        }
+                        _ => {
+                            let _ = self.vm.cancel();
+                            self.vm.clear_exc();
+                            Err(E_MALFORMED)
+                        }
+                    },
+                    Err(_) => Err(E_PY),
                 }
-                _ => {
-                    let _ = self.vm.cancel();
-                    Err(E_MALFORMED)
-                }
-            },
-            Err(_) => Err(E_PY),
+            }
+            Err(_) => Err(E_MALFORMED),
         };
 
         if let Some(v) = saved {
-            if let Ok(k) = self.vm.intern(restore_name) {
-                let _ = cold_vm::dict_set(&mut self.vm, globals, k, v);
-            }
+            let _ = cold_vm::dict_set(&mut self.vm, globals, k, v);
         } else {
-            let _ = self.vm.dict_del_str(globals, restore_name);
+            let _ = self.vm.dict_del_val(globals, k);
         }
+        self.vm.set_gc_yield(saved_gc_yield);
         self.vm.set_fuel(saved_fuel);
         self.next_fuel = saved_next_fuel;
         self.fuel_total = saved_fuel_total;
@@ -1591,8 +1631,12 @@ impl Session {
                 reason: join_parts(&["module '", name, "' is not enabled"]),
             });
         }
-        let src = join_parts(&["import ", name, "\n"]);
-        match self.run_internal_py(&src, None, name) {
+        // `import` compiles directly to `op::IMPORT_NAME` (bypassing
+        // `builtins.__import__`), and binding inside a local function keeps
+        // `name` out of `__main__` globals while capturing `__mm_st` in the
+        // default keeps the saved slot tuple GC-rooted across the import.
+        let src = join_parts(&["def __mm_st(_=__mm_st):\n import ", name, "\n__mm_st()\n"]);
+        match self.run_internal_py(&src, None) {
             Ok(()) => Ok(()),
             Err(E_PY) => Err(self.state_py_err()),
             Err(c) => Err(code_to_err(c)),
@@ -1625,10 +1669,10 @@ impl Session {
         let arg =
             cold_vm::alloc_tuple(&mut self.vm, &[target, items, vals_root]).map_err(|_| E_PY)?;
         let src = if is_dict {
-            "any(__mm_st[0].__setitem__(k,v)for k,v in __mm_st[1])\n"
+            "[None for t,s,_r in [(__mm_st[0][0],__mm_st[0][1],__mm_st)] for k,v in s if t.__setitem__(k,v)]\n"
         } else {
-            "any(__mm_st[0].add(x)for x in __mm_st[1])\n"
+            "[None for t,s,_r in [(__mm_st[0][0],__mm_st[0][1],__mm_st)] for x in s if t.add(x)]\n"
         };
-        self.run_internal_py(src, Some(arg), "__mm_st")
+        self.run_internal_py(src, Some(arg))
     }
 }
