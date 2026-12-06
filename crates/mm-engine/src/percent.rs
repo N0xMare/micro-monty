@@ -19,7 +19,7 @@ use crate::scratch::{NativeText, NativeVec};
 use crate::strmeth::smi;
 use crate::text::char_len;
 use crate::text::{ReprWriter, Spec};
-use crate::types::T;
+use crate::types::{T, ty};
 use crate::vm::{CallArgs, Raised, Vm};
 use alloc::{format, string::String, vec::Vec};
 use mm_core::{Ref, Value};
@@ -203,6 +203,7 @@ fn spec_end(f: &[u8], mut i: usize) -> Option<usize> {
 type Piece = (Text, Option<usize>, (usize, usize));
 
 enum Text {
+    Small([u8; 32], u8),
     Native(Vec<u8>),
     Rendered(NativeText),
     // Native formatting does not collect or run Python. Keep an arena value
@@ -213,6 +214,7 @@ enum Text {
 impl Text {
     fn bytes<'a>(&'a self, vm: &'a Vm) -> &'a [u8] {
         match self {
+            Self::Small(buf, len) => &buf[..usize::from(*len)],
             Self::Native(bytes) => bytes,
             Self::Rendered(text) => text.as_bytes(),
             Self::Arena(v, end) => {
@@ -220,6 +222,97 @@ impl Text {
                 &bytes[..(*end).min(bytes.len())]
             }
         }
+    }
+}
+
+/// Output buffer for `%` formatting: inline on the stack up to 128 bytes
+/// (avoiding heap allocation and scratch atomic CAS for short formats),
+/// spilling to an admitted `NativeVec<u8>` when larger.
+enum PctOut {
+    Inline { buf: [u8; 128], len: usize },
+    Heap(NativeVec<u8>),
+}
+
+impl PctOut {
+    fn new() -> Self {
+        Self::Inline {
+            buf: [0; 128],
+            len: 0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Heap(v) => v.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        match self {
+            Self::Inline { buf, len } => &mut buf[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+
+    fn truncate(&mut self, n: usize) {
+        match self {
+            Self::Inline { len, .. } => *len = (*len).min(n),
+            Self::Heap(v) => v.truncate(n),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resize_heap(
+        &mut self,
+        heap: &mut mm_core::Heap,
+        needed: usize,
+        value: u8,
+    ) -> Result<(), mm_core::Error> {
+        let mut tmp = NativeVec::<u8>::default();
+        let (v, old) = match self {
+            Self::Inline { buf, len } => (&mut tmp, Some((&*buf, *len))),
+            Self::Heap(v) => (v, None),
+        };
+        v.resize(heap, needed, value)?;
+        if let Some((buf, len)) = old {
+            let keep = len.min(needed);
+            if let (Some(dst), Some(src)) = (v.get_mut(..keep), buf.get(..keep)) {
+                dst.copy_from_slice(src);
+            }
+            *self = Self::Heap(tmp);
+        }
+        Ok(())
+    }
+
+    fn resize(
+        &mut self,
+        heap: &mut mm_core::Heap,
+        needed: usize,
+        value: u8,
+    ) -> Result<(), mm_core::Error> {
+        if let Self::Inline { buf, len } = self
+            && needed <= buf.len()
+        {
+            if let Some(slot) = buf.get_mut(*len..needed) {
+                slot.fill(value);
+            }
+            *len = needed;
+            return Ok(());
+        }
+        self.resize_heap(heap, needed, value)
     }
 }
 
@@ -237,22 +330,29 @@ impl Vm {
     /// A format longer than [`WINDOW`] is parsed a window at a time, the
     /// rest a step at a time once this first step has done [`STEP_WORK`]
     /// units (`nstep::op::STR_PCT`, [`Vm::pct_step`]).
+    #[inline(never)]
     pub(crate) fn percent(&mut self, fmt: Value, args: Value, pre: Value) -> Result<Pct, Raised> {
         let n = self.str_bytes_hot(fmt).len();
-        if n >= PIECE && !self.str_bytes_hot(fmt).contains(&b'%') {
+        if n >= PIECE && !self.str_bytes(fmt).contains(&b'%') {
             return self.pct_plain(fmt, args);
         }
         // A builtin-type subclass instance is typed by the value it
         // extends; a tuple's items are read from it (`PyTuple_Check`).
-        let ta = self.type_of(self.unbx_hot(args));
-        let tuple = ta == T::tuple;
-        let args = if tuple { self.unbx_hot(args) } else { args };
-        let mapping = !tuple
-            && ta != T::str
-            && (matches!(ta, T::dict | T::list | T::bytes | T::range)
-                || (self.uflags(args) & f::GETITEM != 0
-                    // C deque has `sq_item` only.
-                    && self.type_name(args) != "collections.deque"));
+        let (tuple, args, mapping) = if args.is_obj_kind(ty::TUPLE as u8) {
+            (true, args, false)
+        } else {
+            let un = self.unbx(args);
+            let ta = self.type_of(un);
+            let tuple = ta == T::tuple;
+            let args = if tuple { un } else { args };
+            let mapping = !tuple
+                && ta != T::str
+                && (matches!(ta, T::dict | T::list | T::bytes | T::range)
+                    || (self.uflags(args) & f::GETITEM != 0
+                        // C deque has `sq_item` only.
+                        && self.type_name(args) != "collections.deque"));
+            (tuple, args, mapping)
+        };
         let mut r = Run {
             fmt,
             given: args,
@@ -266,19 +366,17 @@ impl Vm {
                 -1
             },
             argidx: if tuple { 0 } else { -2 },
-            pre: self.list_parts_hot(pre),
+            pre: if pre == Value::NONE {
+                None
+            } else {
+                self.list_parts(pre)
+            },
             used: 0,
         };
-        let mut out = NativeVec::<u8>::default();
+        let mut out = PctOut::new();
         // A long result: its pieces, built a step at a time (`out` holds
         // the short text since the last piece).
         let mut parts: Vec<(Value, usize, usize)> = Vec::new();
-        // One admitted reservation for the common case, a short format; a
-        // long one (a huge width) grows as it goes and fails only when
-        // its output does not fit.
-        if out.reserve(&mut self.heap, n.min(256) + 32).is_err() {
-            return Err(self.err(T::MemoryError, ""));
-        }
         let start = self.limits.work.get();
         match self.pct_run(&mut r, &mut parts, &mut out, start)? {
             Ok(true) => self.pct_done(&r, Value::NONE, parts, out).map(Pct::Done),
@@ -327,7 +425,7 @@ impl Vm {
             used,
         };
         let mut parts = Vec::new();
-        let mut out = NativeVec::<u8>::default();
+        let mut out = PctOut::new();
         let start = self.limits.work.get();
         match self.pct_run(&mut r, &mut parts, &mut out, start)? {
             Ok(true) => Ok(Step::Done(self.pct_done(&r, list, parts, out)?)),
@@ -359,7 +457,7 @@ impl Vm {
         &mut self,
         r: &mut Run,
         parts: &mut Vec<(Value, usize, usize)>,
-        out: &mut NativeVec<u8>,
+        out: &mut PctOut,
         begun: u64,
     ) -> Result<Result<bool, Pct>, Raised> {
         let (n, fmt) = (r.n, r.fmt);
@@ -380,16 +478,20 @@ impl Vm {
             // at a char boundary, so `out` always holds whole chars.
             let base = r.i;
             let most = (n - base).min(win.saturating_add(3));
-            let res = self.heap.reserve_scratch(most);
-            let _input_charge = self.hx_hot(res)?;
             let on_stack = most <= small.len();
-            if !on_stack {
+            // Stack bytes are not heap allocations, so skip the scratch CAS.
+            let _input_charge = if on_stack {
+                None
+            } else {
+                let res = self.heap.reserve_scratch(most);
+                let charge = self.hx(res)?;
                 f.clear();
                 let res = f
                     .try_reserve_exact(most)
                     .map_err(|_| mm_core::Error::OutOfMemory);
-                self.hx_hot(res)?;
-            }
+                self.hx(res)?;
+                Some(charge)
+            };
             let data = self.str_bytes_hot(fmt);
             let mut end = base.saturating_add(win).min(n);
             while data.get(end).is_some_and(|&b| b & 0xC0 == 0x80) {
@@ -420,8 +522,11 @@ impl Vm {
                         self.pct_flush(out, parts)?;
                         pct_piece(parts, fmt, base + i - 1, base + end);
                     } else {
-                        let res = out.extend_from_slice(&mut self.heap, &f[i - 1..end]);
+                        let lit = &f[i - 1..end];
+                        let start = out.len();
+                        let res = out.resize(&mut self.heap, start.saturating_add(lit.len()), 0);
                         self.hx_hot(res)?;
+                        out.as_mut_slice()[start..].copy_from_slice(lit);
                     }
                     i = end;
                     continue;
@@ -439,12 +544,12 @@ impl Vm {
                     let k = (i - start) / 2;
                     if k >= piece {
                         self.pct_flush(out, parts)?;
-                        let pc = self.intern_hot("%")?;
+                        let pc = self.intern("%")?;
                         pct_piece(parts, pc, 0, k);
                     } else {
                         let len = out.len().saturating_add(k);
                         let res = out.resize(&mut self.heap, len, b'%');
-                        self.hx_hot(res)?;
+                        self.hx(res)?;
                     }
                     continue;
                 }
@@ -477,10 +582,10 @@ impl Vm {
                     }
                     let key = &f[start..i];
                     i += 1;
-                    let key = self.new_str(core::str::from_utf8(key).unwrap_or(""))?;
+                    let key = self.new_utf8(key)?;
                     let args = r.given;
                     r.args = if self.user_class(args).is_some() {
-                        let pair = self.alloc_tuple_hot(&[args, key])?;
+                        let pair = self.alloc_tuple(&[args, key])?;
                         match r.converted(self, pair, 'k') {
                             Ok(v) => v,
                             Err(need) => return Ok(Err(need)),
@@ -582,12 +687,8 @@ impl Vm {
                 };
                 if dl >= PIECE || fill >= PIECE || zeros > 0 {
                     // Long: the text and the fill as pieces, uncopied.
-                    let zero = self.intern_hot("0")?;
-                    let pad = if pad == b'0' {
-                        zero
-                    } else {
-                        self.intern_hot(" ")?
-                    };
+                    let zero = self.intern("0")?;
+                    let pad = if pad == b'0' { zero } else { self.intern(" ")? };
                     let whole = match text {
                         Text::Arena(v, end) if Vm::is_str(v) => Some((v, end.min(dl))),
                         _ => None,
@@ -597,9 +698,9 @@ impl Vm {
                         v
                     } else {
                         let t = text.bytes(self).to_vec();
-                        self.new_str(core::str::from_utf8(&t).unwrap_or(""))?
+                        self.new_utf8(&t)?
                     };
-                    let tl = whole.map_or_else(|| self.str_bytes_hot(t).len(), |w| w.1);
+                    let tl = whole.map_or_else(|| self.str_bytes(t).len(), |w| w.1);
                     if zeros == 0 {
                         parts.extend([(t, 0, split), (pad, 0, fill), (t, split, tl)]);
                     } else if flags & 1 != 0 {
@@ -623,8 +724,9 @@ impl Vm {
                 let res = out.resize(&mut self.heap, needed, pad);
                 self.hx_hot(res)?;
                 let text = text.bytes(self);
-                out[start..start + split].copy_from_slice(&text[..split]);
-                out[start + split + fill..].copy_from_slice(&text[split..]);
+                let dst = out.as_mut_slice();
+                dst[start..start + split].copy_from_slice(&text[..split]);
+                dst[start + split + fill..].copy_from_slice(&text[split..]);
                 if long {
                     self.burn(SPEC_UNITS);
                 }
@@ -653,7 +755,7 @@ impl Vm {
         r: &Run,
         list: Value,
         mut parts: Vec<(Value, usize, usize)>,
-        mut out: NativeVec<u8>,
+        mut out: PctOut,
     ) -> Result<Value, Raised> {
         if r.argidx < r.arglen && !r.mapping {
             return Err(self.err(
@@ -662,11 +764,11 @@ impl Vm {
             ));
         }
         if list == Value::NONE && parts.is_empty() {
-            return self.new_str(core::str::from_utf8(&out).unwrap_or(""));
+            return self.new_utf8(out.as_slice());
         }
         self.pct_flush(&mut out, &mut parts)?;
         let kept = self.seq_words(list).as_chunks::<3>().0.iter().map(|w| {
-            let v = |i: usize| Value::from_bits(w[i]).unwrap_or(Value::NONE);
+            let v = |i: usize| Vm::val_from_bits(w[i]).unwrap_or(Value::NONE);
             let at = |i: usize| v(i).as_int().and_then(|x| usize::try_from(x).ok());
             (v(0), at(1).unwrap_or(0), at(2).unwrap_or(0))
         });
@@ -702,11 +804,11 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn pct_flush(
         &mut self,
-        out: &mut NativeVec<u8>,
+        out: &mut PctOut,
         parts: &mut Vec<(Value, usize, usize)>,
     ) -> Result<(), Raised> {
         if !out.is_empty() {
-            let t = self.new_str(core::str::from_utf8(out).unwrap_or(""))?;
+            let t = self.new_utf8(out.as_slice())?;
             parts.push((t, 0, out.len()));
             out.truncate(0);
         }
@@ -871,7 +973,7 @@ impl Vm {
                     // A long int's digits a step at a time, by `format`
                     // in Python (`_percent`).
                     let spec = self.new_str(&spec)?;
-                    let req = self.alloc_tuple_hot(&[v, spec])?;
+                    let req = self.alloc_tuple(&[v, spec])?;
                     let t = need!(r.converted(self, req, 'p'));
                     return Ok(Ok((Text::Arena(t, usize::MAX), Some(head), (0, 0))));
                 }
@@ -888,6 +990,7 @@ impl Vm {
                 .nth(p)
                 .map_or(data.len(), |(k, _)| k);
             match &mut text {
+                Text::Small(_, len) => *len = u8::try_from(cut).unwrap_or(*len),
                 Text::Native(data) => data.truncate(cut),
                 Text::Rendered(text) => text.text.truncate(cut),
                 Text::Arena(_, end) => *end = cut,
@@ -943,7 +1046,7 @@ impl Vm {
                 _ => (10, false, ""),
             };
             let mut buf = [0; 64];
-            let digits = crate::text::small_digits(n.unsigned_abs(), radix, upper, &mut buf);
+            let digits = crate::text::small_digits_bytes(n.unsigned_abs(), radix, upper, &mut buf);
             return self.pct_digits(n < 0, prefix, digits, prec, flags);
         }
         let b = if let Some(b) = self.big_of(v) {
@@ -983,7 +1086,7 @@ impl Vm {
             }
             _ => (self.big_decimal(&b.abs())?, "", None),
         };
-        self.pct_digits(b.neg, prefix, &digits, prec, flags)
+        self.pct_digits(b.neg, prefix, digits.as_bytes(), prec, flags)
     }
 
     /// For `%x %X %o` of an int of more than a million digits, without
@@ -1024,7 +1127,7 @@ impl Vm {
         &mut self,
         neg: bool,
         prefix: &str,
-        digits: &str,
+        digits: &[u8],
         prec: Option<u64>,
         flags: u8,
     ) -> Result<Piece, Raised> {
@@ -1033,29 +1136,50 @@ impl Vm {
             return Err(self.err(T::OverflowError, "precision too large"));
         }
         self.burn(digits.len() as u64 / 8);
-        if !self.heap.would_fit(p) {
+        if p > 0 && !self.heap.would_fit(p) {
             return Err(self.err(T::MemoryError, ""));
         }
-        let zeros = usize::try_from(p).unwrap_or(0).saturating_sub(digits.len());
-        let mut text: Vec<u8> = Vec::with_capacity(1 + prefix.len() + zeros + digits.len());
-        text.extend_from_slice(match (neg, flags & 6) {
+        let sign: &[u8] = match (neg, flags & 6) {
             (true, _) => b"-",
             (_, 2 | 6) => b"+",
             (_, 4) => b" ",
             _ => b"",
-        });
-        if flags & 8 != 0 {
-            text.extend_from_slice(prefix.as_bytes());
+        };
+        let zeros = usize::try_from(p).unwrap_or(0).saturating_sub(digits.len());
+        if zeros == 0 && flags & 8 == 0 && digits.len() < 32 {
+            let mut buf = [0u8; 32];
+            let mut head = 0;
+            if let Some(&s) = sign.first() {
+                buf[0] = s;
+                head = 1;
+            }
+            let total = head + digits.len();
+            if let Some(dst) = buf.get_mut(head..total) {
+                dst.copy_from_slice(digits);
+            }
+            return Ok((
+                Text::Small(buf, u8::try_from(total).unwrap_or(32)),
+                Some(head),
+                (head, 0),
+            ));
         }
-        let head = text.len();
+        let pfx: &[u8] = if flags & 8 != 0 {
+            prefix.as_bytes()
+        } else {
+            b""
+        };
+        let head = sign.len() + pfx.len();
         // A precision this long is a piece of zeros, unwritten.
         let (inline, extra) = if zeros >= PIECE {
             (0, zeros)
         } else {
             (zeros, 0)
         };
+        let mut text: Vec<u8> = Vec::with_capacity(head + inline + digits.len());
+        text.extend_from_slice(sign);
+        text.extend_from_slice(pfx);
         text.resize(head + inline, b'0');
-        text.extend_from_slice(digits.as_bytes());
+        text.extend_from_slice(digits);
         Ok((Text::Native(text), Some(head), (head, extra)))
     }
 

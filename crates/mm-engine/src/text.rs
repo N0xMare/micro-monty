@@ -335,49 +335,31 @@ impl<'a> ReprWriter<'a> {
             *digit = b"0123456789abcdef"[(n & 15) as usize];
             n >>= 4;
         }
-        self.push_str(core::str::from_utf8(&buf[..2 + digits]).unwrap_or(""));
+        self.push_utf8(&buf[..2 + digits]);
+    }
+
+    #[inline(never)]
+    fn push_utf8(&mut self, bytes: &[u8]) {
+        self.push_str(core::str::from_utf8(bytes).unwrap_or(""));
     }
 
     #[inline(never)]
     pub(crate) fn push_i64(&mut self, i: i64) {
         let mut buf = [0u8; 20];
         let k = i64_digits(i, &mut buf);
-        self.push_str(core::str::from_utf8(buf.get(k..).unwrap_or(&[])).unwrap_or(""));
+        self.push_utf8(buf.get(k..).unwrap_or(&[]));
     }
 
     #[inline(never)]
-    pub(crate) fn push_u64(&mut self, mut n: u64) {
-        let mut buf = [0u8; 20];
-        let mut k = buf.len();
-        loop {
-            k -= 1;
-            #[allow(clippy::cast_possible_truncation, reason = "a decimal digit")]
-            if let Some(b) = buf.get_mut(k) {
-                *b = b'0' + (n % 10) as u8;
-            }
-            n /= 10;
-            if n == 0 || k == 0 {
-                break;
-            }
-        }
-        self.push_str(core::str::from_utf8(buf.get(k..).unwrap_or(&[])).unwrap_or(""));
+    pub(crate) fn push_u64(&mut self, n: u64) {
+        let mut buf = [0u8; 64];
+        self.push_utf8(small_digits_bytes(n, 10, false, &mut buf));
     }
 
     #[inline(never)]
-    pub(crate) fn push_hex(&mut self, mut n: u64) {
-        let mut buf = [0u8; 16];
-        let mut k = buf.len();
-        loop {
-            k -= 1;
-            if let Some(b) = buf.get_mut(k) {
-                *b = b"0123456789abcdef"[(n & 15) as usize];
-            }
-            n >>= 4;
-            if n == 0 || k == 0 {
-                break;
-            }
-        }
-        self.push_str(core::str::from_utf8(buf.get(k..).unwrap_or(&[])).unwrap_or(""));
+    pub(crate) fn push_hex(&mut self, n: u64) {
+        let mut buf = [0u8; 64];
+        self.push_utf8(small_digits_bytes(n, 16, false, &mut buf));
     }
 
     #[inline(never)]
@@ -424,7 +406,7 @@ fn quoted(s: &[u8], bytes: bool, apostrophe: bool, out: &mut ReprWriter<'_>) {
     let mut at = 0;
     while at < s.len() {
         if at - start > room {
-            out.push_str(core::str::from_utf8(&s[start..at]).unwrap_or(""));
+            out.push_utf8(&s[start..at]);
             return;
         }
         let c = if bytes {
@@ -445,7 +427,7 @@ fn quoted(s: &[u8], bytes: bool, apostrophe: bool, out: &mut ReprWriter<'_>) {
             continue;
         }
         if at > start {
-            out.push_str(core::str::from_utf8(&s[start..at]).unwrap_or(""));
+            out.push_utf8(&s[start..at]);
         }
         if c == '\'' {
             out.push_str("\\'");
@@ -459,7 +441,7 @@ fn quoted(s: &[u8], bytes: bool, apostrophe: bool, out: &mut ReprWriter<'_>) {
         start = at;
         room = out.remaining();
     }
-    out.push_str(core::str::from_utf8(&s[start..]).unwrap_or(""));
+    out.push_utf8(&s[start..]);
     out.push_str(q);
 }
 
@@ -572,7 +554,7 @@ impl Vm {
         let k = i64_digits(i, &mut buf);
         let digits = buf.get(k..).unwrap_or(&[]);
         if digits.len() <= 1 {
-            return self.new_str(core::str::from_utf8(digits).unwrap_or(""));
+            return self.new_utf8(digits);
         }
         let res = self.heap.new_str_ascii(digits);
         let r = self.hx_hot(res)?;
@@ -1080,7 +1062,7 @@ impl Vm {
                 }
             }
             if let Some(error) = failed {
-                return self.hx_hot(Err(error));
+                return self.hx(Err(error));
             }
             if out.len() > limit {
                 return Ok(Some(false));
@@ -1335,7 +1317,7 @@ impl Vm {
         // limit (a single long string is one traversal step).
         self.burn(units + (out.len().saturating_sub(start) / 64) as u64);
         if let Some(error) = failed {
-            return self.hx_hot(Err(error));
+            return self.hx(Err(error));
         }
         Ok(Some(out.len() <= limit))
     }
@@ -1623,6 +1605,57 @@ impl Vm {
 
     // ---------------------------------------------------------- format
 
+    /// Allocates a `str` from valid UTF-8 bytes out of line so callers do not
+    /// duplicate UTF-8 validation glue.
+    #[inline(never)]
+    pub(crate) fn new_utf8(&mut self, bytes: &[u8]) -> Result<Value, Raised> {
+        self.new_str(core::str::from_utf8(bytes).unwrap_or(""))
+    }
+
+    /// Fast path for non-negative `SmallInt` with a short plain ASCII spec
+    /// (`[>|=|0][width < 64][d|x|X|o]`). Returns `None` for any other spec.
+    #[inline(never)]
+    fn format_small_int(&mut self, n: u64, spec: &FormatSpec<'_>) -> Option<Result<Value, Raised>> {
+        let mut rest = match *spec {
+            FormatSpec::Value(x) => self.str_bytes(x),
+            FormatSpec::Text(t) => t.as_bytes(),
+        };
+        if rest.is_empty() || rest.len() > 4 {
+            return None;
+        }
+        if let Some((&c, tail)) = rest.split_first()
+            && matches!(c, b'>' | b'=')
+        {
+            rest = tail;
+        }
+        let mut fill = b' ';
+        if let Some((&b'0', tail)) = rest.split_first() {
+            fill = b'0';
+            rest = tail;
+        }
+        let mut width = 0usize;
+        while let Some((&c, tail)) = rest.split_first()
+            && c.is_ascii_digit()
+        {
+            width = width * 10 + usize::from(c - b'0');
+            rest = tail;
+        }
+        if width >= 64 {
+            return None;
+        }
+        let (radix, upper) = match rest {
+            [] | [b'd'] => (10, false),
+            [b'x'] => (16, false),
+            [b'X'] => (16, true),
+            [b'o'] => (8, false),
+            _ => return None,
+        };
+        let mut buf = [fill; 64];
+        let dlen = small_digits_bytes(n, radix, upper, &mut buf).len();
+        let start = 64usize.saturating_sub(width.max(dlen));
+        Some(self.new_utf8(buf.get(start..)?))
+    }
+
     /// `format(v, spec)`, borrowing arena strings through parsing.
     /// `format(v, spec)` as a new str (a long str result a step at a
     /// time, docs/spec.md §5).
@@ -1633,6 +1666,12 @@ impl Vm {
             FormatSpec::Value(x) => FormatSpec::Value(self.unbx_hot(x)),
             t @ FormatSpec::Text(_) => t,
         };
+        if let Some(n) = v.as_int()
+            && n >= 0
+            && let Some(r) = self.format_small_int(n.cast_unsigned(), &spec)
+        {
+            return r;
+        }
         // A str, or a str subclass instance without its own `__format__`.
         let base = self.unbx_hot(v);
         if Vm::is_str(base) && self.uflags(v) & crate::class::f::FORMAT == 0 {
@@ -1644,7 +1683,7 @@ impl Vm {
                 FormatSpec::Text(t) => t.as_bytes(),
             };
             // An empty text is written as nothing: `''`, never a subclass.
-            let same = if self.str_bytes_hot(base).is_empty() {
+            let same = if self.str_bytes(base).is_empty() {
                 base
             } else {
                 v
@@ -1659,9 +1698,7 @@ impl Vm {
             }
         }
         match self.format_in(v, spec, true)? {
-            Fmt::Str(s)
-                if s == base && Vm::is_str(base) && !self.str_bytes_hot(base).is_empty() =>
-            {
+            Fmt::Str(s) if s == base && Vm::is_str(base) && !self.str_bytes(base).is_empty() => {
                 Ok(v)
             }
             Fmt::Str(s) => Ok(s),
@@ -1974,15 +2011,11 @@ impl Vm {
                 && fill.is_ascii()
             {
                 // The digits are right-aligned in the buffer already.
-                // Keep NativeText's admission through the arena copy.
+                // Stack bytes are not heap allocations, so no scratch charge.
                 let at = room - digits.len();
                 let start = room - len;
-                let capacity = crate::scratch::grown(0, len, 8, self.heap.available_bytes());
-                let res = self.heap.reserve_scratch(capacity);
-                let _charge = self.hx_hot(res)?;
                 buf[start..at].fill(fill);
-                let text = core::str::from_utf8(&buf[start..]).unwrap_or("");
-                return self.new_str(text).map(Fmt::Str);
+                return self.new_utf8(&buf[start..]).map(Fmt::Str);
             }
             return s.pad_number(self, sign, prefix, digits, '>').map(Fmt::Text);
         }
@@ -2302,8 +2335,9 @@ pub(crate) fn int_radix(ty: Option<char>) -> Option<(u64, bool, &'static str)> {
     })
 }
 
-/// The digits of `n` in `radix` (2 to 16), written at the end of `buf`.
-pub(crate) fn small_digits(mut n: u64, radix: u64, upper: bool, buf: &mut [u8; 64]) -> &str {
+/// The ASCII digits of `n` in `radix` (2 to 16), written at the end of `buf`.
+#[inline(never)]
+pub(crate) fn small_digits_bytes(mut n: u64, radix: u64, upper: bool, buf: &mut [u8; 64]) -> &[u8] {
     let set = if upper {
         b"0123456789ABCDEF"
     } else {
@@ -2318,7 +2352,12 @@ pub(crate) fn small_digits(mut n: u64, radix: u64, upper: bool, buf: &mut [u8; 6
             break;
         }
     }
-    core::str::from_utf8(&buf[i..]).unwrap_or("")
+    &buf[i..]
+}
+
+/// The digits of `n` in `radix` (2 to 16), written at the end of `buf`.
+pub(crate) fn small_digits(n: u64, radix: u64, upper: bool, buf: &mut [u8; 64]) -> &str {
+    core::str::from_utf8(small_digits_bytes(n, radix, upper, buf)).unwrap_or("")
 }
 
 fn sign_str(neg: bool, sign: Option<char>) -> &'static str {

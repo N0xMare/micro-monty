@@ -344,14 +344,15 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let sep = vm.unbx_hot(sep);
     // A long list or tuple of strs is read in place, a step at a time.
     let seq = vm.arg_o(&a, 1);
-    if let Some(n) = vm.seq_items_len(seq)
+    let seq_n = vm.seq_items_len(seq);
+    if let Some(n) = seq_n
         && (4 * n) as u64 >= BIG
     {
         // Only the items' tags are read here; their lengths in steps.
         let strs = vm
             .seq_words(seq)
             .iter()
-            .all(|&w| Value::from_bits(w).is_some_and(Vm::is_str));
+            .all(|&w| Vm::val_from_bits(w).is_some_and(Vm::is_str));
         vm.burn(n as u64 / 8);
         if strs {
             return join_big(vm, sep, seq);
@@ -362,21 +363,42 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         // stops short of at its first instance: one scan testing both cost
         // every join of strs 2 Ir an item [M].
         if vm.seq_words(seq).iter().all(|&w| {
-            Value::from_bits(w).is_some_and(|v| Vm::is_str(v) || v.is_obj_kind(ty::INST as u8))
+            Vm::val_from_bits(w).is_some_and(|v| Vm::is_str(v) || v.is_obj_kind(ty::INST as u8))
         }) {
             let args = alloc::vec![sep, seq];
             return vm.prelude_request("_str_join_values", args, crate::cont::Cont::None);
         }
     }
-    let items = match vm.collect(vm.arg_o(&a, 1)) {
-        Ok(items) => items,
-        Err(_) if !vm.exec.slow && vm.exc_type(vm.exec.exc) == T::TypeError => {
-            return Err(vm.err(T::TypeError, "can only join an iterable"));
+    // Short exact list/tuple: read items onto the stack without `vm.collect`
+    // (`n < 8` charges 0 fuel in `collect`).
+    let mut small = [Value::UNDEFINED; 7];
+    let (owned, small_len) = if let Some(n) = seq_n
+        && n <= small.len()
+        && let Some(r) = if seq.is_obj_kind(ty::TUPLE as u8) {
+            seq.as_obj()
+        } else {
+            vm.list_buf(seq)
+        } {
+        for (i, dst) in small.iter_mut().take(n).enumerate() {
+            *dst = vm.slot(r, u32::try_from(i).unwrap_or(0));
         }
-        Err(e) => return Err(e),
+        (None, n)
+    } else {
+        let items = match vm.collect(seq) {
+            Ok(items) => items,
+            Err(_) if !vm.exec.slow && vm.exc_type(vm.exec.exc) == T::TypeError => {
+                return Err(vm.err(T::TypeError, "can only join an iterable"));
+            }
+            Err(e) => return Err(e),
+        };
+        (Some(items), 0)
+    };
+    let items: &[Value] = match owned.as_deref() {
+        Some(v) => v,
+        None => &small[..small_len],
     };
     // One str is the result itself, as in CPython: no copy of a long one.
-    if let [x] = items[..]
+    if let [x] = *items
         && Vm::is_str(x)
     {
         return Ok(x);
@@ -385,16 +407,16 @@ pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         .str_bytes_hot(sep)
         .len()
         .saturating_mul(items.len().saturating_sub(1));
-    for x in &items {
+    for x in items {
         if !Vm::is_str(*x) {
-            return join_values(vm, sep, &items);
+            return join_values(vm, sep, items);
         }
         bytes = bytes.saturating_add(vm.str_bytes_hot(*x).len());
     }
     // A result past one step's copy steps; so do many short items, which
     // cost per item more than their bytes.
-    if (bytes / UNIT) as u64 >= FILL || (bytes / UNIT + 4 * items.len()) as u64 >= BIG {
-        let items = vm.alloc_tuple_hot(&items)?;
+    if ((bytes / UNIT) as u64) >= FILL || ((bytes / UNIT + 4 * items.len()) as u64) >= BIG {
+        let items = vm.alloc_tuple_hot(items)?;
         return join_big(vm, sep, items);
     }
     let result = vm.build_text(bytes, |vm, out| {
@@ -1268,7 +1290,14 @@ fn pred(
     // One look at the text: short ones are tested at once.
     let b = vm.str_bytes_hot(v);
     if let [c @ 0..=127] = *b {
-        return Ok(Value::from_bool(f(vm, char::from(c))));
+        let ok = match kind {
+            sk::SPACE => matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c | 0x1c..=0x1f),
+            sk::DIGIT | sk::DECIMAL => c.is_ascii_digit(),
+            sk::ALPHA => c.is_ascii_alphabetic(),
+            sk::ALNUM => c.is_ascii_alphanumeric(),
+            _ => f(vm, char::from(c)),
+        };
+        return Ok(Value::from_bool(ok));
     }
     let n = b.len();
     if (n / CHAR_UNIT) as u64 >= BIG {
@@ -3089,7 +3118,7 @@ pub(crate) fn repeat(
     }
     // Keep the same constructor and allocation order without a native
     // staging allocation for short results.
-    let mut small = [0; 32];
+    let mut small = [0; 63];
     if bytes != 0
         && let Some(out) = small.get_mut(..bytes)
     {
@@ -3097,7 +3126,7 @@ pub(crate) fn repeat(
         for chunk in out.chunks_exact_mut(src.len()) {
             chunk.copy_from_slice(src);
         }
-        return vm.new_str(core::str::from_utf8(out).unwrap_or(""));
+        return vm.new_utf8(out);
     }
     let t = vm.str_ref_hot(s).repeat(k);
     vm.new_str(&t)
@@ -3938,7 +3967,7 @@ fn slice_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     let arg = vm.seq_words(k.v[1]);
     let arg: [i64; 3] = core::array::from_fn(|j| {
         arg.get(j)
-            .and_then(|&w| Value::from_bits(w))
+            .and_then(|&w| Vm::val_from_bits(w))
             .and_then(Value::as_int)
             .unwrap_or(0)
     });
@@ -4042,7 +4071,7 @@ pub(crate) fn ext_slice(
             push_char(&mut out, b.get(at..ceil_char(b, at + 1)).unwrap_or(&[]));
         }
         vm.burn(at.abs_diff(first) as u64 / 64);
-        return vm.new_str(core::str::from_utf8(&out).unwrap_or(""));
+        return vm.new_utf8(&out);
     }
     let arg = [
         Value::int(step).unwrap_or(Value::NONE),
@@ -4408,7 +4437,7 @@ pub(crate) fn str_map_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
     let ok = if kind == Some(mk::SLICE) {
         vm.seq_words(v(1))
             .first()
-            .and_then(|&b| Value::from_bits(b))
+            .and_then(|&b| Vm::val_from_bits(b))
             .and_then(Value::as_int)
             .is_some_and(|step| step.unsigned_abs() <= vm.job_data(v(0)).len() as u64)
     } else {

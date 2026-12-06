@@ -859,7 +859,24 @@ impl Vm {
         })
     }
 
-    fn repeat(&mut self, seq: Value, k: i64, inplace: bool, top: bool) -> Result<Value, Raised> {
+    #[inline(never)]
+    pub(crate) fn repeat(
+        &mut self,
+        seq: Value,
+        k: i64,
+        inplace: bool,
+        top: bool,
+    ) -> Result<Value, Raised> {
+        if Vm::is_str(seq)
+            && k > 0
+            && let Ok(k) = usize::try_from(k)
+            && let len = self.str_bytes(seq).len()
+            && len > 0
+            && let Some(total) = len.checked_mul(k)
+            && total < 64
+        {
+            return crate::strmeth::repeat(self, seq, k, total, top);
+        }
         let t = self.type_of(seq);
         // CPython's `unicode_repeat` and `bytes_repeat`: a result longer
         // than `sys.maxsize` code points or bytes is an OverflowError,
@@ -1096,6 +1113,13 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn unary(&mut self, op: u8, v: Value) -> Result<Value, Raised> {
         use mm_compile::bytecode::op as o;
+        if let Some(f) = v.as_float() {
+            return match op {
+                o::NEG => Ok(Value::float(-f)),
+                o::POS => Ok(v),
+                _ => Err(self.err(T::TypeError, "bad operand type for unary ~: 'float'")),
+            };
+        }
         if op == o::POS && Vm::is_heap_int(v) {
             // `+x` is `x` for an exact int, but `+True` is `int(1)`.
             return Ok(v);
@@ -1105,13 +1129,6 @@ impl Vm {
                 o::NEG => self.int_from_i128(-i128::from(i)),
                 o::POS => self.new_int(i),
                 _ => self.new_int(!i),
-            };
-        }
-        if let Some(f) = v.as_float() {
-            return match op {
-                o::NEG => Ok(Value::float(-f)),
-                o::POS => Ok(v),
-                _ => Err(self.err(T::TypeError, "bad operand type for unary ~: 'float'")),
             };
         }
         if let Some(b) = self.big_of(v) {
@@ -1312,7 +1329,7 @@ impl Vm {
                 // item compared.
                 let mut i = 0;
                 while let Some(&x) = self.seq_words(container).get(i) {
-                    let x = Value::from_bits(x).unwrap_or(Value::UNDEFINED);
+                    let x = Vm::val_from_bits(x).unwrap_or(Value::UNDEFINED);
                     i += 1;
                     if self.eq_elem(x, item)? {
                         self.burn(i as u64);
@@ -1438,11 +1455,14 @@ impl Vm {
         let start = self.limits.work.get();
         let mut n = 0u64;
         let out = loop {
-            let Some(&y) = self.seq_words(s).get(*i) else {
+            let Some(&w) = self.seq_words(s).get(*i) else {
                 break Some(Value::from_bool(neg));
             };
-            let y = Value::from_bits(y).unwrap_or(Value::UNDEFINED);
             n += 1;
+            if w == x.to_bits() {
+                break Some(Value::from_bool(!neg));
+            }
+            let y = Value::from_bits(w).unwrap_or(Value::UNDEFINED);
             match self.eq_elem(y, x) {
                 Ok(true) => break Some(Value::from_bool(!neg)),
                 Ok(false) => {}
@@ -1677,7 +1697,7 @@ impl Vm {
                             .unwrap_or(Value::NONE)
                     } else {
                         let x = usize::try_from(i).ok().and_then(|i| words.get(i));
-                        x.and_then(|&x| Value::from_bits(x)).unwrap_or(Value::NONE)
+                        x.and_then(|&x| Vm::val_from_bits(x)).unwrap_or(Value::NONE)
                     };
                     k += 1;
                     pos += 1;
@@ -2001,7 +2021,7 @@ impl Vm {
             let Some(&y) = self.seq_words(s).get(i).filter(|_| i < stop) else {
                 break false;
             };
-            let y = Value::from_bits(y).unwrap_or(Value::UNDEFINED);
+            let y = Vm::val_from_bits(y).unwrap_or(Value::UNDEFINED);
             n += 1;
             match self.eq_elem(y, x) {
                 Ok(true) if kind == 0 => c += 1,
@@ -2262,13 +2282,19 @@ impl Vm {
         Ok((start, stop, step, len))
     }
 
+    /// Out-of-line [`Value::from_bits`] so cold callers share one validator.
+    #[inline(never)]
+    pub(crate) fn val_from_bits(bits: u64) -> Option<Value> {
+        Value::from_bits(bits)
+    }
+
     /// The value words of `items` a slice picks, as values.
     fn slice_pick(items: &[u64], start: i64, step: i64, len: usize) -> Vec<Value> {
         let mut out = Vec::with_capacity(len);
         let mut i = start;
         for _ in 0..len {
             if let Some(&x) = usize::try_from(i).ok().and_then(|k| items.get(k)) {
-                out.push(Value::from_bits(x).unwrap_or(Value::UNDEFINED));
+                out.push(Vm::val_from_bits(x).unwrap_or(Value::UNDEFINED));
             }
             i = i.saturating_add(step);
         }
@@ -2311,6 +2337,31 @@ impl Vm {
                 Some(v) => Ok(v),
                 None => Err(self.err_value(T::KeyError, key)),
             };
+        }
+        if obj.is_obj_kind(ty::TUPLE as u8)
+            && let Some(i) = key.as_int()
+            && let Some(r) = obj.as_obj()
+        {
+            let n = self.obj_len_hot(r) as usize;
+            return match Vm::norm_index(i, n) {
+                Some(k) => Ok(self.slot_hot(r, u32::try_from(k).unwrap_or(u32::MAX))),
+                None => Err(self.err(T::IndexError, "tuple index out of range")),
+            };
+        }
+        if Vm::is_str(obj)
+            && let Some(i) = key.as_int()
+            && self.str_ascii(obj)
+        {
+            let bytes = self.str_bytes_hot(obj);
+            let Some(&b) = Vm::norm_index(i, bytes.len()).and_then(|k| bytes.get(k)) else {
+                return Err(self.err(T::IndexError, "string index out of range"));
+            };
+            if let Some(&v) = self.render.shared_chars.get(usize::from(b) + 1)
+                && v != Value::NONE
+            {
+                return Ok(v);
+            }
+            return self.new_utf8(&[b]);
         }
         // Exact byte buffers do not have value slots: route them before
         // `seq_slots` would try the out-of-line list accessor.
@@ -2959,8 +3010,8 @@ impl Vm {
         if !matches!(kind, it::LIST | it::TUPLE) {
             return None;
         }
-        let w = self.seq_words(Value::from_bits(seq)?);
-        Value::from_bits(*w.get(usize::try_from(a).ok()?)?)
+        let w = self.seq_words(Vm::val_from_bits(seq)?);
+        Vm::val_from_bits(*w.get(usize::try_from(a).ok()?)?)
     }
 
     /// Puts the item [`Vm::iter_next`] just took back into a list's or
@@ -2992,15 +3043,10 @@ impl Vm {
             match kind {
                 it::LIST => {
                     let (next, item) = match self.list_parts_hot(seq) {
-                        Some((buf, n)) if a < n => {
-                            let item = self
-                                .heap
-                                .slot_words(buf)
-                                .ok()
-                                .and_then(|w| w.get(usize::try_from(a).ok()?))
-                                .and_then(|&b| Value::from_bits(b));
-                            (a + 1, Some(item.unwrap_or(Value::UNDEFINED)))
-                        }
+                        Some((buf, n)) if a < n => (
+                            a + 1,
+                            Some(self.slot_hot(buf, u32::try_from(a).unwrap_or(u32::MAX))),
+                        ),
                         _ => (u64::MAX >> 1, None),
                     };
                     if let Ok([_, pos, ..]) = self.heap.raw_words_mut(r) {
@@ -3047,11 +3093,12 @@ impl Vm {
                     } else {
                         4
                     };
-                    let s: String = core::str::from_utf8(bytes.get(i..i + w).unwrap_or(&[]))
-                        .unwrap_or("")
-                        .into();
+                    let mut buf = [0u8; 4];
+                    let slice = bytes.get(i..i + w).unwrap_or(&[]);
+                    let n = slice.len();
+                    buf[..n].copy_from_slice(slice);
                     self.set_raw_hot(r, 2, (i + w) as u64);
-                    return Ok(Some(self.new_str(&s)?));
+                    return Ok(Some(self.new_utf8(&buf[..n])?));
                 }
                 it::RANGE => {
                     let Ok([_, cur, left, step, ..]) = self.heap.raw_words_mut(r) else {
@@ -3172,27 +3219,49 @@ impl Vm {
                 }
             }
         }
-        match self.type_of(itv) {
-            T::enumerate => {
-                let Some(r) = itv.as_obj() else {
-                    return Ok(None);
+        if itv.is_obj_kind(ty::ENUMERATE as u8) {
+            let Some(r) = itv.as_obj() else {
+                return Ok(None);
+            };
+            let inner = self.slot_hot(r, 0);
+            let item = if inner.is_obj_kind(ty::ITER as u8)
+                && let Some(ir) = inner.as_obj()
+                && let Ok(&[seq, it::LIST, a, ..]) = self.heap.slot_words(ir)
+            {
+                let seq = Value::from_bits(seq).unwrap_or(Value::NONE);
+                let (next, item) = match self.list_parts_hot(seq) {
+                    Some((buf, n)) if a < n => (
+                        a + 1,
+                        Some(self.slot_hot(buf, u32::try_from(a).unwrap_or(u32::MAX))),
+                    ),
+                    _ => (u64::MAX >> 1, None),
                 };
-                let inner = self.slot_hot(r, 0);
+                if let Ok([_, pos, ..]) = self.heap.raw_words_mut(ir) {
+                    *pos = next;
+                }
+                if item.is_none() {
+                    self.iter_drop(ir);
+                }
+                item
+            } else {
                 if Self::nests(inner) {
                     return self.iter_next_nested(itv);
                 }
-                let Some(x) = self.iter_next(inner)? else {
-                    return Ok(None);
-                };
-                let n = self.raw_hot(r, 2).cast_signed();
-                let iv = if n == i64::MAX {
-                    self.enum_big(r)?
-                } else {
-                    self.set_raw_hot(r, 2, (n + 1).cast_unsigned());
-                    self.new_int(n)?
-                };
-                Ok(Some(self.alloc_tuple_hot(&[iv, x])?))
-            }
+                self.iter_next(inner)?
+            };
+            let Some(x) = item else {
+                return Ok(None);
+            };
+            let n = self.raw_hot(r, 2).cast_signed();
+            let iv = if n == i64::MAX {
+                self.enum_big(r)?
+            } else {
+                self.set_raw_hot(r, 2, (n + 1).cast_unsigned());
+                self.new_int(n)?
+            };
+            return Ok(Some(self.alloc_tuple_hot(&[iv, x])?));
+        }
+        match self.type_of(itv) {
             T::zip => {
                 let iters = self.tuple_items(self.vslot_hot(itv, 0));
                 if iters.is_empty() {

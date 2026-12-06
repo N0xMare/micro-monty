@@ -346,6 +346,8 @@ impl Vm {
     }
 
     /// `a <op> b` as the dispatch loop runs it.
+    /// Out of line so inlining into `Vm::dispatch` cannot perturb register allocation.
+    #[inline(never)]
     pub(crate) fn op_binop(
         &mut self,
         bop: BinOp,
@@ -353,35 +355,73 @@ impl Vm {
         b: Value,
         inplace: bool,
     ) -> Result<Value, Raised> {
-        if bop == BinOp::Add && Vm::is_str(a) && Vm::is_str(b) {
+        let r = if bop == BinOp::Add && Vm::is_str(a) && Vm::is_str(b) {
             if self.stop_before() {
                 return Err(Raised);
             }
-            let r = self.str_concat(a, b, crate::strmeth::FILL_BYTES);
-            if r.is_err() {
-                self.oom_retry_op(a, inplace);
-            }
-            return r;
-        }
-        if (self.uflags(a) | self.uflags(b)) & f::ARITH != 0 {
-            let opb = bop as u8 | if inplace { 0x80 } else { 0 };
-            let n = self.binop_next(opb, a, b, 0)?;
-            return self.next_request(n);
-        }
-        if self.limits.fuel.is_some()
-            && matches!(
-                bop,
-                BinOp::Mul | BinOp::Pow | BinOp::Div | BinOp::FloorDiv | BinOp::Mod
-            )
-            && self.fuel_short(bop, a, b)
+            self.str_concat(a, b, crate::strmeth::FILL_BYTES)
+        } else if bop == BinOp::Mul
+            && Vm::is_str(a)
+            && let Some(k) = b.as_int()
         {
-            return Err(Raised);
-        }
-        // After `fuel_short`, whose park says what the operator wants.
-        if self.stop_before() {
-            return Err(Raised);
-        }
-        let r = self.binop_top(bop, a, b, inplace);
+            if self.stop_before() {
+                return Err(Raised);
+            }
+            self.repeat(a, k, false, true)
+        } else {
+            let fast_f = match bop {
+                BinOp::Div => {
+                    #[allow(clippy::cast_precision_loss, reason = "SmallInt is i48, exact in f64")]
+                    let num = |v: Value| v.as_float().or_else(|| v.as_int().map(|i| i as f64));
+                    match (num(a), num(b)) {
+                        (Some(x), Some(y)) if y != 0.0 => Some(x / y),
+                        _ => None,
+                    }
+                }
+                BinOp::Pow => match (a.as_float(), b.as_int()) {
+                    (Some(x), Some(2)) => {
+                        let r = x * x;
+                        (!r.is_infinite() || !x.is_finite()).then_some(r)
+                    }
+                    (Some(x), Some(3)) if x.to_bits().trailing_zeros() >= 27 => {
+                        // `x` has at most 26 significant bits, so normal `x * x` is exact
+                        // and `(x * x) * x` is a single IEEE-754 correctly rounded multiply.
+                        let cu = x * x * x;
+                        (x == 0.0 || cu.is_normal()).then_some(cu)
+                    }
+                    (Some(x), Some(e)) if x == 2.0 && (-1022..=1023).contains(&e) => {
+                        Some(f64::from_bits((1023 + e).cast_unsigned() << 52))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(r) = fast_f {
+                if self.stop_before() {
+                    return Err(Raised);
+                }
+                return Ok(Value::float(r));
+            }
+            if (self.uflags(a) | self.uflags(b)) & f::ARITH != 0 {
+                let opb = bop as u8 | if inplace { 0x80 } else { 0 };
+                let n = self.binop_next(opb, a, b, 0)?;
+                return self.next_request(n);
+            }
+            if self.limits.fuel.is_some()
+                && matches!(
+                    bop,
+                    BinOp::Mul | BinOp::Pow | BinOp::Div | BinOp::FloorDiv | BinOp::Mod
+                )
+                && self.fuel_short(bop, a, b)
+            {
+                return Err(Raised);
+            }
+            // After `fuel_short`, whose park says what the operator wants.
+            if self.stop_before() {
+                return Err(Raised);
+            }
+            self.binop_top(bop, a, b, inplace)
+        };
         if r.is_err() {
             self.oom_retry_op(a, inplace);
         }
@@ -547,6 +587,15 @@ impl Vm {
         }
         match opcode {
             op::TEST_LT | op::TEST_LE | op::TEST_GT | op::TEST_GE => {
+                if let (Some(x), Some(y)) = (a.as_float(), b.as_float()) {
+                    let r = match opcode {
+                        op::TEST_LT => x < y,
+                        op::TEST_LE => x <= y,
+                        op::TEST_GT => x > y,
+                        _ => x >= y,
+                    };
+                    return Ok(Value::from_bool(r));
+                }
                 if (self.uflags(a) | self.uflags(b)) & f::ORDER != 0 {
                     let n = self.cmp_next(opcode, a, b, 0)?;
                     return self.next_request(n);
@@ -595,12 +644,20 @@ impl Vm {
                 } else if Vm::is_bytes_like(b) {
                     // A step of bounded work, then more in `_steps`.
                     return self.bytes_in(b, a, neg);
-                } else if Vm::is_str(b)
-                    && crate::strmeth::str_in_long(self, b)
-                    && let Some(r) = crate::strmeth::str_in(self, b, a, neg)
-                {
-                    // A long text: searched a step at a time.
-                    return r;
+                } else if Vm::is_str(b) {
+                    let hay = self.str_bytes(b);
+                    if hay.len() < 64
+                        && Vm::is_str(a)
+                        && let [ch] = *self.str_bytes(a)
+                    {
+                        return Ok(Value::from_bool(hay.contains(&ch) ^ neg));
+                    }
+                    if crate::strmeth::str_in_long(self, b)
+                        && let Some(r) = crate::strmeth::str_in(self, b, a, neg)
+                    {
+                        // A long text: searched a step at a time.
+                        return r;
+                    }
                 } else if b.is_obj_kind(ty::VIEW as u8) && self.type_of(b) == T::dict_values {
                     // A step of bounded work, then more in `_steps`.
                     return self.dv_in(b, a, neg);
