@@ -46,16 +46,17 @@ pub struct StdModule {
 }
 
 /// What the bundled modules' [`StdModule::code`] shares: one set of
-/// Huffman codes per section (`mm_compile::pack::pack_shared`) and the
-/// strings several modules use (`mm_compile::SharedStrings`).
+/// Huffman codes per section (`mm_compile::pack::pack_shared`, or
+/// `pack_shared_2ctx` for `section::INDEX`) and the strings several modules
+/// use, packed against `headers[mm_compile::section::POOL]`.
 #[derive(Clone, Copy, Debug)]
 pub struct Packing {
     /// Each section's codes, in `mm_compile::section` order.
     pub headers: [&'static [u8]; mm_compile::section::COUNT],
-    /// The shared strings, one after another.
-    pub text: &'static str,
-    /// Where each shared string ends in `text`, as little-endian `u16`s.
-    pub ends: &'static [u8],
+    /// The shared strings packed against `headers[mm_compile::section::POOL]`:
+    /// concatenated UTF-8 text, each string's 1-byte length, and the text's
+    /// byte length as little-endian `u16` (empty when there are none).
+    pub strings: &'static [u8],
 }
 
 /// How many headers have decoder tables ([`ModuleCache::decoders`]): the
@@ -72,10 +73,13 @@ pub fn decoder_headers() -> usize {
 pub(crate) type Unpackers = Option<Box<[Option<Arc<mm_compile::pack::Tables>>]>>;
 
 /// The decoder tables of header `k` (`header`): kept in `local`, else
-/// the engine's (`cache`), else built now and offered to it.
+/// the engine's (`cache`), else built now (with `strings` attached for
+/// `section::POOL`) and offered to it.
+#[inline(never)]
 pub(crate) fn decoders(
     k: usize,
     header: &[u8],
+    strings: &[u8],
     cache: Option<&dyn ModuleCache>,
     local: &mut Unpackers,
 ) -> Result<Arc<mm_compile::pack::Tables>, mm_compile::DecodeError> {
@@ -89,7 +93,8 @@ pub(crate) fn decoders(
         t
     } else {
         let t = Arc::new(
-            mm_compile::pack::Tables::new(header).ok_or(mm_compile::DecodeError::Invalid)?,
+            mm_compile::pack::Tables::new_with_strings(header, strings)
+                .ok_or(mm_compile::DecodeError::Invalid)?,
         );
         if let Some(c) = cache {
             c.offer_decoders(k, &t);
@@ -142,11 +147,11 @@ impl Packing {
             let (part, tail) = rest.split_at_checked(len).ok_or(DecodeError::Invalid)?;
             rest = tail;
             if want & 1 << k == 0 {
-                mm_compile::pack::admit_shared(part, budget)?;
+                mm_compile::pack::admit_shared(self.headers[k], part, budget)?;
                 continue;
             }
-            sections[k] =
-                decoders(k, self.headers[k], cache, unpackers)?.unpack_bounded(part, budget)?;
+            sections[k] = decoders(k, self.headers[k], &[], cache, unpackers)?
+                .unpack_bounded(part, budget)?;
         }
         Ok(sections)
     }
@@ -167,10 +172,17 @@ impl Packing {
         } else {
             ALL_SECTIONS
         };
+        let pool = decoders(
+            mm_compile::section::POOL,
+            self.headers[mm_compile::section::POOL],
+            self.strings,
+            cache,
+            unpackers,
+        )?;
+        let shared = pool.shared_strings(budget)?;
         let sections = self.unpack(code, cache, unpackers, budget, want)?;
         let refs: [&[u8]; mm_compile::section::COUNT] =
             core::array::from_fn(|k| sections[k].as_slice());
-        let shared = mm_compile::SharedStrings::new(self.text, self.ends);
         if deferred {
             Program::decode_sections_deferred(&refs, shared, budget)
         } else {

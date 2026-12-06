@@ -124,14 +124,14 @@ fn unpack_parts(
         let len = if k == PARTS - 1 { r.0.len() } else { len };
         let part = r.take(len).ok_or(DecodeError::Invalid)?;
         let start = if k == 0 { 0 } else { HEADER_END[k - 1] };
+        let header = CHUNKS
+            .get(start..HEADER_END[k])
+            .ok_or(DecodeError::Invalid)?;
         if want & 1 << k == 0 {
-            mm_compile::pack::admit_shared(part, budget)?;
+            mm_compile::pack::admit_shared(header, part, budget)?;
         } else {
-            let header = CHUNKS
-                .get(start..HEADER_END[k])
-                .ok_or(DecodeError::Invalid)?;
             parts[k] =
-                decoders(COUNT + k, header, cache, unpackers)?.unpack_bounded(part, budget)?;
+                decoders(COUNT + k, header, &[], cache, unpackers)?.unpack_bounded(part, budget)?;
         }
         // One part's decoders at a time: all but the last give their
         // workspace back, so the chunk peaks at its parts plus one.

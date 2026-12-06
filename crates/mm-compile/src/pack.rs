@@ -3,12 +3,14 @@
 //! encoded programs and the engine [`unpack`]s one when it is first needed.
 //!
 //! Layout: the unpacked length (LEB128), the code lengths of the 285
-//! literal/length symbols and the 30 distance symbols (one nibble each),
+//! literal/length symbols and the 30 distance symbols (one nibble each; or
+//! two 285-symbol literal/length tables — for previous byte `< 0x80` and
+//! `>= 0x80` — then the 30 distance symbols, for [`pack_shared_2ctx`]),
 //! then the symbols as a bit stream (LSB first; Huffman codes MSB first,
 //! canonical as in deflate). There is no end symbol: unpacking stops at the
 //! length. Hand-written so the engine takes no dependency (docs/spec.md §5).
 
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 
 const LEN_BASE: [u16; 29] = [
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
@@ -33,6 +35,9 @@ const MAX_BITS: usize = 15;
 const LONGEST: u32 = 15;
 const _: () = assert!(LONGEST as usize == MAX_BITS);
 const HEADER: usize = (NLIT + NDIST).div_ceil(2);
+/// Header length for two literal/length contexts (`prev < 0x80`, `prev >= 0x80`)
+/// followed by the shared distance table.
+const HEADER_2CTX: usize = (2 * NLIT + NDIST).div_ceil(2);
 /// The largest unpacked size [`unpack`] accepts.
 const MAX_LEN: usize = 1 << 24;
 
@@ -86,20 +91,26 @@ impl Huff {
         }
         // Canonical order (`sym`) by length: at each length the table so
         // far is doubled, so shorter codes repeat, then this length's codes
-        // are set. Slots left 0 start longer codes.
+        // are set using bit-reversed increment (avoiding `reverse_bits`).
+        // Slots left 0 start longer codes.
         let mut table = Vec::with_capacity(1 << FAST);
         table.push(0u16);
+        let mut rev = 0usize;
         for l in 1..=FAST as usize {
             table.extend_from_within(..);
             let start = usize::from(index[l]);
             let run = sym.get(start..start + usize::from(count[l])).unwrap_or(&[]);
-            let mut c = first[l];
+            let inc = 1usize << (l - 1);
             for &s in run {
-                let rev = c.reverse_bits() >> (16 - l);
-                c = c.wrapping_add(1);
-                if let Some(slot) = table.get_mut(usize::from(rev)) {
+                if let Some(slot) = table.get_mut(rev) {
                     *slot = s << 4 | l as u16;
                 }
+                let mut bit = inc;
+                while rev & bit != 0 {
+                    rev ^= bit;
+                    bit >>= 1;
+                }
+                rev |= bit;
             }
         }
         Huff {
@@ -111,22 +122,13 @@ impl Huff {
         }
     }
 
-    /// The symbol `buf` (stream bits, LSB first; at least 15) starts
-    /// with, and its code length.
-    #[allow(
-        clippy::inline_always,
-        reason = "mm-compile builds at opt-level s, which leaves it a call per symbol [M]"
-    )]
-    #[inline(always)]
-    fn decode(&self, buf: u64) -> Option<(usize, u32)> {
-        let e = *self
-            .table
-            .get(usize::try_from(buf & ((1 << FAST) - 1)).ok()?)?;
-        if e != 0 {
-            return Some((usize::from(e >> 4), u32::from(e & 15)));
-        }
-        // A longer code: canonical codes of length `len` are `first[len]`
-        // and the next `count[len] - 1` values, MSB first in the stream.
+    /// Slow path for codes longer than [`FAST`] bits, kept out of line so the
+    /// hot loop keeps low register pressure and compact codegen.
+    #[cold]
+    #[inline(never)]
+    fn decode_slow(&self, buf: u64) -> Option<(usize, u32)> {
+        // Canonical codes of length `len` are `first[len]` and the next
+        // `count[len] - 1` values, MSB first in the stream.
         let rev = ((buf & 0x7fff) as u32).reverse_bits() >> 17;
         for len in FAST + 1..=LONGEST {
             let code = rev >> (LONGEST - len);
@@ -142,6 +144,19 @@ impl Huff {
         }
         None
     }
+
+    fn bytes(&self) -> u64 {
+        (self.table.capacity() * size_of::<u16>() + self.sym.capacity() * size_of::<u16>()) as u64
+    }
+}
+
+/// Whether `header` is a 1-context (`false`) or 2-context (`true`) header.
+fn header_two_ctx(header: &[u8]) -> Option<bool> {
+    match header.len() {
+        HEADER => Some(false),
+        HEADER_2CTX => Some(true),
+        _ => None,
+    }
 }
 
 /// The bytes [`pack`] packed, or `None` if `src` is malformed.
@@ -153,7 +168,7 @@ pub fn unpack(src: &[u8]) -> Option<Vec<u8>> {
 
 /// Like [`unpack`], admitting the output and Huffman workspace before
 /// allocating. On success deducts both from `budget`; failure leaves it
-/// unchanged. The workspace charge bounds both tables, symbol/code buffers
+/// unchanged. The workspace charge bounds both tables, symbol buffers
 /// and unpacked header, even though their allocations do not all coexist.
 pub fn unpack_bounded(src: &[u8], budget: &mut u64) -> Result<Vec<u8>, crate::DecodeError> {
     let (n, i) = unpacked_len(src).ok_or(crate::DecodeError::Invalid)?;
@@ -164,8 +179,8 @@ pub fn unpack_bounded(src: &[u8], budget: &mut u64) -> Result<Vec<u8>, crate::De
     unpack_with(n, None, header, body, budget)
 }
 
-/// Like [`unpack_bounded`], for one part [`pack_shared`] packed: `header`
-/// is the shared header, `src` the part.
+/// Like [`unpack_bounded`], for one part [`pack_shared`] or
+/// [`pack_shared_2ctx`] packed: `header` is the shared header, `src` the part.
 pub fn unpack_shared_bounded(
     header: &[u8],
     src: &[u8],
@@ -176,13 +191,14 @@ pub fn unpack_shared_bounded(
     unpack_with(n, None, header, body, budget)
 }
 
-/// Deducts from `budget` what [`unpack_shared_bounded`] of `src` would on
-/// success, without unpacking it: a part whose unpacking is put off is
-/// charged as if it had been unpacked.
-pub fn admit_shared(src: &[u8], budget: &mut u64) -> Result<(), crate::DecodeError> {
+/// Deducts from `budget` what [`unpack_shared_bounded`] of `src` against
+/// `header` would on success, without unpacking it: a part whose unpacking
+/// is put off is charged as if it had been unpacked.
+pub fn admit_shared(header: &[u8], src: &[u8], budget: &mut u64) -> Result<(), crate::DecodeError> {
+    let two_ctx = header_two_ctx(header).ok_or(crate::DecodeError::Invalid)?;
     let (n, _) = unpacked_len(src).ok_or(crate::DecodeError::Invalid)?;
     *budget = budget
-        .checked_sub((n + scratch()) as u64)
+        .checked_sub((n + scratch_of(two_ctx)) as u64)
         .ok_or(crate::DecodeError::TooLarge)?;
     Ok(())
 }
@@ -196,8 +212,13 @@ fn unpack_with(
     body: &[u8],
     budget: &mut u64,
 ) -> Result<Vec<u8>, crate::DecodeError> {
+    let two_ctx = if let Some(t) = tables {
+        t.lit_hi.is_some()
+    } else {
+        header_two_ctx(header).ok_or(crate::DecodeError::Invalid)?
+    };
     let left = budget
-        .checked_sub((n + scratch()) as u64)
+        .checked_sub((n + scratch_of(two_ctx)) as u64)
         .ok_or(crate::DecodeError::TooLarge)?;
     let built;
     let t = if let Some(t) = tables {
@@ -206,7 +227,8 @@ fn unpack_with(
         built = Tables::new(header).ok_or(crate::DecodeError::Invalid)?;
         &built
     };
-    let out = decode_with(n, &t.lit, &t.dist, body).ok_or(crate::DecodeError::Invalid)?;
+    let lit1 = t.lit_hi.as_ref().unwrap_or(&t.lit);
+    let out = decode_with(n, &t.lit, lit1, &t.dist, body).ok_or(crate::DecodeError::Invalid)?;
     *budget = left;
     Ok(out)
 }
@@ -229,32 +251,110 @@ fn unpacked_len(src: &[u8]) -> Option<(usize, usize)> {
     (n <= MAX_LEN).then_some((n, i))
 }
 
-/// The decoders of one shared header ([`pack_shared`]), built once and
-/// shared by every part packed against it, across sessions too. Each part
-/// is still charged as [`unpack_shared_bounded`] charges it, decoder
+/// Unpacked shared string table attached to a [`Tables`] (`section::POOL`),
+/// carrying its decode budget bounds so cached hits charge identically.
+struct SharedTable {
+    text: String,
+    ends: Vec<u8>,
+    peak: u64,
+    retained: u64,
+}
+
+/// The decoders of one shared header ([`pack_shared`] or [`pack_shared_2ctx`]),
+/// built once and shared by every part packed against it, across sessions too.
+/// Each part is still charged as [`unpack_shared_bounded`] charges it, decoder
 /// workspace included, so a charge does not depend on whether the tables
 /// were built before.
 pub struct Tables {
     lit: Huff,
+    lit_hi: Option<Huff>,
     dist: Huff,
+    strings: Option<SharedTable>,
 }
 
 impl Tables {
     /// The decoders of `header`; `None` if it is malformed.
     #[must_use]
     pub fn new(header: &[u8]) -> Option<Tables> {
-        if header.len() != HEADER {
-            return None;
-        }
-        let mut lens = [[0; 2]; HEADER];
+        Tables::new_with_strings(header, &[])
+    }
+
+    /// Like [`Tables::new`], also unpacking a shared string pool
+    /// (`[text_bytes][u8 lengths...][text_len: u16 LE]`) packed against
+    /// `header` when `strings` is non-empty.
+    #[must_use]
+    #[inline(never)]
+    pub fn new_with_strings(header: &[u8], strings: &[u8]) -> Option<Tables> {
+        let two_ctx = header_two_ctx(header)?;
+        let mut lens = [[0; 2]; HEADER_2CTX];
         for (pair, &b) in lens.iter_mut().zip(header) {
             *pair = [b & 15, b >> 4];
         }
         let lens = lens.as_flattened();
-        Some(Tables {
-            lit: Huff::new(lens.get(..NLIT)?),
-            dist: Huff::new(lens.get(NLIT..NLIT + NDIST)?),
+        let lit = Huff::new(lens.get(..NLIT)?);
+        let (lit_hi, dist_at) = if two_ctx {
+            (Some(Huff::new(lens.get(NLIT..2 * NLIT)?)), 2 * NLIT)
+        } else {
+            (None, NLIT)
+        };
+        let dist = Huff::new(lens.get(dist_at..dist_at + NDIST)?);
+        let mut t = Tables {
+            lit,
+            lit_hi,
+            dist,
+            strings: None,
+        };
+        if !strings.is_empty() {
+            t.strings = Some(t.unpack_shared_table(strings)?);
+        }
+        Some(t)
+    }
+
+    #[inline(never)]
+    fn unpack_shared_table(&self, strings: &[u8]) -> Option<SharedTable> {
+        let mut dummy = u64::MAX;
+        let mut buf = self.unpack_bounded(strings, &mut dummy).ok()?;
+        let unpacked = buf.len() as u64;
+        let split = buf.len().checked_sub(2)?;
+        let text_len = usize::from(u16::from_le_bytes([buf[split], buf[split + 1]]));
+        let slens = buf.get(text_len..split)?;
+        let mut ends = vec![0u8; slens.len() * 2];
+        let mut end = 0u16;
+        for (&len, dst) in slens.iter().zip(ends.as_chunks_mut::<2>().0) {
+            end = end.checked_add(u16::from(len))?;
+            *dst = end.to_le_bytes();
+        }
+        if usize::from(end) != text_len {
+            return None;
+        }
+        buf.truncate(text_len);
+        buf.shrink_to_fit();
+        let text = String::from_utf8(buf).ok()?;
+        let ws = scratch_of(self.lit_hi.is_some()) as u64;
+        let ends_bytes = ends.len() as u64;
+        Some(SharedTable {
+            peak: unpacked + ws.max(ends_bytes),
+            retained: text.len() as u64 + ends_bytes,
+            text,
+            ends,
         })
+    }
+
+    /// The shared string pool unpacked with these tables, admitting its peak
+    /// unpack workspace and deducting its retained bytes from `budget` (so
+    /// cached and fresh sessions charge identically).
+    pub fn shared_strings(
+        &self,
+        budget: &mut u64,
+    ) -> Result<crate::SharedStrings<'_>, crate::DecodeError> {
+        let Some(s) = &self.strings else {
+            return Ok(crate::SharedStrings::default());
+        };
+        if *budget < s.peak {
+            return Err(crate::DecodeError::TooLarge);
+        }
+        *budget -= s.retained;
+        Ok(crate::SharedStrings::new(&s.text, &s.ends))
     }
 
     /// [`unpack_shared_bounded`] of `src` against these decoders' header.
@@ -271,89 +371,193 @@ impl Tables {
     /// The bytes they keep alive.
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        [&self.lit, &self.dist]
-            .iter()
-            .map(|h| {
-                (h.table.capacity() * size_of::<u16>() + h.sym.capacity() * size_of::<u16>()) as u64
-            })
-            .sum::<u64>()
+        self.lit.bytes()
+            + self.lit_hi.as_ref().map_or(0, Huff::bytes)
+            + self.dist.bytes()
+            + self
+                .strings
+                .as_ref()
+                .map_or(0, |s| (s.text.capacity() + s.ends.capacity()) as u64)
             + size_of::<Tables>() as u64
     }
 }
 
-/// The workspace one decode charges beside its output ([`unpack_bounded`],
-/// [`unpack_shared_bounded`]), held only while it runs.
+/// The workspace one 1-context decode charges beside its output
+/// ([`unpack_bounded`], [`unpack_shared_bounded`]), held only while it runs.
 #[must_use]
 pub fn workspace() -> u64 {
-    scratch() as u64
+    scratch_of(false) as u64
 }
 
-/// The workspace one decode charges beside its output: both tables,
-/// symbol/code buffers and the unpacked header.
-fn scratch() -> usize {
-    2 * (1 << FAST) * size_of::<u16>()
-        + (NLIT + NDIST) * (size_of::<u16>() + size_of::<u32>())
-        + HEADER * 2
+/// The workspace one decode charges beside its output: its lookup tables,
+/// symbol buffers and unpacked header.
+fn scratch_of(two_ctx: bool) -> usize {
+    let tables = if two_ctx { 3 } else { 2 };
+    let syms = if two_ctx {
+        2 * NLIT + NDIST
+    } else {
+        NLIT + NDIST
+    };
+    let hdr = if two_ctx { HEADER_2CTX } else { HEADER };
+    tables * (1 << FAST) * size_of::<u16>() + syms * size_of::<u16>() + hdr * 2
 }
 
-/// The `n` bytes `body` codes with these decoders.
-fn decode_with(n: usize, lit: &Huff, dist: &Huff, body: &[u8]) -> Option<Vec<u8>> {
+/// End-of-stream bytewise refill when fewer than 8 bytes remain in `body`.
+/// Passed and returned by value so `buf`/`nb`/`at` stay in registers in
+/// [`decode_with`].
+#[cold]
+#[inline(never)]
+fn refill_tail(body: &[u8], mut buf: u64, mut nb: u32, mut at: usize) -> (u64, u32, usize) {
+    while nb <= 56 {
+        buf |= u64::from(body.get(at).copied().unwrap_or(0)) << nb;
+        at += 1;
+        nb += 8;
+    }
+    (buf, nb, at)
+}
+
+/// Refills `buf` from `body[at..]` so at least 56 bits are available.
+#[allow(
+    clippy::inline_always,
+    reason = "hot bit-buffer refill inside decode_with at opt-level s"
+)]
+#[inline(always)]
+fn refill(body: &[u8], buf: u64, nb: u32, at: usize) -> (u64, u32, usize) {
+    if let Some(w) = body.get(at..).and_then(|s| s.first_chunk::<8>()) {
+        let k = (63 - nb) >> 3;
+        (
+            buf | (u64::from_le_bytes(*w) << nb),
+            nb + k * 8,
+            at + k as usize,
+        )
+    } else {
+        refill_tail(body, buf, nb, at)
+    }
+}
+
+/// The `n` bytes `body` codes with these decoders (`lit1` is selected when the
+/// previous output byte had bit 7 set; for 1-context headers `lit1` is `lit0`).
+fn decode_with(n: usize, lit0: &Huff, lit1: &Huff, dist: &Huff, body: &[u8]) -> Option<Vec<u8>> {
+    let t0: &[u16; 1 << FAST] = lit0.table.as_slice().try_into().ok()?;
+    let t1: &[u16; 1 << FAST] = lit1.table.as_slice().try_into().ok()?;
+    let dt: &[u16; 1 << FAST] = dist.table.as_slice().try_into().ok()?;
+    let two_ctx = !core::ptr::eq(lit0, lit1);
     // Stream bits, LSB first: `buf` holds `nb` of them, `at` is the next
     // byte (past the end reads zeros; unpacking stops at the length).
     let (mut buf, mut nb, mut at) = (0u64, 0u32, 0usize);
     let mut out = vec![0u8; n];
+    let dst = out.as_mut_slice();
     let mut pos = 0;
-    while pos < n {
-        // Refill only when the buffer might not hold a whole token:
-        // 15 + 5 bits for length and 15 + 13 for distance at most.
-        if nb < 48 {
-            if let Some(w) = body
-                .get(at..at + 8)
-                .and_then(|c| <[u8; 8]>::try_from(c).ok())
-            {
-                buf |= u64::from_le_bytes(w) << nb;
-                let k = (63 - nb) >> 3;
-                at += k as usize;
-                nb += k * 8;
-            } else {
-                while nb <= 56 {
-                    buf |= u64::from(body.get(at).copied().unwrap_or(0)) << nb;
-                    at += 1;
-                    nb += 8;
+    let mut prev = 0u8;
+    while pos < dst.len() {
+        let (hi, e) = if two_ctx {
+            loop {
+                if nb < 15 {
+                    (buf, nb, at) = refill(body, buf, nb, at);
+                }
+                let hi = prev >= 0x80;
+                let t = if hi { t1 } else { t0 };
+                #[allow(clippy::cast_possible_truncation, reason = "masked to FAST bits")]
+                let e = t[(buf as usize) & ((1 << FAST) - 1)];
+                if e.wrapping_sub(1) >= 0x0fff {
+                    break (hi, e);
+                }
+                let l = u32::from(e & 15);
+                buf >>= l;
+                nb -= l;
+                #[allow(clippy::cast_possible_truncation, reason = "e < 0x1000")]
+                let b = (e >> 4) as u8;
+                dst[pos] = b;
+                prev = b;
+                pos += 1;
+                if pos >= dst.len() {
+                    return Some(out);
                 }
             }
-        }
-        let (s, l) = lit.decode(buf)?;
+        } else {
+            // Fast 1-context literal run: skips context tracking and tests both
+            // fast-table hit (`e != 0`) and literal (`s < 256`) in one compare.
+            loop {
+                if nb < 15 {
+                    (buf, nb, at) = refill(body, buf, nb, at);
+                }
+                #[allow(clippy::cast_possible_truncation, reason = "masked to FAST bits")]
+                let e = t0[(buf as usize) & ((1 << FAST) - 1)];
+                if e.wrapping_sub(1) >= 0x0fff {
+                    break (false, e);
+                }
+                let l = u32::from(e & 15);
+                buf >>= l;
+                nb -= l;
+                #[allow(clippy::cast_possible_truncation, reason = "e < 0x1000")]
+                {
+                    dst[pos] = (e >> 4) as u8;
+                }
+                pos += 1;
+                if pos >= dst.len() {
+                    return Some(out);
+                }
+            }
+        };
+        let (s, l) = if e != 0 {
+            (usize::from(e >> 4), u32::from(e & 15))
+        } else {
+            (if hi { lit1 } else { lit0 }).decode_slow(buf)?
+        };
         buf >>= l;
         nb -= l;
         if s < 256 {
-            *out.get_mut(pos)? = u8::try_from(s).ok()?;
+            #[allow(clippy::cast_possible_truncation, reason = "s < 256")]
+            let b = s as u8;
+            dst[pos] = b;
+            prev = b;
             pos += 1;
             continue;
         }
+        // Match tail needs at most 5 (len extra) + 15 (dist) + 13 (dist extra) = 33 bits.
+        if nb < 33 {
+            (buf, nb, at) = refill(body, buf, nb, at);
+        }
         let k = s - 256;
-        let e = u32::from(*LEN_EXTRA.get(k)?);
-        let len = usize::from(*LEN_BASE.get(k)?) + usize::try_from(buf & ((1 << e) - 1)).ok()?;
+        if k >= LEN_BASE.len() {
+            return None;
+        }
+        let e = u32::from(LEN_EXTRA[k]);
+        #[allow(clippy::cast_possible_truncation, reason = "e <= 5")]
+        let len = usize::from(LEN_BASE[k]) + ((buf as usize) & ((1 << e) - 1));
         buf >>= e;
         nb -= e;
-        let (d, l) = dist.decode(buf)?;
+        #[allow(clippy::cast_possible_truncation, reason = "masked to FAST bits")]
+        let de = dt[(buf as usize) & ((1 << FAST) - 1)];
+        let (d, l) = if de != 0 {
+            (usize::from(de >> 4), u32::from(de & 15))
+        } else {
+            dist.decode_slow(buf)?
+        };
         buf >>= l;
         nb -= l;
-        let e = u32::from(*DIST_EXTRA.get(d)?);
-        let back = usize::from(*DIST_BASE.get(d)?) + usize::try_from(buf & ((1 << e) - 1)).ok()?;
+        if d >= DIST_BASE.len() {
+            return None;
+        }
+        let e = u32::from(DIST_EXTRA[d]);
+        #[allow(clippy::cast_possible_truncation, reason = "e <= 13")]
+        let back = usize::from(DIST_BASE[d]) + ((buf as usize) & ((1 << e) - 1));
         buf >>= e;
         nb -= e;
-        if back > pos || pos + len > n {
+        if back > pos || pos + len > dst.len() {
             return None;
         }
         if back >= len {
-            out.copy_within(pos - back..pos - back + len, pos);
+            dst.copy_within(pos - back..pos - back + len, pos);
         } else {
             for j in pos..pos + len {
-                *out.get_mut(j)? = *out.get(j - back)?;
+                dst[j] = dst[j - back];
             }
         }
         pos += len;
+        if two_ctx {
+            prev = dst[pos - 1];
+        }
     }
     Some(out)
 }
@@ -386,6 +590,7 @@ impl BitOut {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Token {
     Lit(u8),
     Match(usize, usize),
@@ -559,6 +764,40 @@ fn token_lengths<'a>(toks: impl IntoIterator<Item = &'a Token>) -> (Vec<u8>, Vec
     (lengths(&lit_freq), lengths(&dist_freq))
 }
 
+/// Code lengths for the symbols of `toks`, split into two literal/length
+/// contexts by whether the preceding output byte had bit 7 set (`>= 0x80`).
+fn token_lengths_2ctx(parts: &[&[u8]], all_toks: &[Vec<Token>]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut lit0_freq = vec![0u64; NLIT];
+    let mut lit1_freq = vec![0u64; NLIT];
+    let mut dist_freq = vec![0u64; NDIST];
+    for (&data, toks) in parts.iter().zip(all_toks) {
+        let mut pos = 0usize;
+        for t in toks {
+            let lf = if pos > 0 && data[pos - 1] >= 0x80 {
+                &mut lit1_freq
+            } else {
+                &mut lit0_freq
+            };
+            match *t {
+                Token::Lit(b) => {
+                    lf[usize::from(b)] += 1;
+                    pos += 1;
+                }
+                Token::Match(len, back) => {
+                    lf[256 + code_of(&LEN_BASE, len)] += 1;
+                    dist_freq[code_of(&DIST_BASE, back)] += 1;
+                    pos += len;
+                }
+            }
+        }
+    }
+    (
+        lengths(&lit0_freq),
+        lengths(&lit1_freq),
+        lengths(&dist_freq),
+    )
+}
+
 /// Per position, the matches the window offers: `(n, back)` pairs by
 /// growing `n`, `back` the nearest source for every length up to `n`.
 fn matches(data: &[u8]) -> Vec<Vec<(usize, usize)>> {
@@ -604,18 +843,16 @@ fn matches(data: &[u8]) -> Vec<Vec<(usize, usize)>> {
 }
 
 /// The cheapest tokens for `data` under the given code lengths (a
-/// shortest path over positions).
+/// shortest path over positions). Pass `lit1_lens == lit0_lens` for
+/// 1-context packing.
 fn optimal(
     data: &[u8],
     found: &[Vec<(usize, usize)>],
-    lit_lens: &[u8],
+    lit0_lens: &[u8],
+    lit1_lens: &[u8],
     dist_lens: &[u8],
 ) -> Vec<Token> {
     let bits = |l: u8| if l == 0 { 16 } else { u64::from(l) };
-    let len_cost = |len: usize| {
-        let k = code_of(&LEN_BASE, len);
-        bits(lit_lens[256 + k]) + u64::from(LEN_EXTRA[k])
-    };
     let dist_cost = |back: usize| {
         let d = code_of(&DIST_BASE, back);
         bits(dist_lens[d]) + u64::from(DIST_EXTRA[d])
@@ -624,13 +861,20 @@ fn optimal(
     let mut cost = vec![0u64; n + 1];
     let mut step = vec![(1usize, 0usize); n];
     for i in (0..n).rev() {
+        let lit_lens = if i > 0 && data[i - 1] >= 0x80 {
+            lit1_lens
+        } else {
+            lit0_lens
+        };
         let mut best = cost[i + 1] + bits(lit_lens[usize::from(data[i])]);
         let mut choice = (1, 0);
         let mut from = 3;
         for &(upto, back) in &found[i] {
             let dc = dist_cost(back);
             for len in from..=upto {
-                let c = cost[i + len] + len_cost(len) + dc;
+                let k = code_of(&LEN_BASE, len);
+                let lc = bits(lit_lens[256 + k]) + u64::from(LEN_EXTRA[k]);
+                let c = cost[i + len] + lc + dc;
                 if c < best {
                     best = c;
                     choice = (len, back);
@@ -663,12 +907,12 @@ pub fn pack(data: &[u8]) -> Vec<u8> {
     let (mut lit_lens, mut dist_lens) = token_lengths(&toks);
     let found = matches(data);
     for _ in 0..3 {
-        toks = optimal(data, &found, &lit_lens, &dist_lens);
+        toks = optimal(data, &found, &lit_lens, &lit_lens, &dist_lens);
         (lit_lens, dist_lens) = token_lengths(&toks);
     }
     let mut out = len_prefix(data.len());
     out.extend(header(&lit_lens, &dist_lens));
-    emit(out, &toks, &lit_lens, &dist_lens)
+    emit(out, data, &toks, &lit_lens, &lit_lens, &dist_lens)
 }
 
 /// `parts` packed against one shared pair of Huffman codes: the shared
@@ -677,22 +921,73 @@ pub fn pack(data: &[u8]) -> Vec<u8> {
 #[must_use]
 pub fn pack_shared(parts: &[&[u8]]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let found: Vec<_> = parts.iter().map(|d| matches(d)).collect();
-    let mut toks: Vec<Vec<Token>> = parts.iter().map(|d| tokens(d)).collect();
+    let toks: Vec<Vec<Token>> = parts.iter().map(|d| tokens(d)).collect();
+    pack_shared_1ctx(parts, &found, toks)
+}
+
+fn pack_shared_1ctx(
+    parts: &[&[u8]],
+    found: &[Vec<Vec<(usize, usize)>>],
+    mut toks: Vec<Vec<Token>>,
+) -> (Vec<u8>, Vec<Vec<u8>>) {
     let (mut lit_lens, mut dist_lens) = token_lengths(toks.iter().flatten());
     for _ in 0..3 {
         toks = parts
             .iter()
-            .zip(&found)
-            .map(|(d, f)| optimal(d, f, &lit_lens, &dist_lens))
+            .zip(found)
+            .map(|(d, f)| optimal(d, f, &lit_lens, &lit_lens, &dist_lens))
             .collect();
         (lit_lens, dist_lens) = token_lengths(toks.iter().flatten());
     }
     let out = parts
         .iter()
         .zip(&toks)
-        .map(|(d, t)| emit(len_prefix(d.len()), t, &lit_lens, &dist_lens))
+        .map(|(d, t)| emit(len_prefix(d.len()), d, t, &lit_lens, &lit_lens, &dist_lens))
         .collect();
     (header(&lit_lens, &dist_lens), out)
+}
+
+/// Like [`pack_shared`], also trying two literal/length Huffman tables split
+/// by whether the preceding output byte had bit 7 set (`prev >= 0x80`, e.g.
+/// LEB128 continuation bytes). Returns whichever of 1-context or 2-context
+/// produces fewer total bytes (header + all parts). A build-time step.
+#[must_use]
+pub fn pack_shared_2ctx(parts: &[&[u8]]) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let found: Vec<_> = parts.iter().map(|d| matches(d)).collect();
+    let init: Vec<Vec<Token>> = parts.iter().map(|d| tokens(d)).collect();
+    let mut toks = init.clone();
+    let (mut lit0_lens, mut lit1_lens, mut dist_lens) = token_lengths_2ctx(parts, &toks);
+    for _ in 0..3 {
+        toks = parts
+            .iter()
+            .zip(&found)
+            .map(|(d, f)| optimal(d, f, &lit0_lens, &lit1_lens, &dist_lens))
+            .collect();
+        (lit0_lens, lit1_lens, dist_lens) = token_lengths_2ctx(parts, &toks);
+    }
+    let hdr2 = header_2ctx(&lit0_lens, &lit1_lens, &dist_lens);
+    let out2: Vec<Vec<u8>> = parts
+        .iter()
+        .zip(&toks)
+        .map(|(d, t)| {
+            emit(
+                len_prefix(d.len()),
+                d,
+                t,
+                &lit0_lens,
+                &lit1_lens,
+                &dist_lens,
+            )
+        })
+        .collect();
+    let (hdr1, out1) = pack_shared_1ctx(parts, &found, init);
+    let size1 = hdr1.len() + out1.iter().map(Vec::len).sum::<usize>();
+    let size2 = hdr2.len() + out2.iter().map(Vec::len).sum::<usize>();
+    if size2 < size1 {
+        (hdr2, out2)
+    } else {
+        (hdr1, out1)
+    }
 }
 
 fn len_prefix(mut n: usize) -> Vec<u8> {
@@ -716,19 +1011,48 @@ fn header(lit_lens: &[u8], dist_lens: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// `out` followed by the bits of `toks`.
-fn emit(out: Vec<u8>, toks: &[Token], lit_lens: &[u8], dist_lens: &[u8]) -> Vec<u8> {
-    let (lit_codes, dist_codes) = (codes(lit_lens), codes(dist_lens));
+/// The 2-context code lengths (`lit0`, `lit1`, `dist`), one nibble each.
+fn header_2ctx(lit0_lens: &[u8], lit1_lens: &[u8], dist_lens: &[u8]) -> Vec<u8> {
+    let all: Vec<u8> = lit0_lens
+        .iter()
+        .chain(lit1_lens)
+        .chain(dist_lens)
+        .copied()
+        .collect();
+    all.chunks(2)
+        .map(|pair| pair[0] | pair.get(1).copied().unwrap_or(0) << 4)
+        .collect()
+}
+
+/// `out` followed by the bits of `toks`. Pass `lit1_lens == lit0_lens` for
+/// 1-context packing.
+fn emit(
+    out: Vec<u8>,
+    data: &[u8],
+    toks: &[Token],
+    lit0_lens: &[u8],
+    lit1_lens: &[u8],
+    dist_lens: &[u8],
+) -> Vec<u8> {
+    let (lit0_codes, lit1_codes, dist_codes) =
+        (codes(lit0_lens), codes(lit1_lens), codes(dist_lens));
     let mut w = BitOut { out, acc: 0, n: 0 };
+    let mut pos = 0usize;
     for t in toks {
+        let (lc, ll) = if pos > 0 && data[pos - 1] >= 0x80 {
+            (&lit1_codes, lit1_lens)
+        } else {
+            (&lit0_codes, lit0_lens)
+        };
         match *t {
             Token::Lit(b) => {
                 let s = usize::from(b);
-                w.code(lit_codes[s], lit_lens[s]);
+                w.code(lc[s], ll[s]);
+                pos += 1;
             }
             Token::Match(len, back) => {
                 let k = code_of(&LEN_BASE, len);
-                w.code(lit_codes[256 + k], lit_lens[256 + k]);
+                w.code(lc[256 + k], ll[256 + k]);
                 w.put(
                     u32::try_from(len - usize::from(LEN_BASE[k])).unwrap_or(0),
                     u32::from(LEN_EXTRA[k]),
@@ -739,6 +1063,7 @@ fn emit(out: Vec<u8>, toks: &[Token], lit_lens: &[u8], dist_lens: &[u8]) -> Vec<
                     u32::try_from(back - usize::from(DIST_BASE[d])).unwrap_or(0),
                     u32::from(DIST_EXTRA[d]),
                 );
+                pos += len;
             }
         }
     }
@@ -751,7 +1076,8 @@ fn emit(out: Vec<u8>, toks: &[Token], lit_lens: &[u8], dist_lens: &[u8]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::{
-        FAST, NLIT, Tables, pack, pack_shared, unpack, unpack_bounded, unpack_shared_bounded,
+        FAST, HEADER, HEADER_2CTX, NLIT, Tables, admit_shared, pack, pack_shared, pack_shared_2ctx,
+        unpack, unpack_bounded, unpack_shared_bounded,
     };
     use crate::DecodeError;
     use alloc::vec::Vec;
@@ -858,6 +1184,116 @@ mod tests {
             }
         }
         assert!(Tables::new(&header[1..]).is_none());
+    }
+
+    #[test]
+    fn shared_2ctx_beats_1ctx_on_leb128_and_round_trips() {
+        // Synthetic LEB128-like stream: low bytes spread over 0..256,
+        // continuation bytes after `>= 0x80` concentrated in `1..=6`.
+        let mut x = 7u32;
+        let mut leb_a = Vec::new();
+        let mut leb_b = Vec::new();
+        for out in [&mut leb_a, &mut leb_b] {
+            for _ in 0..4_000 {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let v = (x >> 16) % 900;
+                if v < 128 {
+                    out.push(u8::try_from(v).unwrap_or(0));
+                } else {
+                    out.push(u8::try_from(v & 0x7f).unwrap_or(0) | 0x80);
+                    out.push(u8::try_from(v >> 7).unwrap_or(0));
+                }
+            }
+        }
+        // Include an edge case with repeated `>= 0x80` matches and empty part.
+        let repeat = b"\x85\x02\x85\x02\x85\x02\x85\x02\x85\x02\x85\x02";
+        let parts: [&[u8]; 4] = [&leb_a, &leb_b, repeat, b""];
+        let (h1, p1) = pack_shared(&parts);
+        let (h2, p2) = pack_shared_2ctx(&parts);
+        assert_eq!(h1.len(), HEADER);
+        assert_eq!(h2.len(), HEADER_2CTX);
+        let size1 = h1.len() + p1.iter().map(Vec::len).sum::<usize>();
+        let size2 = h2.len() + p2.iter().map(Vec::len).sum::<usize>();
+        assert!(size2 < size1, "expected 2ctx ({size2}) < 1ctx ({size1})");
+
+        let tables = Tables::new(&h2);
+        assert!(tables.is_some());
+        let Some(tables) = tables else { return };
+        let t1 = Tables::new(&h1);
+        assert!(t1.is_some());
+        let Some(t1) = t1 else { return };
+        assert!(tables.bytes() > t1.bytes());
+
+        for (p, data) in p2.iter().zip(parts) {
+            let (mut a, mut b, mut c) = (1u64 << 30, 1u64 << 30, 1u64 << 30);
+            assert_eq!(tables.unpack_bounded(p, &mut a).as_deref(), Ok(data));
+            assert_eq!(unpack_shared_bounded(&h2, p, &mut b).as_deref(), Ok(data));
+            assert_eq!(admit_shared(&h2, p, &mut c), Ok(()));
+            assert_eq!(a, b);
+            assert_eq!(a, c);
+            if !data.is_empty() {
+                let mut tight = data.len() as u64 - 1;
+                assert_eq!(
+                    tables.unpack_bounded(p, &mut tight),
+                    Err(DecodeError::TooLarge)
+                );
+                assert_eq!(tight, data.len() as u64 - 1);
+                assert_eq!(admit_shared(&h2, p, &mut tight), Err(DecodeError::TooLarge));
+            }
+            for cut in 0..p.len().min(64) {
+                let _ = tables.unpack_bounded(&p[..cut], &mut u64::MAX.clone());
+            }
+        }
+
+        // Tiny / empty parts fall back to the 1-context header.
+        let (h_small, p_small) = pack_shared_2ctx(&[b"", b"hello"]);
+        assert_eq!(h_small.len(), HEADER);
+        assert_eq!(
+            unpack_shared_bounded(&h_small, &p_small[1], &mut u64::MAX.clone()).as_deref(),
+            Ok(&b"hello"[..])
+        );
+    }
+
+    #[test]
+    fn tables_shared_strings_round_trip_and_charge_budget() {
+        let words = ["self", "__init__", "value", "items", "key"];
+        let mut raw = Vec::new();
+        let mut text_len = 0u16;
+        for w in words {
+            raw.extend_from_slice(w.as_bytes());
+            text_len += u16::try_from(w.len()).unwrap_or(0);
+        }
+        for w in words {
+            raw.push(u8::try_from(w.len()).unwrap_or(0));
+        }
+        raw.extend_from_slice(&text_len.to_le_bytes());
+
+        let (header, packed) = pack_shared(&[b"self value key other", &raw]);
+        let tables = Tables::new_with_strings(&header, &packed[1]);
+        assert!(tables.is_some());
+        let Some(tables) = tables else { return };
+
+        // Tight budget fails with TooLarge without modifying budget.
+        let mut tight = 10u64;
+        assert_eq!(
+            tables.shared_strings(&mut tight).err(),
+            Some(DecodeError::TooLarge)
+        );
+        assert_eq!(tight, 10);
+
+        // Roomy budget succeeds and deducts identically on repeated calls.
+        let (mut b1, mut b2) = (1u64 << 20, 1u64 << 20);
+        let s1 = tables.shared_strings(&mut b1);
+        assert!(s1.is_ok());
+        let Ok(s1) = s1 else { return };
+        assert_eq!(s1.len(), words.len());
+        let s2 = tables.shared_strings(&mut b2);
+        assert!(s2.is_ok());
+        assert_eq!(b1, b2);
+        assert!(b1 < (1u64 << 20));
+
+        // Corrupt strings tail is rejected.
+        assert!(Tables::new_with_strings(&header, &packed[0]).is_none());
     }
 
     #[test]

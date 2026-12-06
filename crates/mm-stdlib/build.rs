@@ -45,9 +45,24 @@ fn main() -> Result<(), String> {
     let shared: Vec<&str> = owned.iter().map(String::as_str).collect();
     let (text, ends) = mm_compile::SharedStrings::build(&shared)
         .ok_or_else(|| String::from("shared strings: more than 64 KiB"))?;
-    fs::write(out_dir.join("strings.txt"), &text).map_err(|e| format!("strings.txt: {e}"))?;
-    fs::write(out_dir.join("string_ends.bin"), &ends)
-        .map_err(|e| format!("string_ends.bin: {e}"))?;
+    // Encode shared strings as `[text_bytes][u8 lengths...][text_len: u16 LE]`
+    // and pack them alongside `section::POOL` against its shared Huffman table
+    // (zero extra header bytes or decoder tables).
+    let strings_raw = if shared.is_empty() {
+        Vec::new()
+    } else {
+        let mut raw = text.as_bytes().to_vec();
+        for s in &shared {
+            raw.push(
+                u8::try_from(s.len())
+                    .map_err(|_| String::from("shared string longer than 255 bytes"))?,
+            );
+        }
+        let text_len = u16::try_from(text.len())
+            .map_err(|_| String::from("shared strings: more than 64 KiB"))?;
+        raw.extend_from_slice(&text_len.to_le_bytes());
+        raw
+    };
     // Each section packed against one set of codes for every module.
     let sections: Vec<[Vec<u8>; COUNT]> = programs
         .iter()
@@ -55,9 +70,27 @@ fn main() -> Result<(), String> {
         .collect();
     let mut packed: Vec<Vec<Vec<u8>>> = vec![Vec::new(); programs.len()];
     let mut headers = Vec::new();
+    let mut packed_strings = Vec::new();
     for k in 0..COUNT {
-        let parts: Vec<&[u8]> = sections.iter().map(|s| s[k].as_slice()).collect();
-        let (header, out) = mm_compile::pack::pack_shared(&parts);
+        let mut parts: Vec<&[u8]> = sections.iter().map(|s| s[k].as_slice()).collect();
+        if k == mm_compile::section::POOL && !strings_raw.is_empty() {
+            parts.push(&strings_raw);
+        }
+        let (header, mut out) = if k == mm_compile::section::INDEX {
+            mm_compile::pack::pack_shared_2ctx(&parts)
+        } else {
+            mm_compile::pack::pack_shared(&parts)
+        };
+        if k == mm_compile::section::POOL && !strings_raw.is_empty() {
+            packed_strings = out.pop().unwrap_or_default();
+            let round = mm_compile::pack::unpack_shared_bounded(&header, &packed_strings, &mut {
+                u64::MAX
+            })
+            .map_err(|e| format!("strings.bin: does not unpack: {e:?}"))?;
+            if round != strings_raw {
+                return Err(String::from("strings.bin: packing does not round-trip"));
+            }
+        }
         let file = format!("section{k}.bin");
         fs::write(out_dir.join(&file), &header).map_err(|e| format!("{file}: {e}"))?;
         headers.push(header);
@@ -65,6 +98,8 @@ fn main() -> Result<(), String> {
             m.push(part);
         }
     }
+    fs::write(out_dir.join("strings.bin"), &packed_strings)
+        .map_err(|e| format!("strings.bin: {e}"))?;
     if programs.is_empty() {
         // No module refers to it.
         table.push_str("#[allow(dead_code, reason = \"no module is enabled\")]\n");
@@ -77,8 +112,7 @@ fn main() -> Result<(), String> {
         );
     }
     table.push_str(
-        "    ],\n    text: include_str!(concat!(env!(\"OUT_DIR\"), \"/strings.txt\")),\n    \
-         ends: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/string_ends.bin\")),\n};\n",
+        "    ],\n    strings: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/strings.bin\")),\n};\n",
     );
     table.push_str("/// Every bundled Python module this build enables.\n");
     table.push_str("#[allow(clippy::unreadable_literal, reason = \"generated\")]\n");
@@ -95,7 +129,7 @@ fn main() -> Result<(), String> {
     for header in &headers {
         hash = fnv1a(hash, &[header]);
     }
-    hash = fnv1a(hash, &[text.as_bytes(), &ends]);
+    hash = fnv1a(hash, &[&packed_strings]);
     for (((name, _), program), parts) in enabled.iter().zip(&programs).zip(&packed) {
         let file = format!("{name}.bin");
         let mut code = Vec::new();
@@ -202,7 +236,10 @@ fn shared_strings(programs: &[Program]) -> Vec<String> {
             *users.entry(s).or_default() += 1;
         }
     }
-    let mut shared: Vec<(String, usize)> = users.into_iter().filter(|&(_, n)| n >= 3).collect();
+    let mut shared: Vec<(String, usize)> = users
+        .into_iter()
+        .filter(|(s, n)| *n >= 3 && u8::try_from(s.len()).is_ok())
+        .collect();
     shared.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     shared.into_iter().map(|(s, _)| s).collect()
 }
