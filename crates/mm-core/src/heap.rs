@@ -1411,6 +1411,20 @@ impl Heap {
             .saturating_sub(self.scratch.load(Ordering::Relaxed) as u64)
     }
 
+    /// Total bytes currently charged against [`HeapConfig::memory_limit`]:
+    /// committed arena bytes, external reservations, mark stack capacity,
+    /// segment metadata, scratch counter overhead and active scratch charges.
+    #[must_use]
+    pub fn total_charged_bytes(&self) -> u64 {
+        self.committed_bytes()
+            .saturating_add(self.external_bytes)
+            .saturating_add(self.mark_stack.capacity() as u64 * 4)
+            .saturating_add(self.words.metadata_bytes())
+            .saturating_add(self.bytes.metadata_bytes())
+            .saturating_add((3 * size_of::<usize>()) as u64)
+            .saturating_add(self.scratch.load(Ordering::Relaxed) as u64)
+    }
+
     /// The ceiling for all scratch owners together, excluding their charges.
     fn scratch_budget(&self) -> u64 {
         self.config

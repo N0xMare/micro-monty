@@ -196,16 +196,17 @@ pub struct Engine {
 const FRESH_COPY: bool = cfg!(not(target_family = "wasm"));
 
 /// A new session's VM as [`mm_engine::Vm::new`] builds it, kept once an
-/// engine has made a second session, for the limits it was built with:
-/// [`Session::new`] then copies it ([`mm_engine::Vm::fork_fresh`]) instead
-/// of building the builtins, type objects and prelude bindings again. The
-/// copy is the session the build makes, byte for byte (its image, heap
-/// addresses, charge and fuel), and shares nothing mutable with the kept
-/// one. An engine's first session builds and keeps nothing, so a process
-/// with one session pays nothing for it. It lives in the engine's
-/// [`ModuleCache`], which its clones and [`Engine::with_limits`] engines
-/// share; an engine without a module cache (`max_bytes` 0) builds every
-/// session.
+/// engine has made a second session: [`Session::new`] then copies it
+/// ([`mm_engine::Vm::fork_idle`]) and retargets its limits
+/// ([`mm_engine::Vm::retarget_fresh`]) instead of building the builtins,
+/// type objects and prelude bindings again. One kept VM serves every
+/// [`Limits`] (any memory limit that fits the fresh heap); the copy is
+/// the session the build makes, byte for byte (its image, heap addresses,
+/// charge and fuel), and shares nothing mutable with the kept one. An
+/// engine's first session builds and keeps nothing, so a process with one
+/// session pays nothing for it. It lives in the engine's [`ModuleCache`],
+/// which its clones and [`Engine::with_limits`] engines share; an engine
+/// without a module cache (`max_bytes` 0) builds every session.
 ///
 /// Native only ([`FRESH_COPY`]): the copy is about 12 KB of code, past what
 /// the wasm size budget has left, and the wasm hosts place one session in
@@ -213,7 +214,7 @@ const FRESH_COPY: bool = cfg!(not(target_family = "wasm"));
 struct FreshVm {
     /// A session was made: the next build is kept.
     seen: AtomicBool,
-    vm: std::sync::Mutex<Option<(Limits, Vm)>>,
+    vm: std::sync::Mutex<Option<Vm>>,
 }
 
 impl fmt::Debug for FreshVm {
@@ -230,7 +231,8 @@ impl FreshVm {
         }
     }
 
-    /// A copy of the new-session VM kept for `limits`, if one is.
+    /// A copy of the new-session VM retargeted to `limits`, if one is kept
+    /// and fits `limits.memory`.
     #[inline(never)]
     fn copy(
         &self,
@@ -244,23 +246,30 @@ impl FreshVm {
             .vm
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &*kept {
-            Some((l, vm)) if *l == limits => Some(Box::new(vm.fork_fresh(cache))),
-            _ => None,
+        let vm = kept.as_ref()?;
+        if vm.heap.total_charged_bytes() > limits.memory {
+            return None;
         }
+        let mut copy = Box::new(vm.fork_idle::<false>(cache));
+        if !copy.retarget_fresh(limits.memory, limits.recursion_depth, limits.fuel) {
+            return None;
+        }
+        Some(copy)
     }
 
     /// After a build: from the engine's second session on, keeps a copy of
-    /// `vm` (as built) for `limits`, without the module cache, which keeps
-    /// it: a copy that held the cache would keep the cache alive forever.
+    /// `vm` (as built), without the module cache, which keeps it: a copy
+    /// that held the cache would keep the cache alive forever.
     #[inline(never)]
-    fn keep(&self, limits: Limits, vm: &Vm) {
+    fn keep(&self, vm: &Vm) {
         if FRESH_COPY && self.seen.swap(true, Ordering::Relaxed) {
-            *self
+            let mut slot = self
                 .vm
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some((limits, vm.fork_fresh(None)));
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if slot.is_none() {
+                *slot = Some(vm.fork_idle::<false>(None));
+            }
         }
     }
 }
@@ -814,6 +823,31 @@ impl fmt::Display for SnapshotError {
 
 impl std::error::Error for SnapshotError {}
 
+/// A restored idle VM kept inside [`SessionTemplate`] on native targets
+/// ([`FRESH_COPY`]) so [`SessionTemplate::instantiate`] and
+/// [`Session::reset_to`] copy the canonical post-restore heap directly
+/// ([`mm_engine::Vm::fork_idle`]) instead of deserializing `image` each time.
+#[cfg(not(target_family = "wasm"))]
+struct TemplateVm {
+    vm: Vm,
+    returns_last_expr: bool,
+    want_value: bool,
+    text_limit: usize,
+    fuel_total: Option<u64>,
+    #[allow(
+        clippy::option_option,
+        reason = "matches Session::next_fuel (None unset, Some(None) unlimited, Some(Some(n)) cap)"
+    )]
+    next_fuel: Option<Option<u64>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl fmt::Debug for TemplateVm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TemplateVm").finish_non_exhaustive()
+    }
+}
+
 /// A session saved after its setup, to start many sessions from
 /// ([Session templates](crate#session-templates)): define host functions, modules and
 /// classes, run a bootstrap cell, then [`SessionTemplate::capture`].
@@ -834,6 +868,11 @@ pub struct SessionTemplate {
     /// what they found then. Bytes that change in memory after that (a
     /// hardware fault) are not detected.
     image: Vec<u8>,
+    /// Canonical post-restore idle VM for `memcpy` instantiation and reset on
+    /// native targets (`None` for stopped images / oversized captures that
+    /// fall back to reading `image`).
+    #[cfg(not(target_family = "wasm"))]
+    cached: Option<Arc<std::sync::Mutex<TemplateVm>>>,
     /// The captured session's counters at its last reset and at the
     /// capture: how far its setup moved them ([`Session::reset_to`]).
     setup: (mm_engine::Counters, mm_engine::Counters),
@@ -871,9 +910,30 @@ impl SessionTemplate {
                 }
             })
             .map_err(|_| SnapshotError::Poisoned)?;
+        let image = session.snapshot()?;
+        #[cfg(not(target_family = "wasm"))]
+        let cached = contain(|| image::read(engine, &image, true))
+            .ok()
+            .and_then(Result::ok)
+            .filter(|img| img.stop.is_empty())
+            .map(|mut img| {
+                // Detach the engine's module cache so `SessionTemplate`
+                // never forms a reference cycle with `ModuleCache`.
+                img.vm.set_module_cache(None);
+                Arc::new(std::sync::Mutex::new(TemplateVm {
+                    vm: img.vm,
+                    returns_last_expr: img.returns_last_expr,
+                    want_value: img.want_value,
+                    text_limit: img.text_limit,
+                    fuel_total: img.fuel_total,
+                    next_fuel: img.next_fuel,
+                }))
+            });
         Ok(SessionTemplate {
             engine: engine.clone(),
-            image: session.snapshot()?,
+            image,
+            #[cfg(not(target_family = "wasm"))]
+            cached,
             setup: (session.reset_mark, session.vm.counters()),
             limits: Some(session.limits()),
         })
@@ -889,10 +949,42 @@ impl SessionTemplate {
     ///
     /// The errors of [`Engine::restore`].
     pub fn from_image(engine: &Engine, image: Vec<u8>) -> Result<SessionTemplate, SnapshotError> {
+        #[cfg(not(target_family = "wasm"))]
+        let cached = {
+            let mut img = contain(|| {
+                let img = image::read(engine, &image, false)?;
+                test_hooks::point("restore");
+                Ok(img)
+            })
+            .unwrap_or_else(|payload| {
+                Err(SnapshotError::Internal {
+                    message: internal_error_message(
+                        payload.as_ref(),
+                        "the image may be sound: keep it",
+                    ),
+                })
+            })?;
+            if img.stop.is_empty() {
+                img.vm.set_module_cache(None);
+                Some(Arc::new(std::sync::Mutex::new(TemplateVm {
+                    vm: img.vm,
+                    returns_last_expr: img.returns_last_expr,
+                    want_value: img.want_value,
+                    text_limit: img.text_limit,
+                    fuel_total: img.fuel_total,
+                    next_fuel: img.next_fuel,
+                })))
+            } else {
+                None
+            }
+        };
+        #[cfg(target_family = "wasm")]
         engine.restore(&image)?;
         Ok(SessionTemplate {
             engine: engine.clone(),
             image,
+            #[cfg(not(target_family = "wasm"))]
+            cached,
             setup: Default::default(),
             limits: None,
         })
@@ -919,6 +1011,53 @@ impl SessionTemplate {
     ///
     /// The errors of [`Engine::restore`].
     pub fn instantiate_with(&self, settings: SessionSettings) -> Result<Session, SnapshotError> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(cached) = &self.cached {
+            return contain(|| {
+                let tv = cached
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut vm = tv.vm.fork_idle::<true>(self.engine.module_cache());
+                let (returns_last_expr, want_value, text_limit, fuel_total, next_fuel) = (
+                    tv.returns_last_expr,
+                    tv.want_value,
+                    tv.text_limit,
+                    tv.fuel_total,
+                    tv.next_fuel,
+                );
+                drop(tv);
+                vm.set_known_modules(mm_stdlib::ALL_MODULES);
+                test_hooks::point("restore");
+                let mut session = Session {
+                    vm,
+                    returns_last_expr,
+                    want_value,
+                    stop: Vec::new(),
+                    stop_charge: None,
+                    text_limit,
+                    text_cut: TextCut::Head,
+                    int_bits_text: false,
+                    cell_fuel: self.engine.config.limits.fuel,
+                    next_fuel,
+                    fuel_total,
+                    poisoned: None,
+                    reset_mark: mm_engine::Counters::default(),
+                    modules: self.engine.modules.clone(),
+                    since: Since::More,
+                };
+                session.reset_mark = session.vm.counters();
+                session.apply(settings);
+                Ok(session)
+            })
+            .unwrap_or_else(|payload| {
+                Err(SnapshotError::Internal {
+                    message: internal_error_message(
+                        payload.as_ref(),
+                        "the image may be sound: keep it",
+                    ),
+                })
+            });
+        }
         self.engine.restore_contained(&self.image, settings, true)
     }
 
@@ -1904,7 +2043,7 @@ impl Session {
                 // Kept from the session, as built and before the settings: a
                 // reference to the `Vm` before it moved in cost a move of it.
                 if let Some(m) = &engine.modules {
-                    m.fresh.keep(limits, &session.vm);
+                    m.fresh.keep(&session.vm);
                 }
                 session.reset_mark = session.vm.counters();
                 session.apply(settings);
@@ -2727,22 +2866,68 @@ impl Session {
         if template.limits.is_some_and(|l| l != limits) {
             return Err(SnapshotError::Mismatch);
         }
-        let engine = template.engine.with_limits(limits);
-        let image =
-            contain(|| image::read(&engine, &template.image, true)).unwrap_or_else(|payload| {
+        #[cfg(not(target_family = "wasm"))]
+        let mut vm = if let Some(cached) = &template.cached
+            && limits.recursion_depth <= template.engine.config.limits.recursion_depth
+            && let Some(forked) = contain(|| {
+                let tv = cached
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if tv.vm.heap.total_charged_bytes() > limits.memory {
+                    return Ok(None);
+                }
+                let mut vm = tv.vm.fork_idle::<true>(None);
+                drop(tv);
+                vm.heap.set_memory_limit(limits.memory);
+                vm.cap_recursion(limits.recursion_depth);
+                Ok(Some(vm))
+            })
+            .unwrap_or_else(|payload| {
                 Err(SnapshotError::Internal {
                     message: internal_error_message(payload.as_ref(), "the session is unchanged"),
                 })
-            })?;
-        if !image.stop.is_empty() {
-            return Err(SnapshotError::Busy);
-        }
-        if !image.vm.adoptable(&self.vm) {
+            })? {
+            forked
+        } else {
+            let engine = template.engine.with_limits(limits);
+            let image = contain(|| image::read(&engine, &template.image, true)).unwrap_or_else(
+                |payload| {
+                    Err(SnapshotError::Internal {
+                        message: internal_error_message(
+                            payload.as_ref(),
+                            "the session is unchanged",
+                        ),
+                    })
+                },
+            )?;
+            if !image.stop.is_empty() {
+                return Err(SnapshotError::Busy);
+            }
+            image.vm
+        };
+        #[cfg(target_family = "wasm")]
+        let mut vm = {
+            let engine = template.engine.with_limits(limits);
+            let image = contain(|| image::read(&engine, &template.image, true)).unwrap_or_else(
+                |payload| {
+                    Err(SnapshotError::Internal {
+                        message: internal_error_message(
+                            payload.as_ref(),
+                            "the session is unchanged",
+                        ),
+                    })
+                },
+            )?;
+            if !image.stop.is_empty() {
+                return Err(SnapshotError::Busy);
+            }
+            image.vm
+        };
+        if !vm.adoptable(&self.vm) {
             return Err(SnapshotError::Mismatch);
         }
         let (from, to) = template.setup;
         let now = self.vm.counters().with_new_phase();
-        let mut vm = image.vm;
         vm.adopt(&mut self.vm, now.advanced(from, to))
             .map_err(|_| SnapshotError::TooLarge)?;
         self.vm = vm;

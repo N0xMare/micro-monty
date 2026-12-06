@@ -1328,7 +1328,7 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
         &["codemode"],
     ),
     // What makes a new session a copy of the engine's kept one: the
-    // engine and its module cache, `Vm::fork_fresh` and the heap's forks.
+    // engine and its module cache, `Vm::fork_idle` and the heap's forks.
     (
         &[
             "crates/micro-monty/src/lib.rs",

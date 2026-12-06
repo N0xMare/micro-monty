@@ -792,3 +792,85 @@ fn a_corrupted_captured_template_is_refused() {
         .instantiate()
         .expect("the template itself is intact");
 }
+
+#[test]
+fn fresh_copy_retargets_across_limits() {
+    use micro_monty::Limits;
+    let base = Engine::new(EngineConfig::new());
+    // Populate `FreshVm` (kept from the 2nd session onward).
+    drop(Session::new(&base).expect("first"));
+    drop(Session::new(&base).expect("second"));
+
+    let make_limits = |memory, recursion_depth, fuel| {
+        let mut l = Limits::default();
+        l.memory = memory;
+        l.recursion_depth = recursion_depth;
+        l.fuel = fuel;
+        l
+    };
+    let variants = [
+        make_limits(2 << 20, 50, Some(500)),
+        make_limits(4 << 20, 200, Some(10_000)),
+        make_limits(8 << 20, 100, None),
+    ];
+    for lim in variants {
+        let e_copy = base.with_limits(lim);
+        let e_fresh = Engine::with_module_cache(EngineConfig::new().with_limits(lim), 0);
+        let mut s_copy = Session::new(&e_copy).expect("copied session");
+        let mut s_fresh = Session::new(&e_fresh).expect("fresh session");
+        let code = e_fresh
+            .compile("x = sum(range(40))\nx", "t.py")
+            .expect("compile");
+        let p_copy = s_copy.start(&code);
+        let p_fresh = s_fresh.start(&code);
+        assert_eq!(p_copy, p_fresh, "progress must match for limits {lim:?}");
+        assert_eq!(
+            s_copy.snapshot().expect("snap copy"),
+            s_fresh.snapshot().expect("snap fresh"),
+            "post-cell snapshot must match byte-for-byte for limits {lim:?}"
+        );
+    }
+
+    // Too-small memory limit must still fail cleanly with MemoryError.
+    let tiny = base.with_limits(make_limits(1024, 100, None));
+    assert!(Session::new(&tiny).is_err(), "tiny memory limit must fail");
+}
+
+#[test]
+fn template_fork_idle_matches_checked_restore() {
+    let e = engine();
+    let mut s = Session::new(&e).expect("session");
+    assert!(run_to_end(
+        &mut s,
+        &e,
+        "import json, re\nDATA = json.loads('[1, 2, 3]')\nPAT = re.compile(r'\\d+')\ndef f(x):\n    return sum(DATA) + len(PAT.findall(x))\n",
+        "setup.py"
+    ));
+    let t_cap = SessionTemplate::capture(&e, &mut s).expect("capture");
+    let t_img = SessionTemplate::from_image(&e, t_cap.image().to_vec()).expect("from_image");
+
+    let code = e.compile("f('a1b22c333')", "cell.py").expect("compile");
+    let mut s_checked = e.restore(t_cap.image()).expect("checked restore");
+    let mut s_cap = t_cap.instantiate().expect("instantiate capture");
+    let mut s_img = t_img.instantiate().expect("instantiate from_image");
+
+    let p_checked = s_checked.start(&code);
+    assert_eq!(s_cap.start(&code), p_checked);
+    assert_eq!(s_img.start(&code), p_checked);
+    assert_eq!(
+        s_cap.snapshot().expect("snap cap"),
+        s_checked.snapshot().expect("snap checked")
+    );
+    assert_eq!(
+        s_img.snapshot().expect("snap img"),
+        s_checked.snapshot().expect("snap checked")
+    );
+
+    // Mutate `s_cap`, then `reset_to` both templates and verify clean state.
+    assert!(run_to_end(&mut s_cap, &e, "DATA.append(99)", "mut.py"));
+    s_cap.reset_to(&t_cap).expect("reset_to capture");
+    assert_eq!(s_cap.start(&code), p_checked);
+    assert!(run_to_end(&mut s_cap, &e, "DATA.append(99)", "mut2.py"));
+    s_cap.reset_to(&t_img).expect("reset_to from_image");
+    assert_eq!(s_cap.start(&code), p_checked);
+}

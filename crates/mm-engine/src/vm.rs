@@ -627,6 +627,7 @@ pub enum Stream {
 }
 
 /// A source file, for tracebacks.
+#[derive(Clone)]
 pub(crate) struct Source {
     pub name: String,
     pub text: String,
@@ -1754,19 +1755,22 @@ impl Vm {
         Ok(vm)
     }
 
-    /// A copy of this session as [`Vm::new`] left it, independent of it: the
-    /// heap's objects at the same addresses, the same tables, counters and
-    /// buffer capacities, so the copy runs, allocates, collects, burns fuel,
-    /// is charged and snapshots exactly as a session [`Vm::new`] built with
-    /// this one's config would. Only for a `Vm` that has run nothing and
-    /// has no host settings: the parts a new one leaves empty are made
-    /// empty (debug builds check that they are). The park flag is a new
-    /// one, and the loaded code objects are copies, owned alone as a
-    /// build's are. The copy takes `module_cache` in place of this one's:
-    /// a kept VM holds none, since the cache that keeps it would then
-    /// hold itself and never be freed.
+    /// An independent copy of an idle session (either freshly built by
+    /// [`Vm::new`] or restored from a between-cells snapshot): the heap's
+    /// objects at the same addresses, the same tables, counters and buffer
+    /// capacities, so the copy runs, allocates, collects, burns fuel, is
+    /// charged and snapshots identically to the source VM. Only for an idle
+    /// `Vm` with no host callbacks: the parts an idle VM leaves empty are
+    /// made empty (debug builds check that they are). The park flag is a new
+    /// one, and loaded code objects are cloned individually so code
+    /// reclamation retains sole `Arc` ownership. The copy takes `module_cache`
+    /// in place of this one's so a kept VM never forms a reference cycle with
+    /// the cache that stores it.
     #[must_use]
-    pub fn fork_fresh(&self, module_cache: Option<Arc<dyn ModuleCache>>) -> Vm {
+    pub fn fork_idle<const WITH_SOURCES: bool>(
+        &self,
+        module_cache: Option<Arc<dyn ModuleCache>>,
+    ) -> Vm {
         use mm_core::copy_vec;
         let Vm {
             heap,
@@ -1977,7 +1981,9 @@ impl Vm {
                 globals: *globals,
                 builtins: *builtins,
                 prelude_globals: *prelude_globals,
-                sources: {
+                sources: if WITH_SOURCES {
+                    sources.clone()
+                } else {
                     debug_assert!(sources.is_empty());
                     Vec::with_capacity(sources.capacity())
                 },
@@ -2137,6 +2143,33 @@ impl Vm {
         }
     }
 
+    /// Retargets a freshly forked VM ([`Vm::fork_idle`] of a [`Vm::new`] VM)
+    /// to new limits without rebuilding builtins, types or prelude bindings.
+    /// Returns `false` if the new `memory_limit` is too small for the initial
+    /// heap and fixed reservations (caller should fall back to [`Vm::new`]).
+    pub fn retarget_fresh(
+        &mut self,
+        memory_limit: u64,
+        recursion_limit: u32,
+        fuel: Option<u64>,
+    ) -> bool {
+        if self.heap.total_charged_bytes() > memory_limit {
+            return false;
+        }
+        self.heap.set_memory_limit(memory_limit);
+        self.limits.recursion_limit = recursion_limit;
+        self.limits.recursion_ceiling = recursion_limit;
+        self.limits.fuel = fuel;
+        self.limits.fuel_overdraft = 0;
+        self.limits.ticks = TICKS;
+        self.limits.tick_period = TICKS;
+        self.limits.tick_spare = 0;
+        self.limits.sp_phase = 0;
+        self.limits.tick_epoch = 0;
+        self.reset_ticks();
+        true
+    }
+
     fn init(&mut self) -> Result<(), Raised> {
         // The builtins and the prelude intern 199 strings [M]. The room is
         // for what follows them without a rehash: a setup's or a first
@@ -2154,7 +2187,9 @@ impl Vm {
             }?;
             self.code.types.push(Value::from_ref(r, ty::TYPE as u8));
         }
-        self.code.builtins = self.new_dict_hot()?;
+        // Room for the ~140 builtin functions, types and constants installed
+        // below, avoiding 4-5 dynamic growths/rehashes on cold startup.
+        self.code.builtins = self.new_dict_indexed(256)?;
         crate::builtins::install(self)?;
         self.fresh_globals()?;
         self.code.shapes.push(crate::class::Shape::default());
