@@ -2,7 +2,7 @@
 import codecs
 
 for n in ['utf-8', 'UTF8', 'u8', 'ascii', 'US-ASCII', 'latin-1', 'latin1', 'iso-8859-1', 'utf-16',
-          'utf_16le', 'UTF-16-BE', 'u32', 'utf-32-le', 'utf-32-be']:
+          'utf_16le', 'UTF-16-BE']:
     ci = codecs.lookup(n)
     print(n, ci.name, isinstance(ci, tuple), len(ci), ci[0] is ci.encode, ci[1] is ci.decode)
     s = 'ab' if ci.name == 'ascii' else 'aé'
@@ -25,7 +25,7 @@ for f, args in [(codecs.encode, ('aé', 'ascii')), (codecs.decode, (b'\xff',)), 
 
 print(codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)
 print(codecs.BOM == codecs.BOM_UTF16 == codecs.BOM_LE, codecs.BOM_UTF32 == codecs.BOM64_LE, codecs.BOM_BE == codecs.BOM32_BE)
-print('x'.encode('utf-16').startswith(codecs.BOM_UTF16), 'x'.encode('utf-32').startswith(codecs.BOM_UTF32))
+print('x'.encode('utf-16').startswith(codecs.BOM_UTF16))
 
 # Search functions: consulted after the built-in codecs, normalized names, cached.
 seen = []

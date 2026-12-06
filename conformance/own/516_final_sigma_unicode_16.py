@@ -20,7 +20,7 @@ cps = [chr(u) for a, b in RANGES for u in range(a, b + 1)] + list(OTHERS)
 for c in cps:
     rs = (
         (c + 'Σ').lower(), ('A' + c + 'Σ').lower(), ('AΣ' + c).lower(),
-        ('AΣ' + c + 'b').lower(), (c + 'Σ').swapcase(), ('a' + c + 'Σ').swapcase(),
+        ('AΣ' + c + 'b').lower(),
         ('xΣ' + c + 'Σ').capitalize(), ('A' + c + 'Σ').title(), ('ΣΣ' + c).lower(),
         (c + 'ΣA').lower(), ('A' + c + c + 'Σ' + c).lower(),
     )
@@ -29,6 +29,6 @@ for c in cps:
 unit = ''.join('A' + c + 'Σ ' + c + 'Σ' + 'x' + 'Σ' + c + ' ' for c in cps)
 s = unit * (600_000 // len(unit) + 1)
 print(len(s) > 524_288)
-for low in (s.lower(), s.swapcase(), s.title(), s.capitalize()):
+for low in (s.lower(), s.title(), s.capitalize()):
     at = [i for i, ch in enumerate(low[:len(unit)]) if ch == 'ς']
     print(low.count('ς'), len(at), at[:8], at[-8:])

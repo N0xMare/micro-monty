@@ -1658,7 +1658,7 @@ class UserString:
 
 _USERSTRING_WRAP = frozenset((
     'capitalize', 'casefold', 'center', 'expandtabs', 'ljust', 'lower', 'lstrip', 'removeprefix',
-    'removesuffix', 'replace', 'rjust', 'rstrip', 'strip', 'swapcase', 'title', 'translate', 'upper',
+    'removesuffix', 'replace', 'rjust', 'rstrip', 'strip', 'title', 'translate', 'upper',
     'zfill'))
 
 

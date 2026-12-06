@@ -8,18 +8,18 @@
 import zlib
 
 c = chr(0x295)
-print(c.islower(), c.isupper(), c.istitle(), ascii(c.upper()), ascii(c.swapcase()))
-print(("a" + c).islower(), (c + "B").istitle(), ascii(("x" + c + "y").title()))
+print(c.islower(), c.isupper(), ascii(c.upper()))
+print(("a" + c).islower(), ascii(("x" + c + "y").title()))
 
 new = "\ua7ce\ua7cf\ua7d2\ua7d3\ua7d4\ua7d5\ua7f1\U00016ea0\U00016ebb"
 print(ascii(new.upper()), ascii(new.lower()), ascii(new.casefold()))
-print(ascii(new.title()), ascii(new.swapcase()), ascii(new.capitalize()))
+print(ascii(new.title()), ascii(new.capitalize()))
 print([ch.islower() for ch in new], [ch.isupper() for ch in new])
-print(("Ab" + new).istitle(), (new + "a").islower(), (new + "A").isupper())
+print((new + "a").islower(), (new + "A").isupper())
 
 new18 = "\u0277\u027c\uab4b\uab4c\u0558\u058b\u209d\ua7dd\ua7e2\uab6c\U000107bb\U0001d6a6\U0001df1f\U0001df40\U0001df90\U0001dfcd"
 print(ascii(new18.upper()), ascii(new18.lower()), ascii(new18.casefold()))
-print(ascii(new18.title()), ascii(new18.swapcase()), ascii(new18.capitalize()))
+print(ascii(new18.title()), ascii(new18.capitalize()))
 print([ch.islower() for ch in new18], [ch.isupper() for ch in new18])
 
 print([hex(cp) for cp in range(0xFE70, 0xFE80) if chr(cp).isidentifier()])
@@ -34,7 +34,7 @@ out = []
 for block in blocks:
     for cp in block:
         ch = chr(cp)
-        out.append((cp, ch.islower(), ch.isupper(), ch.istitle(), ch.isalpha(),
+        out.append((cp, ch.islower(), ch.isupper(), ch.isalpha(),
                     ch.isidentifier(), ch.lower(), ch.upper(), ch.title(),
-                    ch.casefold(), ch.swapcase()))
+                    ch.casefold()))
 print(len(out), zlib.crc32(ascii(out).encode()))

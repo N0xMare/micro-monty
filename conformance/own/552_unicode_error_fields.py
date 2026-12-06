@@ -66,11 +66,6 @@ for name, data, enc in (
     ('utf-16 lone high', b'a\x00\x00\xd8b\x00', 'utf-16-le'),
     ('utf-16 lone low', b'a\x00\x00\xdcb\x00', 'utf-16-le'),
     ('utf-16 high at end', b'a\x00\x00\xd8', 'utf-16-le'),
-    ('utf-32 short', b'a\x00\x00\x00b\x00', 'utf-32-le'),
-    ('utf-32 range', b'a\x00\x00\x00\x00\x00\x11\x00', 'utf-32-le'),
-    ('utf-32 surrogate', b'\x00\xd8\x00\x00', 'utf-32-le'),
-    ('utf-32 BOM', b'\xff\xfe\x00\x00a\x00\x00\x00b\x00', 'utf-32'),
-    ('utf-32-be range', b'\x00\x00\x00a\x00\x11\x00\x00', 'utf-32-be'),
 ):
     e = catch(lambda: data.decode(enc))
     print('decode', name, fields(e), kinds(e))

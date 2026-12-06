@@ -85,7 +85,7 @@ class BB2(int):
     def __bool__(self): log.append('bool'); return True
 class L:
     def __len__(self): log.append('len'); return 0
-for s in ('a\nb', b'a\nb', bytearray(b'a\nb')):
+for s in ('a\nb',):
     t('splitlines ' + type(s).__name__, lambda: (s.splitlines(BB2(0)), s.splitlines(keepends=L()), s.splitlines(True)))
 class BSr(bytes):
     def __repr__(self): return 'BSr-repr'

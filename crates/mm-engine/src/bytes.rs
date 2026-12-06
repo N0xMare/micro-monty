@@ -48,13 +48,9 @@ pub(crate) enum Codec {
     Utf8Sig,
     Ascii,
     Latin1,
-    /// UTF-16 or UTF-32 (`wide`): `be` for big-endian, `bom` for the bare
-    /// name (a BOM written on encode, read on decode).
+    /// UTF-16: `be` for big-endian, `bom` for the bare name (a BOM written
+    /// on encode, read on decode).
     Utf16 {
-        be: bool,
-        bom: bool,
-    },
-    Utf32 {
         be: bool,
         bom: bool,
     },
@@ -69,13 +65,11 @@ impl Codec {
             Codec::Latin1 => "latin-1",
             Codec::Utf16 { be: false, .. } => "utf-16-le",
             Codec::Utf16 { be: true, .. } => "utf-16-be",
-            Codec::Utf32 { be: false, .. } => "utf-32-le",
-            Codec::Utf32 { be: true, .. } => "utf-32-be",
         }
     }
 
-    /// The codec and BOM length a decode of `data` uses: the bare UTF-16/32
-    /// names read a BOM of either order.
+    /// The codec and BOM length a decode of `data` uses: the bare UTF-16
+    /// name reads a BOM of either order.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn with_bom(self, data: &[u8]) -> (Self, usize) {
         match self {
@@ -87,14 +81,6 @@ impl Codec {
                 2,
             ),
             Codec::Utf16 { bom: true, .. } if data.starts_with(&[0xFF, 0xFE]) => (self, 2),
-            Codec::Utf32 { bom: true, .. } if data.starts_with(&[0, 0, 0xFE, 0xFF]) => (
-                Codec::Utf32 {
-                    be: true,
-                    bom: true,
-                },
-                4,
-            ),
-            Codec::Utf32 { bom: true, .. } if data.starts_with(&[0xFF, 0xFE, 0, 0]) => (self, 4),
             Codec::Utf8Sig => (Codec::Utf8, if data.starts_with(BOM_UTF8) { 3 } else { 0 }),
             c => (c, 0),
         }
@@ -104,7 +90,7 @@ impl Codec {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn decode_run(self, data: &[u8]) -> (usize, usize, &'static str) {
         match self {
-            Self::Latin1 | Self::Utf16 { .. } | Self::Utf32 { .. } => (data.len(), 0, ""),
+            Self::Latin1 | Self::Utf16 { .. } => (data.len(), 0, ""),
             Self::Ascii => match data.iter().position(|&b| b >= 0x80) {
                 None => (data.len(), 0, ""),
                 Some(k) => (k, 1, "ordinal not in range(128)"),
@@ -223,11 +209,11 @@ iso646_us iso_646.irv_1991 iso_ir_6|\
 latin_1 latin1 iso8859_1 8859 cp819 l1 latin csisolatin1 ibm819 iso8859 iso_8859_1 \
 iso_8859_1_1987 iso_ir_100|\
 utf_16 utf16 u16|utf_16_le utf_16le unicodelittleunmarked|utf_16_be utf_16be unicodebigunmarked|\
-utf_32 utf32 u32|utf_32_le utf_32le|utf_32_be utf_32be|utf_8_sig";
+utf_8_sig";
 
 const BOM_UTF8: &[u8] = b"\xef\xbb\xbf";
 
-const CODECS: [Codec; 10] = [
+const CODECS: [Codec; 7] = [
     Codec::Utf8,
     Codec::Ascii,
     Codec::Latin1,
@@ -240,18 +226,6 @@ const CODECS: [Codec; 10] = [
         bom: false,
     },
     Codec::Utf16 {
-        be: true,
-        bom: false,
-    },
-    Codec::Utf32 {
-        be: false,
-        bom: true,
-    },
-    Codec::Utf32 {
-        be: false,
-        bom: false,
-    },
-    Codec::Utf32 {
         be: true,
         bom: false,
     },
@@ -271,7 +245,7 @@ fn codec_alias(n: &[u8], aliases_only: bool) -> Option<Codec> {
     })
 }
 
-/// The UTF-16 or UTF-32 length of `s` with `c`'s BOM, `None` on overflow.
+/// The UTF-16 length of `s` with `c`'s BOM, `None` on overflow.
 #[cfg_attr(mm_shipped, optimize(size))]
 fn wide_len(s: &str, c: Codec) -> Option<usize> {
     match c {
@@ -281,80 +255,42 @@ fn wide_len(s: &str, c: Codec) -> Option<usize> {
             .sum::<usize>()
             .checked_add(usize::from(bom))?
             .checked_mul(2),
-        Codec::Utf32 { bom, .. } => crate::text::char_len(s)
-            .checked_add(usize::from(bom))?
-            .checked_mul(4),
         _ => Some(0),
     }
 }
 
-/// Writes the UTF-16 or UTF-32 bytes of `s` into `out`, sized by
-/// [`wide_len`] (they cannot fail: no lone surrogates).
+/// Writes the UTF-16 bytes of `s` into `out`, sized by [`wide_len`]
+/// (cannot fail: no lone surrogates).
 #[cfg_attr(mm_shipped, optimize(size))]
 fn encode_wide(s: &str, c: Codec, out: &mut [u8]) {
-    let (be, bom, wide) = match c {
-        Codec::Utf16 { be, bom } => (be, bom, false),
-        Codec::Utf32 { be, bom } => (be, bom, true),
-        _ => return,
+    let Codec::Utf16 { be, bom } = c else {
+        return;
     };
     let mut at = 0;
-    let mut unit = |u: u32| {
-        if wide {
-            let b = if be { u.to_be_bytes() } else { u.to_le_bytes() };
-            if let Some(dst) = out.get_mut(at..at + 4) {
-                dst.copy_from_slice(&b);
-            }
-            at += 4;
-        } else {
-            let u = u as u16;
-            let b = if be { u.to_be_bytes() } else { u.to_le_bytes() };
-            if let Some(dst) = out.get_mut(at..at + 2) {
-                dst.copy_from_slice(&b);
-            }
-            at += 2;
+    let mut unit = |u: u16| {
+        let b = if be { u.to_be_bytes() } else { u.to_le_bytes() };
+        if let Some(dst) = out.get_mut(at..at + 2) {
+            dst.copy_from_slice(&b);
         }
+        at += 2;
     };
     if bom {
         unit(0xFEFF);
     }
     for ch in s.chars() {
-        if wide {
-            unit(ch as u32);
-        } else {
-            let mut buf = [0u16; 2];
-            for u in ch.encode_utf16(&mut buf) {
-                unit(u32::from(*u));
-            }
+        let mut buf = [0u16; 2];
+        for u in ch.encode_utf16(&mut buf) {
+            unit(*u);
         }
     }
 }
 
-/// The next step of a UTF-16/UTF-32 decode at `i`: `Ok((char, len))` or
+/// The next step of a UTF-16 decode at `i`: `Ok((char, len))` or
 /// `Err((bad_len, reason))`.
 #[cfg_attr(mm_shipped, optimize(size))]
 fn wide_step(data: &[u8], i: usize, c: Codec) -> Result<(char, usize), (usize, &'static str)> {
     let rest = &data[i..];
     match c {
-        Codec::Utf32 { be, .. } => {
-            if rest.len() < 4 {
-                return Err((rest.len(), "truncated data"));
-            }
-            let b = [rest[0], rest[1], rest[2], rest[3]];
-            let u = if be {
-                u32::from_be_bytes(b)
-            } else {
-                u32::from_le_bytes(b)
-            };
-            if (0xD800..0xE000).contains(&u) {
-                return Err((
-                    4,
-                    "code point in surrogate code point range(0xd800, 0xe000)",
-                ));
-            }
-            char::from_u32(u)
-                .map(|ch| (ch, 4))
-                .ok_or((4, "code point not in range(0x110000)"))
-        }
         Codec::Utf16 { be, .. } => {
             let unit = |k: usize| {
                 let b = [rest[k], rest[k + 1]];
@@ -731,7 +667,7 @@ impl Vm {
             }
             Codec::Ascii => 0x80,
             Codec::Latin1 => 0x100,
-            Codec::Utf16 { .. } | Codec::Utf32 { .. } => 0x11_0000,
+            Codec::Utf16 { .. } => 0x11_0000,
         };
         let n = self.str_bytes(source).len();
         if n == 0 {
@@ -1325,11 +1261,6 @@ pub(crate) fn index(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn rindex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    search(vm, &a, "rindex", found::INDEX, true)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn count(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     search(vm, &a, "count", found::COUNT, false)
 }
@@ -1637,21 +1568,6 @@ pub(crate) fn lower(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn swapcase(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    map_bytes(vm, &a, "swapcase", 2)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn capitalize(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    map_bytes(vm, &a, "capitalize", 3)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn title(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    map_bytes(vm, &a, "title", 4)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
 fn pred(vm: &mut Vm, a: &CallArgs, name: &str, p: u64) -> Result<Value, Raised> {
     let s = this_value(vm, a, name)?;
     let n = vm.bytes_data(s).len();
@@ -1684,26 +1600,6 @@ pub(crate) fn isdigit(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn isspace(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isspace", pred::SPACE)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn islower(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "islower", pred::LOWER)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn isupper(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isupper", pred::UPPER)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn istitle(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "istitle", pred::TITLE)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
 fn fill_arg(vm: &mut Vm, v: Value, name: &str) -> Result<u8, Raised> {
     if v == Value::UNDEFINED {
         return Ok(b' ');
@@ -1730,10 +1626,10 @@ fn fill_arg(vm: &mut Vm, v: Value, name: &str) -> Result<u8, Raised> {
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
-fn pad_impl(vm: &mut Vm, a: &CallArgs, name: &str, align: u8) -> Result<Value, Raised> {
-    let s = this_value(vm, a, name)?;
-    let w = vm.int_arg(vm.arg_o(a, 1), "width")?;
-    let fill = fill_arg(vm, vm.arg_o(a, 2), name)?;
+pub(crate) fn ljust(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    let s = this_value(vm, &a, "ljust")?;
+    let w = vm.int_arg(vm.arg_o(&a, 1), "width")?;
+    let fill = fill_arg(vm, vm.arg_o(&a, 2), "ljust")?;
     let w = usize::try_from(w.max(0)).unwrap_or(usize::MAX);
     let len = vm.bytes_data(s).len();
     if w <= len {
@@ -1742,80 +1638,8 @@ fn pad_impl(vm: &mut Vm, a: &CallArgs, name: &str, align: u8) -> Result<Value, R
     if w > (1 << 30) || !vm.heap.would_fit(w as u64) {
         return Err(vm.err(T::MemoryError, ""));
     }
-    let total = w - len;
-    let left = match align {
-        b'<' => 0,
-        b'>' => total,
-        // CPython's centering: the extra fill goes left when the width is odd.
-        _ => total / 2 + (total & w & 1),
-    };
-    let parts = [
-        Part::Fill(fill, left),
-        Part::Copy(s, 0, len),
-        Part::Fill(fill, total - left),
-    ];
+    let parts = [Part::Copy(s, 0, len), Part::Fill(fill, w - len)];
     vm.build_like(s, w, &parts)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn center(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pad_impl(vm, &a, "center", b'^')
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn ljust(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pad_impl(vm, &a, "ljust", b'<')
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn rjust(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pad_impl(vm, &a, "rjust", b'>')
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn zfill(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let source = this_value(vm, &a, "zfill")?;
-    let w = vm.int_arg(vm.arg_o(&a, 1), "width")?;
-    let w = usize::try_from(w.max(0)).unwrap_or(usize::MAX);
-    let len = vm.bytes_data(source).len();
-    if w <= len {
-        return vm.bytes_slice(source, 0, len);
-    }
-    if w > (1 << 30) || !vm.heap.would_fit(w as u64) {
-        return Err(vm.err(T::MemoryError, ""));
-    }
-    let fill = w - len;
-    let sign = match vm.bytes_data(source).first() {
-        Some(&c @ (b'+' | b'-')) => [c],
-        _ => [0],
-    };
-    let k = usize::from(sign[0] != 0);
-    let parts = [
-        Part::Lit(&sign[..k]),
-        Part::Fill(b'0', fill),
-        Part::Copy(source, k, len),
-    ];
-    vm.build_like(source, w, &parts)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn removeprefix(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let source = this_value(vm, &a, "removeprefix")?;
-    let p = vm.need_bytes(vm.arg_o(&a, 1))?;
-    vm.burn_bytes(vm.bytes_data(p).len());
-    let s = vm.bytes_data(source);
-    let out = s.strip_prefix(vm.bytes_data(p)).unwrap_or(s);
-    vm.bytes_slice(source, s.len() - out.len(), s.len())
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn removesuffix(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let source = this_value(vm, &a, "removesuffix")?;
-    let p = vm.need_bytes(vm.arg_o(&a, 1))?;
-    vm.burn_bytes(vm.bytes_data(p).len());
-    let s = vm.bytes_data(source);
-    let out = s.strip_suffix(vm.bytes_data(p)).unwrap_or(s);
-    vm.bytes_slice(source, 0, out.len())
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -1880,21 +1704,6 @@ pub(crate) fn partition(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn rpartition(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     partition_impl(vm, &a, "rpartition", true)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn splitlines(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let source = this_value(vm, &a, "splitlines")?;
-    let keep = vm.arg_o(&a, 1);
-    if vm.uflags(keep) & (crate::class::f::BOOL | crate::class::f::LEN) != 0 {
-        // `keepends`'s own `__bool__` or `__len__`: the prelude twin.
-        return Err(vm.need_py());
-    }
-    let keep = opt(keep).is_some_and(|v| vm.truthy(v));
-    let len = vm.bytes_data(source).len();
-    let mut j = Job::new(job::SPLIT, source, 0, len, 0);
-    (j.w[W_A], j.w[W_A + 2]) = (cut::LINES, u64::from(keep));
-    vm.job_run(j)
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -2049,59 +1858,6 @@ pub(crate) fn translate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.job_run(j)
 }
 
-/// `bytes.maketrans(frm, to)` (static in CPython; bound to the type here).
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn maketrans(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (f, t) = (
-        vm.need_bytes(vm.arg_o(&a, 1))?,
-        vm.need_bytes(vm.arg_o(&a, 2))?,
-    );
-    // Both arguments are read.
-    vm.burn_bytes(vm.bytes_data(f).len() + vm.bytes_data(t).len());
-    let (f, t) = (vm.bytes_data(f), vm.bytes_data(t));
-    if f.len() != t.len() {
-        return Err(vm.err(T::ValueError, "maketrans arguments must have same length"));
-    }
-    let mut tab = [0u8; 256];
-    for (i, b) in tab.iter_mut().enumerate() {
-        *b = i as u8;
-    }
-    for (&x, &y) in f.iter().zip(t) {
-        tab[x as usize] = y;
-    }
-    vm.new_bytes(&tab)
-}
-
-/// `bytes.expandtabs(tabsize=8)`: columns count bytes, as in CPython.
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn expandtabs(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let source = this_value(vm, &a, "expandtabs")?;
-    let size = match given(vm.arg_o(&a, 1)) {
-        None => 8,
-        Some(v) => {
-            let n = if Vm::is_heap_int(vm.unbx(v)) {
-                None
-            } else {
-                Some(vm.int_arg(v, "tabsize")?).filter(|n| i32::try_from(*n).is_ok())
-            };
-            let Some(n) = n else {
-                return Err(vm.err(T::OverflowError, "Python int too large to convert to C int"));
-            };
-            n
-        }
-    };
-    let n = vm.bytes_data(source).len();
-    let res = if Vm::is_bytearray(source) {
-        R_BYTEARRAY
-    } else {
-        R_BYTES
-    };
-    // One pass for the length, one to write.
-    let mut j = Job::new(job::TABS, source, 0, n, res);
-    j.w[W_A] = size as u64;
-    vm.job_run(j)
-}
-
 // ------------------------------------------------- chunked byte operations
 
 /// Progress words of a [`Job`] (its `nstep::STEPS` layout adds the
@@ -2140,7 +1896,6 @@ pub mod job {
     pub const FROMHEX: u8 = 16;
     pub const DECODE: u8 = 17;
     pub const ENCODE: u8 = 18;
-    pub const TABS: u8 = 19;
     /// A bytearray's extended slice assigned or deleted, in place.
     pub const SET_STRIDE: u8 = 20;
     pub const DEL_STRIDE: u8 = 21;
@@ -2572,32 +2327,6 @@ impl Out {
         self.put(vm, &[c])
     }
 
-    /// `n` bytes `c`, at memset speed.
-    #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn fill(&mut self, vm: &mut Vm, c: u8, n: usize) -> Result<(), Raised> {
-        let Some(b) = self.blk else {
-            self.at += n;
-            return Ok(());
-        };
-        self.flush(vm)?;
-        let ok = vm
-            .heap
-            .bytes_mut(b)
-            .ok()
-            .and_then(|d| d.get_mut(self.at..self.at.checked_add(n)?))
-            .map(|d| d.fill(c))
-            .is_some();
-        if !ok {
-            return Err(vm.bad_step());
-        }
-        self.at += n;
-        if c.is_ascii() {
-            self.chars += n;
-        }
-        Ok(())
-    }
-
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn char(&mut self, vm: &mut Vm, ch: char) -> Result<(), Raised> {
@@ -2742,7 +2471,7 @@ impl Vm {
             job::REPLACE => self.job_replace(j, start),
             job::REPEAT => self.job_repeat(j, start),
             job::STRIDE => self.job_stride(j, start),
-            job::MAP..=job::TABS => self.job_fill(j, start),
+            job::MAP..=job::ENCODE => self.job_fill(j, start),
             job::SET_STRIDE | job::DEL_STRIDE => self.ba_stride_step(j, start),
             job::STRIP => self.job_strip(j, start),
             #[cfg(feature = "hashlib")]
@@ -2891,58 +2620,17 @@ pub(crate) mod pred {
     pub const ALPHA: u64 = 1;
     pub const ALNUM: u64 = 2;
     pub const DIGIT: u64 = 3;
-    pub const SPACE: u64 = 4;
-    pub const LOWER: u64 = 5;
-    pub const UPPER: u64 = 6;
-    pub const TITLE: u64 = 7;
 }
 
-/// Feeds `d` to predicate `p` (carry `acc`): its value once `d` decides it.
+/// Feeds `d` to predicate `p`: its value once `d` decides it.
 #[cfg_attr(mm_shipped, optimize(size))]
-fn pred_feed(p: u64, acc: &mut u64, d: &[u8]) -> Option<bool> {
+fn pred_feed(p: u64, d: &[u8]) -> Option<bool> {
     let all = |f: fn(&u8) -> bool| (!d.iter().all(f)).then_some(false);
     match p {
         pred::ASCII => (!d.is_ascii()).then_some(false),
         pred::ALPHA => all(u8::is_ascii_alphabetic),
         pred::ALNUM => all(u8::is_ascii_alphanumeric),
-        pred::DIGIT => all(u8::is_ascii_digit),
-        pred::SPACE => all(|c| is_space(*c)),
-        pred::LOWER | pred::UPPER => {
-            type Is = fn(&u8) -> bool;
-            let (yes, no): (Is, Is) = if p == pred::LOWER {
-                (u8::is_ascii_lowercase, u8::is_ascii_uppercase)
-            } else {
-                (u8::is_ascii_uppercase, u8::is_ascii_lowercase)
-            };
-            if d.iter().any(no) {
-                return Some(false);
-            }
-            if d.iter().any(yes) {
-                *acc = 1;
-            }
-            None
-        }
-        _ => {
-            // Bit 0: a cased byte seen; bit 1: the last byte was cased.
-            let (mut cased, mut prev) = (*acc & 1 != 0, *acc & 2 != 0);
-            for &c in d {
-                if c.is_ascii_uppercase() {
-                    if prev {
-                        return Some(false);
-                    }
-                    (prev, cased) = (true, true);
-                } else if c.is_ascii_lowercase() {
-                    if !prev {
-                        return Some(false);
-                    }
-                    (prev, cased) = (true, true);
-                } else {
-                    prev = false;
-                }
-            }
-            *acc = u64::from(cased) | u64::from(prev) << 1;
-            None
-        }
+        _ => all(u8::is_ascii_digit),
     }
 }
 
@@ -2957,13 +2645,11 @@ pub(crate) mod found {
     pub const PARTITION: u64 = 5;
 }
 
-/// A [`job::SPLIT`] job's pieces (`W_A`): at a separator (value slot 1),
-/// at whitespace, at line ends; `W_A + 1` from the end, `W_A + 2` the most
-/// splits (or `keepends`).
+/// A [`job::SPLIT`] job's pieces (`W_A`): at a separator (value slot 1) or
+/// at whitespace; `W_A + 1` from the end, `W_A + 2` the most splits.
 pub(crate) mod cut {
     pub const SEP: u64 = 0;
     pub const SPACE: u64 = 1;
-    pub const LINES: u64 = 2;
 }
 
 /// What [`Vm::split_next`] came to.
@@ -2993,8 +2679,6 @@ fn run_len(s: &[u8], a: usize, b: usize, rev: bool, f: impl Fn(u8) -> bool) -> u
 pub enum Feed {
     /// The input it took (whole units, at least one).
     Used(usize),
-    /// None, but the state went on: part of a wide tab's spaces.
-    Again,
     /// The rest of the input is not read.
     Stop,
     /// The job's value: a `binascii` error message.
@@ -3003,16 +2687,11 @@ pub enum Feed {
     Became,
 }
 
-/// The most spaces a wide tab writes at once (16 Ki fuel units): a tab
-/// of 60M spaces was one 27 ms step charged 1.87M units, and several past
-/// the memory limit were counted in one 7.5M-unit slice [M].
-const TAB_SLICE: usize = 1 << 20;
-
 /// Input bytes a [`Vm::job_fill`] kind reads per fuel unit.
 #[cfg_attr(mm_shipped, optimize(size))]
 fn fill_rate(kind: u8) -> u64 {
     match kind {
-        job::TRANSLATE | job::TABS => 1,
+        job::TRANSLATE => 1,
         job::B64E | job::B64D | job::FROMHEX => 32,
         _ => 64,
     }
@@ -3029,7 +2708,6 @@ fn codec_word(c: Codec) -> u64 {
         Codec::Ascii => (2, false, false),
         Codec::Latin1 => (3, false, false),
         Codec::Utf16 { be, bom } => (4, be, bom),
-        Codec::Utf32 { be, bom } => (5, be, bom),
     };
     k | u64::from(be) << 8 | u64::from(bom) << 9
 }
@@ -3042,7 +2720,6 @@ fn word_codec(w: u64) -> Codec {
         2 => Codec::Ascii,
         3 => Codec::Latin1,
         4 => Codec::Utf16 { be, bom },
-        5 => Codec::Utf32 { be, bom },
         _ => Codec::Utf8,
     }
 }
@@ -3078,6 +2755,7 @@ impl Vm {
             job::CRC32 | job::ADLER => 32,
             _ => 64,
         };
+        #[cfg_attr(not(feature = "binascii"), allow(unused_mut))]
         let mut acc = j.w[W_C];
         let early = loop {
             let (i, end) = (j.at(W_I), j.at(W_END));
@@ -3091,7 +2769,7 @@ impl Vm {
             }
             let d = self.job_data(j.v[0]).get(i..i + n).unwrap_or(&[]);
             let r = match j.kind {
-                job::PRED => pred_feed(j.w[W_A], &mut acc, d),
+                job::PRED => pred_feed(j.w[W_A], d),
                 #[cfg(feature = "binascii")]
                 k @ (job::CRC32 | job::HQX | job::ADLER) => {
                     (self.modules.natives.hooks.crc_feed)(k, &mut acc, d);
@@ -3116,10 +2794,7 @@ impl Vm {
         }
         Ok(Some(match j.kind {
             job::HASH => Value::NONE,
-            job::PRED => Value::from_bool(early.unwrap_or(match j.w[W_A] {
-                pred::LOWER | pred::UPPER | pred::TITLE => acc & 1 != 0,
-                _ => true,
-            })),
+            job::PRED => Value::from_bool(early.unwrap_or(true)),
             #[cfg(feature = "binascii")]
             k @ (job::CRC32 | job::HQX | job::ADLER) => {
                 self.new_int((self.modules.natives.hooks.crc_end)(k, acc))?
@@ -3179,82 +2854,51 @@ impl Vm {
             return Piece::End;
         }
         let a = j.at(W_I).min(n);
-        match j.w[W_A] {
-            cut::SEP => {
-                if j.w[W_C] < limit {
-                    let sep = self.bytes_data(j.v[1]);
-                    match seek(d, sep, rev, &mut j.w[W_S..], work) {
-                        Hit::More => return Piece::More,
-                        Hit::At(p) => {
-                            j.w[W_I] = (p + sep.len()) as u64;
-                            return Piece::At(a, p.max(a));
-                        }
-                        Hit::Gone => {}
+        if j.w[W_A] == cut::SEP {
+            if j.w[W_C] < limit {
+                let sep = self.bytes_data(j.v[1]);
+                match seek(d, sep, rev, &mut j.w[W_S..], work) {
+                    Hit::More => return Piece::More,
+                    Hit::At(p) => {
+                        j.w[W_I] = (p + sep.len()) as u64;
+                        return Piece::At(a, p.max(a));
                     }
+                    Hit::Gone => {}
                 }
-                j.w[W_C + 1] = 1;
-                Piece::At(a, n)
             }
-            cut::SPACE => {
-                if j.w[W_C + 2] == 0 {
-                    let len = (n - a).min(*work);
-                    let k = run_len(d, a, a + len, rev, is_space);
-                    *work -= k;
-                    j.w[W_I] = (a + k) as u64;
-                    if k == len && a + k < n {
-                        return Piece::More;
-                    }
-                    if a + k >= n {
-                        j.w[W_C + 1] = 1;
-                        return Piece::End;
-                    }
-                    if j.w[W_C] >= limit {
-                        j.w[W_C + 1] = 1;
-                        return Piece::At(a + k, n);
-                    }
-                    j.w[W_C + 2] = 1;
-                    j.w[W_S + S_POS] = (a + k) as u64;
-                }
-                let (a, q) = (j.at(W_I), j.at(W_S + S_POS).min(n));
-                let len = (n - q).min(*work);
-                let k = run_len(d, q, q + len, rev, |c| !is_space(c));
+            j.w[W_C + 1] = 1;
+            Piece::At(a, n)
+        } else {
+            if j.w[W_C + 2] == 0 {
+                let len = (n - a).min(*work);
+                let k = run_len(d, a, a + len, rev, is_space);
                 *work -= k;
-                j.w[W_S + S_POS] = (q + k) as u64;
-                if k == len && q + k < n {
+                j.w[W_I] = (a + k) as u64;
+                if k == len && a + k < n {
                     return Piece::More;
                 }
-                j.w[W_C + 2] = 0;
-                j.w[W_I] = (q + k) as u64;
-                Piece::At(a, q + k)
-            }
-            _ => {
-                if a >= n {
+                if a + k >= n {
+                    j.w[W_C + 1] = 1;
                     return Piece::End;
                 }
-                let q = j.at(W_S + S_POS).clamp(a, n);
-                let len = (n - q).min(*work);
-                let at = d
-                    .get(q..q + len)
-                    .and_then(|h| h.iter().position(|&c| c == b'\r' || c == b'\n'));
-                *work -= at.map_or(len, |k| k + 1);
-                let Some(k) = at else {
-                    if q + len < n {
-                        j.w[W_S + S_POS] = (q + len) as u64;
-                        return Piece::More;
-                    }
-                    j.w[W_I] = n as u64;
-                    return Piece::At(a, n);
-                };
-                let end = q + k;
-                let eol = if d.get(end) == Some(&b'\r') && d.get(end + 1) == Some(&b'\n') {
-                    2
-                } else {
-                    1
-                };
-                j.w[W_I] = (end + eol) as u64;
-                j.w[W_S + S_POS] = (end + eol) as u64;
-                Piece::At(a, if limit != 0 { end + eol } else { end })
+                if j.w[W_C] >= limit {
+                    j.w[W_C + 1] = 1;
+                    return Piece::At(a + k, n);
+                }
+                j.w[W_C + 2] = 1;
+                j.w[W_S + S_POS] = (a + k) as u64;
             }
+            let (a, q) = (j.at(W_I), j.at(W_S + S_POS).min(n));
+            let len = (n - q).min(*work);
+            let k = run_len(d, q, q + len, rev, |c| !is_space(c));
+            *work -= k;
+            j.w[W_S + S_POS] = (q + k) as u64;
+            if k == len && q + k < n {
+                return Piece::More;
+            }
+            j.w[W_C + 2] = 0;
+            j.w[W_I] = (q + k) as u64;
+            Piece::At(a, q + k)
         }
     }
 
@@ -3774,11 +3418,9 @@ impl Vm {
             };
             let last = i + avail >= end;
             let used = match self.fill_feed(j, &inb[..avail], k, last, i, &mut out)? {
-                // Every kind takes at least one byte of a window, unless
-                // it went on in its state.
+                // Every kind takes at least one byte of a window.
                 Feed::Used(0) => return Err(self.bad_step()),
                 Feed::Used(u) => u,
-                Feed::Again => 0,
                 Feed::Stop => end - i,
                 Feed::Msg(m) => return self.new_str(m).map(Some),
                 Feed::Became => return self.job_decode_err(j, start),
@@ -3936,39 +3578,10 @@ impl Vm {
                 let mut t = [0u8; WIN];
                 let t = &mut t[..k];
                 t.copy_from_slice(&inb[..k]);
-                match j.w[W_A] {
-                    0 => t.make_ascii_uppercase(),
-                    1 => t.make_ascii_lowercase(),
-                    2 => {
-                        for c in t.iter_mut() {
-                            *c = if c.is_ascii_uppercase() {
-                                c.to_ascii_lowercase()
-                            } else {
-                                c.to_ascii_uppercase()
-                            };
-                        }
-                    }
-                    3 => {
-                        t.make_ascii_lowercase();
-                        if i == j.at(W_I0)
-                            && let Some(c) = t.first_mut()
-                        {
-                            c.make_ascii_uppercase();
-                        }
-                    }
-                    _ => {
-                        let mut prev = j.w[W_C] != 0;
-                        for c in t.iter_mut() {
-                            let r = if prev {
-                                c.to_ascii_lowercase()
-                            } else {
-                                c.to_ascii_uppercase()
-                            };
-                            prev = c.is_ascii_alphabetic();
-                            *c = r;
-                        }
-                        j.w[W_C] = u64::from(prev);
-                    }
+                if j.w[W_A] == 0 {
+                    t.make_ascii_uppercase();
+                } else {
+                    t.make_ascii_lowercase();
                 }
                 out.put(self, t)?;
                 Ok(Feed::Used(k))
@@ -4061,41 +3674,7 @@ impl Vm {
             job::FROMHEX => self.fromhex_feed(inb, k, last, i, out),
             job::DECODE => self.decode_feed(j, inb, k, last, i, out),
             job::ENCODE => self.encode_feed(j, inb, k, i, out),
-            _ => {
-                // `expandtabs`: `W_A` the tab size, `W_C` the column.
-                let size = j.w[W_A] as i64;
-                let mut col = j.w[W_C] as i64;
-                for (x, &c) in inb[..k].iter().enumerate() {
-                    match c {
-                        b'\t' if size > 0 => {
-                            let n = size - col % size;
-                            let n = usize::try_from(n).unwrap_or(0);
-                            // A wide tab's spaces go out [`TAB_SLICE`] at a
-                            // time, the column keeping how many went: the
-                            // tab is read again until the rest fits.
-                            let m = n.min(TAB_SLICE);
-                            out.fill(self, b' ', m)?;
-                            self.burn(m as u64 / 64);
-                            col += m as i64;
-                            if m < n {
-                                j.w[W_C] = col as u64;
-                                return Ok(if x == 0 { Feed::Again } else { Feed::Used(x) });
-                            }
-                        }
-                        b'\t' => {}
-                        b'\n' | b'\r' => {
-                            out.byte(self, c)?;
-                            col = 0;
-                        }
-                        _ => {
-                            out.byte(self, c)?;
-                            col += 1;
-                        }
-                    }
-                }
-                j.w[W_C] = col as u64;
-                Ok(Feed::Used(k))
-            }
+            _ => Err(self.bad_step()),
         }
     }
 
@@ -4160,7 +3739,7 @@ impl Vm {
                     }
                     return Ok(Feed::Used(k));
                 }
-                Codec::Utf16 { .. } | Codec::Utf32 { .. } => match wide_step(inb, p, c) {
+                Codec::Utf16 { .. } => match wide_step(inb, p, c) {
                     Ok((ch, n)) => {
                         out.char(self, ch)?;
                         p += n;
@@ -4267,14 +3846,8 @@ impl Vm {
         let Ok(s) = core::str::from_utf8(&inb[..cut]) else {
             return Err(self.bad_step());
         };
-        let wide = matches!(c, Codec::Utf16 { .. } | Codec::Utf32 { .. });
-        if wide
-            && i == j.at(W_I0)
-            && matches!(
-                c,
-                Codec::Utf16 { bom: true, .. } | Codec::Utf32 { bom: true, .. }
-            )
-        {
+        let wide = matches!(c, Codec::Utf16 { .. });
+        if i == j.at(W_I0) && matches!(c, Codec::Utf16 { bom: true, .. }) {
             self.encode_unit(c, 0xFEFF, out)?;
         }
         for ch in s.chars() {
@@ -4284,13 +3857,9 @@ impl Vm {
                     return Err(self.encode_err(j));
                 }
             } else if wide {
-                if let Codec::Utf16 { .. } = c {
-                    let mut buf = [0u16; 2];
-                    for unit in ch.encode_utf16(&mut buf) {
-                        self.encode_unit(c, u32::from(*unit), out)?;
-                    }
-                } else {
-                    self.encode_unit(c, ch as u32, out)?;
+                let mut buf = [0u16; 2];
+                for unit in ch.encode_utf16(&mut buf) {
+                    self.encode_unit(c, *unit, out)?;
                 }
             } else if u < limit {
                 out.byte(self, u as u8)?;
@@ -4315,18 +3884,13 @@ impl Vm {
         Ok(Feed::Used(cut))
     }
 
-    /// One UTF-16 or UTF-32 code unit of codec `c`.
+    /// One UTF-16 code unit of codec `c`.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn encode_unit(&mut self, c: Codec, u: u32, out: &mut Out) -> Result<(), Raised> {
-        match c {
-            Codec::Utf32 { be, .. } => {
-                out.put(self, &if be { u.to_be_bytes() } else { u.to_le_bytes() })
-            }
-            Codec::Utf16 { be, .. } => {
-                let u = u as u16;
-                out.put(self, &if be { u.to_be_bytes() } else { u.to_le_bytes() })
-            }
-            _ => Ok(()),
+    fn encode_unit(&mut self, c: Codec, u: u16, out: &mut Out) -> Result<(), Raised> {
+        if let Codec::Utf16 { be, .. } = c {
+            out.put(self, &if be { u.to_be_bytes() } else { u.to_le_bytes() })
+        } else {
+            Ok(())
         }
     }
 }

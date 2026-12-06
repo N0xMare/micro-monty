@@ -1022,24 +1022,6 @@ pub(crate) fn lower(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.new_str(&s.to_lowercase())
 }
 
-pub(crate) fn swapcase(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    if let Some(v) = big_map(vm, &a, mk::SWAPCASE, Value::NONE) {
-        return v;
-    }
-    let s = this(vm, &a, "swapcase")?;
-    let (room, _native) = case_room(vm, &s, true)?;
-    let out = recase(&s, room, &mut |_, c| {
-        if is_upper(c) {
-            Case::Lower
-        } else if is_lower(c) {
-            Case::Upper
-        } else {
-            Case::Keep
-        }
-    });
-    vm.new_str(&out)
-}
-
 /// What a search gives (`op::STR_SCAN` kinds `FIND` and `RFIND`, raw
 /// word 2): `find`'s index or -1, `index`'s or `ValueError`, or `in`'s or
 /// `not in`'s bool.
@@ -1309,12 +1291,6 @@ pub(crate) fn isdecimal(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     })
 }
 
-pub(crate) fn isnumeric(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isnumeric", sk::NUMERIC, |_, c| {
-        crate::text::is_numeric(c)
-    })
-}
-
 pub(crate) fn isalpha(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     pred(vm, &a, "isalpha", sk::ALPHA, ucd::alpha)
 }
@@ -1345,44 +1321,10 @@ pub(crate) fn isspace(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     pred(vm, &a, "isspace", sk::SPACE, |_, c| is_space(c))
 }
 
-pub(crate) fn isprintable(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    if let Some(v) = big_scan(vm, &a, sk::PRINTABLE) {
-        return v;
-    }
-    let s = this(vm, &a, "isprintable")?;
-    Ok(Value::from_bool(s.chars().all(crate::text::is_printable)))
-}
-
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn isascii(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let s = this_value(vm, &a, "isascii")?;
     Ok(Value::from_bool(vm.str_ascii(s)))
-}
-
-/// CPython's `istitle`: cased runs start upper or title case, then lower.
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn istitle(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    if let Some(v) = big_scan(vm, &a, sk::TITLE) {
-        return v;
-    }
-    let s = this(vm, &a, "istitle")?;
-    let (mut cased, mut prev) = (false, false);
-    for c in s.chars() {
-        if is_upper(c) || is_title(c) {
-            if prev {
-                return Ok(Value::FALSE);
-            }
-            (prev, cased) = (true, true);
-        } else if is_lower(c) {
-            if !prev {
-                return Ok(Value::FALSE);
-            }
-            (prev, cased) = (true, true);
-        } else {
-            prev = false;
-        }
-    }
-    Ok(Value::from_bool(cased))
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -1644,7 +1586,12 @@ mod ucd {
         if c.is_ascii() {
             return c.is_ascii_alphanumeric();
         }
-        alpha(vm, c) || crate::text::is_numeric(c)
+        matches!(
+            (vm.modules.natives.hooks.ucd_category)(u32::from(c))
+                .as_bytes()
+                .first(),
+            Some(b'L' | b'N')
+        )
     }
 
     pub(super) fn title(c: char, out: &mut String) -> bool {
@@ -2464,18 +2411,17 @@ pub(crate) const FILL_BYTES: usize = FILL as usize * UNIT;
 pub(crate) mod mk {
     pub const UPPER: i64 = 0;
     pub const LOWER: i64 = 1;
-    pub const SWAPCASE: i64 = 2;
-    pub const TITLE: i64 = 3;
-    pub const CAPITALIZE: i64 = 4;
-    pub const CASEFOLD: i64 = 5;
-    pub const TRANSLATE: i64 = 6;
-    pub const EXPANDTABS: i64 = 7;
-    pub const SLICE: i64 = 8;
-    pub const REPR: i64 = 9;
-    pub const ASCII: i64 = 10;
+    pub const TITLE: i64 = 2;
+    pub const CAPITALIZE: i64 = 3;
+    pub const CASEFOLD: i64 = 4;
+    pub const TRANSLATE: i64 = 5;
+    pub const EXPANDTABS: i64 = 6;
+    pub const SLICE: i64 = 7;
+    pub const REPR: i64 = 8;
+    pub const ASCII: i64 = 9;
     /// The repr of a `bytes`: `ascii()`'s escapes over its bytes as
     /// Latin-1 chars, after a `b`.
-    pub const BYTES_REPR: i64 = 11;
+    pub const BYTES_REPR: i64 = 10;
 }
 
 /// The scan kinds (`op::STR_SCAN`, value slot 2): a count, or a
@@ -2484,23 +2430,20 @@ pub(crate) mod sk {
     pub const COUNT: i64 = 0;
     pub const DIGIT: i64 = 1;
     pub const DECIMAL: i64 = 2;
-    pub const NUMERIC: i64 = 3;
-    pub const ALPHA: i64 = 4;
-    pub const ALNUM: i64 = 5;
-    pub const SPACE: i64 = 6;
-    pub const PRINTABLE: i64 = 7;
-    pub const IDENTIFIER: i64 = 8;
-    pub const UPPER: i64 = 9;
-    pub const LOWER: i64 = 10;
-    pub const TITLE: i64 = 11;
+    pub const ALPHA: i64 = 3;
+    pub const ALNUM: i64 = 4;
+    pub const SPACE: i64 = 5;
+    pub const IDENTIFIER: i64 = 6;
+    pub const UPPER: i64 = 7;
+    pub const LOWER: i64 = 8;
     /// `strip` (`lstrip`, `rstrip`): `w[2]` holds the ends still to go
     /// (1 left, 2 right), the chars are value slot 1 (`None`: whitespace).
-    pub const STRIP: i64 = 12;
+    pub const STRIP: i64 = 9;
     /// `find` (`index`, `in`) over `[w[0], w[1])`, `w[0]` moving up;
     /// `w[2]` what it gives (`fm`).
-    pub const FIND: i64 = 13;
+    pub const FIND: i64 = 10;
     /// `rfind` (`rindex`) over `[w[0], w[1])`, `w[1]` moving down.
-    pub const RFIND: i64 = 14;
+    pub const RFIND: i64 = 11;
 }
 
 /// A chunked str operation between two steps.
@@ -3598,8 +3541,6 @@ fn map_char(
 ) -> Result<bool, Raised> {
     let case = match k.kind() {
         mk::UPPER => Case::Upper,
-        mk::SWAPCASE if is_upper(c) => Case::Lower,
-        mk::SWAPCASE if is_lower(c) => Case::Upper,
         mk::TITLE => {
             let case = if *st & 1 != 0 {
                 Case::Lower
@@ -3708,7 +3649,6 @@ fn ascii_map(kind: i64, text: &str, at: usize, st: &mut u64, out: &mut String) {
     for (x, b) in text.bytes().enumerate() {
         let up = match kind {
             mk::UPPER => true,
-            mk::SWAPCASE => b.is_ascii_lowercase(),
             mk::TITLE => {
                 let up = *st & 1 == 0;
                 *st = u64::from(b.is_ascii_alphabetic());
@@ -3758,7 +3698,7 @@ fn map_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
     let (s, kind) = (k.v[0], k.kind());
     let len = text(vm, s).len();
     let quoted = kind >= mk::REPR;
-    let lowering = matches!(kind, mk::LOWER | mk::SWAPCASE | mk::TITLE | mk::CAPITALIZE);
+    let lowering = matches!(kind, mk::LOWER | mk::TITLE | mk::CAPITALIZE);
     let fast = kind <= mk::CASEFOLD && vm.str_ascii(s);
     // A bytearray's repr wraps its bytes': `bytearray(b'...')`.
     let ba = usize::from(Vm::is_bytearray(s));
@@ -4198,33 +4138,22 @@ fn scan_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
         let n = h.len();
         if i >= n {
             let r = match kind {
-                sk::UPPER | sk::LOWER | sk::TITLE => k.w[4] != 0,
-                sk::PRINTABLE => true,
+                sk::UPPER | sk::LOWER => k.w[4] != 0,
                 _ => n > 0,
             };
             return Ok(Some(Value::from_bool(r)));
         }
         let e = ceil_char(h, i.saturating_add(room * CHAR_UNIT));
         let t = core::str::from_utf8(h.get(i..e).unwrap_or(&[])).unwrap_or("");
-        let (mut prev, mut any) = (k.w[3] != 0, k.w[4] != 0);
+        let mut any = k.w[4] != 0;
         let ok = t.chars().enumerate().all(|(x, c)| match kind {
             sk::DIGIT => crate::text::is_digit(c),
             sk::DECIMAL => crate::text::is_decimal(c as u32),
-            sk::NUMERIC => crate::text::is_numeric(c),
             sk::ALPHA => ucd::alpha(vm, c),
             sk::ALNUM => ucd::alnum(vm, c),
             sk::SPACE => is_space(c),
-            sk::PRINTABLE => crate::text::is_printable(c),
             sk::IDENTIFIER if i == 0 && x == 0 => c == '_' || crate::text::xid_start(c),
             sk::IDENTIFIER => crate::text::xid_continue(c),
-            sk::TITLE => {
-                // Cased runs start upper or title case, then lower.
-                let (up, low) = (is_upper(c) || is_title(c), is_lower(c));
-                let ok = !(up && prev || low && !prev);
-                prev = up || low;
-                any |= prev;
-                ok
-            }
             _ => {
                 let (up, low) = (is_upper(c), is_lower(c));
                 any |= up || low;
@@ -4235,7 +4164,7 @@ fn scan_run(vm: &mut Vm, k: &mut Walk) -> Result<Option<Value>, Raised> {
         if !ok {
             return Ok(Some(Value::FALSE));
         }
-        (k.w[0], k.w[3], k.w[4]) = (e as u64, u64::from(prev), u64::from(any));
+        (k.w[0], k.w[4]) = (e as u64, u64::from(any));
     }
 }
 
@@ -4475,10 +4404,7 @@ pub(crate) fn str_map_step_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
     use crate::nstep::{step_built, step_val, step_word};
     let (v, w) = (|i| step_val(vals, i), |i| step_word(raw, i));
     let kind = v(2).as_int();
-    let lowering = matches!(
-        kind,
-        Some(mk::LOWER | mk::SWAPCASE | mk::TITLE | mk::CAPITALIZE)
-    );
+    let lowering = matches!(kind, Some(mk::LOWER | mk::TITLE | mk::CAPITALIZE));
     let ok = if kind == Some(mk::SLICE) {
         vm.seq_words(v(1))
             .first()

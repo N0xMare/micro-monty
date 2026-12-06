@@ -89,7 +89,7 @@
 {"file":"bytes__endswith_str_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__getitem_index_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__index_start_gt_end.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"bytes__methods.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"bytes__methods.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AttributeError: 'bytes' object has no attribute 'capitalize'","category":"unexpected AttributeError"}
 {"file":"bytes__negative_count.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__ops.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__percent_format.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: TypeError: unsupported operand type(s) for %: 'bytes' and 'bytes'","category":"unexpected TypeError"}
@@ -126,7 +126,7 @@
 {"file":"closure__pep448.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"closure__transitive.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"closure__undefined_nonlocal.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"codecs__all.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"codecs__all.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: LookupError: unknown encoding: utf-32","category":"unexpected LookupError"}
 {"file":"collections__counter.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"collections__defaultdict.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"collections__deque.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError: a NaN element makes the ordering false","category":"unexpected AssertionError"}
@@ -622,7 +622,7 @@
 {"file":"str__join_non_string.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__join_not_iterable.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__join_too_many_args.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"str__methods.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"str__methods.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AttributeError: 'str' object has no attribute 'swapcase'","category":"unexpected AttributeError"}
 {"file":"str__module_arguments.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__ops.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__partition_empty.py","tags":["cpython"],"status":"pass","reason":""}

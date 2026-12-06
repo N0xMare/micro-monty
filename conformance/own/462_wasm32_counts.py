@@ -41,11 +41,8 @@ show("b'a b c'.rsplit(None, K)", lambda: b"a b c".rsplit(None, K))
 show("'aaa'.replace('a', 'b', K)", lambda: "aaa".replace("a", "b", K))
 
 big = 2**62
-show("b'ab'.center(big)", lambda: b"ab".center(big))
 show("b'ab'.ljust(big)", lambda: b"ab".ljust(big))
-show("b'ab'.rjust(big)", lambda: b"ab".rjust(big))
-show("b'12'.zfill(big)", lambda: b"12".zfill(big))
-show("bytearray(b'ab').center(big)", lambda: bytearray(b"ab").center(big))
+show("bytearray(b'ab').ljust(big)", lambda: bytearray(b"ab").ljust(big))
 show("b'ab'.ljust(-big)", lambda: b"ab".ljust(-big))
 show("'ab'.center(big)", lambda: "ab".center(big))
 

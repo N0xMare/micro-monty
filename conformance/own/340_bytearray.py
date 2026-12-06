@@ -159,9 +159,8 @@ err(lambda: bytearray(b'a') < 'a')
 # Shared bytes methods return bytearrays.
 s = bytearray(b'  Hello, World  ')
 for r in (s.strip(), s.lower(), s.upper(), s.split(), s.split(b','), s.replace(b'l', b'L'),
-          s.partition(b','), s.rpartition(b'?'), s.center(20, b'*'), s.zfill(3),
-          bytearray(b',').join([b'a', bytearray(b'b')]), s.splitlines(), s.title(),
-          s.removeprefix(b'  '), s.ljust(2), s[2:7].swapcase()):
+          s.partition(b','), s.rpartition(b'?'),
+          bytearray(b',').join([b'a', bytearray(b'b')]), s.ljust(2)):
     print(type(r).__name__, r)
 print(s.find(b'o'), s.rfind(111), s.count(b'l'), s.index(b'W'), s.startswith(b'  H'),
       s.endswith((b'x', b'  ')), s.isascii(), s.strip().isalpha(), s.hex(), s.hex(':', 2))
@@ -169,7 +168,7 @@ print(s.decode(), str(bytearray(b'abc'), 'ascii'), bytearray(b'\xff').decode('la
 print(b'abc'.find(bytearray(b'c')), b'a-b'.split(bytearray(b'-')), b''.join([bytearray(b'x'), b'y']))
 p = bytearray(b'abc')
 q = p.partition(b'b')
-print(q, q[1] is p, p.zfill(1) is p, p.ljust(1) is p)
+print(q, q[1] is p, p.ljust(1) is p)
 print(int(bytearray(b'42')), float(bytearray(b'1.5')), int.from_bytes(bytearray(b'\x01\x00'), 'little'))
 print(repr(bytearray(b"it's \"q\" \n\x00")), str(bytearray(b'x')), f'{bytearray(b"y")}')
 print([repr(bytearray(x)) for x in (b"'", b'"', b"'\"", b'\\')])

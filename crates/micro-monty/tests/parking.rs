@@ -815,8 +815,6 @@ b2 = b1 * b1
         ("b2 % b1", 100_000),
         ("b1 ** 3", 100_000),
         ("pow(b1, 3, b2)", 100_000),
-        // Both tables are read.
-        ("bytes.maketrans(ba, bb)", 2 * text),
     ] {
         let n = spent(&format!("x = {op}\n"));
         assert!(n >= min, "{op}: spent {n}, want at least {min}");

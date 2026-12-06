@@ -14,7 +14,7 @@ print(str(FileNotFoundError(2, 'missing')), FileNotFoundError(2, 'm', 'f').filen
 
 print('-- bytes_find_short')
 b = b'abcabcabc'
-print(b.find(b'bc'), b.rfind(b'bc'), b.find(b'ca', 2), b.rfind(b'ab', 0, 5), b.index(b'cab'), b.rindex(b'abc'), b.count(b'bc'))
+print(b.find(b'bc'), b.rfind(b'bc'), b.find(b'ca', 2), b.rfind(b'ab', 0, 5), b.index(b'cab'), b.count(b'bc'))
 print(bytearray(b'xyzxyz').find(b'yz'), bytearray(b'xyzxyz').rfind(b'yz'))
 
 print('-- bool_int_sub')
@@ -83,7 +83,7 @@ f.__dict__ = {'z': 1}
 print(f.z)
 
 print('-- dict_fill_misc')
-for f in (lambda: dict([(1,)]), lambda: dict(['ab', 'c']), lambda: ord(5), lambda: ord(b'ab'), lambda: b'a'.center(5, b'xy'), lambda: b'a'.center(5, 'x'), lambda: b'a'.ljust(3, bytearray(b'-')), lambda: [1] * 1.5, lambda: 'a' * 'b', lambda: (1,) * None):
+for f in (lambda: dict([(1,)]), lambda: dict(['ab', 'c']), lambda: ord(5), lambda: ord(b'ab'), lambda: b'a'.ljust(5, b'xy'), lambda: b'a'.ljust(5, 'x'), lambda: b'a'.ljust(3, bytearray(b'-')), lambda: [1] * 1.5, lambda: 'a' * 'b', lambda: (1,) * None):
     try:
         print(f())
     except Exception as e:
@@ -101,7 +101,7 @@ for v, n in (({}, 'iterms'), ((), 'cont'), (b'', 'decod'), (set(), 'ad'), (froze
         print(e)
 
 print('-- dir_methods')
-for v in ({}, (), b'', set(), frozenset(), ValueError(), range(1), [], 1, True):
+for v in ({}, (), set(), frozenset(), ValueError(), range(1), [], 1, True):
     print(type(v).__name__, [n for n in dir(v) if not n.startswith('_')])
 
 print('-- native_kw_missing')

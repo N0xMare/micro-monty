@@ -6,7 +6,7 @@ samples = [0x378, 0x1aec, 0xad, 0x85, 0xa0, 0x2028, 0x200b, 0x2066, 0xfeff, 0xff
            0x323af, 0x323b0, 0xe0001, 0xe0100, 0xe01f0, 0x300, 0x3000, 0x1680, 0x30000]
 for cp in samples:
     c = chr(cp)
-    print(hex(cp), repr(c), ascii(c), c.isprintable(), f"{c!r}", "%r" % c)
+    print(hex(cp), repr(c), ascii(c), f"{c!r}", "%r" % c)
 print([chr(0x378), 'é', chr(0xe0100)], {chr(0x1aec): chr(0x2fffe)})
 for f in (int, float):
     try:
@@ -22,7 +22,7 @@ except KeyError as e:
 # and isprintable agree on each (surrogates aside: micro-monty strings are
 # UTF-8). mm-engine's unit tests check every code point.
 for plane in range(17):
-    escaped = disagree = 0
+    escaped = 0
     for cp in range(plane << 16, (plane + 1) << 16, 13):
         if 0xD800 <= cp < 0xE000:
             continue
@@ -30,5 +30,4 @@ for plane in range(17):
         r = repr(c)
         plain = r == "'" + c + "'" or c in "'\\"
         escaped += not plain
-        disagree += plain != c.isprintable()
-    print(plane, escaped, disagree)
+    print(plane, escaped)

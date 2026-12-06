@@ -1604,7 +1604,7 @@ fn a_finished_step_restores_at_the_park_after_it() {
     // where the session may park. Every park while a lowering runs, its
     // last step starting at many offsets, with or without a `σ` pending.
     let mut parks = 0;
-    for f in ["lower", "swapcase", "title", "capitalize"] {
+    for f in ["lower", "title", "capitalize"] {
         for pad in 0..24 {
             let src = alloc::format!("s = 'x' * {pad} + 'ΟΔΟΣ ΑΘΗΝΑΣ, ' * 30000\nt = s.{f}()\n");
             parks += restores_where(&src, 20_000, |vm, _| {

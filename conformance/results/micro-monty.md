@@ -6,13 +6,13 @@ Tags are those of `summary.md`. `call-external` cases use mm's CLI fixture emula
 
 | Tag | Cases | Pass | Fail | Skip | Crash | Timeout | Error |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `cpython` | 568 | 513 | 55 | 0 | 0 | 0 | 0 |
+| `cpython` | 568 | 510 | 58 | 0 | 0 | 0 | 0 |
 | `host` | 81 | 66 | 3 | 12 | 0 | 0 | 0 |
 | `monty-specific` | 8 | 2 | 6 | 0 | 0 | 0 | 0 |
 | `excluded` | 69 | 0 | 0 | 69 | 0 | 0 | 0 |
-| total | 726 | 581 | 64 | 81 | 0 | 0 | 0 |
+| total | 726 | 578 | 67 | 81 | 0 | 0 | 0 |
 
-## Failures by first cause (64)
+## Failures by first cause (67)
 
 The first thing that stops each case: a feature `mm` reports it does not support, a 64-bit int limit (`bigint`), one int operation's work past about 50 ms (`int work cap`, docs/spec.md §11), a builtin it lacks, else how the result differs (`wrong output`, `wrong exception`, `wrong traceback`, `no exception raised`, `unexpected <Type>`), or `crash`/`timeout`. Largest first, to order the milestones.
 
@@ -22,14 +22,15 @@ The first thing that stops each case: a feature `mm` reports it does not support
 | does not support complex numbers | 12 | `class__numeric.py`, `class__operators.py`, `complex__all.py` |
 | unexpected AssertionError | 12 | `collections__deque.py`, `collections__namedtuple.py`, `id__non_overlapping_lifetimes_distinct_types.py` |
 | missing builtin | 9 | `builtin__eval_exec.py`, `builtin__exec_import_traceback.py`, `builtin__exec_namespaces.py` |
+| unexpected AttributeError | 5 | `args__macro_errors.py`, `bytes__methods.py`, `math__aggregates.py` |
 | wrong traceback | 4 | `math__acosh_domain_error.py`, `math__atanh_domain_error.py`, `math__gamma_neg_int_error.py` |
-| unexpected AttributeError | 3 | `args__macro_errors.py`, `math__aggregates.py`, `math__module.py` |
 | unexpected TypeError | 2 | `bool__arithmetic.py`, `bytes__percent_format.py` |
 | wrong exception | 2 | `fstring__error_invalid_spec.py`, `fstring__error_invalid_spec_str.py` |
 | int work cap | 1 | `builtin__math_funcs.py` |
 | no exception raised | 1 | `import__star_error.py` |
+| unexpected LookupError | 1 | `codecs__all.py` |
 
-## Failing cases (64)
+## Failing cases (67)
 
 | Case | Tag | Status | Cause | Reason |
 |---|---|---|---|---|
@@ -84,16 +85,19 @@ The first thing that stops each case: a feature `mm` reports it does not support
 | `inline__string_operations.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'eval' is not defined. micro-monty does not support eval() |
 | `typing__get_type_hints_classes.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'complex' is not defined |
 | `typing__get_type_hints_functions.py` | cpython | fail | missing builtin | unexpected exception: NameError: name 'complex' is not defined |
+| `args__macro_errors.py` | cpython | fail | unexpected AttributeError | unexpected exception: AttributeError: module 'math' has no attribute 'dist' |
+| `bytes__methods.py` | cpython | fail | unexpected AttributeError | unexpected exception: AttributeError: 'bytes' object has no attribute 'capitalize' |
+| `math__aggregates.py` | cpython | fail | unexpected AttributeError | unexpected exception: AttributeError: module 'math' has no attribute 'dist' |
+| `math__module.py` | cpython | fail | unexpected AttributeError | unexpected exception: AttributeError: module 'math' has no attribute 'cbrt' |
+| `str__methods.py` | cpython | fail | unexpected AttributeError | unexpected exception: AttributeError: 'str' object has no attribute 'swapcase' |
 | `math__acosh_domain_error.py` | cpython | fail | wrong traceback | traceback line 4: expected \~\~\~\~\~\~\~\~\~\~\~\~\~\~\~, got \~\~\~\~\~\~\~\~\~\~ |
 | `math__atanh_domain_error.py` | cpython | fail | wrong traceback | traceback line 4: expected \~\~\~\~\~\~\~\~\~\~\~\~\~, got \~\~\~\~\~\~\~\~\~\~ |
 | `math__gamma_neg_int_error.py` | cpython | fail | wrong traceback | traceback line 4: expected \~\~\~\~\~\~\~\~\~\~\~\~\~, got \~\~\~\~\~\~\~\~\~\~ |
 | `math__log1p_domain_error.py` | cpython | fail | wrong traceback | traceback line 4: expected \~\~\~\~\~\~\~\~\~\~\~\~\~\~, got \~\~\~\~\~\~\~\~\~\~ |
-| `args__macro_errors.py` | cpython | fail | unexpected AttributeError | unexpected exception: AttributeError: module 'math' has no attribute 'dist' |
-| `math__aggregates.py` | cpython | fail | unexpected AttributeError | unexpected exception: AttributeError: module 'math' has no attribute 'dist' |
-| `math__module.py` | cpython | fail | unexpected AttributeError | unexpected exception: AttributeError: module 'math' has no attribute 'cbrt' |
 | `bool__arithmetic.py` | cpython | fail | unexpected TypeError | unexpected exception: TypeError: unsupported operand type(s) for %: 'bytes' and 'bool' |
 | `bytes__percent_format.py` | cpython | fail | unexpected TypeError | unexpected exception: TypeError: unsupported operand type(s) for %: 'bytes' and 'bytes' |
 | `fstring__error_invalid_spec.py` | monty-specific | fail | wrong exception | expected SyntaxError("Invalid format specifier '10xyz'"), got ValueError("Invalid format specifier '10xyz' for object of type 'int'… |
 | `fstring__error_invalid_spec_str.py` | monty-specific | fail | wrong exception | expected SyntaxError("Invalid format specifier 'abc'"), got ValueError("Invalid format specifier 'abc' for object of type 'str'") |
 | `builtin__math_funcs.py` | cpython | fail | int work cap | unexpected exception: MemoryError: integer operation too large |
 | `import__star_error.py` | monty-specific | fail | no exception raised | no exception raised, expected Traceback (most recent call last):\\n  File "import__star_error.py", line 4, in &lt;module>\\n    from s… |
+| `codecs__all.py` | cpython | fail | unexpected LookupError | unexpected exception: LookupError: unknown encoding: utf-32 |

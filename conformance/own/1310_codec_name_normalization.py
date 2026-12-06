@@ -16,7 +16,7 @@ names = [
     '-' * 200 + 'ascii', pad + 'utf8', pad + 'u-tf8', 'utf' + pad + '8',
     'utf' + 'é' * 70 + '8', 'utf-' + 'é' * 70 + '8', 'é' * 100 + 'latin1',
     'latin' + '\u2007' * 3 + '1',
-    '', '-', '.', 'x' * 30, 'utf_8_sig', 'utf-16-le', 'UTF-32BE', 'us-ascii',
+    '', '-', '.', 'x' * 30, 'utf_8_sig', 'utf-16-le', 'us-ascii',
 ]
 
 

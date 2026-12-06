@@ -15,10 +15,11 @@ print(len(data))
 h = data.hex()
 print(len(h), h[:12], h[-12:], data.hex(':', 3)[-14:], data[:9].hex('-', -4))
 print(bytes.fromhex(h) == data, bytearray.fromhex(' ' + h[:999] + 'f ') == data[:500])
-print(data.upper()[-30:], data.title()[90:110], data.swapcase()[60:70])
-print(data.translate(bytes.maketrans(b'abc', b'xyz'), b'\x00\xff')[-5:])
-tabs = b'alpha\tbe\t\tta\r\n\tgamma ' * 20_000
-print(len(tabs.expandtabs(4)), tabs.expandtabs(4)[:40])
+print(data.upper()[-30:], data.lower()[60:70])
+tbl = bytearray(range(256))
+for a, b in zip(b'abc', b'xyz'):
+    tbl[a] = b
+print(data.translate(bytes(tbl), b'\x00\xff')[-5:])
 u = 'héllo wörld ☃ 𝄞 ' * 20_000
 e = u.encode()
 print(len(e), e.decode() == u, u.encode('utf-16').decode('utf-16') == u)
@@ -43,10 +44,8 @@ csv = b'k,v,' * 100_000
 parts = csv.split(b',')
 print(len(parts), parts[:3], parts[-2:], len(csv.rsplit(b',', 50_000)))
 words = b' ab  cd\tef ' * 50_000
-print(len(words.split()), words.rsplit(None, 2)[:2], len(words.splitlines()))
-lines = b'x\r\ny\rz\n' * 50_000
-print(len(lines.splitlines()), lines.splitlines(True)[:3])
-print(csv.count(b','), csv.find(b'v,k', 300_000), csv.rindex(b'k,v', 0, 200_001))
+print(len(words.split()), words.rsplit(None, 2)[:2])
+print(csv.count(b','), csv.find(b'v,k', 300_000), csv.rfind(b'k,v', 0, 200_001))
 r = csv.replace(b',', b';;')
 print(len(r), r[:10], bytearray(csv).replace(b'k,', b'', 70_000)[-12:])
 print(len(b'-'.join([b'ab', bytearray(b'c')] * 100_000)))

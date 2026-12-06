@@ -34,15 +34,6 @@ show(str.maketrans, 'ab', 3)
 show(str.maketrans, 3, 'ab')
 show(str.maketrans, 'ab', 'cd', 5)
 show(''.maketrans, 'a', 'b')
-show('{a} {b[0]} {c.real}'.format_map, {'a': 1, 'b': [2], 'c': 3})
-class D(dict):
-    def __missing__(self, k): return '<' + k + '>'
-show('{x} {y!r:>5}'.format_map, D(x=1))
-show('{0}'.format_map, {})
-show('{}'.format_map, {})
-show('{z}'.format_map, {})
-show('{z}'.format_map, 5)
-show('x'.format_map)
 for x in (0.0, -0.0, 1.0, -1.5, 0.1, 1e308, 5e-324, 2.2250738585072014e-308, 2.225073858507201e-308, float('inf'), float('-inf'), float('nan'), 3.141592653589793, 1/3):
     h = x.hex()
     print(h, float.fromhex(h) == x or x != x)
@@ -52,22 +43,18 @@ class F(float): pass
 show(F.fromhex, '0x1p1'); print(type(F.fromhex('0x1p1')).__name__)
 show(float.fromhex, 5)
 show((2.5).hex); show(F(2.5).hex)
-show(b'abcabc'.translate, bytes.maketrans(b'abc', b'xyz'))
+abc_xyz = bytes(bytearray(range(256)).translate(None))
+tbl = bytearray(range(256))
+for a, b in zip(b'abc', b'xyz'):
+    tbl[a] = b
+tbl = bytes(tbl)
+show(b'abcabc'.translate, tbl)
 show(b'abcabc'.translate, None, b'b')
 show(b'abcabc'.translate, None, delete=b'ac')
 show(b'abc'.translate, b'x')
 show(b'abc'.translate, 'x' * 256)
 show(b'abc'.translate, None, 'a')
-show(bytes.maketrans, b'ab', b'c')
-show(bytes.maketrans, 'ab', b'cd')
-print(len(bytes.maketrans(b'', b'')), bytes.maketrans(b'', b'')[:5])
-show(b'a\tbc\td\n\te\r\tf'.expandtabs)
-show(b'a\tbc\td'.expandtabs, 3)
-show(b'a\tbc\td'.expandtabs, tabsize=0)
-show(b'a\tbc\td'.expandtabs, -2)
-show(b'a\tb'.expandtabs, 2**40)
-show(b''.expandtabs)
-print(b'xyz'.translate(None) is not None, 'translate' in dir(''), 'hex' in dir(1.0), 'expandtabs' in dir(b''))
+print(b'xyz'.translate(None) is not None, 'translate' in dir(''), 'hex' in dir(1.0))
 class B(bytes): pass
 print(type(B.fromhex('0aff')).__name__, B.fromhex('0aff'), type(B(b'x').fromhex('00')).__name__)
 print(type(F(1.0).fromhex('0x1p3')).__name__, F(1.0).fromhex('0x1p3'))
@@ -93,7 +80,7 @@ for _ in range(300):
     hs.append(h)
 print(hs[:5], hashlib.sha256('\n'.join(hs).encode()).hexdigest())
 ba = bytearray(b'a\tbc\tabc')
-for r in (ba.translate(bytes.maketrans(b'abc', b'xyz')), ba.translate(None, b'b'), ba.translate(None),
-          ba.expandtabs(4), bytearray.maketrans(b'a', b'b')[97:99], bytearray.fromhex('41 42'), ba.fromhex('43')):
+for r in (ba.translate(tbl), ba.translate(None, b'b'), ba.translate(None),
+          bytearray.fromhex('41 42'), ba.fromhex('43')):
     print(type(r).__name__, r)
 print(ba.translate(None) is ba, b'ab'.translate(bytearray(range(256))), b'ab'.translate(None, bytearray(b'a')))

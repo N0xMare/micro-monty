@@ -746,7 +746,6 @@ const DEFS: &[Def] = &[
     n!("count", S, 2, 4, NO, NO, crate::strmeth::count),
     n!("isdigit", S, 1, 1, NO, NO, crate::strmeth::isdigit),
     n!("isdecimal", S, 1, 1, NO, NO, crate::strmeth::isdecimal),
-    n!("isnumeric", S, 1, 1, NO, NO, crate::strmeth::isnumeric),
     n!("isalpha", S, 1, 1, NO, NO, crate::strmeth::isalpha),
     n!("isalnum", S, 1, 1, NO, NO, crate::strmeth::isalnum),
     n!(
@@ -759,9 +758,7 @@ const DEFS: &[Def] = &[
         crate::strmeth::isidentifier
     ),
     n!("isspace", S, 1, 1, NO, NO, crate::strmeth::isspace),
-    n!("isprintable", S, 1, 1, NO, NO, crate::strmeth::isprintable),
     n!("isascii", S, 1, 1, NO, NO, crate::strmeth::isascii),
-    n!("istitle", S, 1, 1, NO, NO, crate::strmeth::istitle),
     n!("isupper", S, 1, 1, NO, NO, crate::strmeth::isupper),
     n!("islower", S, 1, 1, NO, NO, crate::strmeth::islower),
     n!("title", S, 1, 1, NO, NO, crate::strmeth::title),
@@ -810,10 +807,8 @@ const DEFS: &[Def] = &[
         NO,
         crate::strmeth::removesuffix
     ),
-    n!("swapcase", S, 1, 1, NO, NO, crate::strmeth::swapcase),
     n!("translate", S, 2, 2, NO, NO, crate::strmeth::translate),
     n!("maketrans", S, 2, 4, NO, NO, to_module_twin),
-    n!("format_map", S, 2, 2, NO, NO, to_module_twin),
     n!(
         "encode",
         S,
@@ -852,16 +847,6 @@ const DEFS: &[Def] = &[
         NO,
         crate::bytes::translate
     ),
-    n!("maketrans", BY, 3, 3, NO, NO, crate::bytes::maketrans),
-    n!(
-        "expandtabs",
-        BY,
-        1,
-        2,
-        &["", "tabsize"],
-        NO,
-        crate::bytes::expandtabs
-    ),
     // bytearray: the mutators; the rest is bytes' run (`method_index`).
     n!("__setitem__", BA, 3, 3, NO, NO, slot_setitem),
     n!("__delitem__", BA, 2, 2, NO, NO, slot_delitem),
@@ -876,7 +861,6 @@ const DEFS: &[Def] = &[
     n!("find", BY, 2, 4, NO, NO, crate::bytes::find),
     n!("rfind", BY, 2, 4, NO, NO, crate::bytes::rfind),
     n!("index", BY, 2, 4, NO, NO, crate::bytes::index),
-    n!("rindex", BY, 2, 4, NO, NO, crate::bytes::rindex),
     n!("count", BY, 2, 4, NO, NO, crate::bytes::count),
     n!("startswith", BY, 2, 4, NO, NO, crate::bytes::startswith),
     n!("endswith", BY, 2, 4, NO, NO, crate::bytes::endswith),
@@ -905,34 +889,13 @@ const DEFS: &[Def] = &[
     n!("replace", BY, 3, 4, NO, NO, crate::bytes::replace),
     n!("upper", BY, 1, 1, NO, NO, crate::bytes::upper),
     n!("lower", BY, 1, 1, NO, NO, crate::bytes::lower),
-    n!("swapcase", BY, 1, 1, NO, NO, crate::bytes::swapcase),
-    n!("capitalize", BY, 1, 1, NO, NO, crate::bytes::capitalize),
-    n!("title", BY, 1, 1, NO, NO, crate::bytes::title),
     n!("isascii", BY, 1, 1, NO, NO, crate::bytes::isascii),
     n!("isalpha", BY, 1, 1, NO, NO, crate::bytes::isalpha),
     n!("isalnum", BY, 1, 1, NO, NO, crate::bytes::isalnum),
     n!("isdigit", BY, 1, 1, NO, NO, crate::bytes::isdigit),
-    n!("isspace", BY, 1, 1, NO, NO, crate::bytes::isspace),
-    n!("islower", BY, 1, 1, NO, NO, crate::bytes::islower),
-    n!("isupper", BY, 1, 1, NO, NO, crate::bytes::isupper),
-    n!("istitle", BY, 1, 1, NO, NO, crate::bytes::istitle),
-    n!("center", BY, 2, 3, NO, NO, crate::bytes::center),
     n!("ljust", BY, 2, 3, NO, NO, crate::bytes::ljust),
-    n!("rjust", BY, 2, 3, NO, NO, crate::bytes::rjust),
-    n!("zfill", BY, 2, 2, NO, NO, crate::bytes::zfill),
-    n!("removeprefix", BY, 2, 2, NO, NO, crate::bytes::removeprefix),
-    n!("removesuffix", BY, 2, 2, NO, NO, crate::bytes::removesuffix),
     n!("partition", BY, 2, 2, NO, NO, crate::bytes::partition),
     n!("rpartition", BY, 2, 2, NO, NO, crate::bytes::rpartition),
-    n!(
-        "splitlines",
-        BY,
-        1,
-        2,
-        &["", "keepends"],
-        NO,
-        crate::bytes::splitlines
-    ),
     // int
     n!(
         "bit_length",
@@ -2089,7 +2052,7 @@ pub(crate) fn is_classmethod(n: &Native) -> bool {
     matches!(
         (n.owner, n.name()),
         (Some(T::bytes | T::float), "fromhex")
-            | (Some(T::str | T::bytes), "maketrans")
+            | (Some(T::str), "maketrans")
             | (Some(T::int), "from_bytes")
             | (Some(T::dict), "fromkeys")
             | (Some(T::object), "__init_subclass__")
@@ -3239,7 +3202,10 @@ fn aio_gather(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 #[cfg_attr(mm_shipped, optimize(size))]
 fn aio_run(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (c, root) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
-    if !c.is_obj_kind(ty::CORO as u8) || !root.is_obj_kind(ty::CORO as u8) {
+    // `asyncio.sleep()` is a coroutine on CPython.
+    if (!c.is_obj_kind(ty::CORO as u8) && !c.is_obj_kind(ty::SLEEP as u8))
+        || !root.is_obj_kind(ty::CORO as u8)
+    {
         return Err(vm.err(
             T::TypeError,
             "An asyncio.Future, a coroutine or an awaitable is required",

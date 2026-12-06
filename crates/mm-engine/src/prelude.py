@@ -1542,14 +1542,6 @@ def _str_splitlines(a):
     return str.splitlines(a[0], bool(a[1]))
 
 
-def _bytes_splitlines(a):
-    return bytes.splitlines(a[0], bool(a[1]))
-
-
-def _bytearray_splitlines(a):
-    return bytearray.splitlines(a[0], bool(a[1]))
-
-
 def _ints_index(src, to):
     # bytes or bytearray (`to` the type) of a list, tuple or set, or
     # `to.extend(src)`, with an item whose `__index__` gives its value:
@@ -2621,10 +2613,6 @@ def _str_format(a, kw):
     return _fmt_build(a[0], a[1:], kw, [0, 0], 2)
 
 
-def _str_format_map(a):
-    return _fmt_build(a[0], None, a[1], [0, 0], 2)
-
-
 # pack: text transformation and scalar conversions
 
 
@@ -2962,8 +2950,6 @@ def _fmt_field(name, args, kw, auto):
             raise KeyError(first)
         v = kw[first]
     else:
-        if args is None:
-            raise ValueError('Format string contains positional fields')
         if idx >= len(args):
             raise IndexError(f'Replacement index {idx} out of range for positional args tuple')
         v = args[idx]

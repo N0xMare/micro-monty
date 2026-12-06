@@ -2,7 +2,7 @@
 
 Written for micro-monty after CPython's Lib/codecs.py and Python/codecs.c.
 The built-in codecs are the ones str.encode and bytes.decode implement
-(utf-8, utf-8-sig, ascii, latin-1, utf-16 and utf-32 with their -le/-be forms, and
+(utf-8, utf-8-sig, ascii, latin-1, utf-16 with its -le/-be forms, and
 CPython's aliases). Search functions added with register() are consulted by
 lookup(), encode() and decode() only: str.encode and bytes.decode know the
 built-in codecs alone, and use the built-in error handlers alone. There are
@@ -69,9 +69,6 @@ _PROBE = {
     b'\xff\xfe\xe9\x00': 'utf-16',
     b'\xe9\x00': 'utf-16-le',
     b'\x00\xe9': 'utf-16-be',
-    b'\xff\xfe\x00\x00\xe9\x00\x00\x00': 'utf-32',
-    b'\xe9\x00\x00\x00': 'utf-32-le',
-    b'\x00\x00\x00\xe9': 'utf-32-be',
     b'\xef\xbb\xbf\xc3\xa9': 'utf-8-sig',
 }
 

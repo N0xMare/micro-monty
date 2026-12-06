@@ -805,7 +805,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         1,
     ),
     (Row::Bounded, "s = 'é' * 33_000_000", "t = s.upper()", 1),
-    (Row::Bounded, "s = 'a' * 60_000_000", "t = s.swapcase()", 1),
     (Row::Bounded, "s = 'AZ[' * 20_000_000", "t = s.lower()", 1),
     (Row::Bounded, "s = 'Σa' * 10_000_000", "t = s.lower()", 1),
     (Row::Bounded, "s = 'a' * 60_000_000", "t = s.title()", 1),
@@ -838,12 +837,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         1,
     ),
     (Row::Bounded, "s = 'a' * 60_000_000", "n = s.count('a')", 1),
-    (
-        Row::Bounded,
-        "s = 'é' * 20_000_000",
-        "b = s.isprintable()",
-        1,
-    ),
     (Row::Bounded, "s = 'a' * 60_000_000", "t = s[::-1]", 1),
     (Row::Bounded, "s = 'é' * 20_000_000", "t = s[::2]", 1),
     (
@@ -1663,7 +1656,7 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     ),
     (
         Row::Bounded,
-        "b = b'ab' * 33_554_432\ntb = bytes.maketrans(b'ab', b'ba')",
+        "b = b'ab' * 33_554_432\ntb = bytes([98 if i == 97 else 97 if i == 98 else i for i in range(256)])",
         "t = b.translate(tb)",
         1,
     ),
@@ -1956,12 +1949,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     ),
     // The overdraft sweep's bytes sites (60 MB, or the most the 64 MiB cap
     // allows the result).
-    (
-        Row::Bounded,
-        "b = b'abcdefg\\t' * 7_000_000",
-        "t = b.expandtabs()",
-        1,
-    ),
     (
         Row::Bounded,
         "import urllib.parse; b = b'a' * 60_000_000",
@@ -2580,13 +2567,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         Row::Bounded,
         "pass",
         "t = ('x' + '\\t' * 9).expandtabs(6_000_000)",
-        1,
-    ),
-    (Row::Bounded, "pass", "t = b'\\t'.expandtabs(60_000_000)", 1),
-    (
-        Row::Bounded,
-        "pass",
-        "try:\n    bytearray(b'ab\\t' * 4).expandtabs(60_000_000)\nexcept MemoryError:\n    pass",
         1,
     ),
     // Number formats (P3, review T3 and T5). A big int's power-of-two

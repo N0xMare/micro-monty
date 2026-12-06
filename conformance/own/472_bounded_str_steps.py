@@ -47,7 +47,7 @@ show('join list', lambda: ','.join([str(i) for i in range(150_000)]))
 show('join tuple', lambda: 'é|'.join(('a', 'bé') * 75_000))
 show('join iter', lambda: ', '.join(iter(['p', 'q'] * 75_000)))
 show('str of lists', lambda: str([[i] for i in range(150_000)]))
-for m in ('upper', 'lower', 'swapcase', 'title', 'capitalize', 'casefold'):
+for m in ('upper', 'lower', 'title', 'capitalize', 'casefold'):
     show(m, lambda: getattr(U, m)())
 show('lower ascii', lambda: ('AZ[' * 2_000_000).lower())
 show('lower sigma', lambda: ('ΑΣ\u0301 Σ ΣΣ aΣ.b' * 50_000).lower())
@@ -59,7 +59,7 @@ show('expandtabs', lambda: ('é\tbc\t\tx\n\tx\r\t' * 50_000).expandtabs())
 show('count', lambda: A.count('a'))
 show('count window', lambda: A.count('ab', 5, -7))
 D = '0123456789' * 450_000
-for p in ('isdigit', 'isprintable', 'isidentifier', 'isupper', 'istitle'):
+for p in ('isdigit', 'isidentifier', 'isupper'):
     show(p, lambda: (getattr(D, p)(), getattr('é' * 2_300_000, p)()))
 show('slice rev', lambda: D[::-1])
 show('slice step', lambda: ('é' * 2_300_000 + 'aé' * 1_000_000)[-2::-3])
