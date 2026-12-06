@@ -27,34 +27,62 @@
 //! that follows is lazy (`Space::pending`).
 
 use crate::heap::{GcStats, Header, Heap, Ref};
-use crate::space::{Seg, Space, Store, split};
+use crate::space::{DIRTY_OLD, SEG_COST, Seal, Seg, Space, Store, split};
 use crate::value::{HI_BYTES, HI_REF, HI_STR, Value};
 use alloc::{boxed::Box, vec::Vec};
 
 type Words = Space<Vec<u64>>;
 type Bytes = Space<Vec<u8>>;
 
+/// Minimum live bytes for sealing old segments (both auto-sealing and
+/// `Session::setup_done`), so small heaps keep `sealed` empty and pay zero
+/// minor-GC overhead.
+pub const SEAL_MIN_LIVE: u64 = 1 << 20;
+
+/// Maximum consecutive minor collections before falling back to a major
+/// collection so dead old objects are reclaimed periodically even without OOM.
+const MAX_MINOR_RUNS: u32 = 16;
+
 /// Hands roots to a collection. Everything reachable from a root survives.
 pub struct Tracer<'a> {
     words: &'a mut Words,
     bytes: &'a mut Bytes,
     stack: &'a mut Vec<u32>,
+    minor: bool,
 }
 
 impl Tracer<'_> {
     /// A root value. Non-references and invalid references are ignored.
+    /// Out of line: called from root-scanning sites only (not the mark loop),
+    /// so keeping both major and minor paths out of line avoids duplicating
+    /// them into every root call site.
+    #[inline(never)]
     pub fn value(&mut self, v: Value) {
-        mark_value(
-            &self.words.segs,
-            &mut self.words.marks,
-            &self.bytes.segs,
-            &mut self.bytes.marks,
-            self.stack,
-            v.0,
-        );
+        if self.minor {
+            mark_value_minor(
+                &self.words.segs,
+                &mut self.words.marks,
+                &self.words.sealed,
+                &self.bytes.segs,
+                &mut self.bytes.marks,
+                &self.bytes.sealed,
+                self.stack,
+                v.0,
+            );
+        } else {
+            mark_value(
+                &self.words.segs,
+                &mut self.words.marks,
+                &self.bytes.segs,
+                &mut self.bytes.marks,
+                self.stack,
+                v.0,
+            );
+        }
     }
 
-    /// Is `v` marked so far (it survives)? Non-references are.
+    /// Is `v` marked so far (it survives)? Non-references and blocks in
+    /// sealed segments (during minor GC) are.
     #[must_use]
     pub fn marked(&self, v: Value) -> bool {
         #[allow(
@@ -62,16 +90,17 @@ impl Tracer<'_> {
             reason = "low 32 bits are the reference"
         )]
         let (seg, off) = split(v.0 as u32);
-        let marked =
-            |marks: &[Box<[u64]>]| marks.get(seg).is_some_and(|m| crate::space::bit(m, off));
-        match v.0 >> 48 {
-            HI_REF => marked(&self.words.marks),
-            HI_BYTES | HI_STR => marked(&self.bytes.marks),
-            _ => true,
-        }
+        let (sealed, marks) = match v.0 >> 48 {
+            HI_REF => (&self.words.sealed, &self.words.marks),
+            HI_BYTES | HI_STR => (&self.bytes.sealed, &self.bytes.marks),
+            _ => return true,
+        };
+        (!sealed.is_empty() && crate::space::bit(sealed, seg))
+            || marks.get(seg).is_some_and(|m| crate::space::bit(m, off))
     }
 
     /// Several root values.
+    #[inline(never)]
     pub fn values(&mut self, vs: &[Value]) {
         for &v in vs {
             self.value(v);
@@ -81,8 +110,19 @@ impl Tracer<'_> {
     /// Keeps object `r` alive but traces only its first `n` value slots, as
     /// for a frame stack whose slots above the top are dead. If `r` is also
     /// reachable as an ordinary value, whichever is seen first wins.
+    #[inline(never)]
     pub fn object_prefix(&mut self, r: Ref, n: u32) {
-        if !try_mark(&self.words.segs, &mut self.words.marks, r.raw()) {
+        let marked = if self.minor {
+            try_mark_minor(
+                &self.words.segs,
+                &mut self.words.marks,
+                &self.words.sealed,
+                r.raw(),
+            )
+        } else {
+            try_mark(&self.words.segs, &mut self.words.marks, r.raw())
+        };
+        if !marked {
             return;
         }
         let (seg, off) = split(r.raw());
@@ -93,17 +133,16 @@ impl Tracer<'_> {
             return;
         };
         let n = Header::nvals_of(header).min(n) as usize;
-        if let Some(slots) = s.data.get(off + 1..off + 1 + n) {
-            for &w in slots {
-                mark_value(
-                    &self.words.segs,
-                    &mut self.words.marks,
-                    &self.bytes.segs,
-                    &mut self.bytes.marks,
-                    self.stack,
-                    w,
-                );
-            }
+        for i in 0..n {
+            let Some(w) = self
+                .words
+                .segs
+                .get(seg)
+                .and_then(|s| s.data.read(off + 1 + i))
+            else {
+                break;
+            };
+            self.value(Value(w));
         }
     }
 }
@@ -185,6 +224,150 @@ fn drain(words: &mut Words, bytes: &mut Bytes, stack: &mut Vec<u32>) {
                 stack,
                 w,
             );
+        }
+    }
+}
+
+/// Like [`try_mark`], skipping any address inside a sealed segment.
+#[inline]
+fn try_mark_minor<S>(segs: &[Seg<S>], marks: &mut [Box<[u64]>], sealed: &[u64], a: u32) -> bool {
+    let (seg, _) = split(a);
+    if !sealed.is_empty() && crate::space::bit(sealed, seg) {
+        return false;
+    }
+    try_mark(segs, marks, a)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::inline_always,
+    reason = "split space fields so borrows stay disjoint inside the tight minor mark loop; out-of-line spills 8 args per slot"
+)]
+#[inline(always)]
+fn mark_value_minor(
+    wsegs: &[Seg<Vec<u64>>],
+    wmarks: &mut [Box<[u64]>],
+    wsealed: &[u64],
+    bsegs: &[Seg<Vec<u8>>],
+    bmarks: &mut [Box<[u64]>],
+    bsealed: &[u64],
+    stack: &mut Vec<u32>,
+    w: u64,
+) {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "low 32 bits are the reference"
+    )]
+    let a = w as u32;
+    match w >> 48 {
+        HI_REF => {
+            if try_mark_minor(wsegs, wmarks, wsealed, a) {
+                stack.push(a);
+            }
+        }
+        HI_BYTES | HI_STR => {
+            try_mark_minor(bsegs, bmarks, bsealed, a);
+        }
+        _ => {}
+    }
+}
+
+/// Scans marked unsealed objects until `stack` is empty, ignoring sealed targets.
+#[inline(never)]
+fn drain_minor(words: &mut Words, bytes: &mut Bytes, stack: &mut Vec<u32>) {
+    while let Some(a) = stack.pop() {
+        let (seg, off) = split(a);
+        let Some(s) = words.segs.get(seg) else {
+            continue;
+        };
+        let Some(header) = s.data.read(off) else {
+            continue;
+        };
+        let n = Header::nvals_of(header) as usize;
+        let Some(slots) = s.data.get(off + 1..off + 1 + n) else {
+            continue;
+        };
+        for &w in slots {
+            mark_value_minor(
+                &words.segs,
+                &mut words.marks,
+                &words.sealed,
+                &bytes.segs,
+                &mut bytes.marks,
+                &bytes.sealed,
+                stack,
+                w,
+            );
+        }
+    }
+}
+
+/// Scans every dirty (`DIRTY_OLD`) sealed word segment for references to
+/// unsealed objects/blocks (skipping the weak `intern_table`). Clears
+/// `DIRTY_OLD` on a segment only when zero references to any unsealed
+/// segment were found in it.
+#[inline(never)]
+fn rescan_sealed(
+    words: &mut Words,
+    bytes: &mut Bytes,
+    intern_table: Option<Ref>,
+    stack: &mut Vec<u32>,
+) {
+    if !words.has_sealed() {
+        return;
+    }
+    let intern_raw = intern_table.map(Ref::raw);
+    for idx in 1..words.segs.len() {
+        if !words.is_sealed(idx) {
+            continue;
+        }
+        let Some(s) = words.segs.get(idx) else {
+            continue;
+        };
+        if !s.present || s.dirty & DIRTY_OLD == 0 {
+            continue;
+        }
+        let mut points_young = false;
+        for (w, &start_bits) in s.starts.iter().enumerate() {
+            let mut bits = start_bits;
+            while bits != 0 {
+                let off = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if Some(crate::space::addr_of(idx, off)) == intern_raw {
+                    continue;
+                }
+                let Some(header) = s.data.read(off) else {
+                    continue;
+                };
+                let n = Header::nvals_of(header) as usize;
+                let Some(slots) = s.data.get(off + 1..off + 1 + n) else {
+                    continue;
+                };
+                for &val in slots {
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        reason = "low 32 bits are the reference"
+                    )]
+                    let target = val as u32;
+                    let (tseg, _) = split(target);
+                    match val >> 48 {
+                        HI_REF if !words.is_sealed(tseg) => {
+                            points_young = true;
+                            if try_mark(&words.segs, &mut words.marks, target) {
+                                stack.push(target);
+                            }
+                        }
+                        HI_BYTES | HI_STR if !bytes.is_sealed(tseg) => {
+                            points_young = true;
+                            try_mark(&bytes.segs, &mut bytes.marks, target);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !points_young && let Some(s) = words.segs.get_mut(idx) {
+            s.dirty &= !DIRTY_OLD;
         }
     }
 }
@@ -600,6 +783,13 @@ impl Heap {
                 self.sweep_step(SWEEP_SLICE);
                 return None;
             }
+            if self.can_minor_gc()
+                && (self.should_collect()
+                    || self.inc.slice == 0
+                    || self.live_now() < self.inc.min_live)
+            {
+                return Some(self.collect_minor(roots, weak));
+            }
             if self.inc.slice == 0 || self.live_now() < self.inc.min_live {
                 return Some(self.collect_weak(roots, weak));
             }
@@ -612,6 +802,9 @@ impl Heap {
             if !self.should_collect() && !self.inc.verify {
                 return None;
             }
+            // Starting an incremental major mark: unseal all segments cleanly
+            // so marking and sweeping cover the whole heap.
+            self.unseal_all();
             // Nothing is freed until the remark: with little room left to
             // allocate meanwhile, and after marks that did not converge
             // (the guest's writes outpaced them), the guest waits for this
@@ -791,7 +984,7 @@ impl Heap {
         if self.inc.verify {
             self.verify_mark(roots);
         }
-        Some(self.finish_collection(weak))
+        Some(self.finish_collection(weak, false))
     }
 
     /// Collects garbage. `roots` reports every root through the `Tracer`; the
@@ -813,31 +1006,144 @@ impl Heap {
         self.collect_full(roots, weak)
     }
 
+    /// Marks the next full collection to sweep non-lazily and seal qualifying
+    /// setup segments (`Session::setup_done`).
+    pub fn request_seal(&mut self) {
+        self.seal_requested = true;
+    }
+
+    /// Whether any word or byte segment is currently sealed.
+    #[must_use]
+    pub fn has_sealed(&self) -> bool {
+        self.words.has_sealed() || self.bytes.has_sealed()
+    }
+
+    /// Count of sealed `(word, byte)` segments (testing/inspection).
+    #[must_use]
+    pub fn sealed_segment_count(&self) -> (usize, usize) {
+        (self.words.sealed_count(), self.bytes.sealed_count())
+    }
+
+    /// Consecutive minor collections since the last major collection.
+    #[must_use]
+    pub fn minor_runs(&self) -> u32 {
+        self.minor_runs
+    }
+
+    fn unseal_all(&mut self) {
+        self.words.clear_sealed();
+        self.bytes.clear_sealed();
+    }
+
+    /// Whether a due collection can run as a synchronous minor GC without
+    /// violating the step bound, starving memory, or bypassing a forced major GC.
+    #[inline(never)]
+    fn can_minor_gc(&self) -> bool {
+        if !self.has_sealed()
+            || self.sweeping()
+            || self.inc.forced
+            || self.inc.verify
+            || self.minor_runs >= MAX_MINOR_RUNS
+            || self.at_wall()
+            || self.marks_tight()
+            || self.available_bytes() < 2 * SEG_COST
+            || self.mark_room() < self.config.memory_limit / 16
+        {
+            return false;
+        }
+        let (w_unsealed, w_sealed, dirty_sealed) = self.words.seg_bytes();
+        let (b_unsealed, b_sealed, _) = self.bytes.seg_bytes();
+        let sealed_bytes = w_sealed + b_sealed;
+        let live = self.live_now();
+        // Only run minor GC when sealed segments hold a meaningful share of
+        // the live heap; otherwise the minor-mark barrier overhead outweighs
+        // what is skipped.
+        if sealed_bytes < SEAL_MIN_LIVE || sealed_bytes.saturating_mul(3) < live {
+            return false;
+        }
+        if self.inc.slice != 0 {
+            let minor_work = dirty_sealed + w_unsealed + b_unsealed;
+            let cap = if live >= self.inc.min_live {
+                self.inc.min_live / 2
+            } else {
+                self.inc.min_live
+            };
+            if minor_work >= cap {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn collect_minor(
+        &mut self,
+        roots: &mut dyn FnMut(&mut Tracer<'_>),
+        weak: &mut dyn FnMut(&mut Tracer<'_>),
+    ) -> GcStats {
+        self.mark_roots_as(roots, true, true);
+        let mut stack = core::mem::take(&mut self.mark_stack);
+        rescan_sealed(
+            &mut self.words,
+            &mut self.bytes,
+            self.intern_table,
+            &mut stack,
+        );
+        // Measure how much of the existing sealed old generation stayed dirty
+        // *after* `rescan_sealed` cleared clean segments, before minor sweep
+        // can promote new segments (which start dirty until their first scan).
+        let sealed_before = self.words.sealed_count() + self.bytes.sealed_count();
+        let (_, w_sealed, dirty_bytes) = self.words.seg_bytes();
+        let (_, b_sealed, _) = self.bytes.seg_bytes();
+        let sealed_bytes = w_sealed + b_sealed;
+        let mostly_dirty =
+            sealed_bytes.saturating_sub(dirty_bytes).saturating_mul(4) < sealed_bytes;
+        drain_minor(&mut self.words, &mut self.bytes, &mut stack);
+        self.mark_stack = stack;
+        let stats = self.finish_collection(weak, true);
+        let sealed_after = self.words.sealed_count() + self.bytes.sealed_count();
+        // If most sealed segments stayed dirty and nothing new was promoted
+        // (which might make them clean on the next scan), trigger major GC next.
+        self.minor_runs = if mostly_dirty && sealed_after == sealed_before {
+            MAX_MINOR_RUNS
+        } else {
+            self.minor_runs.saturating_add(1)
+        };
+        stats
+    }
+
     fn collect_full(
         &mut self,
         roots: &mut dyn FnMut(&mut Tracer<'_>),
         weak: &mut dyn FnMut(&mut Tracer<'_>),
     ) -> GcStats {
         self.abandon_mark();
+        self.unseal_all();
         self.inc.forced = false;
+        self.minor_runs = 0;
         self.words.clear_pending_marks();
         self.bytes.clear_pending_marks();
         self.mark_roots(roots, true);
         let mut stack = core::mem::take(&mut self.mark_stack);
         drain(&mut self.words, &mut self.bytes, &mut stack);
         self.mark_stack = stack;
-        self.finish_collection(weak)
+        self.finish_collection(weak, false)
     }
 
     /// Marks the roots (and the intern table itself, if `table`) and pushes
     /// what they newly mark.
     fn mark_roots(&mut self, roots: &mut dyn FnMut(&mut Tracer<'_>), table: bool) {
+        self.mark_roots_as(roots, table, false);
+    }
+
+    fn mark_roots_as(&mut self, roots: &mut dyn FnMut(&mut Tracer<'_>), table: bool, minor: bool) {
         let mut stack = core::mem::take(&mut self.mark_stack);
         {
             let mut t = Tracer {
                 words: &mut self.words,
                 bytes: &mut self.bytes,
                 stack: &mut stack,
+                minor,
             };
             if table && let Some(table) = self.intern_table {
                 t.object_prefix(table, 0);
@@ -847,9 +1153,9 @@ impl Heap {
         self.mark_stack = stack;
     }
 
-    /// The end of every collection, once everything strongly reachable is
-    /// marked: the weak pass, then the sweep.
-    fn finish_collection(&mut self, weak: &mut dyn FnMut(&mut Tracer<'_>)) -> GcStats {
+    /// The end of every collection (major or minor), once everything strongly
+    /// reachable is marked: the weak pass, then the sweep.
+    fn finish_collection(&mut self, weak: &mut dyn FnMut(&mut Tracer<'_>), minor: bool) -> GcStats {
         // Sweep may reuse the address of a string with a position.
         self.str_pos.clear();
         let mut stack = core::mem::take(&mut self.mark_stack);
@@ -858,19 +1164,24 @@ impl Heap {
                 words: &mut self.words,
                 bytes: &mut self.bytes,
                 stack: &mut stack,
+                minor,
             };
             weak(&mut t);
         }
-        drain(&mut self.words, &mut self.bytes, &mut stack);
+        if minor {
+            drain_minor(&mut self.words, &mut self.bytes, &mut stack);
+        } else {
+            drain(&mut self.words, &mut self.bytes, &mut stack);
+        }
         // Remove weak entries before their addresses can be reused by sweep.
         let _ = self.prune_intern();
-        self.objects = self
-            .words
-            .marks
-            .iter()
-            .flatten()
-            .map(|m| m.count_ones() as usize)
-            .sum();
+        let mut objects = self.words.sealed_objects;
+        for (idx, m) in self.words.marks.iter().enumerate() {
+            if !self.words.is_sealed(idx) {
+                objects += crate::space::bitmap_popcount(m);
+            }
+        }
+        self.objects = objects;
         stack.clear();
         let keep = self
             .objects
@@ -882,17 +1193,56 @@ impl Heap {
         }
         self.mark_stack = stack;
 
-        // Sweep lazily only where marks are incremental: a sweep must not
-        // fill one step there, and smaller heaps sweep as before.
-        let lazy = self.inc.slice != 0 && self.live_now() >= self.inc.min_live;
-        let w = self.words.sweep(lazy);
-        let b = self.bytes.sweep(lazy);
+        let (lazy, seal) = if minor {
+            let promote = if self.available_bytes() >= 4 * SEG_COST {
+                Seal::Auto
+            } else {
+                Seal::None
+            };
+            (false, promote)
+        } else {
+            let setup_seal = core::mem::take(&mut self.seal_requested);
+            self.minor_runs = 0;
+            // Sweep lazily only where marks are incremental: a sweep must not
+            // fill one step there, and smaller heaps sweep as before.
+            let lazy = !setup_seal && self.inc.slice != 0 && self.live_now() >= self.inc.min_live;
+            let seal = if lazy || self.inc.verify {
+                Seal::None
+            } else if setup_seal && self.committed_bytes() >= SEAL_MIN_LIVE {
+                let avail = self.available_bytes();
+                Seal::Setup {
+                    retire_bump: avail >= 2 * SEG_COST,
+                    all: avail >= 4 * SEG_COST,
+                }
+            } else if self.committed_bytes() >= 2 * SEAL_MIN_LIVE
+                && self.available_bytes() >= 4 * SEG_COST
+            {
+                Seal::Auto
+            } else {
+                Seal::None
+            };
+            (lazy, seal)
+        };
+        let w = self.words.sweep(lazy, minor, seal);
+        let b = self.bytes.sweep(lazy, minor, seal);
         self.words.lazily_freed = 0;
         self.bytes.lazily_freed = 0;
         let freed = (w.freed_units + b.freed_units) * 8;
+        let live_bytes = (w.live_units + b.live_units) * 8;
+        if !minor && live_bytes < SEAL_MIN_LIVE && self.has_sealed() {
+            self.unseal_all();
+        } else if self.has_sealed()
+            && self.words.seg_bytes().0 == 0
+            && self.bytes.seg_bytes().0 == 0
+        {
+            for s in &mut self.words.segs {
+                s.dirty &= !DIRTY_OLD;
+            }
+        }
+        debug_assert!(!minor || self.objects == self.words.object_count());
         self.stats.collections = self.stats.collections.saturating_add(1);
         self.objects_at_gc = self.objects;
-        self.stats.live_bytes = (w.live_units + b.live_units) * 8;
+        self.stats.live_bytes = live_bytes;
         self.stats.freed_bytes = freed;
         self.stats.total_freed_bytes = self.stats.total_freed_bytes.saturating_add(freed);
         self.stats.allocated_since_gc = 0;
@@ -920,6 +1270,16 @@ impl Heap {
         let since = u128::from(self.stats.allocated_since_gc);
         let base = u128::from(self.live_now().max(self.config.gc_min_bytes));
         if since * 100 > base * u128::from(self.config.gc_ratio_percent) {
+            return true;
+        }
+        // When a large setup heap (>= `min_live / 2`) is sealed, collect young
+        // garbage every `min_live / 4` (8 MiB) so minor GC stays fast and
+        // avoids accumulating enough young bytes to force a major GC.
+        if self.has_sealed()
+            && self.inc.slice != 0
+            && self.live_now() >= self.inc.min_live / 2
+            && self.stats.allocated_since_gc >= self.inc.min_live / 4
+        {
             return true;
         }
         let limit = self.config.memory_limit;

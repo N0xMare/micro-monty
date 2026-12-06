@@ -2270,6 +2270,20 @@ impl Session {
         self.vm.heap.stats().collections
     }
 
+    /// Testing: sealed `(word, byte)` segment counts in this session's heap.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn gc_sealed_segments(&self) -> (usize, usize) {
+        self.vm.heap.sealed_segment_count()
+    }
+
+    /// Testing: consecutive minor collections since the last major collection.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn gc_minor_runs(&self) -> u32 {
+        self.vm.heap.minor_runs()
+    }
+
     /// Whether a completed cell reports the value of its last expression
     /// (default `true`). Running a script, turn it off: computing the
     /// value's text may run a user `__repr__` or `__str__`.
@@ -2967,7 +2981,13 @@ impl Session {
     pub fn setup_done(&mut self) {
         self.since = Since::More;
         self.vm.setup_done();
-        if self.phase() == Phase::Idle && self.poisoned.is_none() && !self.vm.heap.idle() {
+        if self.phase() == Phase::Idle
+            && self.poisoned.is_none()
+            && (!self.vm.heap.idle()
+                || (!self.vm.heap.has_sealed()
+                    && self.vm.heap.stats().live_bytes >= mm_core::SEAL_MIN_LIVE))
+        {
+            self.vm.heap.request_seal();
             self.vm.collect_now();
             self.vm.heap.finish_sweep();
         }

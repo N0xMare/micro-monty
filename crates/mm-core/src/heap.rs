@@ -300,6 +300,12 @@ pub struct Heap {
     /// module dunder). False for a new heap. In the image. Read
     /// through [`Heap::idle`].
     pub idle_collected: bool,
+    /// Consecutive minor collections since the last major collection; caps
+    /// minor cadence so dead old objects are reclaimed periodically. In the image.
+    pub(crate) minor_runs: u32,
+    /// Transient flag set by [`Heap::request_seal`] (`Session::setup_done`)
+    /// so the next full collection sweeps non-lazily and seals setup segments.
+    pub(crate) seal_requested: bool,
 }
 
 /// A copy of `v` with the same contents and capacity: a heap's charge and
@@ -335,6 +341,8 @@ impl Heap {
             str_pos,
             inc,
             idle_collected,
+            minor_runs,
+            seal_requested,
         } = self;
         Heap {
             words: words.fork(),
@@ -352,6 +360,8 @@ impl Heap {
             str_pos: str_pos.fork(),
             inc: inc.fork(),
             idle_collected: *idle_collected,
+            minor_runs: *minor_runs,
+            seal_requested: *seal_requested,
         }
     }
 }
@@ -434,6 +444,8 @@ impl Heap {
             str_pos: crate::string::StrPos::default(),
             inc: crate::gc::Inc::new(),
             idle_collected: false,
+            minor_runs: 0,
+            seal_requested: false,
         }
     }
 
@@ -614,7 +626,7 @@ impl Heap {
             && let Some(slot) = s.data.get_mut(off + 1 + i as usize)
         {
             *slot = v.0;
-            s.dirty = space::DIRTY_REFS;
+            s.dirty = space::WRITE_DIRTY;
         }
     }
 
@@ -656,7 +668,7 @@ impl Heap {
             && *k != Value::UNDEFINED.0
         {
             *slot = v.0;
-            s.dirty = space::DIRTY_REFS;
+            s.dirty = space::WRITE_DIRTY;
             return true;
         }
         false
@@ -722,7 +734,7 @@ impl Heap {
         for (slot, v) in slots.iter_mut().zip(vs) {
             *slot = v.0;
         }
-        s.dirty = space::DIRTY_REFS;
+        s.dirty = space::WRITE_DIRTY;
         Ok(())
     }
 
@@ -838,7 +850,7 @@ impl Heap {
         } else {
             slots.copy_within(from..from + n, to);
         }
-        s.dirty = space::DIRTY_REFS;
+        s.dirty = space::WRITE_DIRTY;
         Ok(())
     }
 
@@ -863,7 +875,7 @@ impl Heap {
         {
             core::mem::swap(x, y);
         }
-        s.dirty = space::DIRTY_REFS;
+        s.dirty = space::WRITE_DIRTY;
         Ok(())
     }
 
@@ -944,7 +956,7 @@ impl Heap {
         let slot = slot.ok_or(Error::BadSlot)?;
         *slot = word;
         if value {
-            s.dirty = space::DIRTY_REFS;
+            s.dirty = space::WRITE_DIRTY;
         }
         Ok(())
     }
@@ -958,7 +970,7 @@ impl Heap {
             // ones: not objects.
             let marks = self.words.marks.get(idx).map_or(&[][..], |m| &m[..]);
             for (w, &bits) in s.starts.iter().enumerate() {
-                let mut b = if s.unswept {
+                let mut b = if s.unswept() {
                     bits & marks.get(w).copied().unwrap_or(0)
                 } else {
                     bits
@@ -1838,5 +1850,285 @@ mod tests {
         assert!(heap.reserve_marks(100).is_ok());
         assert_eq!(heap.mark_stack.capacity(), 128);
         assert_eq!(before - heap.available_bytes(), 64 * 4);
+    }
+
+    #[test]
+    fn seg_stays_64_bytes() {
+        assert_eq!(size_of::<space::Seg<Vec<u64>>>(), 64);
+        assert_eq!(size_of::<space::Seg<Vec<u8>>>(), 64);
+    }
+
+    /// Builds a sealed multi-MiB heap with `old` (1 value slot) inside a
+    /// sealed word segment, plus `roots` keeping > 1.5 MiB live across sealed
+    /// segments.
+    fn sealed_setup_heap() -> (Heap, Ref, Vec<Value>) {
+        let mut heap = Heap::new(HeapConfig {
+            memory_limit: 64 << 20,
+            ..HeapConfig::default()
+        });
+        let old = heap.alloc(types::FIRST_ENGINE, 0, 1, 0).unwrap_or(Ref(0));
+        let mut roots = alloc::vec![Value::from_ref(old, 0)];
+        // ~1.6 MiB of word objects so setup exceeds `SEAL_MIN_LIVE` (1 MiB).
+        for _ in 0..4000 {
+            let r = heap.alloc(types::FIRST_ENGINE, 0, 1, 50).unwrap_or(Ref(0));
+            roots.push(Value::from_ref(r, 0));
+        }
+        heap.request_seal();
+        heap.collect(&mut |t| t.values(&roots));
+        assert!(heap.has_sealed());
+        let (old_seg, _) = space::split(old.0);
+        assert!(heap.words.is_sealed(old_seg));
+        // All segments were sealed -> `DIRTY_OLD` cleared.
+        assert_eq!(heap.words.segs[old_seg].dirty & space::DIRTY_OLD, 0);
+        (heap, old, roots)
+    }
+
+    #[test]
+    fn minor_gc_dirty_old_keeps_young_alive_and_cleans_after_clear() {
+        let (mut heap, old, roots) = sealed_setup_heap();
+        let (old_seg, _) = space::split(old.0);
+
+        // Allocate young word and byte objects (unsealed segments) and point
+        // `old` -> `young` -> `young_bytes`, with NO direct root to `young`.
+        let young_bytes = heap.alloc_bytes(b"young payload").unwrap_or(ByteRef(0));
+        let young = heap
+            .alloc_init(
+                types::FIRST_ENGINE,
+                0,
+                &[Value::from_byte_ref(young_bytes)],
+                &[],
+            )
+            .unwrap_or(Ref(0));
+        let (yseg, _) = space::split(young.0);
+        assert!(!heap.words.is_sealed(yseg));
+        assert!(heap.set(old, 0, Value::from_ref(young, 0)).is_ok());
+        assert_ne!(heap.words.segs[old_seg].dirty & space::DIRTY_OLD, 0);
+
+        // Also allocate an unreachable young object that minor GC must free.
+        let garbage = heap.alloc(types::FIRST_ENGINE, 0, 0, 4).unwrap_or(Ref(0));
+
+        // Trigger a minor collection via `collect_step`.
+        let stats = heap.collect_step(&mut |t| t.values(&roots), &mut |_| {});
+        assert!(stats.is_some());
+        assert_eq!(heap.minor_runs(), 1);
+        assert!(
+            heap.header(young).is_ok(),
+            "young reachable from dirty old must survive"
+        );
+        assert_eq!(heap.bytes(young_bytes), Ok(&b"young payload"[..]));
+        assert_eq!(
+            heap.header(garbage),
+            Err(Error::BadRef),
+            "unreachable young must be freed"
+        );
+        // `old_seg` still points to `young`, so `DIRTY_OLD` must remain set.
+        assert_ne!(heap.words.segs[old_seg].dirty & space::DIRTY_OLD, 0);
+
+        // `Heap::fork` clones sealed bitmaps, `sealed_objects`, and `minor_runs`.
+        let forked = heap.fork();
+        assert_eq!(forked.sealed_segment_count(), heap.sealed_segment_count());
+        assert_eq!(forked.words.sealed_objects, heap.words.sealed_objects);
+        assert_eq!(forked.minor_runs(), heap.minor_runs());
+
+        // Clear the old -> young reference; next minor GC frees `young` AND
+        // clears `DIRTY_OLD` on `old_seg`.
+        assert!(heap.set(old, 0, Value::NONE).is_ok());
+        let stats = heap.collect_step(&mut |t| t.values(&roots), &mut |_| {});
+        assert!(stats.is_some());
+        assert_eq!(heap.minor_runs(), 2);
+        assert_eq!(heap.header(young), Err(Error::BadRef));
+        assert_eq!(heap.bytes(young_bytes), Err(Error::BadRef));
+        assert_eq!(heap.words.segs[old_seg].dirty & space::DIRTY_OLD, 0);
+    }
+
+    #[test]
+    fn minor_gc_sealed_intern_table_prunes_young_strings_without_redirtying() {
+        let mut heap = Heap::new(HeapConfig {
+            memory_limit: 64 << 20,
+            ..HeapConfig::default()
+        });
+        let s_old = heap.intern("sealed_ident").unwrap_or(ByteRef(0));
+        let mut roots = alloc::vec![Value::from_str_ref(s_old)];
+        // Fill > 1.5 MiB so both `intern_table` and `s_old` get sealed.
+        for _ in 0..4000 {
+            let r = heap.alloc(types::FIRST_ENGINE, 0, 0, 50).unwrap_or(Ref(0));
+            roots.push(Value::from_ref(r, 0));
+        }
+        heap.request_seal();
+        heap.collect(&mut |t| t.values(&roots));
+        let table = heap.intern_table.unwrap_or(Ref(0));
+        let (tseg, _) = space::split(table.0);
+        let (s_old_seg, _) = space::split(s_old.0);
+        assert!(heap.words.is_sealed(tseg));
+        assert!(heap.bytes.is_sealed(s_old_seg));
+        assert_eq!(heap.words.segs[tseg].dirty & space::DIRTY_OLD, 0);
+
+        // Intern an unrooted young string (in a fresh unsealed byte segment).
+        let s_young = heap.intern("transient_young_ident").unwrap_or(ByteRef(0));
+        let (s_young_seg, _) = space::split(s_young.0);
+        assert!(!heap.bytes.is_sealed(s_young_seg));
+        // Interning must NOT set `DIRTY_OLD` on `intern_table`'s sealed segment.
+        assert_eq!(heap.words.segs[tseg].dirty & space::DIRTY_OLD, 0);
+        assert_eq!(heap.interned_count(), 2);
+
+        // Minor GC without `s_young` in roots (even without `s_old` in roots,
+        // `s_old` is in a sealed byte segment and must not be pruned!).
+        let no_str_roots = &roots[1..];
+        let stats = heap.collect_step(&mut |t| t.values(no_str_roots), &mut |_| {});
+        assert!(stats.is_some());
+        assert_eq!(heap.minor_runs(), 1);
+        assert_eq!(
+            heap.interned_count(),
+            1,
+            "young interned string must be pruned"
+        );
+        assert_eq!(
+            heap.intern("sealed_ident"),
+            Ok(s_old),
+            "sealed string keeps identity"
+        );
+        assert_eq!(
+            heap.str_bytes(s_young),
+            Err(Error::BadRef),
+            "young interned string block must be freed"
+        );
+        // `prune_intern` must not have re-dirtied `intern_table`'s segment.
+        assert_eq!(heap.words.segs[tseg].dirty & space::DIRTY_OLD, 0);
+    }
+
+    #[test]
+    fn minor_gc_mutable_sealed_large_byte_block_accounting() {
+        let mut heap = Heap::new(HeapConfig {
+            memory_limit: 64 << 20,
+            ..HeapConfig::default()
+        });
+        // Dedicated large byte block (256 KiB >= LARGE_UNITS) + 1.2 MiB setup.
+        let big = heap.alloc_bytes_zeroed(256 * 1024).unwrap_or(ByteRef(0));
+        let mut roots = alloc::vec![Value::from_byte_ref(big)];
+        for _ in 0..3000 {
+            let r = heap.alloc(types::FIRST_ENGINE, 0, 0, 50).unwrap_or(Ref(0));
+            roots.push(Value::from_ref(r, 0));
+        }
+        heap.request_seal();
+        let before = heap.collect(&mut |t| t.values(&roots));
+        let (bseg, _) = space::split(big.0);
+        assert!(heap.bytes.segs[bseg].large);
+        assert!(heap.bytes.is_sealed(bseg));
+
+        // Grow the sealed large byte block in place (`append_large`).
+        let extra = alloc::vec![7u8; 64 * 1024];
+        let big2 = heap.append_bytes(big, &extra, 0).unwrap_or(ByteRef(0));
+        assert_eq!(big2, big, "large byte block grows in place");
+
+        let minor_stats = heap
+            .collect_step(&mut |t| t.values(&roots), &mut |_| {})
+            .unwrap_or_default();
+        assert_eq!(heap.minor_runs(), 1);
+        assert_eq!(minor_stats.live_bytes, before.live_bytes + 64 * 1024);
+
+        // Full major GC must agree on exact `live_bytes`.
+        let major_stats = heap.collect(&mut |t| t.values(&roots));
+        assert_eq!(major_stats.live_bytes, minor_stats.live_bytes);
+    }
+
+    #[test]
+    fn restored_sealed_invariants_are_checked() {
+        let refused = |heap: &Heap| restore(heap, u64::MAX, true).err();
+        let (mut heap, old, mut roots) = sealed_setup_heap();
+        let (old_seg, _) = space::split(old.0);
+
+        // Allocate a dead block *before* `young` so minor sweep lists it on
+        // `free_lists` rather than shrinking the bump tail.
+        let young_bytes = heap.alloc_bytes(b"young_bytes").unwrap_or(ByteRef(0));
+        let _dead = heap.alloc(types::FIRST_ENGINE, 0, 0, 4).unwrap_or(Ref(0));
+        let young = heap.alloc(types::FIRST_ENGINE, 0, 1, 0).unwrap_or(Ref(0));
+        roots.push(Value::from_ref(young, 0));
+        roots.push(Value::from_byte_ref(young_bytes));
+        assert!(heap.set(old, 0, Value::from_ref(young, 0)).is_ok());
+        // Minor GC frees `_dead` into `free_lists` while keeping `old_seg` sealed+dirty.
+        assert!(
+            heap.collect_step(&mut |t| t.values(&roots), &mut |_| {})
+                .is_some()
+        );
+        assert_eq!(heap.minor_runs(), 1);
+
+        // Valid sealed snapshot round-trips (checked & trusted at same least limit).
+        assert_eq!(least(&heap, true), least(&heap, false));
+        let round = restore(&heap, u64::MAX, true).unwrap_or_default();
+        assert_eq!(round.sealed_segment_count(), heap.sealed_segment_count());
+        assert_eq!(round.words.sealed_objects, heap.words.sealed_objects);
+        assert_eq!(round.minor_runs(), heap.minor_runs());
+
+        // 1. Clean sealed word segment pointing to an unsealed word object -> rejected!
+        let mut bad_word = heap.fork();
+        bad_word.words.segs[old_seg].dirty &= !space::DIRTY_OLD;
+        assert_eq!(refused(&bad_word), Some(Error::BadSnapshot));
+
+        // 2. Clean sealed word segment pointing to an unsealed byte block -> rejected!
+        let mut bad_bytes = heap.fork();
+        assert!(
+            bad_bytes
+                .set(old, 0, Value::from_byte_ref(young_bytes))
+                .is_ok()
+        );
+        bad_bytes.words.segs[old_seg].dirty &= !space::DIRTY_OLD;
+        assert_eq!(refused(&bad_bytes), Some(Error::BadSnapshot));
+
+        // 2b. Clean sealed `intern_table` pointing to an unsealed young `str` -> accepted!
+        let mut intern_ok = heap.fork();
+        assert!(intern_ok.set(old, 0, Value::NONE).is_ok());
+        assert!(
+            intern_ok
+                .collect_step(&mut |t| t.values(&roots), &mut |_| {})
+                .is_some()
+        );
+        let s_young = intern_ok
+            .intern("checked_restore_young_str")
+            .unwrap_or(ByteRef(0));
+        let _ = s_young;
+        assert_eq!(intern_ok.words.segs[old_seg].dirty & space::DIRTY_OLD, 0);
+        assert_eq!(refused(&intern_ok), None);
+
+        // 3. Sealed bit set on active `bump` segment -> rejected!
+        let mut bad_bump = heap.fork();
+        let bump = bad_bump.words.bump;
+        assert_ne!(bump, 0);
+        let need = (bump >> 6) + 1;
+        if bad_bump.words.sealed.len() < need {
+            bad_bump.words.sealed.resize(need, 0);
+        }
+        space::set_bit(&mut bad_bump.words.sealed, bump);
+        assert_eq!(refused(&bad_bump), Some(Error::BadSnapshot));
+
+        // 4. Sealed bit 0 set -> rejected!
+        let mut bad_zero = heap.fork();
+        bad_zero.words.sealed[0] |= 1;
+        assert_eq!(refused(&bad_zero), Some(Error::BadSnapshot));
+
+        // 5. Out-of-bounds sealed bit set -> rejected!
+        let mut bad_oob = heap.fork();
+        let oob = bad_oob.words.segs.len();
+        if oob < bad_oob.words.sealed.len() * 64 {
+            space::set_bit(&mut bad_oob.words.sealed, oob);
+            assert_eq!(refused(&bad_oob), Some(Error::BadSnapshot));
+        }
+
+        // 6. Sealed segment overlapping a free-list block -> rejected!
+        let mut bad_free = heap.fork();
+        let (yseg, _) = space::split(young.0);
+        assert!(bad_free.words.lists.free_units > 0);
+        bad_free.words.bump = 0;
+        let need = (yseg >> 6) + 1;
+        if bad_free.words.sealed.len() < need {
+            bad_free.words.sealed.resize(need, 0);
+        }
+        space::set_bit(&mut bad_free.words.sealed, yseg);
+        assert_eq!(refused(&bad_free), Some(Error::BadSnapshot));
+
+        // 7. Sealed segment while `marking()` is active -> rejected!
+        let mut bad_mark = heap.fork();
+        bad_mark.inc.mark = crate::gc::Mark::Running;
+        bad_mark.inc.cursor = 1;
+        assert_eq!(refused(&bad_mark), Some(Error::BadSnapshot));
     }
 }

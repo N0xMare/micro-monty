@@ -47,7 +47,7 @@ mod space;
 mod string;
 mod value;
 
-pub use gc::Tracer;
+pub use gc::{SEAL_MIN_LIVE, Tracer};
 pub use heap::{
     ByteRef, Error, GcStats, Header, Heap, HeapConfig, LARGE_OBJECT_BYTES, MAX_OBJECT_BYTES,
     ObjectCursor, Ref, SEGMENT_BYTES, Scratch, copy_vec, encoding_samples, flags, types,

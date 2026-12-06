@@ -52,9 +52,21 @@ use alloc::{boxed::Box, vec, vec::Vec};
 
 use crate::heap::Error;
 
+/// `Seg::dirty`: a value slot of an object was written since a minor
+/// collection last proved the segment holds no reference to an unsealed
+/// segment; only value setters set it.
+pub(crate) const DIRTY_OLD: u8 = 1;
 /// `Seg::dirty`: a value slot of an object was written since an
 /// incremental mark last rescanned the segment; only value setters set it.
 pub(crate) const DIRTY_REFS: u8 = 2;
+/// Both write-barrier bits, written in one constant store by every value-slot
+/// mutation so the hot write barrier pays no extra instructions or branches.
+pub(crate) const WRITE_DIRTY: u8 = DIRTY_OLD | DIRTY_REFS;
+/// `Seg::state`: membership bit for the lazy sweep's ordered `pending` list.
+pub(crate) const SEG_UNSWEPT: u8 = 1;
+/// `Seg::state`: segment has already survived at least one collection (tenuring
+/// bit so single-cycle transient objects are not prematurely sealed).
+pub(crate) const SEG_AGED: u8 = 2;
 
 pub(crate) const SEG_BITS: u32 = 17;
 /// Units in a normal segment.
@@ -105,6 +117,8 @@ pub(crate) const NIL: u32 = 0;
 /// only the gaps between them are zeroed.
 pub(crate) trait Store {
     type Item;
+    /// `true` for the word space (`Vec<u64>`), `false` for the byte space.
+    const IS_WORDS: bool;
     /// `units` zero units.
     fn zeroed(units: usize) -> Self;
     /// `units` zero units for a dedicated segment, with room for
@@ -155,6 +169,7 @@ impl Store for Vec<u64> {
         crate::copy_vec(self)
     }
     type Item = u64;
+    const IS_WORDS: bool = true;
     // 64 KiB: a session's startup objects take about 32 KiB (4,019 units
     // after the prelude's comparison twins [M]); a 32 KiB start grew, and
     // copied, once in every `Session::new`.
@@ -242,6 +257,7 @@ impl Store for Vec<u8> {
         crate::copy_vec(self)
     }
     type Item = u8;
+    const IS_WORDS: bool = false;
     const FIRST: usize = FIRST_UNITS;
     const TAIL: usize = STR_TAIL_UNITS;
     fn zeroed(units: usize) -> Self {
@@ -495,10 +511,11 @@ pub(crate) struct Seg<S> {
     pub(crate) used: usize,
     pub(crate) present: bool,
     pub(crate) large: bool,
-    /// Membership bit for the lazy sweep's ordered `pending` list.
-    pub(crate) unswept: bool,
-    /// The write barrier's record: [`DIRTY_REFS`] once a value slot was
-    /// written since the collector last rescanned the segment.
+    /// Segment GC state bits: [`SEG_UNSWEPT`] (lazy sweep's `pending` list)
+    /// and [`SEG_AGED`] (survived at least one collection).
+    pub(crate) state: u8,
+    /// The write barrier's record: [`DIRTY_OLD`] and [`DIRTY_REFS`] once a
+    /// value slot was written.
     pub(crate) dirty: u8,
     /// Units reserved; `data` holds at least `top` of them. A `u32` (and
     /// the cost derived from it) keeps `Seg` at 64 bytes, so indexing the
@@ -516,7 +533,7 @@ impl<S: Store + Clone> Seg<S> {
             used,
             present,
             large,
-            unswept,
+            state,
             dirty,
             cap,
         } = self;
@@ -527,7 +544,7 @@ impl<S: Store + Clone> Seg<S> {
             used: *used,
             present: *present,
             large: *large,
-            unswept: *unswept,
+            state: *state,
             dirty: *dirty,
             cap: *cap,
         }
@@ -535,6 +552,25 @@ impl<S: Store + Clone> Seg<S> {
 }
 
 impl<S: Store> Seg<S> {
+    #[inline]
+    pub(crate) fn unswept(&self) -> bool {
+        self.state & SEG_UNSWEPT != 0
+    }
+
+    #[inline]
+    pub(crate) fn set_unswept(&mut self, on: bool) {
+        if on {
+            self.state |= SEG_UNSWEPT;
+        } else {
+            self.state &= !SEG_UNSWEPT;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn aged(&self) -> bool {
+        self.state & SEG_AGED != 0
+    }
+
     /// Committed units. A normal segment's bitmaps have a bit for each; it
     /// is a power of two from `FIRST_UNITS` to `SEG_UNITS`.
     #[inline]
@@ -559,7 +595,7 @@ impl<S: Store> Seg<S> {
             used: 0,
             present: false,
             large: false,
-            unswept: false,
+            state: 0,
             dirty: 0,
             cap: 0,
         }
@@ -830,6 +866,27 @@ pub(crate) struct Space<S> {
     pub(crate) pending: Vec<usize>,
     /// Units the lazy sweeps freed since the heap last took the count.
     pub(crate) lazily_freed: u64,
+    /// Segments sealed as old generation (1 bit per segment index). Empty when
+    /// no segment is sealed so small heaps pay zero storage and an immediate
+    /// empty check.
+    pub(crate) sealed: Vec<u64>,
+    /// Live objects across sealed segments (exact sum of `s.starts` popcounts
+    /// for sealed segments; word space uses this to keep `Heap::objects` exact
+    /// across minor collections).
+    pub(crate) sealed_objects: usize,
+}
+
+/// Whether [`Space::sweep`] seals qualifying surviving segments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seal {
+    /// Do not seal any segments.
+    None,
+    /// Auto-seal non-bump segments that are dedicated large or full-size with
+    /// at least 75% live occupancy.
+    Auto,
+    /// Setup-done sealing (`Session::setup_done`): seal surviving segments,
+    /// optionally retiring `bump` and sealing non-empty segments of any fill.
+    Setup { retire_bump: bool, all: bool },
 }
 
 impl<S: Store + Clone> Space<S> {
@@ -846,6 +903,8 @@ impl<S: Store + Clone> Space<S> {
             committed,
             pending,
             lazily_freed,
+            sealed,
+            sealed_objects,
         } = self;
         let mut copy = Vec::with_capacity(segs.capacity());
         copy.extend(segs.iter().map(Seg::fork));
@@ -859,6 +918,8 @@ impl<S: Store + Clone> Space<S> {
             committed: *committed,
             pending: crate::copy_vec(pending),
             lazily_freed: *lazily_freed,
+            sealed: crate::copy_vec(sealed),
+            sealed_objects: *sealed_objects,
         }
     }
 }
@@ -875,7 +936,55 @@ impl<S: Store> Space<S> {
             committed: 0,
             pending: Vec::new(),
             lazily_freed: 0,
+            sealed: Vec::new(),
+            sealed_objects: 0,
         }
+    }
+
+    /// Whether any segment in this space is sealed.
+    #[inline]
+    pub(crate) fn has_sealed(&self) -> bool {
+        !self.sealed.is_empty()
+    }
+
+    /// Whether segment `idx` is sealed. Fast path for small heaps: empty
+    /// bitmap returns `false` immediately.
+    #[inline]
+    pub(crate) fn is_sealed(&self, idx: usize) -> bool {
+        !self.sealed.is_empty() && bit(&self.sealed, idx)
+    }
+
+    /// Number of sealed segments in this space.
+    pub(crate) fn sealed_count(&self) -> usize {
+        bitmap_popcount(&self.sealed)
+    }
+
+    /// Unseals every segment in this space.
+    pub(crate) fn clear_sealed(&mut self) {
+        self.sealed.clear();
+        self.sealed_objects = 0;
+    }
+
+    /// `(unsealed_bytes, sealed_bytes, dirty_sealed_bytes)` in one pass over
+    /// present segments.
+    #[inline(never)]
+    pub(crate) fn seg_bytes(&self) -> (u64, u64, u64) {
+        let (mut unsealed, mut sealed, mut dirty) = (0u64, 0u64, 0u64);
+        for (idx, s) in self.segs.iter().enumerate().skip(1) {
+            if !s.present {
+                continue;
+            }
+            let u = s.used as u64;
+            if self.is_sealed(idx) {
+                sealed += u;
+                if S::IS_WORDS && s.dirty & DIRTY_OLD != 0 {
+                    dirty += u;
+                }
+            } else {
+                unsealed += u;
+            }
+        }
+        (unsealed * 8, sealed * 8, dirty * 8)
     }
 
     /// The segment tables' charge. `pending` is sized with `vacant`, to the
@@ -1296,7 +1405,7 @@ impl<S: Store> Space<S> {
                 used: 0,
                 present: true,
                 large,
-                unswept: false,
+                state: 0,
                 dirty: 0,
                 cap: u32::try_from(cap).unwrap_or(0),
             };
@@ -1387,40 +1496,111 @@ impl<S: Store> Space<S> {
 
     /// Frees every allocated block whose mark bit is clear, coalesces free
     /// space, rebuilds the free lists, releases empty segments and clears all
-    /// marks.
-    pub(crate) fn sweep(&mut self, lazy: bool) -> Sweep {
+    /// marks. When `minor` is true, already-sealed segments are skipped and
+    /// their current `used` units are summed into `live_units`. When `seal` is
+    /// not `Seal::None`, qualifying surviving segments are sealed instead of
+    /// having their holes added to the free lists.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one sweep pass over segments, keeping the unsealed walk hot path intact"
+    )]
+    pub(crate) fn sweep(&mut self, lazy: bool, minor: bool, seal: Seal) -> Sweep {
         // The run's rest has a free-block header; the walk below lists it.
         self.run = (0, 0, 0);
         self.lists.clear();
         self.pending.clear();
         // A small space sweeps at once: its sweep is short, and listing all
         // of its free blocks keeps allocation as it was.
-        let lazy = lazy && self.committed > 16 << 20;
+        let lazy = lazy && !minor && seal == Seal::None && self.committed > 16 << 20;
         let mut out = Sweep::default();
         for idx in 1..self.segs.len() {
+            if minor && !self.sealed.is_empty() && bit(&self.sealed, idx) {
+                if let Some(s) = self.segs.get(idx)
+                    && s.present
+                {
+                    // Sum current `s.used` (not a cached constant): dedicated
+                    // byte segments can grow in place (`append_large`, `str_tail_large`).
+                    out.live_units += s.used as u64;
+                }
+                continue;
+            }
             let (Some(s), Some(m)) = (self.segs.get_mut(idx), self.marks.get_mut(idx)) else {
                 continue;
             };
             if !s.present {
                 continue;
             }
-            s.unswept = false;
+            s.set_unswept(false);
             let any_live = s.starts.iter().zip(m.iter()).any(|(a, b)| a & b != 0);
             if any_live {
-                // A normal segment tiled by allocated blocks only (no free
-                // block, no hole: `used == top`) with every block marked has
+                let is_bump = idx == self.bump;
+                let can_seal = match seal {
+                    Seal::None => false,
+                    Seal::Auto => {
+                        s.aged()
+                            && (s.large
+                                || (!is_bump && s.cap() == SEG_UNITS && s.used * 2 >= s.cap()))
+                    }
+                    Seal::Setup { retire_bump, all } => {
+                        s.large || ((!is_bump || retire_bump) && (all || s.used * 2 >= s.cap()))
+                    }
+                };
+                // A dedicated segment or a normal segment tiled by allocated
+                // blocks only (`used == top`) with every block marked has
                 // nothing to free or list; skip the header walk.
-                let all_live =
-                    s.used == s.top && s.starts.iter().zip(m.iter()).all(|(a, b)| a & !b == 0);
-                if !s.large && !all_live {
-                    if lazy && idx != self.bump {
+                let all_live = s.large
+                    || (s.used == s.top && s.starts.iter().zip(m.iter()).all(|(a, b)| a & !b == 0));
+                let mut sealed_now = false;
+                if all_live {
+                    if can_seal && seal_bit(&mut self.sealed, idx) {
+                        sealed_now = true;
+                    }
+                } else {
+                    if lazy && !is_bump {
                         // Counted live until swept (`lazily_freed`).
                         out.live_units += s.used as u64;
-                        s.unswept = true;
+                        s.set_unswept(true);
                         self.pending.push(idx);
                         continue;
                     }
-                    s.used = walk(&mut self.lists, s, m, idx, idx == self.bump, &mut out);
+                    let all_setup = matches!(seal, Seal::Setup { all: true, .. });
+                    if can_seal && (all_setup || (!is_bump && bitmap_mostly_live(&s.starts, m))) {
+                        let live = walk_sealed(s, m, &mut out);
+                        s.used = live;
+                        if (all_setup || live * 2 >= s.cap()) && seal_bit(&mut self.sealed, idx) {
+                            sealed_now = true;
+                        }
+                    } else {
+                        s.used = walk(&mut self.lists, s, m, idx, is_bump, &mut out);
+                    }
+                }
+                // Tenuring: a segment is aged if it is dedicated large, the
+                // active bump segment (still filling up), or survived at
+                // >= 50% live occupancy. Churning non-bump young segments
+                // below 50% live clear `SEG_AGED` so they stay on the fast
+                // single-pass `walk` without probing for sealing.
+                if s.large || is_bump || s.used * 2 >= s.cap() {
+                    s.state |= SEG_AGED;
+                } else {
+                    s.state &= !SEG_AGED;
+                }
+                if sealed_now {
+                    if is_bump {
+                        // Retire `bump` without listing its tail: turn any
+                        // unused tail into a valid unlisted free hole so the
+                        // next major sweep reclaims it cleanly.
+                        let (top, end) = (s.top, s.cap());
+                        if top < end {
+                            s.data.fill_to(end);
+                            s.data.write(top, u64::from(S::free_len(end - top)) << 32);
+                            s.top = end;
+                        }
+                        self.bump = 0;
+                    }
+                    if S::IS_WORDS {
+                        s.dirty |= DIRTY_OLD;
+                        self.sealed_objects += bitmap_popcount(&s.starts);
+                    }
                 }
                 out.live_units += s.used as u64;
                 m.fill(0);
@@ -1487,7 +1667,8 @@ impl<S: Store> Space<S> {
             return;
         };
         let mut out = Sweep::default();
-        s.unswept = false;
+        s.set_unswept(false);
+        s.state |= SEG_AGED;
         s.used = walk(&mut self.lists, s, m, idx, false, &mut out);
         m.fill(0);
         self.lazily_freed += out.freed_units;
@@ -1620,4 +1801,87 @@ fn file_after<S: Store>(
     } else {
         lists.file_inline(s, idx, free, units);
     }
+}
+
+/// Sets bit `idx` in `sealed`, growing it fallibly; returns `false` on OOM.
+fn seal_bit(sealed: &mut Vec<u64>, idx: usize) -> bool {
+    let need = (idx >> 6) + 1;
+    if sealed.len() < need {
+        if sealed.try_reserve(need - sealed.len()).is_err() {
+            return false;
+        }
+        sealed.resize(need, 0);
+    }
+    set_bit(sealed, idx);
+    true
+}
+
+/// Sweeps a candidate segment for sealing without touching `free_lists`:
+/// clears unmarked start bits, coalesces every dead gap into a valid unlisted
+/// free-block header, updates `out.freed_units`, and returns live units.
+/// Kept out of line so [`walk`]'s hot loop keeps its register allocation.
+#[cold]
+#[inline(never)]
+fn walk_sealed<S: Store>(s: &mut Seg<S>, marks: &[u64], out: &mut Sweep) -> usize {
+    let top = s.top;
+    let used = s.used;
+    let mut free = 0;
+    let mut gaps = 0;
+    'words: for w in 0..top.div_ceil(64) {
+        let (Some(st), Some(&mk)) = (s.starts.get(w).copied(), marks.get(w)) else {
+            break;
+        };
+        if st & !mk != 0
+            && let Some(x) = s.starts.get_mut(w)
+        {
+            *x = st & mk;
+        }
+        let mut bits = st & mk;
+        while bits != 0 {
+            let off = w * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let units = s.data.read(off).map_or(0, |h| S::block_units(h));
+            if off < free || units == 0 || off + units > top {
+                for o in off..top {
+                    clear_bit(&mut s.starts, o);
+                }
+                break 'words;
+            }
+            if off > free {
+                gaps += off - free;
+                s.data.write(free, u64::from(S::free_len(off - free)) << 32);
+            }
+            free = off + units;
+        }
+    }
+    let live = free - gaps;
+    out.freed_units += used.saturating_sub(live) as u64;
+    if free < top {
+        s.data.write(free, u64::from(S::free_len(top - free)) << 32);
+    }
+    live
+}
+
+/// Counts set bits in a bitmap. Kept non-generic and out of line so one copy
+/// serves both spaces, `Heap::objects`, and snapshot restore.
+#[inline(never)]
+pub(crate) fn bitmap_popcount(words: &[u64]) -> usize {
+    let mut n = 0usize;
+    for &w in words {
+        n += w.count_ones() as usize;
+    }
+    n
+}
+
+/// Whether a segment has at least as many marked (live) objects as unmarked
+/// (dead) objects. Non-generic and cold so `Space::sweep` stays compact.
+#[cold]
+#[inline(never)]
+fn bitmap_mostly_live(starts: &[u64], marks: &[u64]) -> bool {
+    let (mut live, mut dead) = (0usize, 0usize);
+    for (&st, &mk) in starts.iter().zip(marks.iter()) {
+        live += (st & mk).count_ones() as usize;
+        dead += (st & !mk).count_ones() as usize;
+    }
+    live >= dead
 }

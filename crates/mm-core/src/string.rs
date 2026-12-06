@@ -1045,14 +1045,30 @@ impl Heap {
     }
 
     /// The intern table's slots, writable: its count, then its entries.
-    /// Marks the table's segment dirty, as a value-slot write does.
+    /// Marks the table's segment with `DIRTY_REFS` only (never `DIRTY_OLD`,
+    /// since the table is weak and skipped by `rescan_sealed`, and never
+    /// clearing an existing `DIRTY_OLD` from another object in the segment).
     fn intern_slots_mut(&mut self, table: Ref) -> Result<&mut [u64], Error> {
         let (s, off) = self.words.block_mut(table.raw()).ok_or(Error::BadRef)?;
         let h = Header::from_word(s.data.read(off).ok_or(Error::BadRef)?);
         if h.type_id() != types::INTERN_TABLE {
             return Err(Error::BadType);
         }
-        s.dirty = space::DIRTY_REFS;
+        s.dirty |= space::DIRTY_REFS;
+        s.data
+            .get_mut(off + 1..off + 1 + h.len() as usize)
+            .ok_or(Error::BadSlot)
+    }
+
+    /// Like [`Heap::intern_slots_mut`], without modifying `Seg::dirty`: used
+    /// by `prune_intern` at the end of a collection when no mark is active,
+    /// so pruning never self-redirties a sealed segment holding the table.
+    fn intern_slots_mut_clean(&mut self, table: Ref) -> Result<&mut [u64], Error> {
+        let (s, off) = self.words.block_mut(table.raw()).ok_or(Error::BadRef)?;
+        let h = Header::from_word(s.data.read(off).ok_or(Error::BadRef)?);
+        if h.type_id() != types::INTERN_TABLE {
+            return Err(Error::BadType);
+        }
         s.data
             .get_mut(off + 1..off + 1 + h.len() as usize)
             .ok_or(Error::BadSlot)
@@ -1328,13 +1344,10 @@ impl Heap {
             count = count.saturating_sub(self.lay_out_cluster(table, base, len)?);
             from = after;
         }
-        self.write_slot(
-            table,
-            0,
-            Value::int(i64::from(count)).map_or(0, Value::to_bits),
-            true,
-            false,
-        )
+        let slots = self.intern_slots_mut_clean(table)?;
+        let head = slots.first_mut().ok_or(Error::BadSlot)?;
+        *head = Value::int(i64::from(count)).map_or(0, Value::to_bits);
+        Ok(())
     }
 
     /// The first slot at or after `from` of intern table `table` whose
@@ -1351,10 +1364,12 @@ impl Heap {
 
     fn str_marked(&self, r: ByteRef) -> bool {
         let (seg, off) = space::split(r.raw());
-        self.bytes
-            .marks
-            .get(seg)
-            .is_some_and(|m| space::bit(m, off))
+        self.bytes.is_sealed(seg)
+            || self
+                .bytes
+                .marks
+                .get(seg)
+                .is_some_and(|m| space::bit(m, off))
     }
 
     /// The cluster of slot `at`: its first slot, its length, and the
@@ -1410,9 +1425,10 @@ impl Heap {
             first -= 1;
             let kind = u64::from(entry.str_kind().unwrap_or(0));
             let word = (distance as u64) << 40 | kind << 32 | u64::from(r.raw());
-            self.write_slot(table, slot(first), word, true, false)?;
+            let slots = self.intern_slots_mut_clean(table)?;
+            *slots.get_mut(slot(first) as usize).ok_or(Error::BadSlot)? = word;
         }
-        let slots = self.intern_slots_mut(table)?;
+        let slots = self.intern_slots_mut_clean(table)?;
         let entries = slots.get_mut(1..).ok_or(Error::BadSlot)?;
         for i in 0..first {
             if let Some(e) = entries.get_mut((base + i) & mask) {

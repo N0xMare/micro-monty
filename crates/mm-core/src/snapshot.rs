@@ -17,8 +17,8 @@
 use crate::gc::{MAX_BACKOFF, Mark};
 use crate::heap::{ByteRef, Error, GcStats, Header, Heap, HeapConfig, Ref, flags, types};
 use crate::space::{
-    DIRTY_REFS, FIRST_UNITS, LARGE_UNITS, MED_CLASSES, PLAIN_BLOCK, SEG_UNITS, SMALL_MAX,
-    STR_BLOCK, Space, Store, addr_of, header_len, link, med_class, split,
+    DIRTY_OLD, DIRTY_REFS, FIRST_UNITS, LARGE_UNITS, MED_CLASSES, PLAIN_BLOCK, SEG_AGED, SEG_UNITS,
+    SMALL_MAX, STR_BLOCK, Space, Store, WRITE_DIRTY, addr_of, header_len, link, med_class, split,
 };
 use crate::string::POS_WAYS;
 use crate::value::{HI_BYTES, HI_REF, HI_STR, Value};
@@ -351,6 +351,7 @@ impl Heap {
         }
         put_len(out, self.str_pos.next);
         put_u8(out, u8::from(self.idle_collected));
+        put_u32(out, self.minor_runs);
     }
 
     /// Reads [`Heap::write_snapshot`]'s output. Segments are committed only
@@ -433,6 +434,7 @@ impl Heap {
             return bad();
         }
         heap.idle_collected = r.bool().ok_or(e)?;
+        heap.minor_runs = r.u32().ok_or(e)?;
         heap.stats = GcStats {
             collections: st[0],
             live_bytes: st[1],
@@ -441,6 +443,9 @@ impl Heap {
             allocated_since_gc: st[4],
             committed_bytes: 0,
         };
+        if heap.has_sealed() && (heap.marking() || heap.sweeping()) {
+            return bad();
+        }
         if heap.marking()
             && !(heap.inc.began..=heap.stats.allocated_since_gc).contains(&heap.inc.paced)
         {
@@ -627,7 +632,7 @@ impl Heap {
         for (idx, s) in self.bytes.segs.iter().enumerate() {
             let marks = self.bytes.marks.get(idx).map_or(&[][..], |m| &m[..]);
             for (w, &bits) in s.starts.iter().enumerate() {
-                let mut b = if s.unswept {
+                let mut b = if s.unswept() {
                     bits & marks.get(w).copied().unwrap_or(0)
                 } else {
                     bits
@@ -744,6 +749,52 @@ impl Heap {
     /// the check runs, not by sorted copies beside the heap.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn check_mark(&mut self) -> Result<(), Error> {
+        if self.words.has_sealed() {
+            let intern_raw = self.intern_table.map(Ref::raw);
+            for idx in 1..self.words.segs.len() {
+                if !self.words.is_sealed(idx) {
+                    continue;
+                }
+                let Some(s) = self.words.segs.get(idx) else {
+                    continue;
+                };
+                if s.dirty & DIRTY_OLD != 0 {
+                    continue;
+                }
+                for (w, &bits) in s.starts.iter().enumerate() {
+                    let mut b = bits;
+                    while b != 0 {
+                        let off = w * 64 + b.trailing_zeros() as usize;
+                        b &= b - 1;
+                        if Some(addr_of(idx, off)) == intern_raw {
+                            continue;
+                        }
+                        let Some(h) = s.data.read(off) else {
+                            return bad();
+                        };
+                        let n = Header::nvals_of(h) as usize;
+                        let Some(slots) = s.data.get(off + 1..off + 1 + n) else {
+                            return bad();
+                        };
+                        for &val in slots {
+                            #[allow(
+                                clippy::cast_possible_truncation,
+                                reason = "low 32 bits are the reference"
+                            )]
+                            let (tseg, _) = split(val as u32);
+                            let bad_ref = match val >> 48 {
+                                HI_REF => !self.words.is_sealed(tseg),
+                                HI_BYTES | HI_STR => !self.bytes.is_sealed(tseg),
+                                _ => false,
+                            };
+                            if bad_ref {
+                                return bad();
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if self.inc.mark == Mark::Idle {
             return Ok(());
         }
@@ -856,7 +907,7 @@ impl<S: Store> Space<S> {
             }
             put_len(out, idx);
             put_u8(out, u8::from(s.large));
-            put_u8(out, s.dirty);
+            put_u8(out, s.dirty | if s.aged() { 4 } else { 0 });
             put_len(out, s.top);
             // A large segment's room past its block (`append_bytes`) is a
             // number, never bytes: restoring reserves it again.
@@ -912,6 +963,10 @@ impl<S: Store> Space<S> {
                     .map_or(crate::space::NIL, link);
                 put_u32(out, cur);
             }
+        }
+        put_len(out, self.sealed.len());
+        for &w in &self.sealed {
+            put_u64(out, w);
         }
     }
 
@@ -977,7 +1032,7 @@ impl<S: Store> Space<S> {
             let dirty = input.u8().ok_or(e)?;
             let top = input.u32().ok_or(e)? as usize;
             let cap = input.u32().ok_or(e)? as usize;
-            if dirty & !DIRTY_REFS != 0 {
+            if dirty & !(WRITE_DIRTY | 4) != 0 {
                 return bad();
             }
             if large {
@@ -1055,7 +1110,10 @@ impl<S: Store> Space<S> {
                 input.take(p * 8).ok_or(e)?;
             }
             seg.data.fill_to(top);
-            seg.dirty = dirty;
+            seg.dirty = dirty & WRITE_DIRTY;
+            if dirty & 4 != 0 {
+                seg.state |= SEG_AGED;
+            }
             if input.bool().ok_or(e)? {
                 let m = self.marks.get_mut(idx).ok_or(e)?;
                 for (w, &st) in m.iter_mut().zip(seg.starts.iter()) {
@@ -1102,7 +1160,7 @@ impl<S: Store> Space<S> {
             {
                 return bad();
             }
-            self.segs[p].unswept = true;
+            self.segs[p].set_unswept(true);
             self.pending.push(p);
         }
         self.lazily_freed = input.u64().ok_or(e)?;
@@ -1124,6 +1182,9 @@ impl<S: Store> Space<S> {
                     return None;
                 }
                 crate::space::clear_bit(&mut seg.starts, o);
+                // Temporarily record that this segment holds a listed free block
+                // so the sealed-segment check below rejects any overlap in O(1).
+                seg.state |= 0x80;
             }
             Some(S::units_for(header_len(h)))
         };
@@ -1189,6 +1250,53 @@ impl<S: Store> Space<S> {
         if check && !self.unmark_free() {
             return bad();
         }
+        let nsealed = input.count(8).ok_or(e)?;
+        let max_words = self.segs.len().div_ceil(64);
+        if nsealed > max_words {
+            return bad();
+        }
+        if nsealed > 0 {
+            self.sealed
+                .try_reserve_exact(nsealed)
+                .map_err(|_| Error::OutOfMemory)?;
+            let mut any = false;
+            for _ in 0..nsealed {
+                let w = input.u64().ok_or(e)?;
+                any |= w != 0;
+                self.sealed.push(w);
+            }
+            let rem = self.segs.len() & 63;
+            if !any
+                || crate::space::bit(&self.sealed, 0)
+                || (nsealed == max_words && rem != 0 && self.sealed[nsealed - 1] >> rem != 0)
+            {
+                return bad();
+            }
+            for idx in 1..self.segs.len() {
+                if !crate::space::bit(&self.sealed, idx) {
+                    continue;
+                }
+                let Some(s) = self.segs.get(idx) else {
+                    return bad();
+                };
+                if !s.present
+                    || idx == self.bump
+                    || idx == self.run.0
+                    || s.unswept()
+                    || (check && s.state & 0x80 != 0)
+                {
+                    return bad();
+                }
+                if S::IS_WORDS {
+                    self.sealed_objects += crate::space::bitmap_popcount(&s.starts);
+                }
+            }
+        }
+        if check {
+            for s in &mut self.segs {
+                s.state &= !0x80;
+            }
+        }
         Ok(())
     }
 
@@ -1222,7 +1330,7 @@ impl<S: Store> Space<S> {
     fn live_start(&self, a: u32) -> bool {
         let (i, o) = split(a);
         self.block(a).is_some_and(|(s, _)| {
-            !s.unswept || self.marks.get(i).is_some_and(|m| crate::space::bit(m, o))
+            !s.unswept() || self.marks.get(i).is_some_and(|m| crate::space::bit(m, o))
         })
     }
 
@@ -1240,13 +1348,13 @@ impl<S: Store> Space<S> {
     /// Blocks with a start bit, those the lazy sweep has not freed yet
     /// (unmarked, in a pending segment) aside: [`Heap::objects`] in the
     /// word space.
-    fn object_count(&self) -> usize {
+    pub(crate) fn object_count(&self) -> usize {
         let mut n = 0;
         for (idx, s) in self.segs.iter().enumerate() {
             let marks = self.marks.get(idx).map_or(&[][..], |m| &m[..]);
             for (w, &st) in s.starts.iter().enumerate() {
                 let mk = marks.get(w).copied().unwrap_or(0);
-                n += (if s.unswept { st & mk } else { st }).count_ones() as usize;
+                n += (if s.unswept() { st & mk } else { st }).count_ones() as usize;
             }
         }
         n
@@ -1262,7 +1370,7 @@ impl<S: Store> Space<S> {
         self.marks
             .iter()
             .zip(&self.segs)
-            .all(|(m, s)| s.unswept || m.iter().all(|&w| w == 0))
+            .all(|(m, s)| s.unswept() || m.iter().all(|&w| w == 0))
     }
 }
 
