@@ -5265,12 +5265,6 @@ impl Vm {
         self.modules.modules
     }
 
-    /// Replaces the running `contextvars` context dict with `d`, returning the previous one.
-    #[doc(hidden)]
-    pub fn swap_context(&mut self, d: Value) -> Value {
-        core::mem::replace(&mut self.sched.context, d)
-    }
-
     /// Active recursion limit (`FuelState::recursion_limit`).
     #[doc(hidden)]
     pub fn recursion_limit(&self) -> u32 {

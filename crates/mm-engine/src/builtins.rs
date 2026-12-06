@@ -1086,9 +1086,9 @@ const DEFS: &[Def] = &[
     cm!("_mm", "unicode_fields", 3, 3, NO, NO),
     cm!("_mm", "unicode_str", 1, 2, NO, NO),
     cm!("_mm", "make_class", 7, 7, NO, NO),
-    cm!("_mm", "ctx_get", 0, 0, NO, NO),
-    cm!("_mm", "ctx_swap", 1, 1, NO, NO),
-    cm!("_mm", "ctx_copy", 0, 0, NO, NO),
+    m!("_mm", "ctx_get", 0, 0, NO, NO, mm_ctx_get),
+    m!("_mm", "ctx_swap", 1, 1, NO, NO, mm_ctx_swap),
+    m!("_mm", "ctx_copy", 0, 0, NO, NO, mm_ctx_copy),
     #[cfg(feature = "asyncio")]
     m!("_mm", "aio_task_ctx", 2, 2, NO, NO, aio_task_ctx),
     #[cfg(feature = "asyncio")]
@@ -3288,6 +3288,22 @@ fn aio_tasks(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
 fn aio_stop(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let n = vm.int_arg(vm.arg_o(&a, 0), "")?;
     vm.stop_future(u32::try_from(n).unwrap_or(1))
+}
+
+fn mm_ctx_get(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
+    vm.context_dict()
+}
+
+fn mm_ctx_swap(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    let d = vm.arg_o(&a, 0);
+    if d != Value::NONE && !d.is_obj_kind(ty::DICT as u8) {
+        return Err(vm.err(T::TypeError, "a context dict is required"));
+    }
+    Ok(core::mem::replace(&mut vm.sched.context, d))
+}
+
+fn mm_ctx_copy(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
+    vm.context_copy()
 }
 
 /// `_aio_main_end(ok, value)`: `asyncio.run`'s coroutine returned

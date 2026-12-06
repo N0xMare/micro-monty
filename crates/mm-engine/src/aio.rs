@@ -3335,8 +3335,7 @@ impl Vm {
     }
 
     /// A copy of the running context for a new task (`None` stays `None`).
-    #[doc(hidden)]
-    pub fn context_copy(&mut self) -> Result<Value, Raised> {
+    pub(crate) fn context_copy(&mut self) -> Result<Value, Raised> {
         if self.sched.context.is_obj_kind(ty::DICT as u8) {
             self.dict_copy(self.sched.context)
         } else {
@@ -3345,9 +3344,8 @@ impl Vm {
     }
 
     /// The running context's dict, made on first use.
-    #[doc(hidden)]
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub fn context_dict(&mut self) -> Result<Value, Raised> {
+    pub(crate) fn context_dict(&mut self) -> Result<Value, Raised> {
         if !self.sched.context.is_obj_kind(ty::DICT as u8) {
             self.sched.context = self.new_dict()?;
         }

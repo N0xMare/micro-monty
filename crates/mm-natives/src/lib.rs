@@ -874,24 +874,6 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
     patch(
         &mut funcs,
         &mut seen,
-        mm_engine::native_index(None, Some("_mm"), "ctx_get"),
-        builtinsmod::mm_ctx_get,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("_mm"), "ctx_swap"),
-        builtinsmod::mm_ctx_swap,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("_mm"), "ctx_copy"),
-        builtinsmod::mm_ctx_copy,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
         mm_engine::native_index(None, Some("_mm"), "nest"),
         builtinsmod::mm_nest,
     );

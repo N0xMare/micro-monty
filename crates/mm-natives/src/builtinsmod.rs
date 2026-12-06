@@ -754,22 +754,6 @@ pub(crate) fn mm_module_dict(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> 
     Ok(vm.vslot(m, module_slot::DICT))
 }
 
-pub(crate) fn mm_ctx_get(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    vm.context_dict()
-}
-
-pub(crate) fn mm_ctx_swap(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let d = vm.arg_o(&a, 0);
-    if d != Value::NONE && !d.is_obj_kind(ty::DICT as u8) {
-        return Err(vm.err(T::TypeError, "a context dict is required"));
-    }
-    Ok(vm.swap_context(d))
-}
-
-pub(crate) fn mm_ctx_copy(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    vm.context_copy()
-}
-
 pub(crate) fn mm_nest(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let x = vm.arg_o(&a, 0);
     if a.n == 2 {
