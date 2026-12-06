@@ -1198,26 +1198,42 @@ each other with `=` requirements, as one engine, and the five internal
 crates have no API of their own to keep.
 
 **The `mm-wasm` interface.** A host checks `ABI_VERSION` (`mm-wasm-abi`,
-currently 5) and the required export list before it runs anything, and
-refuses a guest of another version. A change to the interface, a new
-option tag or optional export included, bumps `ABI_VERSION`, with
-`crates/mm-wasm-host` and `hosts/js` updated in the same change; the tag
-classes and optional exports below describe the format, not a way to add
-without a bump. Session options travel in a tagged options record: a tag
-below `0x80` is strict (a guest that does not know it refuses the record), a tag
-from `0x80` (`option::IGNORABLE`) is skipped by a guest that does not know
-it. Only an option a guest can safely run without (a hint, a diagnostic)
-takes an ignorable tag; one that limits or changes behaviour (a limit, the
-clock, entropy, output, the text cut, `park_poll`) takes a strict one.
+currently 6) and the 4-item required export list (`memory`, `mm_abi_version`,
+`mm_input`, `mm_call`) before it runs anything, and refuses a guest of another
+version. A change to the interface, a new option tag or operation included,
+bumps `ABI_VERSION`, with `crates/mm-wasm-host` and `hosts/js` updated in the
+same change; the tag classes below describe the format, not a way to add
+without a bump. All session, template, reserve, logical-state and inspection
+calls dispatch through `mm_call(op: u32, id: u32, a: u64, b: u64) -> u64`
+(`mm_wasm_abi::op`); `op::TEST_PANIC` returns `status::BAD_REQUEST` unless the
+guest is built with `test-hooks`. `mm_input(len: u32) -> u32` allocates
+fallibly (`try_reserve_exact`), returning a non-zero sentinel for `len == 0`
+and `0` on out-of-memory (releasing a 4 KiB rainy-day reserve and pointing
+`op::OUTPUT` to a static `"MemoryError"` payload without allocating;
+`status::OUT_OF_MEMORY = 8`, `event::OUT_OF_MEMORY = 8`). Session options
+travel in a tagged options record: a tag below `0x80` is strict (a guest that
+does not know it refuses the record), a tag from `0x80` (`option::IGNORABLE`)
+is skipped by a guest that does not know it. Only an option a guest can safely
+run without (a hint, a diagnostic) takes an ignorable tag; one that limits or
+changes behaviour (a limit, the clock, entropy, output, the text cut,
+`park_poll`, `direct_views`) takes a strict one.
 `mm_host.park_poll(session: u32) -> u32` polls cooperative park requests
 at bytecode safepoints and mid-step inside chunked native and regex
 operations without clearing the host flag; the host clears its flag only
-when `mm_start`/`mm_resume` returns `ParkReason::Requested`. `HostValue`
+when `op::START`/`op::RESUME` returns `ParkReason::Requested`. `HostValue`
 uses canonical wire tags `0..=16` (`mm_wasm_abi::value_tag`) shared with
-snapshot images. `mm_set_gc_yield` is required; `mm_test_panic` stays
-optional (built only under `test-hooks`). Every other tagged encoding is
-closed: a decoder refuses a tag it does not know. The snapshot format is
-separate: images carry the engine's build id, and `mm_build_id` tells a
+snapshot images, plus boundary-only tags `STR_VIEW` (`17`), `BYTES_VIEW` (`18`)
+and `RESERVED_HANDLE` (`19`): when `option::DIRECT_VIEWS` (`0x10`, default off)
+is enabled, outbound `HostCall` and `Complete` responses stream rooted live
+`>= 4 KiB` `str`/`bytes` values as `(ptr: u32, byte_len: u32)` views into
+linear memory (never persisted in `Session::stop` or snapshots); inbound
+`op::RESERVE_STR`/`op::RESERVE_BYTES`/`op::RELEASE_RESERVED` allocate byte
+blocks charged to `Limits::memory` directly in the heap so `str` promotes
+in-place after UTF-8 validation without double-copying. `op::EXPORT_STATE` and
+`op::IMPORT_STATE` expose build-independent idle logical snapshots
+(`MMSTATE\0\x01`, `status::STATE_ERROR = 4`). Every other tagged encoding is
+closed: a decoder refuses a tag it does not know. The full-heap snapshot format
+is separate: images carry the engine's build id, and `op::BUILD_ID` tells a
 host which images a guest restores (§9.3).
 
 `plakous-cell`, plak's protocol crate, comes from a pinned git revision because
@@ -2894,6 +2910,8 @@ Session::start(&Code) -> Progress
 Session::resume(Resume) -> Result<Progress, ResumeError>          // Unexpected | UnknownCall | AlreadySettled
 Session::cancel() -> bool                                         // drops the cell's frames, tasks, futures; keeps globals
 Session::snapshot(&mut self) / snapshot_with_limit(max_bytes) -> Result<Vec<u8>, SnapshotError>   // output capped at the memory limit by default
+Session::export_state(&mut self, StatePolicy, max_bytes) -> Result<StateExport, StateError>       // build-independent idle globals graph (MMSTATE\0\x01): identity, sharing, cycles, datetime, Decimal
+Session::import_state(&mut self, &[u8]) -> Result<(), StateError>                                 // Busy | Unsupported | TooLarge | Corrupt | Incompatible | Py; leaves globals unchanged on error
 Session::reset() -> Result<(), PyException>                       // a new session of the engine, the host definitions given again; keeps host settings and continues call ids and task numbers
 Session::reset_to(&SessionTemplate) -> Result<(), SnapshotError> // takes the template's guest state; keeps host settings and continues counters
 Session::setup_done()                                             // the code so far is the setup; between cells, a full uncharged collection as capture runs

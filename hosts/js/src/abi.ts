@@ -22,7 +22,7 @@
  * any bundler (Wrangler's esbuild) strips the types.
  */
 
-export const ABI_VERSION = 5;
+export const ABI_VERSION = 6;
 export const RESERVED = 0xff;
 export const IMPORT_MODULE = "mm_host";
 export const MAX_DEPTH = 1000;
@@ -48,6 +48,12 @@ export const valueTag = {
 	KEY_NOT_STR: 14,
 	TOO_DEEP: 15,
 	TOO_LARGE: 16,
+	/** Zero-copy outbound `str` view `(ptr: u32, byte_len: u32)` into linear memory. */
+	STR_VIEW: 17,
+	/** Zero-copy outbound `bytes` view `(ptr: u32, byte_len: u32)` into linear memory. */
+	BYTES_VIEW: 18,
+	/** Inbound pre-allocated staging handle `(handle: u32)` from `op.RESERVE_*`. */
+	RESERVED_HANDLE: 19,
 } as const;
 
 /** Validates a wire length before a buffer allocation or i32 conversion. */
@@ -72,50 +78,62 @@ export function optionalU64(v: number | bigint | null): bigint {
 
 export const exportName = {
 	ABI_VERSION: "mm_abi_version",
-	BUILD_ID: "mm_build_id",
 	INPUT: "mm_input",
-	OUTPUT: "mm_output",
-	SESSION_NEW: "mm_session_new",
-	SESSION_RESTORE: "mm_session_restore",
-	SESSION_DROP: "mm_session_drop",
-	DEFINE: "mm_define",
-	START: "mm_start",
-	RESUME: "mm_resume",
-	CANCEL: "mm_cancel",
-	RESET: "mm_reset",
-	TEMPLATE_CAPTURE: "mm_template_capture",
-	TEMPLATE_INSTANTIATE: "mm_template_instantiate",
-	RESET_TO: "mm_reset_to",
-	TEMPLATE_DROP: "mm_template_drop",
-	SETUP_DONE: "mm_setup_done",
-	SNAPSHOT: "mm_snapshot",
-	SET_FUEL: "mm_set_fuel",
-	FUEL: "mm_fuel",
-	FUEL_WANTED: "mm_fuel_wanted",
-	SET_FUEL_TOTAL: "mm_set_fuel_total",
-	FUEL_TOTAL: "mm_fuel_total",
-	PHASE: "mm_phase",
-	SET_DEADLINE: "mm_set_deadline",
-	SET_HINT: "mm_set_hint",
-	SET_TEXT_CUT: "mm_set_text_cut",
-	SET_LOCAL_TIMEZONE: "mm_set_local_timezone",
-	CALL_LOG: "mm_call_log",
-	ENVIRONMENT: "mm_environment",
-	STUBS: "mm_stubs",
-	HOST_MODULES: "mm_host_modules",
-	SET_MODULE_DUNDERS: "mm_set_module_dunders",
-	SET_INT_BITS_TEXT: "mm_set_int_bits_text",
-	SET_GC_STRESS: "mm_set_gc_stress",
-	SET_GC_YIELD: "mm_set_gc_yield",
-	TEST_PANIC: "mm_test_panic",
-	PENDING: "mm_pending",
+	CALL: "mm_call",
 } as const;
 
-/** Every export a host may rely on (all but the optional `mm_test_panic`). */
+/** Every export a host requires (4 exports total). */
 export const REQUIRED_EXPORTS: readonly string[] = [
-	...Object.values(exportName).filter((n) => n !== exportName.TEST_PANIC),
+	exportName.ABI_VERSION,
+	exportName.INPUT,
+	exportName.CALL,
 	"memory",
 ];
+
+/** Operation codes for `mm_call(op, id, a, b) -> u64` (`mm_wasm_abi::op`). */
+export const op = {
+	BUILD_ID: 0,
+	OUTPUT: 1,
+	SESSION_NEW: 2,
+	SESSION_RESTORE: 3,
+	SESSION_DROP: 4,
+	DEFINE: 5,
+	START: 6,
+	RESUME: 7,
+	CANCEL: 8,
+	RESET: 9,
+	TEMPLATE_CAPTURE: 10,
+	TEMPLATE_INSTANTIATE: 11,
+	RESET_TO: 12,
+	TEMPLATE_DROP: 13,
+	SETUP_DONE: 14,
+	SNAPSHOT: 15,
+	SET_FUEL: 16,
+	FUEL: 17,
+	FUEL_WANTED: 18,
+	SET_FUEL_TOTAL: 19,
+	FUEL_TOTAL: 20,
+	PHASE: 21,
+	SET_DEADLINE: 22,
+	SET_HINT: 23,
+	SET_TEXT_CUT: 24,
+	SET_LOCAL_TIMEZONE: 25,
+	CALL_LOG: 26,
+	ENVIRONMENT: 27,
+	STUBS: 28,
+	HOST_MODULES: 29,
+	SET_MODULE_DUNDERS: 30,
+	SET_INT_BITS_TEXT: 31,
+	SET_GC_STRESS: 32,
+	SET_GC_YIELD: 33,
+	PENDING: 34,
+	TEST_PANIC: 35,
+	RESERVE_STR: 36,
+	RESERVE_BYTES: 37,
+	RELEASE_RESERVED: 38,
+	EXPORT_STATE: 39,
+	IMPORT_STATE: 40,
+} as const;
 
 export const importName = {
 	NOW_NS: "now_ns",
@@ -140,9 +158,18 @@ export const event = {
 	COMPILE_ERROR: 5,
 	RESUME_ERROR: 6,
 	BAD_REQUEST: 7,
+	OUT_OF_MEMORY: 8,
 } as const;
 
-export const status = { OK: 0, PY_ERROR: 1, SNAPSHOT_ERROR: 2, DEFINE_ERROR: 3, BAD_REQUEST: 7 } as const;
+export const status = {
+	OK: 0,
+	PY_ERROR: 1,
+	SNAPSHOT_ERROR: 2,
+	DEFINE_ERROR: 3,
+	STATE_ERROR: 4,
+	BAD_REQUEST: 7,
+	OUT_OF_MEMORY: 8,
+} as const;
 
 export type Phase = "idle" | "host-call" | "waiting" | "parked";
 const PHASES: readonly Phase[] = ["idle", "host-call", "waiting", "parked"];
@@ -366,21 +393,35 @@ function putInt(w: Writer, i: bigint): void {
 	}
 }
 
-function putFields(w: Writer, fields: Map<string, HostValue> | { [key: string]: HostValue }, depth: number): void {
+/** Optional hook that reserves a large `str`/`bytes` payload directly in guest linear memory. */
+export type ValueReserver = (v: string | Uint8Array) => number | undefined;
+
+/** Appends a `RESERVED_HANDLE` reference (`put_reserved_handle`). */
+export function putReservedHandle(w: Writer, handle: number): void {
+	w.u8(valueTag.RESERVED_HANDLE);
+	w.u32(handle);
+}
+
+function putFields(
+	w: Writer,
+	fields: Map<string, HostValue> | { [key: string]: HostValue },
+	depth: number,
+	reserve?: ValueReserver,
+): void {
 	const entries = fields instanceof Map ? [...fields] : Object.entries(fields);
 	w.u32(entries.length);
 	for (const [k, v] of entries) {
 		w.str(k);
-		putValueAt(w, v, depth);
+		putValueAt(w, v, depth, reserve);
 	}
 }
 
 /** Appends a value ([`put_value`]). */
-export function putValue(w: Writer, v: HostValue): void {
-	putValueAt(w, v, 0);
+export function putValue(w: Writer, v: HostValue, reserve?: ValueReserver): void {
+	putValueAt(w, v, 0, reserve);
 }
 
-function putValueAt(w: Writer, v: HostValue, depth: number): void {
+function putValueAt(w: Writer, v: HostValue, depth: number, reserve?: ValueReserver): void {
 	if (depth > MAX_DEPTH + 1) throw new Bad("value nested too deep");
 	switch (typeof v) {
 		case "boolean":
@@ -397,6 +438,10 @@ function putValueAt(w: Writer, v: HostValue, depth: number): void {
 			putInt(w, v);
 			return;
 		case "string":
+			if (reserve !== undefined && depth <= 64) {
+				const h = reserve(v);
+				if (h !== undefined) return putReservedHandle(w, h);
+			}
 			w.u8(valueTag.STR);
 			w.str(v);
 			return;
@@ -410,7 +455,7 @@ function putValueAt(w: Writer, v: HostValue, depth: number): void {
 		const items = Array.isArray(v) ? v : v.items;
 		w.u8(Array.isArray(v) ? valueTag.LIST : valueTag.TUPLE);
 		w.u32(items.length);
-		for (const x of items) putValueAt(w, x, depth + 1);
+		for (const x of items) putValueAt(w, x, depth + 1, reserve);
 		return;
 	}
 	if (v instanceof Float) {
@@ -419,19 +464,23 @@ function putValueAt(w: Writer, v: HostValue, depth: number): void {
 		return;
 	}
 	if (v instanceof Uint8Array) {
+		if (reserve !== undefined && depth <= 64) {
+			const h = reserve(v);
+			if (h !== undefined) return putReservedHandle(w, h);
+		}
 		w.u8(valueTag.BYTES);
 		w.byteString(v);
 		return;
 	}
 	if (v instanceof Map) {
 		w.u8(valueTag.DICT);
-		putFields(w, v, depth + 1);
+		putFields(w, v, depth + 1, reserve);
 		return;
 	}
 	if (v instanceof PyRecord || v instanceof PyObject) {
 		w.u8(v instanceof PyRecord ? valueTag.RECORD : valueTag.OBJECT);
 		w.str(v instanceof PyRecord ? v.name : v.cls);
-		putFields(w, v.fields, depth + 1);
+		putFields(w, v.fields, depth + 1, reserve);
 		return;
 	}
 	if (v instanceof Unconverted) {
@@ -454,7 +503,7 @@ function putValueAt(w: Writer, v: HostValue, depth: number): void {
 	const proto = Object.getPrototypeOf(v);
 	if (proto === Object.prototype || proto === null) {
 		w.u8(valueTag.DICT);
-		putFields(w, v as { [key: string]: HostValue }, depth + 1);
+		putFields(w, v as { [key: string]: HostValue }, depth + 1, reserve);
 		return;
 	}
 	throw new Bad(`not a host value: ${proto?.constructor?.name ?? "object"}`);
@@ -550,22 +599,22 @@ function intValue(i: bigint): number | bigint {
 	return i >= -9007199254740991n && i <= 9007199254740991n ? Number(i) : i;
 }
 
-function getFields(r: Reader, depth: number): Map<string, HostValue> {
+function getFields(r: Reader, depth: number, mem?: Uint8Array): Map<string, HostValue> {
 	const n = r.count(5);
 	const m = new Map<string, HostValue>();
 	for (let i = 0; i < n; i++) {
 		const k = r.string();
-		m.set(k, getValueAt(r, depth));
+		m.set(k, getValueAt(r, depth, mem));
 	}
 	return m;
 }
 
-/** A value ([`get_value`]). */
-export function getValue(r: Reader): HostValue {
-	return getValueAt(r, 0);
+/** A value ([`get_value`]); resolves `STR_VIEW`/`BYTES_VIEW` when `mem` is provided. */
+export function getValue(r: Reader, mem?: Uint8Array): HostValue {
+	return getValueAt(r, 0, mem);
 }
 
-function getValueAt(r: Reader, depth: number): HostValue {
+function getValueAt(r: Reader, depth: number, mem?: Uint8Array): HostValue {
 	if (depth > MAX_DEPTH + 1) throw new Bad("value nested too deep");
 	const tag = r.u8();
 	switch (tag) {
@@ -593,19 +642,37 @@ function getValueAt(r: Reader, depth: number): HostValue {
 			return r.string();
 		case valueTag.BYTES:
 			return r.byteString().slice();
+		case valueTag.STR_VIEW: {
+			if (!mem) throw new Bad("str view without memory");
+			const ptr = r.u32();
+			const len = r.u32();
+			if (ptr + len > mem.length) throw new Bad("str view out of bounds");
+			try {
+				return decoder.decode(mem.subarray(ptr, ptr + len));
+			} catch {
+				throw new Bad("utf-8");
+			}
+		}
+		case valueTag.BYTES_VIEW: {
+			if (!mem) throw new Bad("bytes view without memory");
+			const ptr = r.u32();
+			const len = r.u32();
+			if (ptr + len > mem.length) throw new Bad("bytes view out of bounds");
+			return mem.slice(ptr, ptr + len);
+		}
 		case valueTag.LIST:
 		case valueTag.TUPLE: {
 			const n = r.count(1);
 			const items: HostValue[] = new Array(n);
-			for (let i = 0; i < n; i++) items[i] = getValueAt(r, depth + 1);
+			for (let i = 0; i < n; i++) items[i] = getValueAt(r, depth + 1, mem);
 			return tag === valueTag.LIST ? items : new Tuple(items);
 		}
 		case valueTag.DICT:
-			return getFields(r, depth + 1);
+			return getFields(r, depth + 1, mem);
 		case valueTag.RECORD:
 		case valueTag.OBJECT: {
 			const name = r.string();
-			const fields = getFields(r, depth + 1);
+			const fields = getFields(r, depth + 1, mem);
 			return tag === valueTag.RECORD ? new PyRecord(name, fields) : new PyObject(name, fields);
 		}
 		case valueTag.OPAQUE: {
@@ -623,8 +690,8 @@ function getValueAt(r: Reader, depth: number): HostValue {
 	}
 }
 
-function getOptValue(r: Reader): HostValue | undefined {
-	return r.bool() ? getValue(r) : undefined;
+function getOptValue(r: Reader, mem?: Uint8Array): HostValue | undefined {
+	return r.bool() ? getValue(r, mem) : undefined;
 }
 
 // ------------------------------------------------------------------ sessions
@@ -674,6 +741,8 @@ export interface SessionOptions {
 	gcStress: boolean;
 	/** Install `mm_host.park_poll` for cooperative safepoint and mid-native parking. */
 	parkPoll: boolean;
+	/** Emit zero-copy `STR_VIEW`/`BYTES_VIEW` entries for large (`>= 4 KiB`) outbound strings/bytes. Default `false`. */
+	directViews: boolean;
 }
 
 export const defaultLimits = (): Limits => ({ memory: 256 << 20, recursionDepth: 1000, fuel: null });
@@ -694,6 +763,7 @@ export function sessionOptions(o: Partial<Omit<SessionOptions, "limits" | "hostA
 		intBitsText: o.intBitsText ?? false,
 		gcStress: o.gcStress ?? false,
 		parkPoll: o.parkPoll ?? true,
+		directViews: o.directViews ?? false,
 	};
 }
 
@@ -719,6 +789,7 @@ export const option = {
 	INT_BITS_TEXT: 0x0d,
 	GC_STRESS: 0x0e,
 	PARK_POLL: 0x0f,
+	DIRECT_VIEWS: 0x10,
 } as const;
 
 /**
@@ -753,6 +824,7 @@ export function putOptions(w: Writer, o: SessionOptions): void {
 	if (o.intBitsText !== d.intBitsText) entry(option.INT_BITS_TEXT, (p) => p.bool(o.intBitsText));
 	if (o.gcStress !== d.gcStress) entry(option.GC_STRESS, (p) => p.bool(o.gcStress));
 	if (o.parkPoll !== d.parkPoll) entry(option.PARK_POLL, (p) => p.bool(o.parkPoll));
+	if (o.directViews !== d.directViews) entry(option.DIRECT_VIEWS, (p) => p.bool(o.directViews));
 	w.byteString(e.bytes());
 }
 
@@ -986,13 +1058,13 @@ export type Resume =
 	| { kind: "future" }
 	| { kind: "batch"; items: [call: number, outcome: Outcome][] };
 
-export function putResume(w: Writer, resume: Resume): void {
+export function putResume(w: Writer, resume: Resume, reserve?: ValueReserver): void {
 	switch (resume.kind) {
 		case "continue":
 			return w.u8(0);
 		case "value":
 			w.u8(1);
-			return putValue(w, resume.value);
+			return putValue(w, resume.value, reserve);
 		case "error":
 			w.u8(2);
 			return putHostError(w, resume.error);
@@ -1006,7 +1078,7 @@ export function putResume(w: Writer, resume: Resume): void {
 				w.u64(call);
 				if (o.ok) {
 					w.u8(0);
-					putValue(w, o.value);
+					putValue(w, o.value, reserve);
 				} else {
 					w.u8(1);
 					putHostError(w, o.error);
@@ -1141,7 +1213,7 @@ export type Progress =
 	| { kind: "error"; error: PyException };
 
 /** The inverse of `put_progress` for the progress events. */
-export function getProgress(code: number, r: Reader): Progress {
+export function getProgress(code: number, r: Reader, mem?: Uint8Array): Progress {
 	switch (code) {
 		case event.COMPLETE: {
 			if (!r.bool()) return { kind: "complete", completion: null };
@@ -1152,7 +1224,7 @@ export function getProgress(code: number, r: Reader): Progress {
 				reprTruncated: r.bool(),
 				strTruncated: r.bool(),
 			};
-			const value = getOptValue(r);
+			const value = getOptValue(r, mem);
 			if (value !== undefined) c.value = value;
 			return { kind: "complete", completion: c };
 		}
@@ -1162,8 +1234,8 @@ export function getProgress(code: number, r: Reader): Progress {
 			const name = r.string();
 			const n = r.count(1);
 			const args: HostValue[] = new Array(n);
-			for (let i = 0; i < n; i++) args[i] = getValue(r);
-			return { kind: "host-call", call, function: fn, name, args, kwargs: getFields(r, 0) };
+			for (let i = 0; i < n; i++) args[i] = getValue(r, mem);
+			return { kind: "host-call", call, function: fn, name, args, kwargs: getFields(r, 0, mem) };
 		}
 		case event.WAITING: {
 			const n = r.count(8);
@@ -1180,6 +1252,59 @@ export function getProgress(code: number, r: Reader): Progress {
 			return { kind: "error", error: getException(r) };
 		default:
 			throw new Bad("not a progress event");
+	}
+}
+
+// --------------------------------------------------------------- logical state
+
+export type StatePolicy = "skip" | "strict";
+
+export function statePolicyCode(policy: StatePolicy): number {
+	if (policy === "skip") return 0;
+	if (policy === "strict") return 1;
+	throw new Bad("state policy");
+}
+
+export interface StateExport {
+	bytes: Uint8Array;
+	skipped: [string, string][];
+}
+
+export type StateError =
+	| { kind: "busy" }
+	| { kind: "unsupported"; name: string; reason: string }
+	| { kind: "too-large" }
+	| { kind: "corrupt"; what: string }
+	| { kind: "incompatible"; format: number }
+	| { kind: "py"; error: PyException };
+
+export function getStateExport(r: Reader): StateExport {
+	const bytes = r.byteString().slice();
+	const n = r.count(8);
+	const skipped: [string, string][] = [];
+	for (let i = 0; i < n; i++) skipped.push([r.string(), r.string()]);
+	return { bytes, skipped };
+}
+
+export function getStateError(r: Reader): StateError {
+	switch (r.u8()) {
+		case 0:
+			return { kind: "busy" };
+		case 1:
+			return { kind: "unsupported", name: r.string(), reason: r.string() };
+		case 2:
+			return { kind: "too-large" };
+		case 3:
+			return { kind: "corrupt", what: r.string() };
+		case 4: {
+			const format = r.u32();
+			if (format > 0xffff) throw new Bad("state format");
+			return { kind: "incompatible", format };
+		}
+		case 5:
+			return { kind: "py", error: getException(r) };
+		default:
+			throw new Bad("state error tag");
 	}
 }
 

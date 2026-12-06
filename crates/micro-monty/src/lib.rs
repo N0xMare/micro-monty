@@ -10,6 +10,8 @@ mod driver;
 mod host_defs;
 mod image;
 mod render;
+mod state;
+mod wire;
 pub use driver::{ASYNC_SLICE_FUEL, AsyncHostHandler, BoxFuture, Call, HostHandler, Step};
 pub use host_defs::{
     DefineError, HostClass, HostException, HostFunctionRef, HostModule, HostParam, HostSignature,
@@ -17,6 +19,9 @@ pub use host_defs::{
 };
 pub use image::{SNAPSHOT_FORMAT, image_build_id};
 pub use render::{TextCut, head_tail};
+pub use state::{STATE_FORMAT, StateError, StateExport, StatePolicy};
+#[doc(hidden)]
+pub use wire::WireResumeErr;
 
 pub use mm_engine::{
     CallStatus, Entropy, HintGroup, HostArgs, HostError, HostErrorKind, HostValue, MAX_HOST_DEPTH,
@@ -1044,6 +1049,7 @@ impl SessionTemplate {
                     reset_mark: mm_engine::Counters::default(),
                     modules: self.engine.modules.clone(),
                     since: Since::More,
+                    wire: None,
                 };
                 session.reset_mark = session.vm.counters();
                 session.apply(settings);
@@ -1592,6 +1598,7 @@ impl Engine {
             reset_mark: mm_engine::Counters::default(),
             modules: self.modules.clone(),
             since: Since::More,
+            wire: None,
         };
         session.reset_mark = session.vm.counters();
         session.apply(settings);
@@ -1913,6 +1920,8 @@ pub struct Session {
     modules: Option<Arc<ModuleCache>>,
     /// What the session did since it was made or last reset.
     since: Since,
+    /// Lazily allocated wasm wire-streaming and staging buffer state.
+    wire: Option<Box<wire::WireState>>,
 }
 
 /// What a session did since it was made or last reset ([`Session::reset`]
@@ -1976,6 +1985,7 @@ impl Session {
             reset_mark: mm_engine::Counters::default(),
             modules: engine.modules.clone(),
             since: Since::Nothing,
+            wire: None,
         };
         session.reset_mark = session.vm.counters();
         session.apply(settings);
@@ -2039,6 +2049,7 @@ impl Session {
                     reset_mark: mm_engine::Counters::default(),
                     modules: engine.modules.clone(),
                     since: Since::Nothing,
+                    wire: None,
                 };
                 // Kept from the session, as built and before the settings: a
                 // reference to the `Vm` before it moved in cost a move of it.
@@ -2310,7 +2321,7 @@ impl Session {
     /// again. Snapshots and templates keep a budget set for the next cell.
     pub fn set_fuel(&mut self, fuel: Option<u64>) {
         self.vm.set_fuel(fuel);
-        self.next_fuel = self.stop.is_empty().then_some(fuel);
+        self.next_fuel = (self.phase() == Phase::Idle).then_some(fuel);
     }
 
     /// Caps the fuel of all of the session's cells together (`None`, the
@@ -2352,6 +2363,9 @@ impl Session {
     /// for a restored session, what its image was saved at.
     #[must_use]
     pub fn phase(&self) -> Phase {
+        if self.has_pending_views() {
+            return Phase::HostCall;
+        }
         match self.stop.first() {
             Some(1) => Phase::HostCall,
             Some(2) => Phase::Waiting,
@@ -2371,6 +2385,9 @@ impl Session {
     /// carry it).
     #[must_use]
     pub fn pending(&self) -> Option<Progress> {
+        if self.has_pending_views() {
+            return self.pending_from_views();
+        }
         // The session wrote it: no limit.
         let mut budget = u64::MAX;
         image::read_stop(&mut mm_core::Reader::new(&self.stop), &mut budget)
@@ -2563,6 +2580,7 @@ impl Session {
     /// `type_name` is `MemoryError` when the reservation does not fit.
     pub fn compile(&mut self, source: &str, filename: &str) -> Result<Code, CompileError> {
         self.since = Since::More;
+        self.clear_reserved();
         if u64::try_from(source.len()).unwrap_or(u64::MAX) > MAX_SOURCE_BYTES {
             return Engine::compile_unguarded(source, filename);
         }
@@ -2573,7 +2591,7 @@ impl Session {
         let hold = match self.vm.heap.reserve_scratch(need) {
             Ok(hold) => hold,
             // Garbage the last cell left may be what is in the way.
-            Err(_) if self.stop.is_empty() => {
+            Err(_) if self.phase() == Phase::Idle => {
                 self.vm.collect_now();
                 self.vm
                     .heap
@@ -2601,6 +2619,7 @@ impl Session {
     /// async driver has, and set its first slice).
     fn start_cell(&mut self, code: &Code, refuel: bool) -> Progress {
         self.since = Since::More;
+        self.clear_reserved();
         self.guarded(|s| {
             // The stopped cell, if any, is cancelled here, also when the new
             // one is then refused: its stop and charge go now, and its stop
@@ -2616,6 +2635,7 @@ impl Session {
             };
             s.returns_last_expr = code.program.returns_last_expr && s.want_value;
             s.vm.set_want_completion_text(s.returns_last_expr);
+            s.vm.set_host_call_hook(Some(native_host_call_hook));
             let exit = s.metered(|vm| vm.run(entry));
             test_hooks::point("start");
             s.progress(exit)
@@ -2640,44 +2660,56 @@ impl Session {
             .unwrap_or_else(|e| Ok(Progress::Error(e)))
     }
 
-    fn resume_unguarded(&mut self, resume: &Resume) -> Result<Progress, ResumeError> {
+    pub(crate) fn check_resume_phase(
+        &self,
+        tag: u8,
+        batch_calls: &[u64],
+    ) -> Result<(), ResumeError> {
+        let phase = self.phase();
         let fits = matches!(
-            (self.phase(), resume),
-            (Phase::Parked, Resume::Continue)
-                | (
-                    Phase::HostCall,
-                    Resume::Value(_) | Resume::Error(_) | Resume::Future
-                )
-                | (Phase::Waiting, Resume::Batch(_))
+            (phase, tag),
+            (Phase::Parked, 0) | (Phase::HostCall, 1..=3) | (Phase::Waiting, 4)
         );
         if !fits {
-            return Err(ResumeError::Unexpected {
-                phase: self.phase(),
-            });
+            return Err(ResumeError::Unexpected { phase });
         }
-        if let Resume::Batch(results) = resume {
-            let mut seen = std::collections::BTreeSet::new();
-            for (call, _) in results {
-                match self.vm.future_status(*call) {
-                    FutureStatus::Unknown => return Err(ResumeError::UnknownCall { call: *call }),
-                    FutureStatus::Settled => {
-                        return Err(ResumeError::AlreadySettled { call: *call });
-                    }
-                    // The cell cancelled it while the host ran it: the
-                    // answer is dropped.
+        if tag == 4 {
+            let mut seen: Vec<u64> = Vec::new();
+            for &call in batch_calls {
+                match self.vm.future_status(call) {
+                    FutureStatus::Unknown => return Err(ResumeError::UnknownCall { call }),
+                    FutureStatus::Settled => return Err(ResumeError::AlreadySettled { call }),
+                    // The cell cancelled it while the host ran it: the answer is dropped.
                     FutureStatus::Cancelled => {}
-                    FutureStatus::Pending => {
-                        if !seen.insert(*call) {
-                            return Err(ResumeError::AlreadySettled { call: *call });
-                        }
-                    }
+                    FutureStatus::Pending => match seen.binary_search(&call) {
+                        Ok(_) => return Err(ResumeError::AlreadySettled { call }),
+                        Err(pos) => seen.insert(pos, call),
+                    },
                 }
             }
         }
+        Ok(())
+    }
+
+    fn resume_unguarded(&mut self, resume: &Resume) -> Result<Progress, ResumeError> {
+        let tag = match resume {
+            Resume::Continue => 0,
+            Resume::Value(_) => 1,
+            Resume::Error(_) => 2,
+            Resume::Future => 3,
+            Resume::Batch(_) => 4,
+        };
+        let calls: Vec<u64> = match resume {
+            Resume::Batch(results) => results.iter().map(|(c, _)| *c).collect(),
+            _ => Vec::new(),
+        };
+        self.check_resume_phase(tag, &calls)?;
         // The stop is over once the cell goes on: its record and charge go
         // now, not after the slice, which must have the room a session
         // that never parked has.
+        self.clear_reserved();
         self.drop_stop();
+        self.vm.set_host_call_hook(Some(native_host_call_hook));
         let exit = self.metered(|vm| match resume {
             Resume::Value(v) => vm.resume_value(v),
             Resume::Error(e) => vm.resume_error(e),
@@ -2697,6 +2729,7 @@ impl Session {
     /// request made since the park stays for the next cell. Returns
     /// whether a cell was stopped.
     pub fn cancel(&mut self) -> bool {
+        self.clear_reserved();
         self.guarded(|s| {
             s.drop_stop();
             let cancelled = s.vm.cancel();
@@ -2752,6 +2785,8 @@ impl Session {
     }
 
     fn snapshot_unguarded(&mut self, max_bytes: usize) -> Result<Vec<u8>, SnapshotError> {
+        self.clear_reserved();
+        self.materialize_stop();
         image::write(self, max_bytes)
     }
 
@@ -2819,6 +2854,7 @@ impl Session {
                     DefineError::Busy => memory_error(),
                 })?;
             }
+            s.clear_reserved();
             s.drop_stop();
             new.vm.finish_reset(&mut s.vm);
             s.vm = new.vm;
@@ -2945,6 +2981,7 @@ impl Session {
         vm.adopt(&mut self.vm, now.advanced(from, to))
             .map_err(|_| SnapshotError::TooLarge)?;
         self.vm = vm;
+        self.clear_reserved();
         self.drop_stop();
         self.reset_mark = now;
         self.since = Since::More;
@@ -2980,6 +3017,7 @@ impl Session {
     /// leaves.
     pub fn setup_done(&mut self) {
         self.since = Since::More;
+        self.clear_reserved();
         self.vm.setup_done();
         if self.phase() == Phase::Idle
             && self.poisoned.is_none()
@@ -3020,6 +3058,17 @@ impl Session {
         self.poisoned.is_some()
     }
 
+    #[inline(never)]
+    pub(crate) fn poisoned_exc(&self) -> Option<PyException> {
+        let message = self.poisoned.as_ref()?.clone();
+        Some(PyException {
+            type_name: "SystemError".to_owned(),
+            traceback: format!("SystemError: {message}\n"),
+            message,
+            truncated: false,
+        })
+    }
+
     /// Runs `op` unless the session is poisoned, and poisons it if `op`
     /// panics (with `panic = "abort"` the catch is a no-op). The error is
     /// the `SystemError` every later call reports.
@@ -3053,6 +3102,75 @@ impl Session {
         })
     }
 
+    pub(crate) fn completion_text_raw(
+        &mut self,
+        v: mm_core::Value,
+    ) -> Result<RawCompletionText, ()> {
+        let whole = usize::try_from(self.vm.heap.memory_limit()).unwrap_or(usize::MAX);
+        let limit = match self.text_cut {
+            TextCut::Head => self.text_limit,
+            _ if matches!(
+                self.vm.type_name_of(v),
+                "str" | "bytes" | "bytearray" | "int" | "float"
+            ) =>
+            {
+                whole
+            }
+            _ => self
+                .text_limit
+                .saturating_mul(8)
+                .max(HEAD_TAIL_WALK)
+                .min(whole),
+        };
+        if let Some(text) = self.vm.take_completion_text_capped(limit) {
+            return Ok(text);
+        }
+        self.vm.set_int_bits_text(self.int_bits_text);
+        let text = (
+            self.vm.repr_capped_of(v, limit),
+            self.vm.str_capped(v, limit),
+        );
+        self.vm.set_int_bits_text(false);
+        let (Ok(repr), Ok(str)) = text else {
+            return Err(());
+        };
+        Ok((repr, str))
+    }
+
+    pub(crate) fn cut_completion_text(
+        &self,
+        text: RawCompletionText,
+        host_val: Option<&HostValue>,
+    ) -> (String, String, bool, bool) {
+        let ((mut repr, mut repr_truncated), (mut str, mut str_truncated)) = text;
+        if self.text_cut == TextCut::HeadTail {
+            let max = self.text_limit;
+            let (repr_ended, str_ended) = (!repr_truncated, !str_truncated);
+            if repr.len() > max {
+                repr = host_val
+                    .and_then(|h| render::structured(h, max))
+                    .filter(|s| repr.starts_with(&s[..s.find("...(+").unwrap_or(s.len())]))
+                    .unwrap_or_else(|| {
+                        if repr_ended {
+                            render::cut_head_tail(&repr, max).0
+                        } else {
+                            render::head_more(&repr, max)
+                        }
+                    });
+                repr_truncated = true;
+            }
+            if str.len() > max {
+                str = if str_ended {
+                    render::cut_head_tail(&str, max).0
+                } else {
+                    render::head_more(&str, max)
+                };
+                str_truncated = true;
+            }
+        }
+        (repr, str, repr_truncated, str_truncated)
+    }
+
     fn progress(&mut self, exit: Exit) -> Progress {
         self.drop_stop();
         match exit {
@@ -3060,74 +3178,12 @@ impl Session {
                 if !self.returns_last_expr {
                     return Progress::Complete(None);
                 }
-                let whole = usize::try_from(self.vm.heap.memory_limit()).unwrap_or(usize::MAX);
-                let limit = match self.text_cut {
-                    TextCut::Head => self.text_limit,
-                    // A leaf's text is one step: whole, so the cut keeps
-                    // its end. A container's walk stops a bounded way past
-                    // the limit (it may describe far more text than the
-                    // memory holds); past that the cut keeps its shape from
-                    // the host value, or its beginning.
-                    _ if matches!(
-                        self.vm.type_name_of(v),
-                        "str" | "bytes" | "bytearray" | "int" | "float"
-                    ) =>
-                    {
-                        whole
-                    }
-                    _ => self
-                        .text_limit
-                        .saturating_mul(8)
-                        .max(HEAD_TAIL_WALK)
-                        .min(whole),
-                };
-                let text = if let Some(text) = self.vm.take_completion_text_capped(limit) {
-                    text
-                } else {
-                    self.vm.set_int_bits_text(self.int_bits_text);
-                    let text = (
-                        self.vm.repr_capped_of(v, limit),
-                        self.vm.str_capped(v, limit),
-                    );
-                    self.vm.set_int_bits_text(false);
-                    let (Ok(repr), Ok(str)) = text else {
-                        return self.error();
-                    };
-                    (repr, str)
+                let Ok(text) = self.completion_text_raw(v) else {
+                    return self.error();
                 };
                 let value = self.vm.value_to_host(v);
-                let ((mut repr, mut repr_truncated), (mut str, mut str_truncated)) = text;
-                if self.text_cut == TextCut::HeadTail {
-                    let max = self.text_limit;
-                    // The walk stopped at `limit`: the end is not known.
-                    let (repr_ended, str_ended) = (!repr_truncated, !str_truncated);
-                    if repr.len() > max {
-                        // The shaped cut only where it agrees with the real
-                        // `repr` up to its first marker: a class's own
-                        // `__repr__` (a namedtuple subclass, say) is not in
-                        // the host value.
-                        repr = value
-                            .as_ref()
-                            .and_then(|h| render::structured(h, max))
-                            .filter(|s| repr.starts_with(&s[..s.find("...(+").unwrap_or(s.len())]))
-                            .unwrap_or_else(|| {
-                                if repr_ended {
-                                    render::cut_head_tail(&repr, max).0
-                                } else {
-                                    render::head_more(&repr, max)
-                                }
-                            });
-                        repr_truncated = true;
-                    }
-                    if str.len() > max {
-                        str = if str_ended {
-                            render::cut_head_tail(&str, max).0
-                        } else {
-                            render::head_more(&str, max)
-                        };
-                        str_truncated = true;
-                    }
-                }
+                let (repr, str, repr_truncated, str_truncated) =
+                    self.cut_completion_text(text, value.as_ref());
                 Progress::Complete(Some(Completion {
                     repr,
                     str,
@@ -3157,15 +3213,9 @@ impl Session {
         }
     }
 
-    /// Reports stop `p`, keeping a copy for [`Session::pending`], charged
-    /// to the memory limit while it is kept. It fits: a host call's
-    /// arguments were just charged as their larger `HostValue` trees.
-    fn stopped(&mut self, p: Progress) -> Progress {
-        self.stop.clear();
-        image::write_stop(&mut self.stop, &p);
-        // Charged by its length, as a restore charges the stop it reads:
-        // the buffer is reused from stop to stop, and its room past the
-        // stop is held uncharged, at most `STOP_SLACK` bytes.
+    /// Charges `self.stop` to the session's memory limit, trimming excess capacity
+    /// past [`STOP_SLACK`].
+    pub(crate) fn charge_stop(&mut self) {
         if self.stop.capacity() - self.stop.len() > STOP_SLACK {
             self.stop.shrink_to_fit();
         }
@@ -3174,12 +3224,22 @@ impl Session {
             // Refused, the stop is kept uncharged: nothing is raised for it.
             self.vm.heap.take_refused();
         }
+    }
+
+    /// Reports stop `p`, keeping a copy for [`Session::pending`], charged
+    /// to the memory limit while it is kept. It fits: a host call's
+    /// arguments were just charged as their larger `HostValue` trees.
+    fn stopped(&mut self, p: Progress) -> Progress {
+        self.stop.clear();
+        image::write_stop(&mut self.stop, &p);
+        self.charge_stop();
         p
     }
 
     /// Forgets the kept stop and its charge together. The buffer stays
     /// for the next stop unless it is larger than `STOP_SLACK`.
     fn drop_stop(&mut self) {
+        self.drop_pending_views();
         self.stop_charge = None;
         if self.stop.capacity() > STOP_SLACK {
             self.stop = Vec::new();
@@ -3240,6 +3300,100 @@ impl Session {
             TextCut::HeadTail => render::cut_head_tail(&text, max).0,
         };
         (cut, true)
+    }
+}
+
+type RawCompletionText = ((String, bool), (String, bool));
+
+/// Native `HostCallHook` converting bound host-call arguments into owned
+/// [`HostValue`] trees at `opt-level = "z"`, keeping `Vm::host_value`
+/// dead-strippable from wasm guests that exclusively use wire streaming.
+#[inline(never)]
+fn native_host_call_hook(
+    vm: &mut Vm,
+    function: u32,
+    name_val: mm_core::Value,
+    args: usize,
+    npos: usize,
+    kwnames: mm_core::Value,
+) -> Result<mm_engine::HostCall, mm_engine::Raised> {
+    let name = String::from(vm.str_ref(name_val));
+    let mut conv = vm.wire_conv_new(true);
+    let nkw = vm.wire_kw_len(kwnames);
+    let slots = npos
+        .saturating_mul(size_of::<HostValue>())
+        .saturating_add(nkw.saturating_mul(size_of::<(String, HostValue)>()));
+    if !vm.wire_conv_hold(&mut conv, slots) {
+        return Err(vm.wire_mem_err());
+    }
+    let mut pos = Vec::new();
+    for i in 0..npos {
+        let v = vm.wire_stack_val(args + i);
+        pos.push(vm.wire_host_arg(v, &name, &mut conv)?);
+    }
+    let mut kwargs = Vec::new();
+    for k in 0..nkw {
+        let kn = vm.wire_kw_at(kwnames, k);
+        let len = vm.str_ref(kn).len();
+        if !vm.wire_conv_hold(&mut conv, len) {
+            return Err(vm.wire_mem_err());
+        }
+        let v = vm.wire_stack_val(args + npos + k);
+        let hv = vm.wire_host_arg(v, &name, &mut conv)?;
+        kwargs.push((String::from(vm.str_ref(kn)), hv));
+    }
+    let id = vm.wire_commit_call(function)?;
+    Ok(mm_engine::HostCall {
+        id,
+        function,
+        name,
+        args: pos,
+        kwargs,
+    })
+}
+
+/// Shared cold `opt-level = "z"` wrappers over `mm-engine` `Vm` allocators
+/// used by `wire` and `state` so fat LTO does not inline opt-3 copies into
+/// every cold decoder arm.
+pub(crate) mod cold_vm {
+    use mm_core::Value;
+    use mm_engine::{Raised, Vm, bigint::Big};
+
+    #[inline(never)]
+    pub(crate) fn new_int(vm: &mut Vm, i: i64) -> Result<Value, Raised> {
+        vm.new_int(i)
+    }
+    #[inline(never)]
+    pub(crate) fn new_str(vm: &mut Vm, s: &str) -> Result<Value, Raised> {
+        vm.new_str(s)
+    }
+    #[inline(never)]
+    pub(crate) fn new_bytes(vm: &mut Vm, b: &[u8]) -> Result<Value, Raised> {
+        vm.new_bytes(b)
+    }
+    #[inline(never)]
+    pub(crate) fn new_dict(vm: &mut Vm) -> Result<Value, Raised> {
+        vm.new_dict()
+    }
+    #[inline(never)]
+    pub(crate) fn new_list(vm: &mut Vm, items: &[Value]) -> Result<Value, Raised> {
+        vm.new_list(items)
+    }
+    #[inline(never)]
+    pub(crate) fn alloc_tuple(vm: &mut Vm, items: &[Value]) -> Result<Value, Raised> {
+        vm.alloc_tuple(items)
+    }
+    #[inline(never)]
+    pub(crate) fn dict_set(vm: &mut Vm, d: Value, k: Value, v: Value) -> Result<(), Raised> {
+        vm.dict_set(d, k, v)
+    }
+    #[inline(never)]
+    pub(crate) fn new_big(vm: &mut Vm, b: &Big) -> Result<Value, Raised> {
+        vm.new_big(b)
+    }
+    #[inline(never)]
+    pub(crate) fn list_push(vm: &mut Vm, list: Value, v: Value) -> Result<(), Raised> {
+        vm.list_push(list, v)
     }
 }
 

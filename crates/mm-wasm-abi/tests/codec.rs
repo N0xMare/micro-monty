@@ -7,16 +7,18 @@ use micro_monty::{
     CallStatus, CompileError, Completion, DefineError, HintGroup, HostArgs, HostCallRecord,
     HostError, HostErrorKind, HostException, HostFunctionRef, HostModule, HostParam, HostSignature,
     HostValue, Limits, ParamKind, ParkReason, Phase, Progress, PyException, Resume, ResumeError,
-    SnapshotError, TextCut, Unconverted,
+    SnapshotError, StateError, StateExport, StatePolicy, TextCut, Unconverted,
 };
 use mm_wasm_abi::Bad;
 use mm_wasm_abi::{
-    MAX_DEPTH, RESERVED, Reader, SessionOptions, event, export, get_call_log, get_compile_error,
-    get_define_error, get_function_refs, get_module, get_modules, get_options, get_progress,
-    get_resume, get_resume_error, get_snapshot_error, get_stubs, get_value, hint_group, option,
-    put_call_log, put_compile_error, put_define_error, put_function_refs, put_module, put_modules,
-    put_opt_bytes, put_options, put_progress, put_resume, put_resume_error, put_snapshot_error,
-    put_stubs, put_value, text_cut, text_cut_code, text_cut_from_code, value_tag,
+    ABI_VERSION, MAX_DEPTH, RESERVED, Reader, SessionOptions, event, export, get_call_log,
+    get_compile_error, get_define_error, get_function_refs, get_module, get_modules, get_options,
+    get_progress, get_resume, get_resume_error, get_snapshot_error, get_state_error,
+    get_state_export, get_stubs, get_value, get_value_with_mem, hint_group, option, put_call_log,
+    put_compile_error, put_define_error, put_function_refs, put_module, put_modules, put_opt_bytes,
+    put_options, put_progress, put_resume, put_resume_error, put_snapshot_error, put_state_error,
+    put_state_export, put_stubs, put_value, state_policy_code, state_policy_from_code, text_cut,
+    text_cut_code, text_cut_from_code, value_tag,
 };
 
 fn module() -> HostModule {
@@ -421,6 +423,7 @@ fn the_options_record_carries_what_differs_from_the_defaults() {
     all.int_bits_text = true;
     all.gc_stress = true;
     all.park_poll = false;
+    all.direct_views = true;
     let mut out = Vec::new();
     put_options(&mut out, &all);
     assert_eq!(options(&out), Ok(all));
@@ -482,7 +485,7 @@ fn the_options_record_skips_only_ignorable_unknown_tags() {
             "tag {tag:#x}"
         );
     }
-    for tag in [0x00, option::PARK_POLL + 1, option::IGNORABLE - 1] {
+    for tag in [0x00, option::DIRECT_VIEWS + 1, option::IGNORABLE - 1] {
         assert_eq!(around(tag, &[]), Err(Bad("unknown option")), "tag {tag:#x}");
     }
     // A repeated tag is refused rather than one of its values taken.
@@ -598,8 +601,16 @@ fn values_nested_past_the_depth_limit_are_refused_in_every_container() {
 }
 
 #[test]
-fn canonical_value_tags_and_required_exports_match_v5() {
-    assert!(export::REQUIRED.contains(&export::SET_GC_YIELD));
+#[allow(
+    clippy::too_many_lines,
+    reason = "exhaustively checks every ABI v6 tag and export"
+)]
+fn canonical_value_tags_and_required_exports_match_v6() {
+    assert_eq!(ABI_VERSION, 6);
+    assert_eq!(
+        export::REQUIRED,
+        [export::ABI_VERSION, export::INPUT, export::CALL, "memory"]
+    );
     let cases = [
         (HostValue::None, value_tag::NONE),
         (HostValue::Bool(false), value_tag::FALSE),
@@ -656,4 +667,56 @@ fn canonical_value_tags_and_required_exports_match_v5() {
     }
     assert!(get_value(&mut Reader::new(&[value_tag::TOO_LARGE + 1])).is_err());
     assert!(get_value(&mut Reader::new(&[RESERVED])).is_err());
+
+    // View decoding against linear memory.
+    let mem = b"xxxxhello\xff\x00world";
+    let mut sv = vec![value_tag::STR_VIEW];
+    sv.extend_from_slice(&4u32.to_le_bytes());
+    sv.extend_from_slice(&5u32.to_le_bytes());
+    assert_eq!(
+        get_value_with_mem(&mut Reader::new(&sv), mem).unwrap(),
+        HostValue::Str("hello".into())
+    );
+    let mut bv = vec![value_tag::BYTES_VIEW];
+    bv.extend_from_slice(&9u32.to_le_bytes());
+    bv.extend_from_slice(&2u32.to_le_bytes());
+    assert_eq!(
+        get_value_with_mem(&mut Reader::new(&bv), mem).unwrap(),
+        HostValue::Bytes(vec![0xff, 0x00])
+    );
+
+    // State export and error codecs.
+    let exp = StateExport {
+        bytes: b"MMSTATE\0\x01payload".to_vec(),
+        skipped: vec![("fn_a".into(), "unsupported type 'function'".into())],
+    };
+    let mut out = Vec::new();
+    put_state_export(&mut out, &exp);
+    assert_eq!(get_state_export(&mut Reader::new(&out)).unwrap(), exp);
+    for p in [StatePolicy::Skip, StatePolicy::Strict] {
+        assert_eq!(state_policy_from_code(state_policy_code(p)), Ok(p));
+    }
+    check(
+        &[
+            StateError::Busy,
+            StateError::Unsupported {
+                name: "x".into(),
+                reason: "fn".into(),
+            },
+            StateError::TooLarge,
+            StateError::Corrupt {
+                what: "checksum".into(),
+            },
+            StateError::Incompatible { format: 9 },
+            StateError::Py(PyException::new(
+                "MemoryError".into(),
+                String::new(),
+                "MemoryError\n".into(),
+                false,
+            )),
+        ],
+        put_state_error,
+        get_state_error,
+        6,
+    );
 }

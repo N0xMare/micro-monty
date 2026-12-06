@@ -1432,6 +1432,12 @@ pub(crate) struct HostState {
     /// Where decoded bundled modules are shared, if anywhere. Not in the
     /// image.
     pub(crate) module_cache: Option<Arc<dyn ModuleCache>>,
+    /// Transient wire-streaming sink while executing a wasm `start`/`resume`.
+    /// Not in the image.
+    pub(crate) wire: Option<Box<crate::host::HostWire>>,
+    /// Host-call argument conversion hook installed by the facade (`HostValue`
+    /// builder on native, direct wire serializer on wasm). Not in the image.
+    pub(crate) call_hook: Option<crate::host::HostCallHook>,
 }
 
 /// Imported module registry and bundled stdlib loading state.
@@ -1747,6 +1753,8 @@ impl Vm {
                 outside_reads: 0,
                 zone_source: None,
                 module_cache: None,
+                wire: None,
+                call_hook: None,
             },
             modules: ModuleState {
                 modules: Value::NONE,
@@ -1931,6 +1939,8 @@ impl Vm {
                     outside_reads,
                     zone_source,
                     module_cache: _,
+                    wire: _,
+                    call_hook: _,
                 },
             modules:
                 ModuleState {
@@ -2142,6 +2152,8 @@ impl Vm {
                     None
                 },
                 module_cache,
+                wire: None,
+                call_hook: None,
             },
             modules: ModuleState {
                 modules: *modules,
@@ -5306,6 +5318,178 @@ pub(crate) fn shared_index(b: &[u8]) -> Option<usize> {
         [c] => Some(1 + usize::from(c)),
         [lead @ 0xC2..=0xC3, c] => Some(1 + (usize::from(lead & 3) << 6 | usize::from(c & 0x3F))),
         _ => None,
+    }
+}
+
+impl Vm {
+    /// The session's `__main__` globals dict (for `micro-monty::state`).
+    #[doc(hidden)]
+    pub fn globals_val(&self) -> Value {
+        self.code.globals
+    }
+
+    /// Whether bundled stdlib module `name` is compiled into this build.
+    #[doc(hidden)]
+    pub fn has_std_module(&self, name: &str) -> bool {
+        self.modules.stdlib.iter().any(|m| m.name == name)
+    }
+
+    /// The globals dict of bundled stdlib module `name` if already imported.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn std_module_globals(&self, name: &str) -> Option<Value> {
+        let i = self.modules.stdlib.iter().position(|m| m.name == name)?;
+        let g = *self.modules.std_globals.get(i)?;
+        (g != Value::NONE).then_some(g)
+    }
+
+    /// Whether `v` is a host-defined module object.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn is_host_module_value(&self, v: Value) -> bool {
+        v.is_obj_kind(ty::MODULE as u8) && self.host_module_defined(&self.module_name(v))
+    }
+
+    /// Whether `v` is a host function object.
+    #[doc(hidden)]
+    pub fn is_host_fn_value(v: Value) -> bool {
+        v.is_obj_kind(ty::HOSTFN as u8)
+    }
+
+    /// `(start, stop, step)` if `v` is a `range`.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn range_parts_of(&self, v: Value) -> Option<(i64, i64, i64)> {
+        v.is_obj_kind(ty::RANGE as u8).then(|| self.range_parts(v))
+    }
+
+    /// Allocates a `range(start, stop, step)` (`step != 0`).
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn new_range_val(&mut self, start: i64, stop: i64, step: i64) -> Result<Value, Raised> {
+        self.new_range(start, stop, step)
+    }
+
+    /// `[start, stop, step]` if `v` is a `slice`.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn slice_parts_of(&self, v: Value) -> Option<[Value; 3]> {
+        v.is_obj_kind(ty::SLICE as u8)
+            .then(|| [self.vslot(v, 0), self.vslot(v, 1), self.vslot(v, 2)])
+    }
+
+    /// Allocates a `slice(start, stop, step)`.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn new_slice_val(&mut self, parts: [Value; 3]) -> Result<Value, Raised> {
+        let res = self.heap.alloc_init(ty::SLICE, 0, &parts, &[]);
+        let r = self.hx(res)?;
+        Ok(Value::from_ref(r, ty::SLICE as u8))
+    }
+
+    /// Live bytes of `v` if it is a `bytearray`.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn bytearray_bytes_of(&self, v: Value) -> Option<&[u8]> {
+        Self::is_bytearray(v).then(|| self.bytearray_data(v))
+    }
+
+    /// Allocates a `bytearray` holding a copy of `data`.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn new_bytearray_val(&mut self, data: &[u8]) -> Result<Value, Raised> {
+        self.new_bytearray(data)
+    }
+
+    /// `(is_frozen, elements)` if `v` is a `set` or `frozenset`.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn set_info_of(&self, v: Value) -> Option<(bool, Vec<Value>)> {
+        let (_, k, _, size) = self.set_parts(v)?;
+        let keys = self.heap.slot_words(k).unwrap_or(&[]);
+        let empty = Value::UNDEFINED.to_bits();
+        let out = keys
+            .get(..size)
+            .unwrap_or(keys)
+            .iter()
+            .filter(|&&w| w != empty)
+            .filter_map(|&w| Value::from_bits(w))
+            .collect();
+        Some((self.set_frozen(v), out))
+    }
+
+    /// Allocates an empty `set`.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn new_set_val(&mut self) -> Result<Value, Raised> {
+        self.new_set()
+    }
+
+    /// Inserts `elem` into `set` `s`.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn set_add_val(&mut self, s: Value, elem: Value) -> Result<(), Raised> {
+        self.set_add(s, elem)
+    }
+
+    /// Marks `set` `s` as a `frozenset`.
+    #[doc(hidden)]
+    pub fn set_freeze_val(&mut self, s: Value) {
+        self.set_freeze(s);
+    }
+
+    /// Deletes string key `name` from dict `d` if present.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn dict_del_str(&mut self, d: Value, name: &str) -> Result<(), Raised> {
+        let Some(k) = self.find_interned(name) else {
+            return Ok(());
+        };
+        let _ = self.dict_del(d, k)?;
+        Ok(())
+    }
+
+    /// Looks up interned string `s` without allocating.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn find_interned_val(&self, s: &str) -> Option<Value> {
+        self.find_interned(s)
+    }
+
+    /// Takes and clears the `exec.slow` flag.
+    #[doc(hidden)]
+    pub fn take_slow_flag(&mut self) -> bool {
+        core::mem::take(&mut self.exec.slow)
+    }
+
+    /// Whether `exc` is a `MemoryError` instance.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn is_memory_error(&self, exc: Value) -> bool {
+        exc.is_obj_kind(ty::EXC as u8)
+            && self.class_base_t(self.vslot(exc, exc_slot::TYPE)) == T::MemoryError
+    }
+
+    /// Clears the pending exception and slow flag.
+    #[doc(hidden)]
+    pub fn clear_exc(&mut self) {
+        self.exec.exc = Value::NONE;
+        self.exec.slow = false;
+    }
+
+    /// Instance attribute `name` on `o`, if present.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn inst_get_str(&self, o: Value, name: &str) -> Option<Value> {
+        self.find_interned(name).and_then(|k| self.inst_get(o, k))
+    }
+
+    /// Class attribute `name` on class `cls`, if present.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn class_attr_str(&self, cls: Value, name: &str) -> Option<Value> {
+        self.find_interned(name)
+            .and_then(|k| self.class_lookup(cls, k))
     }
 }
 

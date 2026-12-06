@@ -2957,6 +2957,8 @@ impl Vm {
                 outside_reads: 0,
                 zone_source: None,
                 module_cache,
+                wire: None,
+                call_hook: None,
             },
             modules: crate::vm::ModuleState {
                 modules,

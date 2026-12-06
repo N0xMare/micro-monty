@@ -44,15 +44,18 @@ use std::{
 
 pub use micro_monty::{
     CompileError, DefineError, HintGroup, HostCallRecord, HostFunctionRef, HostModule, HostValue,
-    Limits, ParkReason, Phase, Progress, PyException, Resume, ResumeError, SnapshotError, Stream,
-    TextCut, ZoneSource, image_build_id,
+    Limits, ParkReason, Phase, Progress, PyException, Resume, ResumeError, STATE_FORMAT,
+    SnapshotError, StateError, StateExport, StatePolicy, Stream, TextCut, ZoneSource,
+    image_build_id,
 };
 pub use mm_wasm_abi::SessionOptions;
 use mm_wasm_abi::{
     ABI_VERSION, Reader, event, export, get_call_log, get_compile_error, get_define_error,
-    get_exception, get_function_refs, get_modules, get_progress, get_resume_error,
-    get_snapshot_error, get_stubs, import, phase_from_code, put_module, put_opt_bytes, put_opt_str,
-    put_options, put_resume, put_str, status, text_cut_code,
+    get_exception, get_function_refs, get_modules, get_progress_with_mem, get_resume_error,
+    get_snapshot_error, get_state_error, get_state_export, get_stubs, import, op, phase_from_code,
+    put_bool, put_len, put_module, put_opt_bytes, put_opt_str, put_options, put_reserved_handle,
+    put_resume, put_str, put_u8, put_u64, put_value, state_policy_code, status, text_cut_code,
+    value_tag,
 };
 use sha2::{Digest, Sha256};
 use wasmtime::{
@@ -82,6 +85,11 @@ pub enum Error {
     Define(DefineError),
     /// `snapshot`, `restore`.
     Snapshot(SnapshotError),
+    /// `export_state`, `import_state`.
+    State(StateError),
+    /// Guest linear memory exhausted (e.g. `mm_input` returned `0`) without
+    /// trapping the instance.
+    OutOfMemory(String),
     /// The module or a message broke the interface.
     Abi(String),
     /// `restore`: the image was written by a build this runtime has not
@@ -91,7 +99,7 @@ pub enum Error {
     UnknownBuild(BuildId),
 }
 
-/// A snapshot build id: what `mm_build_id` returns and what an image
+/// A snapshot build id: what `op::BUILD_ID` returns and what an image
 /// carries in its bytes 10..42 (after the 8-byte magic and the 2-byte
 /// format version).
 pub type BuildId = [u8; 32];
@@ -109,6 +117,8 @@ impl std::fmt::Display for Error {
             Error::Py(e) => write!(f, "{}: {}", e.type_name, e.message),
             Error::Define(e) => write!(f, "{e}"),
             Error::Snapshot(e) => write!(f, "{e}"),
+            Error::State(e) => write!(f, "{e}"),
+            Error::OutOfMemory(m) => write!(f, "guest out of memory: {m}"),
             Error::Abi(m) => write!(f, "mm-wasm interface: {m}"),
             Error::UnknownBuild(id) => write!(
                 f,
@@ -699,7 +709,7 @@ impl Runtime {
         let id = self.instance(&pre, &bundle, 0)?.build_id()?;
         let build_id: BuildId = id
             .try_into()
-            .map_err(|_| abi("mm_build_id is not 32 bytes"))?;
+            .map_err(|_| abi("OP_BUILD_ID is not 32 bytes"))?;
         self.guests.retain(|g| g.build_id != build_id);
         self.guests.push(Guest {
             pre,
@@ -839,7 +849,7 @@ impl Runtime {
         let mut input = Vec::new();
         put_options(&mut input, options);
         s.write(&input)?;
-        let id = s.call(|s| s.f.session_new.call(&mut s.store, ()))?;
+        let id = s.op_i32(op::SESSION_NEW, 0, 0, 0)?;
         let id = s.created(id, false)?;
         Ok(s.into_session(id))
     }
@@ -943,42 +953,7 @@ impl Runtime {
         }
         let f = Funcs {
             input: f!(export::INPUT),
-            output: f!(export::OUTPUT),
-            build_id: f!(export::BUILD_ID),
-            session_new: f!(export::SESSION_NEW),
-            session_restore: f!(export::SESSION_RESTORE),
-            session_drop: f!(export::SESSION_DROP),
-            template_capture: f!(export::TEMPLATE_CAPTURE),
-            template_instantiate: f!(export::TEMPLATE_INSTANTIATE),
-            template_drop: f!(export::TEMPLATE_DROP),
-            reset_to: f!(export::RESET_TO),
-            define: f!(export::DEFINE),
-            start: f!(export::START),
-            resume: f!(export::RESUME),
-            cancel: f!(export::CANCEL),
-            reset: f!(export::RESET),
-            setup_done: f!(export::SETUP_DONE),
-            snapshot: f!(export::SNAPSHOT),
-            set_fuel: f!(export::SET_FUEL),
-            fuel: f!(export::FUEL),
-            fuel_wanted: f!(export::FUEL_WANTED),
-            set_fuel_total: f!(export::SET_FUEL_TOTAL),
-            fuel_total: f!(export::FUEL_TOTAL),
-            phase: f!(export::PHASE),
-            set_deadline: f!(export::SET_DEADLINE),
-            set_hint: f!(export::SET_HINT),
-            set_text_cut: f!(export::SET_TEXT_CUT),
-            set_local_timezone: f!(export::SET_LOCAL_TIMEZONE),
-            call_log: f!(export::CALL_LOG),
-            environment: f!(export::ENVIRONMENT),
-            stubs: f!(export::STUBS),
-            host_modules: f!(export::HOST_MODULES),
-            set_module_dunders: f!(export::SET_MODULE_DUNDERS),
-            set_int_bits_text: f!(export::SET_INT_BITS_TEXT),
-            set_gc_stress: f!(export::SET_GC_STRESS),
-            set_gc_yield: f!(export::SET_GC_YIELD),
-            pending: f!(export::PENDING),
-            test_panic: instance.get_typed_func(&mut store, export::TEST_PANIC).ok(),
+            call: f!(export::CALL),
         };
         let memory = instance
             .get_memory(&mut store, "memory")
@@ -996,42 +971,7 @@ impl Runtime {
 
 struct Funcs {
     input: TypedFunc<u32, u32>,
-    output: TypedFunc<(), u64>,
-    build_id: TypedFunc<(), u32>,
-    session_new: TypedFunc<(), i32>,
-    session_restore: TypedFunc<(), i32>,
-    session_drop: TypedFunc<u32, u32>,
-    template_capture: TypedFunc<u32, i32>,
-    template_instantiate: TypedFunc<u32, i32>,
-    template_drop: TypedFunc<u32, u32>,
-    reset_to: TypedFunc<(u32, u32), u32>,
-    define: TypedFunc<u32, u32>,
-    start: TypedFunc<u32, u32>,
-    resume: TypedFunc<u32, u32>,
-    cancel: TypedFunc<u32, u32>,
-    reset: TypedFunc<u32, u32>,
-    setup_done: TypedFunc<u32, u32>,
-    snapshot: TypedFunc<(u32, u64), u32>,
-    set_fuel: TypedFunc<(u32, u64), u32>,
-    fuel: TypedFunc<u32, u64>,
-    fuel_wanted: TypedFunc<u32, u64>,
-    set_fuel_total: TypedFunc<(u32, u64), u32>,
-    fuel_total: TypedFunc<u32, u64>,
-    phase: TypedFunc<u32, u32>,
-    set_deadline: TypedFunc<(u32, u64), u32>,
-    set_hint: TypedFunc<u32, u32>,
-    set_text_cut: TypedFunc<(u32, u32), u32>,
-    set_local_timezone: TypedFunc<u32, u32>,
-    call_log: TypedFunc<u32, u32>,
-    environment: TypedFunc<u32, u32>,
-    stubs: TypedFunc<u32, u32>,
-    host_modules: TypedFunc<u32, u32>,
-    set_module_dunders: TypedFunc<u32, u32>,
-    set_int_bits_text: TypedFunc<(u32, u32), u32>,
-    set_gc_stress: TypedFunc<(u32, u32), u32>,
-    set_gc_yield: TypedFunc<(u32, u32), u32>,
-    pending: TypedFunc<u32, u32>,
-    test_panic: Option<TypedFunc<u32, u32>>,
+    call: TypedFunc<(u32, u32, u64, u64), u64>,
 }
 
 struct Instance {
@@ -1044,6 +984,9 @@ struct Instance {
     stack_top: Option<usize>,
 }
 
+/// Minimum byte length for automatic inbound `OP_RESERVE_STR`/`OP_RESERVE_BYTES`.
+const RESERVE_THRESHOLD: usize = 4096;
+
 impl Instance {
     fn restore(&mut self, image: &[u8], options: &SessionOptions) -> Result<u32, Error> {
         let mut input = Vec::new();
@@ -1051,7 +994,7 @@ impl Instance {
         transfer_len(image.len(), input.len())?;
         input.extend_from_slice(image);
         self.write(&input)?;
-        let id = self.call(|s| s.f.session_restore.call(&mut s.store, ()))?;
+        let id = self.op_i32(op::SESSION_RESTORE, 0, 0, 0)?;
         self.created(id, true)
     }
 
@@ -1074,27 +1017,51 @@ impl Instance {
         })
     }
 
+    fn op(&mut self, op_code: u32, id: u32, a: u64, b: u64) -> Result<u64, Error> {
+        self.call(|s| s.f.call.call(&mut s.store, (op_code, id, a, b)))
+    }
+
+    #[allow(clippy::cast_possible_truncation, reason = "u32 status/event codes")]
+    fn op_u32(&mut self, op_code: u32, id: u32, a: u64, b: u64) -> Result<u32, Error> {
+        Ok(self.op(op_code, id, a, b)? as u32)
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "i32 session/template ids sign-extended to u64"
+    )]
+    fn op_i32(&mut self, op_code: u32, id: u32, a: u64, b: u64) -> Result<i32, Error> {
+        Ok(self.op(op_code, id, a, b)?.cast_signed() as i32)
+    }
+
     fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
         let len = transfer_len(bytes.len(), 0)?;
         let at = self.call(|s| s.f.input.call(&mut s.store, len))?;
+        if at == 0 {
+            let msg = self
+                .read()
+                .ok()
+                .and_then(|o| Reader::new(&o).string().ok())
+                .unwrap_or_else(|| "MemoryError".to_owned());
+            return Err(Error::OutOfMemory(msg));
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
         self.memory
             .write(&mut self.store, at as usize, bytes)
             .map_err(abi)
     }
 
-    /// Calls `export`, a `start` or `resume` of session `id`, with a
+    /// Calls `op::START` or `op::RESUME` of session `id`, with a
     /// pending park request counted toward its grace (`Ctx::parkable`):
     /// the cell it runs parks at its next park check. No other call can
     /// park, so none counts a request. Clears the observed park request
     /// via CAS only when the cell actually returns `Parked { Requested }`.
-    fn parkable(
-        &mut self,
-        export: impl Fn(&Funcs) -> &TypedFunc<u32, u32>,
-        id: u32,
-    ) -> Result<Progress, Error> {
+    fn parkable(&mut self, op_code: u32, id: u32) -> Result<Progress, Error> {
         self.store.data_mut().parkable = true;
         self.store.data_mut().park_seen = 0;
-        let code = self.call(|s| export(&s.f).call(&mut s.store, id));
+        let code = self.op_u32(op_code, id, 0, 0);
         self.store.data_mut().parkable = false;
         let progress = self.progress(code?)?;
         if matches!(
@@ -1116,9 +1083,13 @@ impl Instance {
         Ok(progress)
     }
 
+    fn output_span(&mut self) -> Result<(usize, usize), Error> {
+        let packed = self.op(op::OUTPUT, 0, 0, 0)?;
+        Ok(((packed >> 32) as usize, (packed & 0xffff_ffff) as usize))
+    }
+
     fn read(&mut self) -> Result<Vec<u8>, Error> {
-        let packed = self.call(|s| s.f.output.call(&mut s.store, ()))?;
-        let (at, len) = ((packed >> 32) as usize, (packed & 0xffff_ffff) as usize);
+        let (at, len) = self.output_span()?;
         self.memory
             .data(&self.store)
             .get(at..at.saturating_add(len))
@@ -1149,6 +1120,8 @@ impl Instance {
             status::PY_ERROR => get_exception(r).map(Error::Py),
             status::SNAPSHOT_ERROR => get_snapshot_error(r).map(Error::Snapshot),
             status::DEFINE_ERROR => get_define_error(r).map(Error::Define),
+            status::STATE_ERROR => get_state_error(r).map(Error::State),
+            status::OUT_OF_MEMORY => r.string().map(Error::OutOfMemory),
             _ => r.string().map(Error::Abi),
         };
         decoded.unwrap_or_else(|e| abi(e.0))
@@ -1163,21 +1136,248 @@ impl Instance {
     }
 
     fn progress(&mut self, code: u32) -> Result<Progress, Error> {
-        let out = self.read()?;
-        let r = &mut Reader::new(&out);
+        let (at, len) = self.output_span()?;
+        let mem = self.memory.data(&self.store);
+        let out = mem
+            .get(at..at.saturating_add(len))
+            .ok_or_else(|| abi("output out of bounds"))?;
+        let r = &mut Reader::new(out);
         match code {
             event::COMPILE_ERROR => {
                 Err(Error::Compile(get_compile_error(r).map_err(|e| abi(e.0))?))
             }
             event::RESUME_ERROR => Err(Error::Resume(get_resume_error(r).map_err(|e| abi(e.0))?)),
+            event::OUT_OF_MEMORY => Err(Error::OutOfMemory(r.string().unwrap_or_default())),
             event::BAD_REQUEST => Err(Error::Abi(r.string().unwrap_or_default())),
-            _ => get_progress(code, r).map_err(|e| abi(e.0)),
+            _ => get_progress_with_mem(code, r, mem).map_err(|e| abi(e.0)),
         }
     }
 
     fn build_id(&mut self) -> Result<Vec<u8>, Error> {
-        self.call(|s| s.f.build_id.call(&mut s.store, ()))?;
+        let code = self.op_u32(op::BUILD_ID, 0, 0, 0)?;
+        self.check_status(code)?;
         self.read()
+    }
+
+    /// Reserves a `str` or `bytes` block in session `id` and writes `bytes`
+    /// directly into guest memory. Returns `Ok(Some(handle))` on success,
+    /// `Ok(None)` if the guest refused due to session limits (caller may fall
+    /// back to inline encoding so Python catches `MemoryError`), or `Err` on
+    /// trap/ABI failure.
+    fn try_reserve_write(
+        &mut self,
+        id: u32,
+        bytes: &[u8],
+        is_str: bool,
+    ) -> Result<Option<u32>, Error> {
+        let Ok(len) = u32::try_from(bytes.len()) else {
+            return Ok(None);
+        };
+        let op_code = if is_str {
+            op::RESERVE_STR
+        } else {
+            op::RESERVE_BYTES
+        };
+        let packed = self.op(op_code, id, u64::from(len), 0)?;
+        if packed == u64::MAX {
+            return Ok(None);
+        }
+        let handle = (packed >> 32) as u32;
+        let ptr = (packed & 0xffff_ffff) as usize;
+        if !bytes.is_empty() {
+            self.memory
+                .write(&mut self.store, ptr, bytes)
+                .map_err(abi)?;
+        }
+        Ok(Some(handle))
+    }
+
+    /// Reserves a `str` or `bytes` block explicitly, decoding guest error payload
+    /// on failure.
+    fn reserve_write(&mut self, id: u32, bytes: &[u8], is_str: bool) -> Result<u32, Error> {
+        let len = transfer_len(bytes.len(), 0)?;
+        let op_code = if is_str {
+            op::RESERVE_STR
+        } else {
+            op::RESERVE_BYTES
+        };
+        let packed = self.op(op_code, id, u64::from(len), 0)?;
+        if packed == u64::MAX {
+            let out = self.read()?;
+            let r = &mut Reader::new(&out);
+            let st = u32::from(r.u8().map_err(|e| abi(e.0))?);
+            let err = match st {
+                status::PY_ERROR => get_exception(r).map(Error::Py),
+                status::OUT_OF_MEMORY => r.string().map(Error::OutOfMemory),
+                _ => r.string().map(Error::Abi),
+            };
+            return Err(err.unwrap_or_else(|e| abi(e.0)));
+        }
+        let handle = (packed >> 32) as u32;
+        let ptr = (packed & 0xffff_ffff) as usize;
+        if !bytes.is_empty() {
+            self.memory
+                .write(&mut self.store, ptr, bytes)
+                .map_err(abi)?;
+        }
+        Ok(handle)
+    }
+
+    /// Encodes `v` into `out`, automatically using `OP_RESERVE_STR` /
+    /// `OP_RESERVE_BYTES` for strings/bytes `>= RESERVE_THRESHOLD`. Returns
+    /// `Ok(false)` if any reserve call was refused (caller falls back to inline).
+    fn encode_value_with_reserve(
+        &mut self,
+        id: u32,
+        v: &HostValue,
+        out: &mut Vec<u8>,
+        used_reserve: &mut bool,
+        depth: u32,
+    ) -> Result<bool, Error> {
+        if depth >= 64 {
+            return Ok(false);
+        }
+        match v {
+            HostValue::Str(s) if s.len() >= RESERVE_THRESHOLD => {
+                let Some(h) = self.try_reserve_write(id, s.as_bytes(), true)? else {
+                    return Ok(false);
+                };
+                *used_reserve = true;
+                put_reserved_handle(out, h);
+                Ok(true)
+            }
+            HostValue::Bytes(b) if b.len() >= RESERVE_THRESHOLD => {
+                let Some(h) = self.try_reserve_write(id, b, false)? else {
+                    return Ok(false);
+                };
+                *used_reserve = true;
+                put_reserved_handle(out, h);
+                Ok(true)
+            }
+            HostValue::List(items) | HostValue::Tuple(items) => {
+                put_u8(
+                    out,
+                    if matches!(v, HostValue::Tuple(_)) {
+                        value_tag::TUPLE
+                    } else {
+                        value_tag::LIST
+                    },
+                );
+                put_len(out, items.len());
+                for item in items {
+                    if !self.encode_value_with_reserve(id, item, out, used_reserve, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            HostValue::Dict(fields) => {
+                put_u8(out, value_tag::DICT);
+                put_len(out, fields.len());
+                for (k, val) in fields {
+                    put_str(out, k);
+                    if !self.encode_value_with_reserve(id, val, out, used_reserve, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            HostValue::Record { name, fields } => {
+                put_u8(out, value_tag::RECORD);
+                put_str(out, name);
+                put_len(out, fields.len());
+                for (k, val) in fields {
+                    put_str(out, k);
+                    if !self.encode_value_with_reserve(id, val, out, used_reserve, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            HostValue::Object { class, fields } => {
+                put_u8(out, value_tag::OBJECT);
+                put_str(out, class);
+                put_len(out, fields.len());
+                for (k, val) in fields {
+                    put_str(out, k);
+                    if !self.encode_value_with_reserve(id, val, out, used_reserve, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            _ => {
+                put_value(out, v);
+                Ok(true)
+            }
+        }
+    }
+
+    fn encode_resume_with_reserve(
+        &mut self,
+        id: u32,
+        resume: &Resume,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        let mut used_reserve = false;
+        let ok = match resume {
+            Resume::Value(v) => {
+                put_u8(out, 1);
+                self.encode_value_with_reserve(id, v, out, &mut used_reserve, 0)?
+            }
+            Resume::Batch(items) => {
+                put_u8(out, 4);
+                put_len(out, items.len());
+                let mut all_ok = true;
+                for (call, res) in items {
+                    put_u64(out, *call);
+                    match res {
+                        Ok(v) => {
+                            put_bool(out, false);
+                            if !self.encode_value_with_reserve(id, v, out, &mut used_reserve, 0)? {
+                                all_ok = false;
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            put_bool(out, true);
+                            put_str(out, e.kind.name());
+                            put_str(out, &e.message);
+                            match &e.data {
+                                Some(d) => {
+                                    put_bool(out, true);
+                                    if !self.encode_value_with_reserve(
+                                        id,
+                                        d,
+                                        out,
+                                        &mut used_reserve,
+                                        0,
+                                    )? {
+                                        all_ok = false;
+                                        break;
+                                    }
+                                }
+                                None => put_bool(out, false),
+                            }
+                            put_opt_str(out, e.class.as_deref());
+                        }
+                    }
+                }
+                all_ok
+            }
+            _ => {
+                put_resume(out, resume);
+                true
+            }
+        };
+        if !ok {
+            if used_reserve {
+                let _ = self.op_u32(op::RELEASE_RESERVED, id, 0, 0);
+            }
+            out.clear();
+            put_resume(out, resume);
+        }
+        Ok(())
     }
 
     fn into_session(mut self, id: u32) -> Session {
@@ -1221,10 +1421,10 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for handle in dropped.drain(..) {
-            let _ = inst.call(|s| match handle {
-                Dropped::Session(id) => s.f.session_drop.call(&mut s.store, id),
-                Dropped::Template(id) => s.f.template_drop.call(&mut s.store, id),
-            });
+            let _ = match handle {
+                Dropped::Session(id) => inst.op_u32(op::SESSION_DROP, id, 0, 0),
+                Dropped::Template(id) => inst.op_u32(op::TEMPLATE_DROP, id, 0, 0),
+            };
         }
     }
 
@@ -1252,7 +1452,7 @@ impl SessionTemplate {
     /// Captures the session's state between cells (otherwise `SnapshotError::Busy`).
     pub fn capture(session: &mut Session) -> Result<Self, Error> {
         let id = session.with(|inst, sid| {
-            let id = inst.call(|s| s.f.template_capture.call(&mut s.store, sid))?;
+            let id = inst.op_i32(op::TEMPLATE_CAPTURE, sid, 0, 0)?;
             inst.created(id, true)
         })?;
         Ok(Self {
@@ -1274,7 +1474,7 @@ impl SessionTemplate {
         let mut input = Vec::new();
         put_options(&mut input, options);
         inst.write(&input)?;
-        let id = inst.call(|s| s.f.template_instantiate.call(&mut s.store, self.id))?;
+        let id = inst.op_i32(op::TEMPLATE_INSTANTIATE, self.id, 0, 0)?;
         let id = inst.created(id, true)?;
         Ok(Session {
             shared: Arc::clone(&self.shared),
@@ -1341,7 +1541,7 @@ impl Session {
             let mut input = Vec::new();
             put_module(&mut input, module);
             inst.write(&input)?;
-            match inst.call(|s| s.f.define.call(&mut s.store, id))? {
+            match inst.op_u32(op::DEFINE, id, 0, 0)? {
                 status::OK => {
                     let out = inst.read()?;
                     get_function_refs(&mut Reader::new(&out)).map_err(|e| abi(e.0))
@@ -1359,39 +1559,109 @@ impl Session {
             put_str(&mut input, filename);
             put_str(&mut input, source);
             inst.write(&input)?;
-            inst.parkable(|f| &f.start, id)
+            inst.parkable(op::START, id)
         })
     }
 
-    /// `Session::resume`.
+    /// `Session::resume` (automatically uses `OP_RESERVE_STR`/`OP_RESERVE_BYTES`
+    /// for `>= 4 KiB` strings and byte buffers, falling back cleanly if refused).
     pub fn resume(&mut self, resume: &Resume) -> Result<Progress, Error> {
         self.with(|inst, id| {
             let mut input = Vec::new();
-            put_resume(&mut input, resume);
+            inst.encode_resume_with_reserve(id, resume, &mut input)?;
             inst.write(&input)?;
-            inst.parkable(|f| &f.resume, id)
+            inst.parkable(op::RESUME, id)
+        })
+    }
+
+    /// Reserves a `str` staging block in the guest heap and copies `raw_utf8`
+    /// into it (`OP_RESERVE_STR`), returning its handle for [`value_tag::RESERVED_HANDLE`].
+    pub fn reserve_str_raw(&mut self, raw_utf8: &[u8]) -> Result<u32, Error> {
+        self.with(|inst, id| inst.reserve_write(id, raw_utf8, true))
+    }
+
+    /// Reserves a `bytes` staging block in the guest heap and copies `data`
+    /// into it (`OP_RESERVE_BYTES`), returning its handle for [`value_tag::RESERVED_HANDLE`].
+    pub fn reserve_bytes(&mut self, data: &[u8]) -> Result<u32, Error> {
+        self.with(|inst, id| inst.reserve_write(id, data, false))
+    }
+
+    /// Releases all unconsumed reserved staging handles (`OP_RELEASE_RESERVED`).
+    pub fn release_reserved(&mut self) -> Result<(), Error> {
+        self.with(|inst, id| {
+            let code = inst.op_u32(op::RELEASE_RESERVED, id, 0, 0)?;
+            inst.check_status(code)
+        })
+    }
+
+    /// Resumes the stopped session using raw encoded `Resume` wire bytes.
+    pub fn resume_raw(&mut self, wire_bytes: &[u8]) -> Result<Progress, Error> {
+        self.with(|inst, id| {
+            inst.write(wire_bytes)?;
+            inst.parkable(op::RESUME, id)
+        })
+    }
+
+    /// Calls `mm_input(len)` directly and returns the guest pointer or
+    /// `Error::OutOfMemory` when `mm_input` returns `0`.
+    pub fn alloc_input_bytes(&mut self, len: u32) -> Result<u32, Error> {
+        self.with(|inst, _| {
+            let at = inst.call(|s| s.f.input.call(&mut s.store, len))?;
+            if at == 0 {
+                let msg = inst
+                    .read()
+                    .ok()
+                    .and_then(|o| Reader::new(&o).string().ok())
+                    .unwrap_or_else(|| "MemoryError".to_owned());
+                return Err(Error::OutOfMemory(msg));
+            }
+            Ok(at)
+        })
+    }
+
+    /// Exports idle logical state (`MMSTATE\0\x01`, `OP_EXPORT_STATE`).
+    pub fn export_state(
+        &mut self,
+        policy: StatePolicy,
+        max_bytes: Option<u64>,
+    ) -> Result<StateExport, Error> {
+        self.with(|inst, id| {
+            let p = u64::from(state_policy_code(policy));
+            let cap = max_bytes.unwrap_or(u64::MAX);
+            match inst.op_u32(op::EXPORT_STATE, id, p, cap)? {
+                status::OK => {
+                    let out = inst.read()?;
+                    get_state_export(&mut Reader::new(&out)).map_err(|e| abi(e.0))
+                }
+                code => Err(inst.failure(code)),
+            }
+        })
+    }
+
+    /// Imports idle logical state (`MMSTATE\0\x01`, `OP_IMPORT_STATE`).
+    pub fn import_state(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.with(|inst, id| {
+            inst.write(bytes)?;
+            let code = inst.op_u32(op::IMPORT_STATE, id, 0, 0)?;
+            inst.check_status(code)
         })
     }
 
     /// `Session::cancel`.
     pub fn cancel(&mut self) -> Result<bool, Error> {
-        self.with(
-            |inst, id| match inst.call(|s| s.f.cancel.call(&mut s.store, id))? {
-                0 => Ok(false),
-                1 => Ok(true),
-                code => Err(inst.failure(code)),
-            },
-        )
+        self.with(|inst, id| match inst.op_u32(op::CANCEL, id, 0, 0)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            code => Err(inst.failure(code)),
+        })
     }
 
     /// `Session::reset`.
     pub fn reset(&mut self) -> Result<(), Error> {
-        self.with(
-            |inst, id| match inst.call(|s| s.f.reset.call(&mut s.store, id))? {
-                status::OK => Ok(()),
-                code => Err(inst.failure(code)),
-            },
-        )
+        self.with(|inst, id| match inst.op_u32(op::RESET, id, 0, 0)? {
+            status::OK => Ok(()),
+            code => Err(inst.failure(code)),
+        })
     }
 
     /// Resets Python state to `template`, keeping this session's host settings.
@@ -1400,12 +1670,12 @@ impl Session {
         if !Arc::ptr_eq(&self.shared, &template.shared) {
             return Err(Error::Snapshot(SnapshotError::Mismatch));
         }
-        self.with(|inst, id| {
-            match inst.call(|s| s.f.reset_to.call(&mut s.store, (id, template.id)))? {
+        self.with(
+            |inst, id| match inst.op_u32(op::RESET_TO, id, u64::from(template.id), 0)? {
                 status::OK => Ok(()),
                 code => Err(inst.failure(code)),
-            }
-        })
+            },
+        )
     }
 
     /// Drops this session, then restores a same-build image in its instance.
@@ -1429,7 +1699,7 @@ impl Session {
     /// [`Runtime::restore`] of an image taken after the call needs none.
     pub fn setup_done(&mut self) -> Result<(), Error> {
         self.with(|inst, id| {
-            let code = inst.call(|s| s.f.setup_done.call(&mut s.store, id))?;
+            let code = inst.op_u32(op::SETUP_DONE, id, 0, 0)?;
             inst.check_status(code)
         })
     }
@@ -1437,10 +1707,10 @@ impl Session {
     /// `Session::snapshot` (`max_bytes` `None`: capped at the memory limit).
     pub fn snapshot(&mut self, max_bytes: Option<u64>) -> Result<Vec<u8>, Error> {
         self.with(|inst, sid| {
-            let (id, max) = (sid, max_bytes.unwrap_or(u64::MAX));
+            let max = max_bytes.unwrap_or(u64::MAX);
             // A snapshot cannot park: a request waits for the next call
             // that can (`Instance::parkable`).
-            match inst.call(|s| s.f.snapshot.call(&mut s.store, (id, max)))? {
+            match inst.op_u32(op::SNAPSHOT, sid, max, 0)? {
                 status::OK => inst.read(),
                 code => Err(inst.failure(code)),
             }
@@ -1450,17 +1720,15 @@ impl Session {
     /// `Session::set_fuel`.
     pub fn set_fuel(&mut self, fuel: Option<u64>) -> Result<(), Error> {
         self.with(|inst, sid| {
-            let (id, f) = (sid, fuel.unwrap_or(u64::MAX));
-            let code = inst.call(|s| s.f.set_fuel.call(&mut s.store, (id, f)))?;
+            let f = fuel.unwrap_or(u64::MAX);
+            let code = inst.op_u32(op::SET_FUEL, sid, f, 0)?;
             inst.check_status(code)
         })
     }
 
     /// `Session::fuel`.
     pub fn fuel(&mut self) -> Result<Option<u64>, Error> {
-        self.with(|inst, id| {
-            Ok(Some(inst.call(|s| s.f.fuel.call(&mut s.store, id))?).filter(|f| *f != u64::MAX))
-        })
+        self.with(|inst, id| Ok(Some(inst.op(op::FUEL, id, 0, 0)?).filter(|f| *f != u64::MAX)))
     }
 
     /// `Session::fuel_wanted`: after `Parked { reason: Fuel }`, the fuel
@@ -1468,31 +1736,30 @@ impl Session {
     /// left (0 after an ordinary fuel park). Check it before granting
     /// another fuel slice.
     pub fn fuel_wanted(&mut self) -> Result<u64, Error> {
-        self.with(|inst, id| inst.call(|s| s.f.fuel_wanted.call(&mut s.store, id)))
+        self.with(|inst, id| inst.op(op::FUEL_WANTED, id, 0, 0))
     }
 
     /// `Session::set_fuel_total`.
     pub fn set_fuel_total(&mut self, total: Option<u64>) -> Result<(), Error> {
         self.with(|inst, sid| {
-            let (id, t) = (sid, total.unwrap_or(u64::MAX));
-            let code = inst.call(|s| s.f.set_fuel_total.call(&mut s.store, (id, t)))?;
+            let t = total.unwrap_or(u64::MAX);
+            let code = inst.op_u32(op::SET_FUEL_TOTAL, sid, t, 0)?;
             inst.check_status(code)
         })
     }
 
     /// `Session::fuel_total`.
     pub fn fuel_total(&mut self) -> Result<Option<u64>, Error> {
-        self.with(|inst, id| {
-            Ok(Some(inst.call(|s| s.f.fuel_total.call(&mut s.store, id))?)
-                .filter(|t| *t != u64::MAX))
-        })
+        self.with(
+            |inst, id| Ok(Some(inst.op(op::FUEL_TOTAL, id, 0, 0)?).filter(|t| *t != u64::MAX)),
+        )
     }
 
     /// `Session::pending`: the stop the session is at, as it was reported
     /// (a restored session's too).
     pub fn pending(&mut self) -> Result<Option<Progress>, Error> {
         self.with(|inst, id| {
-            let code = inst.call(|s| s.f.pending.call(&mut s.store, id))?;
+            let code = inst.op_u32(op::PENDING, id, 0, 0)?;
             match inst.progress(code)? {
                 Progress::Complete(None) => Ok(None),
                 p => Ok(Some(p)),
@@ -1503,7 +1770,7 @@ impl Session {
     /// `Session::phase`.
     pub fn phase(&mut self) -> Result<Phase, Error> {
         self.with(|inst, id| {
-            let code = inst.call(|s| s.f.phase.call(&mut s.store, id))?;
+            let code = inst.op_u32(op::PHASE, id, 0, 0)?;
             phase_from_code(code).map_err(|e| abi(e.0))
         })
     }
@@ -1515,7 +1782,7 @@ impl Session {
             put_str(&mut input, group.key());
             put_opt_str(&mut input, text);
             inst.write(&input)?;
-            match inst.call(|s| s.f.set_hint.call(&mut s.store, id))? {
+            match inst.op_u32(op::SET_HINT, id, 0, 0)? {
                 status::OK => Ok(()),
                 code => Err(inst.failure(code)),
             }
@@ -1525,8 +1792,8 @@ impl Session {
     /// `Session::set_text_cut`.
     pub fn set_text_cut(&mut self, cut: TextCut) -> Result<(), Error> {
         self.with(|inst, sid| {
-            let cut = text_cut_code(cut);
-            let code = inst.call(|s| s.f.set_text_cut.call(&mut s.store, (sid, cut)))?;
+            let cut = u64::from(text_cut_code(cut));
+            let code = inst.op_u32(op::SET_TEXT_CUT, sid, cut, 0)?;
             inst.check_status(code)
         })
     }
@@ -1540,7 +1807,7 @@ impl Session {
             let mut input = Vec::new();
             put_opt_bytes(&mut input, tzif);
             inst.write(&input)?;
-            let code = inst.call(|s| s.f.set_local_timezone.call(&mut s.store, id))?;
+            let code = inst.op_u32(op::SET_LOCAL_TIMEZONE, id, 0, 0)?;
             inst.check_status(code)
         })
     }
@@ -1555,7 +1822,7 @@ impl Session {
     /// `Session::call_log`.
     pub fn call_log(&mut self) -> Result<Vec<HostCallRecord>, Error> {
         self.with(|inst, id| {
-            let code = inst.call(|s| s.f.call_log.call(&mut s.store, id))?;
+            let code = inst.op_u32(op::CALL_LOG, id, 0, 0)?;
             inst.check_status(code)?;
             let out = inst.read()?;
             get_call_log(&mut Reader::new(&out)).map_err(|e| abi(e.0))
@@ -1565,7 +1832,7 @@ impl Session {
     /// `Session::environment`: this session's limits and fuel total.
     pub fn environment(&mut self) -> Result<String, Error> {
         self.with(|inst, id| {
-            let code = inst.call(|s| s.f.environment.call(&mut s.store, id))?;
+            let code = inst.op_u32(op::ENVIRONMENT, id, 0, 0)?;
             inst.check_status(code)?;
             let out = inst.read()?;
             Reader::new(&out).string().map_err(|e| abi(e.0))
@@ -1575,7 +1842,7 @@ impl Session {
     /// `Session::stubs`.
     pub fn stubs(&mut self) -> Result<Vec<(String, String)>, Error> {
         self.with(|inst, id| {
-            let code = inst.call(|s| s.f.stubs.call(&mut s.store, id))?;
+            let code = inst.op_u32(op::STUBS, id, 0, 0)?;
             inst.check_status(code)?;
             let out = inst.read()?;
             get_stubs(&mut Reader::new(&out)).map_err(|e| abi(e.0))
@@ -1585,7 +1852,7 @@ impl Session {
     /// `Session::host_modules`.
     pub fn host_modules(&mut self) -> Result<Vec<HostModule>, Error> {
         self.with(|inst, id| {
-            let code = inst.call(|s| s.f.host_modules.call(&mut s.store, id))?;
+            let code = inst.op_u32(op::HOST_MODULES, id, 0, 0)?;
             inst.check_status(code)?;
             let out = inst.read()?;
             get_modules(&mut Reader::new(&out)).map_err(|e| abi(e.0))
@@ -1603,7 +1870,7 @@ impl Session {
             put_opt_str(&mut input, name);
             put_opt_str(&mut input, file);
             inst.write(&input)?;
-            match inst.call(|s| s.f.set_module_dunders.call(&mut s.store, id))? {
+            match inst.op_u32(op::SET_MODULE_DUNDERS, id, 0, 0)? {
                 status::OK => Ok(()),
                 code => Err(inst.failure(code)),
             }
@@ -1613,8 +1880,7 @@ impl Session {
     /// `Session::set_int_bits_text`.
     pub fn set_int_bits_text(&mut self, on: bool) -> Result<(), Error> {
         self.with(|inst, sid| {
-            let (id, on) = (sid, u32::from(on));
-            let code = inst.call(|s| s.f.set_int_bits_text.call(&mut s.store, (id, on)))?;
+            let code = inst.op_u32(op::SET_INT_BITS_TEXT, sid, u64::from(on), 0)?;
             inst.check_status(code)
         })
     }
@@ -1622,8 +1888,7 @@ impl Session {
     /// `Session::set_gc_stress` (engine testing; very slow).
     pub fn set_gc_stress(&mut self, on: bool) -> Result<(), Error> {
         self.with(|inst, sid| {
-            let (id, on) = (sid, u32::from(on));
-            let code = inst.call(|s| s.f.set_gc_stress.call(&mut s.store, (id, on)))?;
+            let code = inst.op_u32(op::SET_GC_STRESS, sid, u64::from(on), 0)?;
             inst.check_status(code)
         })
     }
@@ -1631,8 +1896,7 @@ impl Session {
     /// `Session::set_gc_yield`.
     pub fn set_gc_yield(&mut self, on: bool) -> Result<(), Error> {
         self.with(|inst, sid| {
-            let (id, on) = (sid, u32::from(on));
-            let code = inst.call(|s| s.f.set_gc_yield.call(&mut s.store, (id, on)))?;
+            let code = inst.op_u32(op::SET_GC_YIELD, sid, u64::from(on), 0)?;
             inst.check_status(code)
         })
     }
@@ -1645,7 +1909,7 @@ impl Session {
             let at = after.map_or(u64::MAX, |d| {
                 deadline_ns(inst.store.data().active.park.0.base.elapsed(), d)
             });
-            let code = inst.call(|s| s.f.set_deadline.call(&mut s.store, (id, at)))?;
+            let code = inst.op_u32(op::SET_DEADLINE, id, at, 0)?;
             inst.check_status(code)
         })
     }
@@ -1678,13 +1942,10 @@ impl Session {
     }
 
     /// Fault injection, when the guest was built with `test-hooks`.
-    pub fn test_panic(&mut self, op: u32) -> Result<(), Error> {
+    pub fn test_panic(&mut self, op_kind: u32) -> Result<(), Error> {
         self.with(|inst, _| {
-            let Some(f) = inst.f.test_panic.clone() else {
-                return Err(abi("guest built without test-hooks"));
-            };
-            inst.call(|s| f.call(&mut s.store, op))?;
-            Ok(())
+            let code = inst.op_u32(op::TEST_PANIC, op_kind, 0, 0)?;
+            inst.check_status(code)
         })
     }
 }

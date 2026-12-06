@@ -445,9 +445,10 @@ impl Session {
     /// not fit. The previous definition then stays.
     pub fn define(&mut self, module: &HostModule) -> Result<Vec<HostFunctionRef>, DefineError> {
         let name = module.name.as_str();
-        if !self.stop.is_empty() {
+        if self.phase() != crate::Phase::Idle {
             return Err(DefineError::Busy);
         }
+        self.clear_reserved();
         let names = check_names(module)?;
         self.check_owner(module, &names)?;
         let typed = build_bindings(module, &mut |c| self.vm.host_class_defined(c))?;

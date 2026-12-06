@@ -1,22 +1,22 @@
-//! Guest-side runtime state and export implementations for `mm-wasm-guest`.
+//! Guest-side runtime state and unified `mm_call` dispatcher for `mm-wasm-guest`.
 //!
 //! Kept in `mm-wasm-abi` (compiled at `opt-level = "z"`) with `#[inline(never)]`
-//! entrypoints so `mm-wasm-guest`'s opt-3 `cdylib` root crate stays thin
-//! trampolines and does not absorb boundary glue or emit duplicate opt-3
-//! `drop_glue` copies for `Session`, `HostValue`, `HostModule`, and `Progress`.
+//! entrypoints so `mm-wasm-guest`'s opt-3 `cdylib` root crate stays 3 tiny
+//! trampolines (`mm_abi_version`, `mm_input`, `mm_call`) and does not absorb
+//! boundary glue or emit duplicate opt-3 `drop_glue` copies.
 
 use std::cell::{OnceCell, RefCell};
 
 use micro_monty::{
-    Engine, EngineConfig, Progress, Session, SessionSettings, SessionTemplate, SnapshotError,
-    Stream, TextCut, ZoneSource,
+    Engine, EngineConfig, Session, SessionSettings, SessionTemplate, SnapshotError, StateError,
+    Stream, TextCut, WireResumeErr, ZoneSource,
 };
 
 use crate::{
-    Bad, Reader, SessionOptions, event, get_module, get_options, get_resume, hint_group,
-    phase_code, put_call_log, put_compile_error, put_define_error, put_exception,
-    put_function_refs, put_modules, put_progress, put_resume_error, put_snapshot_error, put_str,
-    put_stubs, status, text_cut_from_code,
+    Bad, Reader, SessionOptions, event, get_module, get_options, hint_group, op, phase_code,
+    put_call_log, put_compile_error, put_define_error, put_exception, put_function_refs,
+    put_modules, put_resume_error, put_snapshot_error, put_state_error, put_state_export, put_str,
+    put_stubs, put_u8, state_policy_from_code, status, text_cut_from_code,
 };
 
 /// Safe function-pointer table wrapping the guest's `mm_host` wasm imports.
@@ -39,12 +39,59 @@ pub struct HostImports {
     pub bundle_read: micro_monty::BundleReader,
 }
 
+/// Non-zero sentinel address returned by `mm_input(0)` so `0` unambiguously
+/// signals out-of-memory.
+static ZERO_SENTINEL: u8 = 0;
+
+/// Pre-encoded `put_str("MemoryError")` payload served without allocation when
+/// `mm_input` exhausts guest linear memory.
+static OOM_OUTPUT: [u8; 15] = [
+    11, 0, 0, 0, b'M', b'e', b'm', b'o', b'r', b'y', b'E', b'r', b'r', b'o', b'r',
+];
+
+/// Rainy-day OOM reserve released if `mm_input` fails to allocate.
+const OOM_RESERVE_BYTES: usize = 4096;
+
+/// Capacity the input and output buffers keep between calls. A larger
+/// one (a snapshot image, a restored one, a long value) is freed once it
+/// has been read, so the heap can reuse its memory: linear memory never
+/// shrinks, and a kept image would add to every later peak.
+const KEEP: usize = 64 << 10;
+
+struct IoState {
+    input: Vec<u8>,
+    output: Vec<u8>,
+    reserve: Vec<u8>,
+    reserve_primed: bool,
+    static_oom: bool,
+}
+
+impl IoState {
+    const fn new() -> Self {
+        IoState {
+            input: Vec::new(),
+            output: Vec::new(),
+            reserve: Vec::new(),
+            reserve_primed: false,
+            static_oom: false,
+        }
+    }
+
+    fn prime_reserve(&mut self) {
+        if !self.reserve_primed {
+            self.reserve_primed = true;
+            if self.reserve.try_reserve_exact(OOM_RESERVE_BYTES).is_ok() {
+                self.reserve.resize(OOM_RESERVE_BYTES, 0);
+            }
+        }
+    }
+}
+
 thread_local! {
     static ENGINE: OnceCell<Engine> = const { OnceCell::new() };
     static SESSIONS: RefCell<Vec<Option<Box<Session>>>> = const { RefCell::new(Vec::new()) };
     static TEMPLATES: RefCell<Vec<Option<SessionTemplate>>> = const { RefCell::new(Vec::new()) };
-    static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static IO: RefCell<IoState> = const { RefCell::new(IoState::new()) };
 }
 
 /// A guest address as the wasm `i32` the host sees (addresses are 32-bit
@@ -57,22 +104,8 @@ fn address(p: *const u8) -> u32 {
     p as usize as u32
 }
 
-fn input<T>(f: impl FnOnce(&[u8]) -> T) -> T {
-    INPUT.with_borrow(|i| f(i))
-}
-
-/// Decodes the input with `f`.
-fn decode<T>(f: impl FnOnce(&mut Reader<'_>) -> Result<T, Bad>) -> Result<T, Bad> {
-    input(|i| f(&mut Reader::new(i)))
-}
-
-/// Capacity the input and output buffers keep between calls. A larger
-/// one (a snapshot image, a restored one, a long value) is freed once it
-/// has been read, so the heap can reuse its memory: linear memory never
-/// shrinks, and a kept image would add to every later peak.
-const KEEP: usize = 64 << 10;
-
 /// `buf`, emptied, keeping at most [`KEEP`] (or `want`) bytes of capacity.
+#[inline(never)]
 fn recycle(buf: &mut Vec<u8>, want: usize) {
     if buf.capacity() > KEEP.max(want) {
         *buf = Vec::new();
@@ -81,29 +114,64 @@ fn recycle(buf: &mut Vec<u8>, want: usize) {
     }
 }
 
-/// Replaces the output with what `f` writes.
-fn output(f: impl FnOnce(&mut Vec<u8>)) {
-    OUTPUT.with_borrow_mut(|o| {
-        recycle(o, 0);
-        f(o);
+#[inline(never)]
+fn take_input() -> Vec<u8> {
+    IO.with_borrow_mut(|io| core::mem::take(&mut io.input))
+}
+
+#[inline(never)]
+fn return_input(mut buf: Vec<u8>, clear: bool) {
+    if clear {
+        recycle(&mut buf, 0);
+    }
+    IO.with_borrow_mut(|io| io.input = buf);
+}
+
+#[inline(never)]
+fn begin_output() -> Vec<u8> {
+    IO.with_borrow_mut(|io| {
+        io.static_oom = false;
+        recycle(&mut io.output, 0);
+        core::mem::take(&mut io.output)
+    })
+}
+
+#[inline(never)]
+fn end_output(buf: Vec<u8>) {
+    IO.with_borrow_mut(|io| {
+        io.static_oom = false;
+        io.output = buf;
     });
 }
 
-#[inline(never)] // Share error output across the ABI exports.
+/// Replaces the output buffer with what `f` writes (leaving `IO` unborrowed
+/// while `f` runs, so Python calls may run inside `f`).
+fn output<R>(f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+    let mut buf = begin_output();
+    let r = f(&mut buf);
+    end_output(buf);
+    r
+}
+
+/// Decodes the input with `f`.
+fn decode<T>(f: impl FnOnce(&mut Reader<'_>) -> Result<T, Bad>) -> Result<T, Bad> {
+    let buf = take_input();
+    let r = f(&mut Reader::new(&buf));
+    return_input(buf, false);
+    r
+}
+
+fn prime_reserve() {
+    IO.with_borrow_mut(IoState::prime_reserve);
+}
+
+#[inline(never)]
 fn bad(what: &str) -> u32 {
     output(|o| put_str(o, what));
     status::BAD_REQUEST
 }
 
-fn with_session(s: u32, f: impl FnOnce(&mut Session) -> u32) -> u32 {
-    SESSIONS.with_borrow_mut(
-        |all| match all.get_mut(s as usize).and_then(Option::as_deref_mut) {
-            Some(session) => f(session),
-            None => bad("no such session"),
-        },
-    )
-}
-
+#[inline(never)]
 fn py_status(result: Result<(), micro_monty::PyException>) -> u32 {
     match result {
         Ok(()) => status::OK,
@@ -118,6 +186,12 @@ fn py_status(result: Result<(), micro_monty::PyException>) -> u32 {
 fn snapshot_failure(e: &SnapshotError) -> u32 {
     output(|out| put_snapshot_error(out, e));
     status::SNAPSHOT_ERROR
+}
+
+#[inline(never)]
+fn state_failure(e: &StateError) -> u32 {
+    output(|out| put_state_error(out, e));
+    status::STATE_ERROR
 }
 
 /// Share decoded modules and compiled host code without retaining unpacked
@@ -154,6 +228,7 @@ fn zone(host: &'static HostImports, id: u32, key: &str) -> Option<Vec<u8>> {
 }
 
 /// The host-side settings of session `id`, new or restored.
+#[inline(never)]
 fn settings(host: &'static HostImports, id: u32, o: &SessionOptions) -> SessionSettings {
     let mut s = SessionSettings::default();
     s.text_cut = o.text_cut;
@@ -176,13 +251,6 @@ fn settings(host: &'static HostImports, id: u32, o: &SessionOptions) -> SessionS
         .park_poll
         .then(|| Box::new(move || (host.park_poll)(id) != 0) as micro_monty::ParkPoll);
     s
-}
-
-/// Reports `progress` into the output buffer and returns its event code.
-fn report(progress: &Progress) -> u32 {
-    let mut code = 0;
-    output(|o| code = put_progress(o, progress));
-    code
 }
 
 fn insert<T>(all: &mut Vec<Option<T>>, id: usize, value: T) {
@@ -210,30 +278,31 @@ fn next_id() -> u32 {
     SESSIONS.with_borrow(|all| u32::try_from(vacant(all)).unwrap_or(u32::MAX))
 }
 
-fn query(s: u32, f: impl FnOnce(&Session) -> u64) -> u64 {
-    SESSIONS.with_borrow(|all| {
-        all.get(s as usize)
-            .and_then(Option::as_deref)
-            .map_or(u64::MAX, f)
-    })
-}
-
-/// Writes the 32-byte snapshot build id to the output buffer.
-#[inline(never)]
-#[must_use]
-pub fn build_id() -> u32 {
-    output(|o| o.extend_from_slice(micro_monty::build_id()));
-    status::OK
-}
-
-/// Sizes the input buffer to `len` bytes and returns its address.
+/// Sizes the input buffer to `len` bytes using fallible allocation and returns
+/// a non-zero address, or `0` on out-of-memory (releasing the rainy-day reserve
+/// and pointing output to a static `"MemoryError"` payload).
 #[inline(never)]
 #[must_use]
 pub fn resize_input(len: u32) -> u32 {
-    INPUT.with_borrow_mut(|i| {
-        recycle(i, len as usize);
-        i.resize(len as usize, 0);
-        address(i.as_ptr())
+    IO.with_borrow_mut(|io| {
+        io.prime_reserve();
+        let want = len as usize;
+        if want == 0 {
+            recycle(&mut io.input, 0);
+            return address(&raw const ZERO_SENTINEL);
+        }
+        recycle(&mut io.input, want);
+        if io.input.try_reserve_exact(want).is_err() {
+            // Release rainy-day reserve and spare IO buffers so subsequent small
+            // calls (e.g. session cleanup or error reads) stay healthy.
+            io.reserve = Vec::new();
+            io.input = Vec::new();
+            io.output = Vec::new();
+            io.static_oom = true;
+            return 0;
+        }
+        io.input.resize(want, 0);
+        address(io.input.as_ptr())
     })
 }
 
@@ -241,13 +310,278 @@ pub fn resize_input(len: u32) -> u32 {
 #[inline(never)]
 #[must_use]
 pub fn output_span() -> u64 {
-    OUTPUT.with_borrow(|o| (u64::from(address(o.as_ptr())) << 32) | o.len() as u64)
+    IO.with_borrow(|io| {
+        let (ptr, len) = if io.static_oom {
+            (OOM_OUTPUT.as_ptr(), OOM_OUTPUT.len())
+        } else {
+            (io.output.as_ptr(), io.output.len())
+        };
+        (u64::from(address(ptr)) << 32) | len as u64
+    })
+}
+
+/// Unified ABI v6 operation dispatcher (`mm_call(op, id, a, b) -> u64`).
+#[inline(never)]
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "u64 op arguments that hold u32 ids or flags are checked or truncated by op contract"
+)]
+pub fn call(host: &'static HostImports, op_code: u32, id: u32, a: u64, b: u64) -> u64 {
+    match op_code {
+        op::BUILD_ID => {
+            output(|o| o.extend_from_slice(micro_monty::build_id()));
+            u64::from(status::OK)
+        }
+        op::OUTPUT => output_span(),
+        op::SESSION_NEW => i64::from(session_new(host)).cast_unsigned(),
+        op::SESSION_RESTORE => i64::from(session_restore(host)).cast_unsigned(),
+        op::SESSION_DROP => u64::from(SESSIONS.with_borrow_mut(|all| {
+            match all.get_mut(id as usize).and_then(Option::take) {
+                Some(_) => status::OK,
+                None => bad("no such session"),
+            }
+        })),
+        op::TEMPLATE_CAPTURE => i64::from(template_capture(host, id)).cast_unsigned(),
+        op::TEMPLATE_INSTANTIATE => i64::from(template_instantiate(host, id)).cast_unsigned(),
+        op::TEMPLATE_DROP => u64::from(TEMPLATES.with_borrow_mut(|all| {
+            match all.get_mut(id as usize).and_then(Option::take) {
+                Some(_) => status::OK,
+                None => bad("no such template"),
+            }
+        })),
+        op::FUEL | op::FUEL_WANTED | op::FUEL_TOTAL => SESSIONS.with_borrow(|all| {
+            all.get(id as usize)
+                .and_then(Option::as_deref)
+                .map_or(u64::MAX, |s| match op_code {
+                    op::FUEL => s.fuel().unwrap_or(u64::MAX),
+                    op::FUEL_WANTED => s.fuel_wanted(),
+                    _ => s.fuel_total().unwrap_or(u64::MAX),
+                })
+        }),
+        op::TEST_PANIC => u64::from(test_panic(id)),
+        op::RESERVE_STR | op::RESERVE_BYTES => reserve_buf(id, a, op_code == op::RESERVE_STR),
+        _ if op_code > op::IMPORT_STATE => u64::from(bad("unknown op")),
+        _ => u64::from(SESSIONS.with_borrow_mut(|all| {
+            match all.get_mut(id as usize).and_then(Option::as_deref_mut) {
+                Some(session) => session_op(host, session, op_code, id, a, b),
+                None => bad("no such session"),
+            }
+        })),
+    }
+}
+
+/// Dispatches all 27 session-scoped status/event operations under one shared
+/// `SESSIONS` borrow.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    reason = "single session-scoped op dispatcher sharing one SESSIONS borrow"
+)]
+fn session_op(
+    host: &'static HostImports,
+    session: &mut Session,
+    op_code: u32,
+    id: u32,
+    a: u64,
+    b: u64,
+) -> u32 {
+    match op_code {
+        op::DEFINE => {
+            let Ok(module) = decode(get_module) else {
+                return bad("host module");
+            };
+            match session.define(&module) {
+                Ok(refs) => {
+                    output(|o| put_function_refs(o, &refs));
+                    status::OK
+                }
+                Err(e) => {
+                    output(|o| put_define_error(o, &e));
+                    status::DEFINE_ERROR
+                }
+            }
+        }
+        op::START => {
+            let inp = take_input();
+            let parsed = {
+                let mut r = Reader::new(&inp);
+                r.string().and_then(|f| Ok((f, r.string()?)))
+            };
+            return_input(inp, true);
+            let Ok((filename, source)) = parsed else {
+                return bad("filename and source");
+            };
+            match session.compile(&source, &filename) {
+                Ok(code) => output(|o| session.start_to_wire(&code, o)),
+                Err(e) => {
+                    output(|o| put_compile_error(o, &e));
+                    event::COMPILE_ERROR
+                }
+            }
+        }
+        op::RESUME => {
+            let inp = take_input();
+            let rc = output(|o| match session.resume_wire(&inp, o) {
+                Ok(ev) => ev,
+                Err(WireResumeErr::Bad(what)) => {
+                    put_str(o, what);
+                    event::BAD_REQUEST
+                }
+                Err(WireResumeErr::Resume(e)) => {
+                    put_resume_error(o, &e);
+                    event::RESUME_ERROR
+                }
+            });
+            return_input(inp, true);
+            rc
+        }
+        op::CANCEL => u32::from(session.cancel()),
+        op::RESET => py_status(session.reset()),
+        op::RESET_TO => TEMPLATES.with_borrow(|all| {
+            let Some(template) = all.get(a as usize).and_then(Option::as_ref) else {
+                return bad("no such template");
+            };
+            match session.reset_to(template) {
+                Ok(()) => status::OK,
+                Err(e) => snapshot_failure(&e),
+            }
+        }),
+        op::SETUP_DONE => {
+            session.setup_done();
+            status::OK
+        }
+        op::SNAPSHOT => {
+            let result = if a == u64::MAX {
+                session.snapshot()
+            } else {
+                session.snapshot_with_limit(a)
+            };
+            match result {
+                Ok(image) => {
+                    end_output(image);
+                    status::OK
+                }
+                Err(e) => snapshot_failure(&e),
+            }
+        }
+        op::SET_FUEL => {
+            session.set_fuel(Some(a).filter(|f| *f != u64::MAX));
+            status::OK
+        }
+        op::SET_FUEL_TOTAL => {
+            session.set_fuel_total(Some(a).filter(|t| *t != u64::MAX));
+            status::OK
+        }
+        op::PHASE => phase_code(session.phase()),
+        op::SET_DEADLINE => {
+            if a == u64::MAX {
+                session.set_deadline(None);
+            } else {
+                session.set_deadline_with(
+                    Box::new(move || (host.now_ns)(id).max(0).cast_unsigned()),
+                    a,
+                );
+            }
+            status::OK
+        }
+        op::SET_HINT => {
+            let Ok((key, text)) = decode(|r| Ok((r.string()?, r.opt_string()?))) else {
+                return bad("hint");
+            };
+            let Some(group) = hint_group(&key) else {
+                return bad("no such hint group");
+            };
+            py_status(session.set_hint(group, text.as_deref()))
+        }
+        op::SET_TEXT_CUT => {
+            let Ok(cut): Result<TextCut, _> = text_cut_from_code(a as u32) else {
+                return bad("text cut");
+            };
+            session.set_text_cut(cut);
+            status::OK
+        }
+        op::SET_LOCAL_TIMEZONE => {
+            let Ok(tzif) = decode(|r| Ok(r.opt_bytes()?.map(<[u8]>::to_vec))) else {
+                return bad("time zone");
+            };
+            session.set_local_timezone(tzif);
+            status::OK
+        }
+        op::CALL_LOG => {
+            let log = session.call_log();
+            output(|o| put_call_log(o, &log));
+            status::OK
+        }
+        op::ENVIRONMENT => {
+            let text = session.environment();
+            output(|o| put_str(o, &text));
+            status::OK
+        }
+        op::STUBS => {
+            let stubs = session.stubs();
+            output(|o| put_stubs(o, &stubs));
+            status::OK
+        }
+        op::HOST_MODULES => {
+            let modules = session.host_modules();
+            output(|o| put_modules(o, &modules));
+            status::OK
+        }
+        op::SET_MODULE_DUNDERS => {
+            let Ok((name, file)) = decode(|r| Ok((r.opt_string()?, r.opt_string()?))) else {
+                return bad("module dunders");
+            };
+            py_status(session.set_module_dunders(name.as_deref(), file.as_deref()))
+        }
+        op::SET_INT_BITS_TEXT => {
+            session.set_int_bits_text(a as u32 != 0);
+            status::OK
+        }
+        op::SET_GC_STRESS => {
+            session.set_gc_stress(a as u32 != 0);
+            status::OK
+        }
+        op::SET_GC_YIELD => {
+            session.set_gc_yield(a as u32 != 0);
+            status::OK
+        }
+        op::PENDING => output(|o| session.pending_to_wire(o)),
+        op::RELEASE_RESERVED => {
+            session.release_reserved();
+            status::OK
+        }
+        op::EXPORT_STATE => {
+            let Ok(policy) = u32::try_from(a)
+                .map_err(|_| Bad("state policy"))
+                .and_then(state_policy_from_code)
+            else {
+                return bad("state policy");
+            };
+            match session.export_state(policy, b) {
+                Ok(exp) => {
+                    output(|o| put_state_export(o, &exp));
+                    status::OK
+                }
+                Err(e) => state_failure(&e),
+            }
+        }
+        op::IMPORT_STATE => {
+            let inp = take_input();
+            let rc = match session.import_state(&inp) {
+                Ok(()) => status::OK,
+                Err(e) => state_failure(&e),
+            };
+            return_input(inp, true);
+            rc
+        }
+        _ => bad("unknown op"),
+    }
 }
 
 /// Creates a new session from the options record in the input buffer.
-#[inline(never)]
-#[must_use]
-pub fn session_new(host: &'static HostImports) -> i32 {
+fn session_new(host: &'static HostImports) -> i32 {
+    prime_reserve();
     let Ok(o) = decode(get_options) else {
         bad("session options");
         return -2;
@@ -261,6 +595,7 @@ pub fn session_new(host: &'static HostImports) -> i32 {
             if let Some(t) = o.text_limit {
                 session.set_text_limit(t);
             }
+            session.set_direct_views(o.direct_views);
             push(id, session)
         }
         Err(e) => {
@@ -271,114 +606,38 @@ pub fn session_new(host: &'static HostImports) -> i32 {
 }
 
 /// Restores a session from the options record and snapshot image in the input buffer.
-#[inline(never)]
-#[must_use]
-pub fn session_restore(host: &'static HostImports) -> i32 {
+fn session_restore(host: &'static HostImports) -> i32 {
+    prime_reserve();
     let id = next_id();
-    let restored = input(|i| {
-        let mut r = Reader::new(i);
-        let o = get_options(&mut r)?;
-        let engine = with_engine(host, |e| e.with_limits(o.limits));
-        Ok::<_, Bad>(engine.restore_with(r.rest(), settings(host, id, &o)))
-    });
+    let inp = take_input();
+    let restored = {
+        let mut r = Reader::new(&inp);
+        get_options(&mut r).map(|o| {
+            let engine = with_engine(host, |e| e.with_limits(o.limits));
+            let res = engine.restore_with(r.rest(), settings(host, id, &o));
+            (o.direct_views, res)
+        })
+    };
     // The image is in the session now.
-    INPUT.with_borrow_mut(|i| recycle(i, 0));
+    return_input(inp, true);
     match restored {
         Err(_) => {
             bad("restore options");
             -2
         }
-        Ok(Ok(session)) => push(id, session),
-        Ok(Err(e)) => {
+        Ok((direct_views, Ok(mut session))) => {
+            session.set_direct_views(direct_views);
+            push(id, session)
+        }
+        Ok((_, Err(e))) => {
             snapshot_failure(&e);
             -1
         }
     }
 }
 
-/// Drops session `s` and its heap.
-#[inline(never)]
-#[must_use]
-pub fn session_drop(s: u32) -> u32 {
-    SESSIONS.with_borrow_mut(|all| match all.get_mut(s as usize) {
-        Some(slot @ Some(_)) => {
-            *slot = None;
-            status::OK
-        }
-        _ => bad("no such session"),
-    })
-}
-
-/// Defines the `HostModule` encoded in the input buffer on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn define(s: u32) -> u32 {
-    let Ok(module) = decode(get_module) else {
-        return bad("host module");
-    };
-    with_session(s, |session| match session.define(&module) {
-        Ok(refs) => {
-            output(|o| put_function_refs(o, &refs));
-            status::OK
-        }
-        Err(e) => {
-            output(|o| put_define_error(o, &e));
-            status::DEFINE_ERROR
-        }
-    })
-}
-
-/// Compiles and starts the `(filename, source)` pair in the input buffer.
-#[inline(never)]
-#[must_use]
-pub fn start(s: u32) -> u32 {
-    let Ok((filename, source)) = decode(|r| Ok((r.string()?, r.string()?))) else {
-        return bad("filename and source");
-    };
-    // Charged to the session's memory limit (`Session::compile`).
-    with_session(s, |session| match session.compile(&source, &filename) {
-        Ok(code) => report(&session.start(&code)),
-        Err(e) => {
-            output(|o| put_compile_error(o, &e));
-            event::COMPILE_ERROR
-        }
-    })
-}
-
-/// Resumes session `s` with the `Resume` encoded in the input buffer.
-#[inline(never)]
-#[must_use]
-pub fn resume(s: u32) -> u32 {
-    let Ok(resume) = decode(get_resume) else {
-        return bad("resume");
-    };
-    with_session(s, |session| match session.resume(resume) {
-        Ok(progress) => report(&progress),
-        Err(e) => {
-            output(|o| put_resume_error(o, &e));
-            event::RESUME_ERROR
-        }
-    })
-}
-
-/// Cancels any stopped cell in session `s`.
-#[inline(never)]
-#[must_use]
-pub fn cancel(s: u32) -> u32 {
-    with_session(s, |session| u32::from(session.cancel()))
-}
-
-/// Resets session `s`.
-#[inline(never)]
-#[must_use]
-pub fn reset(s: u32) -> u32 {
-    with_session(s, |session| py_status(session.reset()))
-}
-
 /// Captures idle session `s` as an instance-local template.
-#[inline(never)]
-#[must_use]
-pub fn template_capture(host: &'static HostImports, s: u32) -> i32 {
+fn template_capture(host: &'static HostImports, s: u32) -> i32 {
     SESSIONS.with_borrow_mut(|all| {
         let Some(session) = all.get_mut(s as usize).and_then(Option::as_deref_mut) else {
             bad("no such session");
@@ -400,9 +659,7 @@ pub fn template_capture(host: &'static HostImports, s: u32) -> i32 {
 }
 
 /// Instantiates template `t` with host settings from the input buffer.
-#[inline(never)]
-#[must_use]
-pub fn template_instantiate(host: &'static HostImports, t: u32) -> i32 {
+fn template_instantiate(host: &'static HostImports, t: u32) -> i32 {
     let Ok(o) = decode(get_options) else {
         bad("template options");
         return -2;
@@ -414,7 +671,10 @@ pub fn template_instantiate(host: &'static HostImports, t: u32) -> i32 {
         };
         let id = next_id();
         match template.instantiate_with(settings(host, id, &o)) {
-            Ok(session) => push(id, session),
+            Ok(mut session) => {
+                session.set_direct_views(o.direct_views);
+                push(id, session)
+            }
             Err(e) => {
                 snapshot_failure(&e);
                 -1
@@ -423,262 +683,58 @@ pub fn template_instantiate(host: &'static HostImports, t: u32) -> i32 {
     })
 }
 
-/// Replaces Python state of session `s` from template `t`.
-#[inline(never)]
-#[must_use]
-pub fn reset_to(s: u32, t: u32) -> u32 {
-    with_session(s, |session| {
-        TEMPLATES.with_borrow(|all| {
-            let Some(template) = all.get(t as usize).and_then(Option::as_ref) else {
-                return bad("no such template");
-            };
-            match session.reset_to(template) {
-                Ok(()) => status::OK,
-                Err(e) => snapshot_failure(&e),
-            }
-        })
-    })
-}
-
-/// Drops instance-local template `t`.
-#[inline(never)]
-#[must_use]
-pub fn template_drop(t: u32) -> u32 {
-    TEMPLATES.with_borrow_mut(|all| match all.get_mut(t as usize).and_then(Option::take) {
-        Some(_) => status::OK,
-        None => bad("no such template"),
-    })
-}
-
-/// Marks setup done on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn setup_done(s: u32) -> u32 {
-    with_session(s, |session| {
-        session.setup_done();
-        status::OK
-    })
-}
-
-/// Snapshots session `s` into the output buffer.
-#[inline(never)]
-#[must_use]
-pub fn snapshot(s: u32, max_bytes: u64) -> u32 {
-    with_session(s, |session| {
-        let result = if max_bytes == u64::MAX {
-            session.snapshot()
-        } else {
-            session.snapshot_with_limit(max_bytes)
+/// Arms engine fault-injection hook (`test-hooks` feature only).
+fn test_panic(op_kind: u32) -> u32 {
+    #[cfg(feature = "test-hooks")]
+    {
+        let name = match op_kind {
+            0 => "start",
+            1 => "resume",
+            2 => "snapshot",
+            _ => "restore",
         };
-        match result {
-            Ok(image) => {
-                // Freed by the next call that writes output.
-                OUTPUT.with_borrow_mut(|o| *o = image);
-                status::OK
+        micro_monty::test_hooks::panic_next(name);
+        status::OK
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        let _ = op_kind;
+        bad("test-hooks disabled")
+    }
+}
+
+/// Reserves a `str` or `bytes` block in session `s`'s heap. Returns
+/// `(handle << 32) | ptr` on success, or `u64::MAX` on error with
+/// `[status_u8, payload...]` written to `OUTPUT`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "status codes fit in u8; len checked <= u32::MAX"
+)]
+fn reserve_buf(s: u32, byte_len: u64, is_str: bool) -> u64 {
+    let Ok(len32) = u32::try_from(byte_len) else {
+        output(|o| {
+            put_u8(o, status::OUT_OF_MEMORY as u8);
+            put_str(o, "MemoryError");
+        });
+        return u64::MAX;
+    };
+    SESSIONS.with_borrow_mut(|all| {
+        let Some(session) = all.get_mut(s as usize).and_then(Option::as_deref_mut) else {
+            output(|o| {
+                put_u8(o, status::BAD_REQUEST as u8);
+                put_str(o, "no such session");
+            });
+            return u64::MAX;
+        };
+        match session.reserve_buf(len32 as usize, is_str) {
+            Ok((handle, ptr)) => (u64::from(handle) << 32) | u64::from(ptr),
+            Err(e) => {
+                output(|o| {
+                    put_u8(o, status::PY_ERROR as u8);
+                    put_exception(o, &e);
+                });
+                u64::MAX
             }
-            Err(e) => snapshot_failure(&e),
         }
-    })
-}
-
-/// Sets per-step fuel on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn set_fuel(s: u32, fuel: u64) -> u32 {
-    with_session(s, |session| {
-        session.set_fuel(Some(fuel).filter(|f| *f != u64::MAX));
-        status::OK
-    })
-}
-
-/// Sets cumulative fuel cap on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn set_fuel_total(s: u32, total: u64) -> u32 {
-    with_session(s, |session| {
-        session.set_fuel_total(Some(total).filter(|t| *t != u64::MAX));
-        status::OK
-    })
-}
-
-/// Returns cumulative fuel cap on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn fuel_total(s: u32) -> u64 {
-    query(s, |session| session.fuel_total().unwrap_or(u64::MAX))
-}
-
-/// Returns the phase code of session `s`.
-#[inline(never)]
-#[must_use]
-pub fn phase(s: u32) -> u32 {
-    with_session(s, |session| phase_code(session.phase()))
-}
-
-/// Reports the pending stop of session `s` into the output buffer.
-#[inline(never)]
-#[must_use]
-pub fn pending(s: u32) -> u32 {
-    with_session(s, |session| {
-        let p = session.pending().unwrap_or(Progress::Complete(None));
-        report(&p)
-    })
-}
-
-/// Returns remaining per-step fuel on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn fuel(s: u32) -> u64 {
-    query(s, |session| session.fuel().unwrap_or(u64::MAX))
-}
-
-/// Returns fuel wanted by the last parked step on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn fuel_wanted(s: u32) -> u64 {
-    query(s, Session::fuel_wanted)
-}
-
-/// Sets or clears a one-shot deadline on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn set_deadline(host: &'static HostImports, s: u32, ns: u64) -> u32 {
-    with_session(s, |session| {
-        if ns == u64::MAX {
-            session.set_deadline(None);
-        } else {
-            session.set_deadline_with(
-                Box::new(move || (host.now_ns)(s).max(0).cast_unsigned()),
-                ns,
-            );
-        }
-        status::OK
-    })
-}
-
-/// Sets or clears a hint override on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn set_hint(s: u32) -> u32 {
-    let Ok((key, text)) = decode(|r| Ok((r.string()?, r.opt_string()?))) else {
-        return bad("hint");
-    };
-    let Some(group) = hint_group(&key) else {
-        return bad("no such hint group");
-    };
-    with_session(s, |session| {
-        py_status(session.set_hint(group, text.as_deref()))
-    })
-}
-
-/// Sets the text cut policy on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn set_text_cut(s: u32, cut: u32) -> u32 {
-    let Ok(cut): Result<TextCut, _> = text_cut_from_code(cut) else {
-        return bad("text cut");
-    };
-    with_session(s, |session| {
-        session.set_text_cut(cut);
-        status::OK
-    })
-}
-
-/// Sets or clears the local timezone `TZif` bytes on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn set_local_timezone(s: u32) -> u32 {
-    let Ok(tzif) = decode(|r| Ok(r.opt_bytes()?.map(<[u8]>::to_vec))) else {
-        return bad("time zone");
-    };
-    with_session(s, |session| {
-        session.set_local_timezone(tzif);
-        status::OK
-    })
-}
-
-/// Encodes `Session::call_log` into the output buffer.
-#[inline(never)]
-#[must_use]
-pub fn call_log(s: u32) -> u32 {
-    with_session(s, |session| {
-        let log = session.call_log();
-        output(|o| put_call_log(o, &log));
-        status::OK
-    })
-}
-
-/// Encodes `Session::environment` into the output buffer.
-#[inline(never)]
-#[must_use]
-pub fn environment(s: u32) -> u32 {
-    with_session(s, |session| {
-        let text = session.environment();
-        output(|o| put_str(o, &text));
-        status::OK
-    })
-}
-
-/// Encodes `Session::stubs` into the output buffer.
-#[inline(never)]
-#[must_use]
-pub fn stubs(s: u32) -> u32 {
-    with_session(s, |session| {
-        let stubs = session.stubs();
-        output(|o| put_stubs(o, &stubs));
-        status::OK
-    })
-}
-
-/// Encodes `Session::host_modules` into the output buffer.
-#[inline(never)]
-#[must_use]
-pub fn host_modules(s: u32) -> u32 {
-    with_session(s, |session| {
-        let modules = session.host_modules();
-        output(|o| put_modules(o, &modules));
-        status::OK
-    })
-}
-
-/// Sets `__name__` and `__file__` on session `s`.
-#[inline(never)]
-#[must_use]
-pub fn set_module_dunders(s: u32) -> u32 {
-    let Ok((name, file)) = decode(|r| Ok((r.opt_string()?, r.opt_string()?))) else {
-        return bad("module dunders");
-    };
-    with_session(s, |session| {
-        py_status(session.set_module_dunders(name.as_deref(), file.as_deref()))
-    })
-}
-
-/// Toggles `Session::set_int_bits_text`.
-#[inline(never)]
-#[must_use]
-pub fn set_int_bits_text(s: u32, on: u32) -> u32 {
-    with_session(s, |session| {
-        session.set_int_bits_text(on != 0);
-        status::OK
-    })
-}
-
-/// Toggles `Session::set_gc_stress`.
-#[inline(never)]
-#[must_use]
-pub fn set_gc_stress(s: u32, on: u32) -> u32 {
-    with_session(s, |session| {
-        session.set_gc_stress(on != 0);
-        status::OK
-    })
-}
-
-/// Toggles `Session::set_gc_yield`.
-#[inline(never)]
-#[must_use]
-pub fn set_gc_yield(s: u32, on: u32) -> u32 {
-    with_session(s, |session| {
-        session.set_gc_yield(on != 0);
-        status::OK
     })
 }

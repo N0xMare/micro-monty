@@ -1500,6 +1500,7 @@ impl Vm {
     /// The host call for `callee(args...)`: converts the arguments or raises.
     /// After a lenient conversion stops, the remaining arguments are `None`
     /// placeholders, so the host still sees how many there were.
+    #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn host_call(
         &mut self,
@@ -1513,52 +1514,13 @@ impl Vm {
             Some((base, n)) => (base, n, Value::NONE),
             None => (args, npos, kwnames),
         };
-        let name = String::from(self.str_ref_hot(self.vslot_hot(callee, hostfn_slot::CALL_NAME)));
         let function =
             u32::try_from(self.vslot_raw_of(callee, hostfn_slot::ID)).unwrap_or(u32::MAX);
-        let mut conv = Conversion::new(self.host.host_args);
-        // The argument vectors are charged with the trees: a starred call
-        // passes as many arguments as the memory limit holds, and each
-        // host value is several times its stack slot.
-        let nkw = if kwnames == Value::NONE {
-            0
-        } else {
-            self.seq_words(kwnames).len()
-        };
-        let slots = npos
-            .saturating_mul(size_of::<HostValue>())
-            .saturating_add(nkw.saturating_mul(size_of::<(String, HostValue)>()));
-        if !self.hold(&mut conv, slots) {
-            return Err(self.err(T::MemoryError, ""));
+        let name = self.vslot_hot(callee, hostfn_slot::CALL_NAME);
+        if let Some(hook) = self.host.call_hook {
+            return hook(self, function, name, args, npos, kwnames);
         }
-        let mut pos = Vec::with_capacity(npos);
-        for i in 0..npos {
-            let v = self.exec.stack[args + i];
-            pos.push(self.host_arg(v, &name, &mut conv)?);
-        }
-        let mut kwargs = Vec::with_capacity(nkw);
-        for k in 0..nkw {
-            // A keyword's name is copied too, charged first: `f(**d)`
-            // passes names as long as the memory limit allows.
-            let n = self.vslot(kwnames, u32::try_from(k).unwrap_or(u32::MAX));
-            let len = self.str_ref_hot(n).len();
-            if !self.hold(&mut conv, len) {
-                return Err(self.err(T::MemoryError, ""));
-            }
-            let v = self.exec.stack[args + npos + k];
-            let hv = self.host_arg(v, &name, &mut conv)?;
-            kwargs.push((String::from(self.str_ref_hot(n)), hv));
-        }
-        let id = self.host.next_call;
-        self.log_call(id, function)?;
-        self.host.next_call += 1;
-        Ok(HostCall {
-            id,
-            function,
-            name,
-            args: pos,
-            kwargs,
-        })
+        self.host_call_fallback(function, name, args, npos, kwnames)
     }
 
     #[cfg_attr(mm_shipped, optimize(size))]
@@ -1985,27 +1947,7 @@ impl Vm {
             HostValue::None => Value::NONE,
             HostValue::Bool(b) => Value::from_bool(*b),
             HostValue::Int(i) => self.new_int(*i)?,
-            HostValue::BigInt(s) => {
-                let (neg, digits) = match s.strip_prefix('-') {
-                    Some(d) => (true, d),
-                    None => (false, s.as_str()),
-                };
-                let parsed = (!digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()))
-                    .then(|| crate::bigint::Big::parse(digits.as_bytes(), 10))
-                    .flatten();
-                match parsed {
-                    Some(b) => self.new_big(&if neg { b.neg() } else { b })?,
-                    None => {
-                        return Err(self.err(
-                            T::ValueError,
-                            &format!(
-                                "invalid host BigInt value: {}",
-                                crate::text::debug_quoted(s)
-                            ),
-                        ));
-                    }
-                }
-            }
+            HostValue::BigInt(s) => self.py_bigint_from_str(s)?,
             HostValue::Float(f) => Value::float(*f),
             HostValue::Str(s) => self.new_str(s)?,
             HostValue::Bytes(b) => self.new_bytes(b)?,
@@ -2039,9 +1981,9 @@ impl Vm {
                     vals.push(self.py_value_depth(x, depth + 1)?);
                 }
                 let cls = if matches!(h, HostValue::Object { .. }) {
-                    self.host_class(name, fields)?
+                    self.host_class(name, fields.len(), &|i| fields[i].0.as_str())?
                 } else {
-                    self.record_class(name, fields)?
+                    self.record_class(name, fields.len(), &|i| fields[i].0.as_str())?
                 };
                 let t = self.alloc_tuple(&vals)?;
                 self.new_bx(cls, t)?
@@ -2092,7 +2034,12 @@ impl Vm {
     /// The host class `name` (`HostModule::classes` in the facade), if `fields`
     /// are its fields in order.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn host_class(&mut self, name: &str, fields: &[(String, HostValue)]) -> Result<Value, Raised> {
+    fn host_class<'a>(
+        &mut self,
+        name: &str,
+        nfields: usize,
+        field: &(dyn Fn(usize) -> &'a str + 'a),
+    ) -> Result<Value, Raised> {
         let declared = self
             .host_def(name)
             .filter(|c| Vm::is_class(*c))
@@ -2103,11 +2050,11 @@ impl Vm {
             return Err(self.err(T::TypeError, "unknown host class"));
         };
         let names = self.tuple_items(names);
-        if names.len() != fields.len()
+        if names.len() != nfields
             || names
                 .iter()
-                .zip(fields)
-                .any(|(n, (k, _))| self.str_ref(*n) != k)
+                .enumerate()
+                .any(|(i, n)| self.str_ref(*n) != field(i))
         {
             return Err(self.err(
                 T::TypeError,
@@ -2120,15 +2067,16 @@ impl Vm {
     /// The named tuple class for a host `Record` called `name` with these
     /// fields: a `_HostRecord` subclass, one per name and field list.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn record_class(
+    fn record_class<'a>(
         &mut self,
         name: &str,
-        fields: &[(String, HostValue)],
+        nfields: usize,
+        field: &(dyn Fn(usize) -> &'a str + 'a),
     ) -> Result<Value, Raised> {
-        let mut key = Vec::with_capacity(fields.len() + 1);
+        let mut key = Vec::with_capacity(nfields + 1);
         key.push(self.new_str(name)?);
-        for (k, _) in fields {
-            key.push(self.new_str(k)?);
+        for i in 0..nfields {
+            key.push(self.new_str(field(i))?);
         }
         let key = self.alloc_tuple(&key)?;
         // A reset drops the cache with the rest of the session. A record the host's
@@ -2141,7 +2089,7 @@ impl Vm {
         }
         // Only valid names reach the cache: `namedtuple`'s rule, without
         // renaming (a host bug is reported, not hidden).
-        let fields: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        let fields: Vec<&str> = (0..nfields).map(field).collect();
         match record_names_error(name, &fields) {
             None => {}
             Some(NamesError::Value(msg)) => return Err(self.err(T::ValueError, &msg)),
@@ -2294,9 +2242,26 @@ impl Vm {
     /// records the call as raised.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn host_exception(&mut self, e: &HostError, call: u64) -> Result<Value, Raised> {
+        let data = match &e.data {
+            Some(d) => Some(self.py_value(d)?),
+            None => None,
+        };
+        self.host_exception_parts(e.kind, &e.message, data, e.class.as_deref(), call)
+    }
+
+    /// Constructs a host exception from already-converted `data: Option<Value>`.
+    #[doc(hidden)]
+    pub fn host_exception_parts(
+        &mut self,
+        kind: HostErrorKind,
+        message: &str,
+        data: Option<Value>,
+        class: Option<&str>,
+        call: u64,
+    ) -> Result<Value, Raised> {
         let function = self.settle_call(call, CallStatus::Raised);
-        let m = self.new_str(&e.message)?;
-        let exc = match &e.class {
+        let m = self.new_str(message)?;
+        let exc = match class {
             Some(name) => {
                 let Some(cls) = self.host_exception_class(name) else {
                     let msg = format!("unknown host exception class '{name}'");
@@ -2305,13 +2270,13 @@ impl Vm {
                 let args = self.alloc_tuple(&[m])?;
                 self.alloc_exc(cls, args)?
             }
-            None => self.new_exception(e.kind.class(), &[m])?,
+            None => self.new_exception(kind.class(), &[m])?,
         };
         let Some(r) = exc.as_obj() else {
             return Ok(exc);
         };
         self.set_slot(r, exc_slot::TRACEBACK, Value::NONE);
-        if e.class.is_some() || e.data.is_some() {
+        if class.is_some() || data.is_some() {
             let tool = match function.and_then(|f| self.host.host_ids.get(f as usize)) {
                 Some(n) => {
                     let n = n.clone();
@@ -2319,12 +2284,8 @@ impl Vm {
                 }
                 None => Value::NONE,
             };
-            let data = match &e.data {
-                Some(d) => self.py_value(d)?,
-                None => Value::NONE,
-            };
             let d = self.new_dict()?;
-            for (k, v) in [("tool", tool), ("data", data)] {
+            for (k, v) in [("tool", tool), ("data", data.unwrap_or(Value::NONE))] {
                 let k = self.intern(k)?;
                 self.dict_set(d, k, v)?;
             }
@@ -2732,4 +2693,526 @@ fn record_names_error(name: &str, fields: &[&str]) -> Option<NamesError> {
         }
     }
     None
+}
+
+// ------------------------------------------------ direct wire-streaming hooks
+
+/// Hook invoked by `Vm::host_call` after argument binding: `Vm::host_call_to_value`
+/// on native sessions or `micro_monty::wire::wire_call_hook` on wasm sessions.
+#[doc(hidden)]
+pub type HostCallHook = fn(&mut Vm, u32, Value, usize, usize, Value) -> Result<HostCall, Raised>;
+
+/// Transient direct-wire streaming sink held on `HostState` during a wasm
+/// `start`/`resume`. Never persisted in snapshots.
+#[doc(hidden)]
+pub struct HostWire {
+    /// Canonical `Progress::HostCall` payload bytes (without the phase tag).
+    pub bytes: Vec<u8>,
+    /// `(offset_of_ptr_u32_in_bytes, live_Value)` pairs for `STR_VIEW`/`BYTES_VIEW`.
+    pub views: Vec<(usize, Value)>,
+    /// Whether `>= 4 KiB` live `str`/`bytes` emit `STR_VIEW`/`BYTES_VIEW`.
+    pub direct_views: bool,
+}
+
+impl HostWire {
+    /// Allocates an empty wire sink with `direct_views`.
+    #[must_use]
+    pub fn new(direct_views: bool) -> Self {
+        HostWire {
+            bytes: Vec::new(),
+            views: Vec::new(),
+            direct_views,
+        }
+    }
+}
+
+/// Kind of a pre-allocated inbound staging buffer (`OP_RESERVE_STR`/`OP_RESERVE_BYTES`).
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReservedKind {
+    /// UTF-8 string buffer (reserved with `STR_TAIL_UNITS` tail space).
+    Str,
+    /// Raw bytes buffer.
+    Bytes,
+}
+
+/// One pre-allocated inbound staging buffer held until consumed by `resume_wire`
+/// or released. Never persisted in snapshots.
+#[doc(hidden)]
+pub struct ReservedBuf {
+    /// Live block in `Heap::bytes`.
+    pub block: mm_core::ByteRef,
+    /// Requested payload byte length.
+    pub byte_len: usize,
+    /// Whether this buffer is intended for `str` or `bytes`.
+    pub kind: ReservedKind,
+    /// Validated Unicode scalar count and ASCII flag (for `Str`).
+    pub validated: Option<(u64, bool)>,
+}
+
+/// Opaque wrapper around `Conversion` so `micro-monty::wire` reuses `mm-engine`'s
+/// exact byte/memory accounting and error messages without duplicating them.
+#[doc(hidden)]
+pub struct HostConv(Conversion);
+
+impl HostConv {
+    /// Whether lenient conversion hit a stopping unconverted marker.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.0.stopped.is_some()
+    }
+
+    /// The `HostArgs` policy active for this conversion.
+    #[must_use]
+    pub fn args(&self) -> HostArgs {
+        self.0.args
+    }
+}
+
+impl Vm {
+    /// Installs the host-call conversion hook on `HostState`.
+    #[doc(hidden)]
+    pub fn set_host_call_hook(&mut self, hook: Option<HostCallHook>) {
+        self.host.call_hook = hook;
+    }
+
+    /// Installs or clears the transient wire-streaming sink on `HostState`.
+    #[doc(hidden)]
+    pub fn set_host_wire(
+        &mut self,
+        wire: Option<alloc::boxed::Box<HostWire>>,
+    ) -> Option<alloc::boxed::Box<HostWire>> {
+        core::mem::replace(&mut self.host.wire, wire)
+    }
+
+    /// Takes the transient wire-streaming sink off `HostState`.
+    #[doc(hidden)]
+    pub fn take_host_wire(&mut self) -> Option<alloc::boxed::Box<HostWire>> {
+        self.host.wire.take()
+    }
+
+    /// Creates a [`HostConv`] with the session's `HostArgs` (or strict if `!allow_lenient`).
+    #[doc(hidden)]
+    pub fn wire_conv_new(&self, allow_lenient: bool) -> HostConv {
+        let mut args = self.host.host_args;
+        if !allow_lenient {
+            args.lenient = false;
+        }
+        HostConv(Conversion::new(args))
+    }
+
+    /// Reserves `bytes` against the session's memory budget for `conv`.
+    #[doc(hidden)]
+    pub fn wire_conv_hold(&mut self, conv: &mut HostConv, bytes: usize) -> bool {
+        self.hold(&mut conv.0, bytes)
+    }
+
+    /// Releases `bytes` previously held in `conv`.
+    #[doc(hidden)]
+    pub fn wire_conv_release(&self, conv: &mut HostConv, bytes: usize) {
+        let _ = self;
+        conv.0.held = conv.0.held.saturating_sub(bytes);
+    }
+
+    /// Charges `cost` against the byte budget and `held` against session memory.
+    #[doc(hidden)]
+    pub fn wire_conv_charge(
+        &mut self,
+        conv: &mut HostConv,
+        v: Value,
+        func: &str,
+        cost: usize,
+        held: usize,
+    ) -> Result<Option<HostValue>, Raised> {
+        self.charge(v, func, &mut conv.0, cost, held)
+    }
+
+    /// Strict `RecursionError` or lenient `TooDeep`.
+    #[doc(hidden)]
+    pub fn wire_conv_too_deep(&mut self, conv: &mut HostConv) -> Result<HostValue, Raised> {
+        self.host_too_deep(&mut conv.0)
+    }
+
+    /// Strict `TypeError` or lenient `Opaque`.
+    #[doc(hidden)]
+    pub fn wire_conv_opaque(
+        &mut self,
+        conv: &mut HostConv,
+        v: Value,
+        func: &str,
+    ) -> Result<HostValue, Raised> {
+        self.host_opaque(v, func, &mut conv.0)
+    }
+
+    /// Strict `TypeError` or lenient `KeyNotStr`.
+    #[doc(hidden)]
+    pub fn wire_conv_key_not_str(
+        &mut self,
+        conv: &mut HostConv,
+        k: Value,
+        func: &str,
+    ) -> Result<HostValue, Raised> {
+        self.host_key_not_str(k, func, &mut conv.0)
+    }
+
+    /// Raises `MemoryError` on this VM.
+    #[doc(hidden)]
+    pub fn wire_mem_err(&mut self) -> Raised {
+        self.err(T::MemoryError, "")
+    }
+
+    /// Saves and restores the active exception slot around strict completion encoding.
+    #[doc(hidden)]
+    pub fn wire_swap_exc(&mut self, exc: Value) -> Value {
+        core::mem::replace(&mut self.exec.exc, exc)
+    }
+
+    /// Reads stack slot `idx` during `WireCallHook`.
+    #[doc(hidden)]
+    pub fn wire_stack_val(&self, idx: usize) -> Value {
+        self.exec.stack[idx]
+    }
+
+    /// Keyword count for `kwnames` (`Value::NONE` -> 0).
+    #[doc(hidden)]
+    pub fn wire_kw_len(&self, kwnames: Value) -> usize {
+        if kwnames == Value::NONE {
+            0
+        } else {
+            self.seq_words(kwnames).len()
+        }
+    }
+
+    /// `k`-th keyword name `Value` in `kwnames`.
+    #[doc(hidden)]
+    pub fn wire_kw_at(&self, kwnames: Value, k: usize) -> Value {
+        self.vslot(kwnames, u32::try_from(k).unwrap_or(u32::MAX))
+    }
+
+    /// Allocates the next host call id and logs it in `call_log`.
+    #[doc(hidden)]
+    pub fn wire_commit_call(&mut self, function: u32) -> Result<u64, Raised> {
+        let id = self.host.next_call;
+        self.log_call(id, function)?;
+        self.host.next_call += 1;
+        Ok(id)
+    }
+
+    /// Formats a `BigInt` value to decimal obeying CPython's 4300-digit limit.
+    #[doc(hidden)]
+    pub fn wire_big_decimal(&mut self, v: Value) -> Option<Result<String, Raised>> {
+        let b = self.big_of(v).filter(|_| v.is_obj_kind(ty::INT as u8))?;
+        Some(self.big_decimal(&b))
+    }
+
+    /// `(is_tuple, len)` if `v` is `list` or `tuple`.
+    #[doc(hidden)]
+    pub fn wire_seq_info(&self, v: Value) -> Option<(bool, usize)> {
+        let list = v.is_obj_kind(ty::LIST as u8);
+        let tuple = v.is_obj_kind(ty::TUPLE as u8);
+        (list || tuple).then(|| (tuple, self.seq_words(v).len()))
+    }
+
+    /// Length if `v` is a `dict`.
+    #[doc(hidden)]
+    pub fn wire_dict_len(&self, v: Value) -> Option<usize> {
+        v.is_obj_kind(ty::DICT as u8).then(|| self.dict_len(v))
+    }
+
+    /// `(name_str, field_count, backing_tuple, fields_tuple, is_host_object)` if `v` is a record or host object.
+    #[doc(hidden)]
+    pub fn wire_record_info(&mut self, x: Value) -> Option<(Value, usize, Value, Value, bool)> {
+        let (c, back, fields) = self.record_parts(x)?;
+        let class = self
+            .find_interned("__host_class__")
+            .and_then(|k| self.class_lookup(c, k))
+            .filter(|n| Vm::is_str(*n));
+        let name = class.unwrap_or_else(|| self.vslot(c, crate::class::cls::NAME));
+        let n = self.seq_words(back).len();
+        Some((name, n, back, fields, class.is_some()))
+    }
+
+    /// Copies `(field_name_str, field_value)` pairs of the record `record_parts` checked.
+    #[doc(hidden)]
+    pub fn wire_record_items(&self, back: Value, fields: Value) -> Vec<(Value, Value)> {
+        self.seq_words(fields)
+            .iter()
+            .zip(self.seq_words(back))
+            .map(|(&f, &v)| {
+                (
+                    Value::from_bits(f).unwrap_or(Value::UNDEFINED),
+                    Value::from_bits(v).unwrap_or(Value::UNDEFINED),
+                )
+            })
+            .collect()
+    }
+
+    /// Converts one host-call argument into an owned [`HostValue`].
+    #[doc(hidden)]
+    pub fn wire_host_arg(
+        &mut self,
+        v: Value,
+        func: &str,
+        conv: &mut HostConv,
+    ) -> Result<HostValue, Raised> {
+        self.host_arg(v, func, &mut conv.0)
+    }
+
+    /// Parses a decimal `HostValue::BigInt` string into a Python `int`.
+    #[doc(hidden)]
+    pub fn py_bigint_from_str(&mut self, s: &str) -> Result<Value, Raised> {
+        let (neg, digits) = match s.strip_prefix('-') {
+            Some(d) => (true, d),
+            None => (false, s),
+        };
+        let parsed = (!digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| crate::bigint::Big::parse(digits.as_bytes(), 10))
+            .flatten();
+        match parsed {
+            Some(b) => self.new_big(&if neg { b.neg() } else { b }),
+            None => Err(self.err(
+                T::ValueError,
+                &format!(
+                    "invalid host BigInt value: {}",
+                    crate::text::debug_quoted(s)
+                ),
+            )),
+        }
+    }
+
+    /// Constructs a host `Record` or host `Object` from pre-decoded values.
+    #[doc(hidden)]
+    pub fn py_record_or_object(
+        &mut self,
+        is_object: bool,
+        name: &str,
+        field_names: &[&str],
+        vals: &[Value],
+    ) -> Result<Value, Raised> {
+        let cls = if is_object {
+            self.host_class(name, field_names.len(), &|i| field_names[i])?
+        } else {
+            self.record_class(name, field_names.len(), &|i| field_names[i])?
+        };
+        let t = self.alloc_tuple(vals)?;
+        self.new_bx(cls, t)
+    }
+
+    /// Current `(ptr, len)` in linear memory for a live `str` or `bytes` `Value`.
+    #[doc(hidden)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "wasm32 pointers fit in u32; native callers check size"
+    )]
+    pub fn live_byte_ptr(&self, v: Value) -> Option<(u32, u32)> {
+        let (slice, _) = self.live_byte_slice(v)?;
+        Some((
+            slice.as_ptr() as usize as u32,
+            u32::try_from(slice.len()).ok()?,
+        ))
+    }
+
+    /// Live byte slice and `is_str` flag for a `str` or `bytes` `Value`.
+    #[doc(hidden)]
+    pub fn live_byte_slice(&self, v: Value) -> Option<(&[u8], bool)> {
+        if Vm::is_str(v) {
+            Some((self.str_ref(v).as_bytes(), true))
+        } else if v.is_obj_kind(ty::BYTES as u8) {
+            Some((self.bytes_data(v), false))
+        } else {
+            None
+        }
+    }
+
+    /// Reserves a `str` or `bytes` byte-space block of `len` bytes charged against limits.
+    #[doc(hidden)]
+    #[inline(never)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "wasm32 pointers fit in u32"
+    )]
+    pub fn reserve_buf(
+        &mut self,
+        len: usize,
+        is_str: bool,
+    ) -> Result<(mm_core::ByteRef, u32), Raised> {
+        let b = {
+            let res = if is_str {
+                self.heap.reserve_str_block(len)
+            } else {
+                self.heap.alloc_bytes_zeroed(len)
+            };
+            self.hx(res)
+        }?;
+        let ptr = {
+            let res = self.heap.bytes_mut(b).map(|s| s.as_ptr() as usize as u32);
+            self.hx(res)
+        }?;
+        Ok((b, ptr))
+    }
+
+    /// Promotes a reserved `str` or `bytes` staging block into a Python value in place.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn promote_reserved(&mut self, buf: &ReservedBuf) -> Result<Value, Raised> {
+        if buf.byte_len >= 64 {
+            self.burn_result(buf.byte_len, true);
+        }
+        match buf.kind {
+            ReservedKind::Str => {
+                let (chars, ascii) = buf
+                    .validated
+                    .ok_or_else(|| self.err(T::ValueError, "invalid wire value"))?;
+                let res = self
+                    .heap
+                    .finalize_reserved_str_counted(buf.block, chars, ascii);
+                self.hx(res)?;
+                Ok(Value::from_str_ref(buf.block))
+            }
+            ReservedKind::Bytes => {
+                let r = {
+                    let res =
+                        self.heap
+                            .alloc_init(ty::BYTES, 0, &[Value::from_byte_ref(buf.block)], &[]);
+                    self.hx(res)
+                }?;
+                Ok(Value::from_ref(r, ty::BYTES as u8))
+            }
+        }
+    }
+
+    /// Resumes a pending host call using a closure that decodes the answer
+    /// directly into a Python `Value` (value if `!is_error`, exception if `is_error`).
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn resume_with_py(
+        &mut self,
+        is_error: bool,
+        make: &mut dyn FnMut(&mut Vm, u64) -> Result<Value, Raised>,
+    ) -> crate::Exit {
+        let Some(mut st) = self.exec.saved.take() else {
+            let _ = self.err(T::SystemError, "micro-monty: nothing to resume");
+            return crate::Exit::Error;
+        };
+        let call = self.host.host_call.take();
+        let id = call.map_or(0, |(id, _)| id);
+        if !is_error && call.is_some() {
+            self.settle_call(id, CallStatus::Returned);
+        }
+        match make(self, id) {
+            Ok(x) if !is_error => {
+                st.acc = x;
+                self.execute(st, false)
+            }
+            Ok(x) => {
+                if let Some((_, pc)) = call {
+                    st.pc = pc as usize;
+                }
+                self.exec.exc = x;
+                self.execute(st, true)
+            }
+            Err(Raised) => {
+                if let Some((_, pc)) = call {
+                    st.pc = pc as usize;
+                }
+                self.execute(st, true)
+            }
+        }
+    }
+
+    /// Whether host future `id` is currently pending.
+    #[doc(hidden)]
+    pub fn is_host_future_pending(&self, id: u64) -> bool {
+        self.sched
+            .futures
+            .binary_search_by_key(&id, |&(fid, _)| fid)
+            .is_ok_and(|i| {
+                self.vslot_raw_of(self.sched.futures[i].1, crate::aio::aw::STATE)
+                    == crate::aio::aw::PENDING
+            })
+    }
+
+    /// Settles pending host future `id` with a pre-decoded Python value or exception.
+    #[doc(hidden)]
+    pub fn settle_host_future_py(&mut self, id: u64, ok: bool, val: Value) {
+        let Ok(i) = self
+            .sched
+            .futures
+            .binary_search_by_key(&id, |&(fid, _)| fid)
+        else {
+            return;
+        };
+        let f = self.sched.futures[i].1;
+        if self.vslot_raw_of(f, crate::aio::aw::STATE) != crate::aio::aw::PENDING {
+            return;
+        }
+        if ok {
+            self.settle_call(id, CallStatus::Returned);
+        }
+        self.settle(f, ok, val);
+    }
+
+    /// Runs the scheduler after settling a batch of host futures.
+    #[doc(hidden)]
+    pub fn run_next_after_batch(&mut self) -> crate::Exit {
+        self.run_next()
+    }
+
+    #[cfg(not(test))]
+    fn host_call_fallback(
+        &mut self,
+        _function: u32,
+        _name: Value,
+        _args: usize,
+        _npos: usize,
+        _kwnames: Value,
+    ) -> Result<HostCall, Raised> {
+        Err(self.err(T::SystemError, ""))
+    }
+}
+
+#[cfg(test)]
+impl Vm {
+    fn host_call_fallback(
+        &mut self,
+        function: u32,
+        name_val: Value,
+        args: usize,
+        npos: usize,
+        kwnames: Value,
+    ) -> Result<HostCall, Raised> {
+        let name = String::from(self.str_ref(name_val));
+        let mut conv = Conversion::new(self.host.host_args);
+        let nkw = self.wire_kw_len(kwnames);
+        let slots = npos
+            .saturating_mul(size_of::<HostValue>())
+            .saturating_add(nkw.saturating_mul(size_of::<(String, HostValue)>()));
+        if !self.hold(&mut conv, slots) {
+            return Err(self.err(T::MemoryError, ""));
+        }
+        let mut pos = Vec::with_capacity(npos);
+        for i in 0..npos {
+            let v = self.exec.stack[args + i];
+            pos.push(self.host_arg(v, &name, &mut conv)?);
+        }
+        let mut kwargs = Vec::with_capacity(nkw);
+        for k in 0..nkw {
+            let n = self.vslot(kwnames, u32::try_from(k).unwrap_or(u32::MAX));
+            let len = self.str_ref(n).len();
+            if !self.hold(&mut conv, len) {
+                return Err(self.err(T::MemoryError, ""));
+            }
+            let v = self.exec.stack[args + npos + k];
+            let hv = self.host_arg(v, &name, &mut conv)?;
+            kwargs.push((String::from(self.str_ref(n)), hv));
+        }
+        let id = self.wire_commit_call(function)?;
+        Ok(HostCall {
+            id,
+            function,
+            name,
+            args: pos,
+            kwargs,
+        })
+    }
 }

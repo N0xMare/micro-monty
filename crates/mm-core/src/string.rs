@@ -549,6 +549,50 @@ impl Heap {
         self.new_str_flagged(s, None)
     }
 
+    /// Reserves a `str` block of `len` zeroed bytes with its tail space ready,
+    /// so a caller can fill [`Heap::bytes_mut`] directly and promote it in
+    /// place via [`Heap::validate_reserved_str`] and
+    /// [`Heap::finalize_reserved_str_counted`].
+    pub fn reserve_str_block(&mut self, len: usize) -> Result<ByteRef, Error> {
+        self.alloc_str_block(len, None, 0, [0, 0])
+    }
+
+    /// Validates UTF-8 in a block returned by [`Heap::reserve_str_block`] and
+    /// returns `(char_count, is_ascii)`.
+    pub fn validate_reserved_str(&self, r: ByteRef) -> Result<(u64, bool), Error> {
+        let bytes = self.str_bytes(r)?;
+        let s = core::str::from_utf8(bytes).map_err(|_| Error::BadType)?;
+        let chars = char_count(s);
+        Ok((chars as u64, chars == bytes.len()))
+    }
+
+    /// Finalizes a [`Heap::reserve_str_block`] in place with the `(chars, ascii)`
+    /// computed by [`Heap::validate_reserved_str`].
+    pub fn finalize_reserved_str_counted(
+        &mut self,
+        r: ByteRef,
+        chars: u64,
+        ascii: bool,
+    ) -> Result<(), Error> {
+        let (s, off) = self.bytes.block_mut(r.raw()).ok_or(Error::BadRef)?;
+        let h = s.data.read(off).ok_or(Error::BadRef)?;
+        if h & 0xFFFF != space::STR_BLOCK {
+            return Err(Error::BadType);
+        }
+        let len = header_len(h) as usize;
+        let cleared = h & !(u64::from(flags::ASCII | flags::HASHED) << 16);
+        let ascii_bit = if ascii {
+            u64::from(flags::ASCII) << 16
+        } else {
+            0
+        };
+        s.data.write(off, cleared | ascii_bit);
+        let tail = off + 1 + len.div_ceil(8);
+        s.data.write(tail, 0);
+        s.data.write(tail + 1, chars);
+        Ok(())
+    }
+
     /// Allocates a `str` holding the text of `b`.
     pub fn new_str_from(&mut self, b: &StrBuf) -> Result<ByteRef, Error> {
         self.new_str_counted(&b.data, b.chars, None)

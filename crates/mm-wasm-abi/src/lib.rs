@@ -21,11 +21,14 @@
 //!   option a guest can safely run without, a hint or a diagnostic, takes
 //!   an ignorable tag; one that limits or changes behaviour (a limit, the
 //!   clock, entropy, output, the text cut) takes a strict tag.
-//! - Optional exports are ones a host looks for and works without, as
-//!   [`export::TEST_PANIC`].
+//! - All session, template, and inspection calls dispatch through the single
+//!   [`export::CALL`] export (`mm_call(op, id, a, b) -> u64`) using [`op`],
+//!   keeping the required export surface to 4 items ([`export::REQUIRED`]).
+//!   Test-only ops such as [`op::TEST_PANIC`] return [`status::BAD_REQUEST`]
+//!   unless the guest was built with `test-hooks`.
 //!
 //! The snapshot format is separate: images carry the
-//! engine's build id, and `mm_build_id` tells a host which images a guest
+//! engine's build id, and [`op::BUILD_ID`] tells a host which images a guest
 //! restores.
 //!
 //! The other tagged encodings are closed: a decoder refuses a tag it does
@@ -48,11 +51,11 @@ use micro_monty::{
     CallStatus, CompileError, Completion, DefineError, HintGroup, HostArgs, HostCallRecord,
     HostClass, HostError, HostErrorKind, HostException, HostFunctionRef, HostModule, HostParam,
     HostSignature, HostValue, Limits, ParamKind, ParkReason, Phase, Progress, PyException, Resume,
-    ResumeError, SnapshotError, TextCut,
+    ResumeError, SnapshotError, StateError, StateExport, StatePolicy, TextCut, Unconverted,
 };
 
 /// What [`export::ABI_VERSION`] returns. A host refuses other versions.
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 
 /// The tag an encoder writes for a variant this version has no code for;
 /// every decoder refuses it.
@@ -61,160 +64,109 @@ pub const RESERVED: u8 = 0xff;
 /// The import module the guest needs from the host ([`import`]).
 pub const IMPORT_MODULE: &str = "mm_host";
 
-/// The guest's exports. All are `extern "C"`; `u32` and `i32` are wasm
-/// `i32`, `u64` is `i64`, and `s` is a session id. The module also exports
-/// `memory`. Session and template ids are local to an instance and may be
-/// reused after a drop; hosts must not use a dropped id again.
+/// The guest's exports. All are `extern "C"`; `u32` is wasm `i32`, `u64` is
+/// wasm `i64`. The module also exports `memory`. Session and template ids are
+/// local to an instance and may be reused after a drop; hosts must not use a
+/// dropped id again.
 pub mod export {
     /// `() -> u32`: [`super::ABI_VERSION`].
     pub const ABI_VERSION: &str = "mm_abi_version";
-    /// `() -> u32`: the 32-byte snapshot build id in the output.
-    pub const BUILD_ID: &str = "mm_build_id";
-    /// `(len: u32) -> u32`: sizes the guest-owned input buffer to `len`
-    /// bytes and returns its address.
+    /// `(len: u32) -> u32`: sizes the guest-owned input buffer to `len` bytes
+    /// and returns a non-zero address, or `0` on out-of-memory (with a static
+    /// `"MemoryError"` message readable via [`super::op::OUTPUT`]).
     pub const INPUT: &str = "mm_input";
-    /// `() -> u64`: the last output buffer, `address << 32 | length`.
-    pub const OUTPUT: &str = "mm_output";
-    /// `() -> i32`: a session from the options record in the input
-    /// ([`super::put_options`]); its id, `-1` with a `PyException`, or `-2`
-    /// with a bad-request string.
-    pub const SESSION_NEW: &str = "mm_session_new";
-    /// `() -> i32`: a session restored from the input (the options
-    /// record, then the image); its id, `-1` with a `SnapshotError`, or
-    /// `-2`.
-    pub const SESSION_RESTORE: &str = "mm_session_restore";
-    /// `(s) -> u32`: drops the session and its heap.
-    pub const SESSION_DROP: &str = "mm_session_drop";
-    /// `(s) -> u32`: defines the `HostModule` in the input; the output
-    /// holds its `HostFunctionRef`s, or a `DefineError`
-    /// ([`super::status::DEFINE_ERROR`]).
-    pub const DEFINE: &str = "mm_define";
-    /// `(s) -> u32` event: compiles the input (filename, source) and
-    /// starts it.
-    pub const START: &str = "mm_start";
-    /// `(s) -> u32` event: answers the stop with the `Resume` in the input.
-    pub const RESUME: &str = "mm_resume";
-    /// `(s) -> u32`: `Session::cancel`, 1 if a cell was stopped.
-    pub const CANCEL: &str = "mm_cancel";
-    /// `(s) -> u32`: `Session::reset`; a `PyException` on failure.
-    pub const RESET: &str = "mm_reset";
-    /// `(s) -> i32`: captures an idle session; the instance-local template
-    /// id, `-1` with a `SnapshotError`, or `-2` with a bad-request string.
-    pub const TEMPLATE_CAPTURE: &str = "mm_template_capture";
-    /// `(t: u32) -> i32`: instantiates template `t` with host settings
-    /// from the input options record. Return codes as [`SESSION_RESTORE`].
-    pub const TEMPLATE_INSTANTIATE: &str = "mm_template_instantiate";
-    /// `(s, t: u32) -> u32`: `Session::reset_to`; a `SnapshotError` on failure.
-    pub const RESET_TO: &str = "mm_reset_to";
-    /// `(t: u32) -> u32`: drops the template.
-    pub const TEMPLATE_DROP: &str = "mm_template_drop";
-    /// `(s) -> u32`: `Session::setup_done`: the code loaded so far is the
-    /// session's setup and does not count toward reclaiming unreachable
-    /// code. Not in an image: a host calls it again after
-    /// [`SESSION_RESTORE`] of a setup's image.
-    pub const SETUP_DONE: &str = "mm_setup_done";
-    /// `(s, max_bytes: u64) -> u32`: the image in the output, or a
-    /// `SnapshotError`; `u64::MAX` keeps the default cap.
-    pub const SNAPSHOT: &str = "mm_snapshot";
-    /// `(s, fuel: u64) -> u32`: `Session::set_fuel`; `u64::MAX` is
-    /// unlimited.
-    pub const SET_FUEL: &str = "mm_set_fuel";
-    /// `(s) -> u64`: `Session::fuel`; `u64::MAX` is unlimited.
-    pub const FUEL: &str = "mm_fuel";
-    /// `(s) -> u64`: `Session::fuel_wanted`.
-    pub const FUEL_WANTED: &str = "mm_fuel_wanted";
-    /// `(s, total: u64) -> u32`: `Session::set_fuel_total`; `u64::MAX` is
-    /// no cap.
-    pub const SET_FUEL_TOTAL: &str = "mm_set_fuel_total";
-    /// `(s) -> u64`: `Session::fuel_total`; `u64::MAX` is no cap.
-    pub const FUEL_TOTAL: &str = "mm_fuel_total";
-    /// `(s) -> u32`: `Session::phase` ([`super::phase`]).
-    pub const PHASE: &str = "mm_phase";
-    /// `(s, ns: u64) -> u32`: a one-shot deadline on `mm_host.now_ns`;
-    /// `u64::MAX` clears it.
-    pub const SET_DEADLINE: &str = "mm_set_deadline";
-    /// `(s) -> u32`: `Session::set_hint` from the input (the group's key,
-    /// [`HintGroup::key`](micro_monty::HintGroup::key), then an optional
-    /// string); a `PyException` on failure.
-    pub const SET_HINT: &str = "mm_set_hint";
-    /// `(s, cut: u32) -> u32`: `Session::set_text_cut`
-    /// ([`super::text_cut`]).
-    pub const SET_TEXT_CUT: &str = "mm_set_text_cut";
-    /// `(s) -> u32`: `Session::set_local_timezone` from the input (optional
-    /// `TZif` bytes).
-    pub const SET_LOCAL_TIMEZONE: &str = "mm_set_local_timezone";
-    /// `(s) -> u32`: `Session::call_log` in the output
-    /// ([`super::put_call_log`]).
-    pub const CALL_LOG: &str = "mm_call_log";
-    /// `(s) -> u32`: `Session::environment` (the session's limits and fuel
-    /// total), a string in the output.
-    pub const ENVIRONMENT: &str = "mm_environment";
-    /// `(s) -> u32`: `Session::stubs` in the output ([`super::put_stubs`]).
-    pub const STUBS: &str = "mm_stubs";
-    /// `(s) -> u32`: `Session::host_modules` in the output
-    /// ([`super::put_modules`]).
-    pub const HOST_MODULES: &str = "mm_host_modules";
-    /// `(s) -> u32`: `Session::set_module_dunders` from the input (an
-    /// optional `__name__`, then an optional `__file__`); a `PyException`
-    /// on failure.
-    pub const SET_MODULE_DUNDERS: &str = "mm_set_module_dunders";
-    /// `(s, on: u32) -> u32`: `Session::set_int_bits_text`.
-    pub const SET_INT_BITS_TEXT: &str = "mm_set_int_bits_text";
-    /// `(s, on: u32) -> u32`: `Session::set_gc_stress` (engine testing).
-    pub const SET_GC_STRESS: &str = "mm_set_gc_stress";
-    /// `(s, on: u32) -> u32`: `Session::set_gc_yield`.
-    pub const SET_GC_YIELD: &str = "mm_set_gc_yield";
-    /// `(op: u32) -> u32`: only with the guest's `test-hooks` feature; the
-    /// next `start` (0), `resume` (1), `snapshot` (2) or `restore` (3)
-    /// panics inside the engine.
-    pub const TEST_PANIC: &str = "mm_test_panic";
-    /// `(s) -> u32` event: `Session::pending`, the stop re-reported as the
-    /// event that reported it (`HOST_CALL`, `WAITING` or `PARKED`, with the
-    /// same payload), or `COMPLETE` without a completion when no cell is
-    /// stopped.
-    pub const PENDING: &str = "mm_pending";
+    /// `(op: u32, id: u32, a: u64, b: u64) -> u64`: unified operation
+    /// dispatcher ([`super::op`]).
+    pub const CALL: &str = "mm_call";
 
-    /// Every export a host may rely on (all but [`TEST_PANIC`]).
-    pub const REQUIRED: [&str; 38] = [
-        ABI_VERSION,
-        BUILD_ID,
-        INPUT,
-        OUTPUT,
-        SESSION_NEW,
-        SESSION_RESTORE,
-        SESSION_DROP,
-        DEFINE,
-        START,
-        RESUME,
-        CANCEL,
-        RESET,
-        TEMPLATE_CAPTURE,
-        TEMPLATE_INSTANTIATE,
-        RESET_TO,
-        TEMPLATE_DROP,
-        SETUP_DONE,
-        SNAPSHOT,
-        SET_FUEL,
-        FUEL,
-        FUEL_WANTED,
-        SET_FUEL_TOTAL,
-        FUEL_TOTAL,
-        PHASE,
-        SET_DEADLINE,
-        SET_HINT,
-        SET_TEXT_CUT,
-        SET_LOCAL_TIMEZONE,
-        CALL_LOG,
-        ENVIRONMENT,
-        STUBS,
-        HOST_MODULES,
-        SET_MODULE_DUNDERS,
-        SET_INT_BITS_TEXT,
-        SET_GC_STRESS,
-        SET_GC_YIELD,
-        PENDING,
-        "memory",
-    ];
+    /// Every export a host requires (4 exports total).
+    pub const REQUIRED: [&str; 4] = [ABI_VERSION, INPUT, CALL, "memory"];
+}
+
+/// Operation codes for `mm_call(op, id, a, b) -> u64`.
+pub mod op {
+    /// `() -> status`: writes the 32-byte snapshot build id to output.
+    pub const BUILD_ID: u32 = 0;
+    /// `() -> (ptr << 32) | len`: locates the last output buffer.
+    pub const OUTPUT: u32 = 1;
+    /// `() -> i32 as u64`: new session from options in input (`-1` `PyException`, `-2` bad request).
+    pub const SESSION_NEW: u32 = 2;
+    /// `() -> i32 as u64`: restore session from options + image in input (`-1` `SnapshotError`, `-2` bad request).
+    pub const SESSION_RESTORE: u32 = 3;
+    /// `(s) -> status`: drops session `s` and its heap.
+    pub const SESSION_DROP: u32 = 4;
+    /// `(s) -> status`: defines `HostModule` from input; output holds `HostFunctionRef`s or `DefineError`.
+    pub const DEFINE: u32 = 5;
+    /// `(s) -> event`: compiles `(filename, source)` from input and starts the cell.
+    pub const START: u32 = 6;
+    /// `(s) -> event`: answers the pending stop with the `Resume` in input.
+    pub const RESUME: u32 = 7;
+    /// `(s) -> 0|1|status::BAD_REQUEST`: `Session::cancel`.
+    pub const CANCEL: u32 = 8;
+    /// `(s) -> status`: `Session::reset`.
+    pub const RESET: u32 = 9;
+    /// `(s) -> i32 as u64`: captures idle session `s` as a template (`-1` `SnapshotError`, `-2` bad request).
+    pub const TEMPLATE_CAPTURE: u32 = 10;
+    /// `(t) -> i32 as u64`: instantiates template `t` with options from input (`-1` `SnapshotError`, `-2` bad request).
+    pub const TEMPLATE_INSTANTIATE: u32 = 11;
+    /// `(s, a=t) -> status`: `Session::reset_to`.
+    pub const RESET_TO: u32 = 12;
+    /// `(t) -> status`: drops template `t`.
+    pub const TEMPLATE_DROP: u32 = 13;
+    /// `(s) -> status`: `Session::setup_done`.
+    pub const SETUP_DONE: u32 = 14;
+    /// `(s, a=max_bytes) -> status`: writes snapshot image to output (`u64::MAX` keeps default cap).
+    pub const SNAPSHOT: u32 = 15;
+    /// `(s, a=fuel) -> status`: `Session::set_fuel` (`u64::MAX` unlimited).
+    pub const SET_FUEL: u32 = 16;
+    /// `(s) -> u64`: `Session::fuel` (`u64::MAX` unlimited or missing).
+    pub const FUEL: u32 = 17;
+    /// `(s) -> u64`: `Session::fuel_wanted` (`u64::MAX` missing).
+    pub const FUEL_WANTED: u32 = 18;
+    /// `(s, a=total) -> status`: `Session::set_fuel_total` (`u64::MAX` no cap).
+    pub const SET_FUEL_TOTAL: u32 = 19;
+    /// `(s) -> u64`: `Session::fuel_total` (`u64::MAX` no cap or missing).
+    pub const FUEL_TOTAL: u32 = 20;
+    /// `(s) -> phase | status::BAD_REQUEST`: `Session::phase`.
+    pub const PHASE: u32 = 21;
+    /// `(s, a=ns) -> status`: one-shot deadline on `mm_host.now_ns` (`u64::MAX` clears).
+    pub const SET_DEADLINE: u32 = 22;
+    /// `(s) -> status`: `Session::set_hint` from input `(key, opt_str)`.
+    pub const SET_HINT: u32 = 23;
+    /// `(s, a=cut) -> status`: `Session::set_text_cut`.
+    pub const SET_TEXT_CUT: u32 = 24;
+    /// `(s) -> status`: `Session::set_local_timezone` from input (`opt_bytes`).
+    pub const SET_LOCAL_TIMEZONE: u32 = 25;
+    /// `(s) -> status`: writes `Session::call_log` to output.
+    pub const CALL_LOG: u32 = 26;
+    /// `(s) -> status`: writes `Session::environment` to output.
+    pub const ENVIRONMENT: u32 = 27;
+    /// `(s) -> status`: writes `Session::stubs` to output.
+    pub const STUBS: u32 = 28;
+    /// `(s) -> status`: writes `Session::host_modules` to output.
+    pub const HOST_MODULES: u32 = 29;
+    /// `(s) -> status`: `Session::set_module_dunders` from input `(opt_name, opt_file)`.
+    pub const SET_MODULE_DUNDERS: u32 = 30;
+    /// `(s, a=on) -> status`: `Session::set_int_bits_text`.
+    pub const SET_INT_BITS_TEXT: u32 = 31;
+    /// `(s, a=on) -> status`: `Session::set_gc_stress`.
+    pub const SET_GC_STRESS: u32 = 32;
+    /// `(s, a=on) -> status`: `Session::set_gc_yield`.
+    pub const SET_GC_YIELD: u32 = 33;
+    /// `(s) -> event`: `Session::pending`.
+    pub const PENDING: u32 = 34;
+    /// `(op_kind) -> status`: arms engine panic hook when built with `test-hooks`, else `BAD_REQUEST`.
+    pub const TEST_PANIC: u32 = 35;
+    /// `(s, a=byte_len) -> ((handle << 32) | ptr)` or `u64::MAX` on error (`[status, payload]` in output).
+    pub const RESERVE_STR: u32 = 36;
+    /// `(s, a=byte_len) -> ((handle << 32) | ptr)` or `u64::MAX` on error (`[status, payload]` in output).
+    pub const RESERVE_BYTES: u32 = 37;
+    /// `(s) -> status`: drops unconsumed reserved staging handles on session `s`.
+    pub const RELEASE_RESERVED: u32 = 38;
+    /// `(s, a=policy, b=max_bytes) -> status`: `Session::export_state` (`StateExport` or `StateError` in output).
+    pub const EXPORT_STATE: u32 = 39;
+    /// `(s) -> status`: `Session::import_state` from raw `MMSTATE\0\x01` bytes in input.
+    pub const IMPORT_STATE: u32 = 40;
 }
 
 /// The functions the guest imports from [`IMPORT_MODULE`]. Pointers are
@@ -280,6 +232,9 @@ pub mod event {
     /// The request itself was bad (no such session, undecodable input); a
     /// string says what.
     pub const BAD_REQUEST: u32 = 7;
+    /// Guest linear memory exhausted (e.g. `mm_input` returned `0`); output
+    /// holds a static `"MemoryError"` string.
+    pub const OUT_OF_MEMORY: u32 = 8;
 }
 
 /// Status of the calls that are not events: `OK`, or an error whose
@@ -287,14 +242,18 @@ pub mod event {
 pub mod status {
     /// Success.
     pub const OK: u32 = 0;
-    /// A `PyException` (`reset`, `set_hint`, `set_module_dunders`).
+    /// A `PyException` (`reset`, `set_hint`, `set_module_dunders`, `reserve_*`).
     pub const PY_ERROR: u32 = 1;
-    /// A `SnapshotError` (`snapshot`).
+    /// A `SnapshotError` (`snapshot`, `reset_to`).
     pub const SNAPSHOT_ERROR: u32 = 2;
     /// A `DefineError` (`define`, [`super::put_define_error`]).
     pub const DEFINE_ERROR: u32 = 3;
+    /// A `StateError` (`export_state`, `import_state`, [`super::put_state_error`]).
+    pub const STATE_ERROR: u32 = 4;
     /// As [`super::event::BAD_REQUEST`].
     pub const BAD_REQUEST: u32 = 7;
+    /// As [`super::event::OUT_OF_MEMORY`].
+    pub const OUT_OF_MEMORY: u32 = 8;
 }
 
 /// `mm_phase` codes, as [`put_resume_error`] encodes a phase too.
@@ -628,6 +587,21 @@ pub mod value_tag {
     pub const TOO_DEEP: u8 = 15;
     /// `HostValue::Unconverted(Unconverted::TooLarge { type_name })`.
     pub const TOO_LARGE: u8 = 16;
+    /// Outbound zero-copy view of a live arena `str`: `(ptr: u32, byte_len: u32)`.
+    /// Valid only while the session remains stopped before the next guest call.
+    pub const STR_VIEW: u8 = 17;
+    /// Outbound zero-copy view of a live arena `bytes`: `(ptr: u32, byte_len: u32)`.
+    /// Valid only while the session remains stopped before the next guest call.
+    pub const BYTES_VIEW: u8 = 18;
+    /// Inbound reference to a host-filled block from [`super::op::RESERVE_STR`]
+    /// or [`super::op::RESERVE_BYTES`]: `(handle: u32)`.
+    pub const RESERVED_HANDLE: u8 = 19;
+}
+
+/// Appends an inbound [`value_tag::RESERVED_HANDLE`] reference.
+pub fn put_reserved_handle(out: &mut Vec<u8>, handle: u32) {
+    put_u8(out, value_tag::RESERVED_HANDLE);
+    put_u32(out, handle);
 }
 
 fn put_fields(out: &mut Vec<u8>, fields: &[(String, HostValue)]) {
@@ -669,6 +643,234 @@ pub fn get_value(r: &mut Reader<'_>) -> Result<HostValue, Bad> {
     let (v, used) = micro_monty::decode_host_value(r.rest()).map_err(Bad)?;
     let _ = r.take(used)?;
     Ok(v)
+}
+
+enum ViewFrame {
+    Seq {
+        tuple: bool,
+        rem: usize,
+        items: Vec<HostValue>,
+    },
+    Map {
+        tag: u8,
+        name: String,
+        rem: usize,
+        key: String,
+        fields: Vec<(String, HostValue)>,
+    },
+}
+
+/// Decodes a canonical value while resolving outbound [`value_tag::STR_VIEW`]
+/// and [`value_tag::BYTES_VIEW`] entries directly from guest linear memory `mem`.
+///
+/// # Errors
+///
+/// Truncated or malformed input, out-of-bounds view range, non-UTF-8 string
+/// view, or nesting past [`MAX_DEPTH`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "iterative HostValue decoder covering all canonical + view tags"
+)]
+pub fn get_value_with_mem(r: &mut Reader<'_>, mem: &[u8]) -> Result<HostValue, Bad> {
+    let mut stack: Vec<ViewFrame> = Vec::new();
+    let mut read_next = true;
+    let mut done: Option<HostValue> = None;
+    loop {
+        if read_next {
+            let tag = r.u8()?;
+            match tag {
+                value_tag::NONE => done = Some(HostValue::None),
+                value_tag::FALSE => done = Some(HostValue::Bool(false)),
+                value_tag::TRUE => done = Some(HostValue::Bool(true)),
+                value_tag::INT => done = Some(HostValue::Int(r.u64()?.cast_signed())),
+                value_tag::BIGINT => done = Some(HostValue::BigInt(r.string()?)),
+                value_tag::FLOAT => done = Some(HostValue::Float(f64::from_bits(r.u64()?))),
+                value_tag::STR => done = Some(HostValue::Str(r.string()?)),
+                value_tag::BYTES => done = Some(HostValue::Bytes(r.bytes()?.to_vec())),
+                value_tag::STR_VIEW => {
+                    let ptr = r.u32()? as usize;
+                    let len = r.u32()? as usize;
+                    let end = ptr.checked_add(len).ok_or(Bad("view range"))?;
+                    let slice = mem.get(ptr..end).ok_or(Bad("view out of bounds"))?;
+                    let s = core::str::from_utf8(slice).map_err(|_| Bad("view utf-8"))?;
+                    done = Some(HostValue::Str(s.to_owned()));
+                }
+                value_tag::BYTES_VIEW => {
+                    let ptr = r.u32()? as usize;
+                    let len = r.u32()? as usize;
+                    let end = ptr.checked_add(len).ok_or(Bad("view range"))?;
+                    let slice = mem.get(ptr..end).ok_or(Bad("view out of bounds"))?;
+                    done = Some(HostValue::Bytes(slice.to_vec()));
+                }
+                value_tag::LIST | value_tag::TUPLE => {
+                    if stack.len() > MAX_DEPTH as usize {
+                        return Err(Bad("value depth"));
+                    }
+                    let n = r.count(1)?;
+                    if n == 0 {
+                        done = Some(if tag == value_tag::TUPLE {
+                            HostValue::Tuple(Vec::new())
+                        } else {
+                            HostValue::List(Vec::new())
+                        });
+                    } else {
+                        stack.push(ViewFrame::Seq {
+                            tuple: tag == value_tag::TUPLE,
+                            rem: n,
+                            items: Vec::with_capacity(n.min(PREALLOC)),
+                        });
+                    }
+                }
+                value_tag::DICT => {
+                    if stack.len() > MAX_DEPTH as usize {
+                        return Err(Bad("value depth"));
+                    }
+                    let n = r.count(5)?;
+                    if n == 0 {
+                        done = Some(HostValue::Dict(Vec::new()));
+                    } else {
+                        stack.push(ViewFrame::Map {
+                            tag,
+                            name: String::new(),
+                            rem: n,
+                            key: String::new(),
+                            fields: Vec::with_capacity(n.min(PREALLOC)),
+                        });
+                    }
+                }
+                value_tag::RECORD | value_tag::OBJECT => {
+                    if stack.len() > MAX_DEPTH as usize {
+                        return Err(Bad("value depth"));
+                    }
+                    let name = r.string()?;
+                    let n = r.count(5)?;
+                    if n == 0 {
+                        done = Some(if tag == value_tag::OBJECT {
+                            HostValue::Object {
+                                class: name,
+                                fields: Vec::new(),
+                            }
+                        } else {
+                            HostValue::Record {
+                                name,
+                                fields: Vec::new(),
+                            }
+                        });
+                    } else {
+                        stack.push(ViewFrame::Map {
+                            tag,
+                            name,
+                            rem: n,
+                            key: String::new(),
+                            fields: Vec::with_capacity(n.min(PREALLOC)),
+                        });
+                    }
+                }
+                value_tag::OPAQUE => {
+                    let type_name = r.string()?;
+                    let repr = r.string()?;
+                    done = Some(HostValue::Unconverted(Unconverted::Opaque {
+                        type_name,
+                        repr,
+                    }));
+                }
+                value_tag::KEY_NOT_STR => {
+                    done = Some(HostValue::Unconverted(Unconverted::KeyNotStr));
+                }
+                value_tag::TOO_DEEP => {
+                    done = Some(HostValue::Unconverted(Unconverted::TooDeep));
+                }
+                value_tag::TOO_LARGE => {
+                    let type_name = r.string()?;
+                    done = Some(HostValue::Unconverted(Unconverted::TooLarge { type_name }));
+                }
+                _ => return Err(Bad("value tag")),
+            }
+            read_next = false;
+        }
+        let Some(top) = stack.last_mut() else {
+            return Ok(done.unwrap_or(HostValue::None));
+        };
+        if let Some(val) = done.take() {
+            match top {
+                ViewFrame::Seq { items, .. } => items.push(val),
+                ViewFrame::Map { key, fields, .. } => {
+                    fields.push((core::mem::take(key), val));
+                }
+            }
+        }
+        let more = match top {
+            ViewFrame::Seq { rem, .. } => {
+                if *rem > 0 {
+                    *rem -= 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            ViewFrame::Map { rem, key, .. } => {
+                if *rem > 0 {
+                    *rem -= 1;
+                    *key = r.string()?;
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if more {
+            read_next = true;
+        } else if let Some(frame) = stack.pop() {
+            done = Some(match frame {
+                ViewFrame::Seq {
+                    tuple: true, items, ..
+                } => HostValue::Tuple(items),
+                ViewFrame::Seq { items, .. } => HostValue::List(items),
+                ViewFrame::Map {
+                    tag: value_tag::DICT,
+                    fields,
+                    ..
+                } => HostValue::Dict(fields),
+                ViewFrame::Map {
+                    tag: value_tag::OBJECT,
+                    name,
+                    fields,
+                    ..
+                } => HostValue::Object {
+                    class: name,
+                    fields,
+                },
+                ViewFrame::Map { name, fields, .. } => HostValue::Record { name, fields },
+            });
+        }
+    }
+}
+
+fn get_values_with_mem(r: &mut Reader<'_>, mem: &[u8]) -> Result<Vec<HostValue>, Bad> {
+    let n = r.count(1)?;
+    let mut out = Vec::with_capacity(n.min(PREALLOC));
+    for _ in 0..n {
+        out.push(get_value_with_mem(r, mem)?);
+    }
+    Ok(out)
+}
+
+fn get_fields_with_mem(r: &mut Reader<'_>, mem: &[u8]) -> Result<Vec<(String, HostValue)>, Bad> {
+    let n = r.count(5)?;
+    let mut fields = Vec::with_capacity(n.min(PREALLOC));
+    for _ in 0..n {
+        let k = r.string()?;
+        fields.push((k, get_value_with_mem(r, mem)?));
+    }
+    Ok(fields)
+}
+
+fn get_opt_value_with_mem(r: &mut Reader<'_>, mem: &[u8]) -> Result<Option<HostValue>, Bad> {
+    if r.bool()? {
+        Ok(Some(get_value_with_mem(r, mem)?))
+    } else {
+        Ok(None)
+    }
 }
 
 fn put_values(out: &mut Vec<u8>, vs: &[HostValue]) {
@@ -740,6 +942,10 @@ pub struct SessionOptions {
     /// Default on; set `false` when the host never interrupts mid-call to
     /// skip `mm_host.park_poll` imports altogether.
     pub park_poll: bool,
+    /// Emit zero-copy [`value_tag::STR_VIEW`] and [`value_tag::BYTES_VIEW`]
+    /// entries for large (`>= 4 KiB`) live `str`/`bytes` values on outbound
+    /// `HostCall` and `Complete` events. Default `false`.
+    pub direct_views: bool,
 }
 
 impl SessionOptions {
@@ -767,6 +973,7 @@ impl SessionOptions {
             int_bits_text: false,
             gc_stress: false,
             park_poll: true,
+            direct_views: false,
         }
     }
 
@@ -774,6 +981,13 @@ impl SessionOptions {
     #[must_use]
     pub const fn with_limits(mut self, limits: Limits) -> SessionOptions {
         self.limits = limits;
+        self
+    }
+
+    /// These options with [`SessionOptions::direct_views`] set to `on`.
+    #[must_use]
+    pub const fn with_direct_views(mut self, on: bool) -> SessionOptions {
+        self.direct_views = on;
         self
     }
 }
@@ -829,6 +1043,9 @@ pub mod option {
     pub const GC_STRESS: u8 = 0x0e;
     /// bool: the `mm_host.park_poll` import. Default on.
     pub const PARK_POLL: u8 = 0x0f;
+    /// bool: emit [`super::value_tag::STR_VIEW`]/[`super::value_tag::BYTES_VIEW`]
+    /// on outbound events for live `>= 4 KiB` `str`/`bytes`. Default off.
+    pub const DIRECT_VIEWS: u8 = 0x10;
 }
 
 /// Appends the options record: a `u32` byte length, then an entry for
@@ -900,6 +1117,9 @@ pub fn put_options(out: &mut Vec<u8>, o: &SessionOptions) {
     if o.park_poll != d.park_poll {
         entry(option::PARK_POLL, &[u8::from(o.park_poll)]);
     }
+    if o.direct_views != d.direct_views {
+        entry(option::DIRECT_VIEWS, &[u8::from(o.direct_views)]);
+    }
     put_bytes(out, &e);
 }
 
@@ -936,6 +1156,7 @@ pub fn get_options(r: &mut Reader<'_>) -> Result<SessionOptions, Bad> {
             option::INT_BITS_TEXT => o.int_bits_text = p.bool()?,
             option::GC_STRESS => o.gc_stress = p.bool()?,
             option::PARK_POLL => o.park_poll = p.bool()?,
+            option::DIRECT_VIEWS => o.direct_views = p.bool()?,
             t if t >= option::IGNORABLE => continue,
             _ => return Err(Bad("unknown option")),
         }
@@ -1038,6 +1259,16 @@ pub fn put_module(out: &mut Vec<u8>, m: &HostModule) {
     }
 }
 
+#[inline(never)]
+fn get_signatures(r: &mut Reader<'_>) -> Result<Vec<HostSignature>, Bad> {
+    let n = r.count(17)?;
+    let mut out = Vec::with_capacity(n.min(PREALLOC));
+    for _ in 0..n {
+        out.push(get_signature(r)?);
+    }
+    Ok(out)
+}
+
 /// A host module ([`put_module`]).
 ///
 /// # Errors
@@ -1045,18 +1276,17 @@ pub fn put_module(out: &mut Vec<u8>, m: &HostModule) {
 /// Truncated or malformed input, or an unknown exception base.
 pub fn get_module(r: &mut Reader<'_>) -> Result<HostModule, Bad> {
     let name = r.string()?;
-    let n = r.count(17)?;
-    let functions = (0..n).map(|_| get_signature(r)).collect::<Result<_, _>>()?;
+    let functions = get_signatures(r)?;
     let n = r.count(16)?;
-    let mut classes = Vec::with_capacity(n);
+    let mut classes = Vec::with_capacity(n.min(PREALLOC));
     for _ in 0..n {
         let name = r.string()?;
         let k = r.count(8)?;
-        let fields = (0..k)
-            .map(|_| Ok((r.string()?, r.string()?)))
-            .collect::<Result<_, Bad>>()?;
-        let k = r.count(17)?;
-        let methods = (0..k).map(|_| get_signature(r)).collect::<Result<_, _>>()?;
+        let mut fields = Vec::with_capacity(k.min(PREALLOC));
+        for _ in 0..k {
+            fields.push((r.string()?, r.string()?));
+        }
+        let methods = get_signatures(r)?;
         classes.push(HostClass {
             name,
             fields,
@@ -1066,15 +1296,14 @@ pub fn get_module(r: &mut Reader<'_>) -> Result<HostModule, Bad> {
     }
     let constants = get_fields(r)?;
     let n = r.count(12)?;
-    let exceptions = (0..n)
-        .map(|_| {
-            Ok(HostException {
-                name: r.string()?,
-                base: get_kind(r)?,
-                doc: r.string()?,
-            })
-        })
-        .collect::<Result<_, Bad>>()?;
+    let mut exceptions = Vec::with_capacity(n.min(PREALLOC));
+    for _ in 0..n {
+        exceptions.push(HostException {
+            name: r.string()?,
+            base: get_kind(r)?,
+            doc: r.string()?,
+        });
+    }
     Ok(HostModule {
         name,
         functions,
@@ -1563,5 +1792,149 @@ pub fn get_progress(code: u32, r: &mut Reader<'_>) -> Result<Progress, Bad> {
         },
         event::ERROR => Progress::Error(get_exception(r)?),
         _ => return Err(Bad("not a progress event")),
+    })
+}
+
+/// Like [`get_progress`], resolving [`value_tag::STR_VIEW`] and
+/// [`value_tag::BYTES_VIEW`] directly from guest linear memory `mem`.
+///
+/// # Errors
+///
+/// Truncated or malformed input, out-of-bounds view range, or invalid event.
+pub fn get_progress_with_mem(code: u32, r: &mut Reader<'_>, mem: &[u8]) -> Result<Progress, Bad> {
+    Ok(match code {
+        event::COMPLETE => Progress::Complete(if r.bool()? {
+            let repr = r.string()?;
+            let str = r.string()?;
+            let type_name = r.string()?;
+            let repr_truncated = r.bool()?;
+            let str_truncated = r.bool()?;
+            Some(Completion::new(
+                repr,
+                str,
+                type_name,
+                get_opt_value_with_mem(r, mem)?,
+                repr_truncated,
+                str_truncated,
+            ))
+        } else {
+            None
+        }),
+        event::HOST_CALL => Progress::HostCall {
+            call: r.u64()?,
+            function: r.u32()?,
+            name: r.string()?,
+            args: get_values_with_mem(r, mem)?,
+            kwargs: get_fields_with_mem(r, mem)?,
+        },
+        _ => get_progress(code, r)?,
+    })
+}
+
+// --------------------------------------------------------- logical state
+
+/// Logical state export policy codes for [`op::EXPORT_STATE`].
+pub mod state_policy {
+    /// [`micro_monty::StatePolicy::Skip`].
+    pub const SKIP: u32 = 0;
+    /// [`micro_monty::StatePolicy::Strict`].
+    pub const STRICT: u32 = 1;
+}
+
+/// The [`state_policy`] code for `p`.
+#[must_use]
+pub fn state_policy_code(p: StatePolicy) -> u32 {
+    match p {
+        StatePolicy::Skip => state_policy::SKIP,
+        StatePolicy::Strict => state_policy::STRICT,
+    }
+}
+
+/// The [`StatePolicy`] for a [`state_policy`] code.
+///
+/// # Errors
+///
+/// Unknown policy code.
+pub fn state_policy_from_code(code: u32) -> Result<StatePolicy, Bad> {
+    match code {
+        state_policy::SKIP => Ok(StatePolicy::Skip),
+        state_policy::STRICT => Ok(StatePolicy::Strict),
+        _ => Err(Bad("state policy")),
+    }
+}
+
+/// Appends a [`StateExport`]: raw `MMSTATE\0\x01` bytes, then `(name, reason)`
+/// skipped entries.
+pub fn put_state_export(out: &mut Vec<u8>, e: &StateExport) {
+    put_bytes(out, &e.bytes);
+    put_len(out, e.skipped.len());
+    for (name, reason) in &e.skipped {
+        put_str(out, name);
+        put_str(out, reason);
+    }
+}
+
+/// Decodes a [`StateExport`] ([`put_state_export`]).
+///
+/// # Errors
+///
+/// Truncated or malformed input.
+pub fn get_state_export(r: &mut Reader<'_>) -> Result<StateExport, Bad> {
+    let bytes = r.bytes()?.to_vec();
+    let n = r.count(8)?;
+    let mut skipped = Vec::with_capacity(n.min(PREALLOC));
+    for _ in 0..n {
+        let name = r.string()?;
+        let reason = r.string()?;
+        skipped.push((name, reason));
+    }
+    Ok(StateExport { bytes, skipped })
+}
+
+/// Appends a [`StateError`]: 0 busy, 1 unsupported `(name, reason)`, 2 too
+/// large, 3 corrupt `(what)`, 4 incompatible `(format: u32)`, 5 py exception.
+pub fn put_state_error(out: &mut Vec<u8>, e: &StateError) {
+    match e {
+        StateError::Busy => put_u8(out, 0),
+        StateError::Unsupported { name, reason } => {
+            put_u8(out, 1);
+            put_str(out, name);
+            put_str(out, reason);
+        }
+        StateError::TooLarge => put_u8(out, 2),
+        StateError::Corrupt { what } => {
+            put_u8(out, 3);
+            put_str(out, what);
+        }
+        StateError::Incompatible { format } => {
+            put_u8(out, 4);
+            put_u32(out, u32::from(*format));
+        }
+        StateError::Py(exc) => {
+            put_u8(out, 5);
+            put_exception(out, exc);
+        }
+    }
+}
+
+/// Decodes a [`StateError`] ([`put_state_error`]).
+///
+/// # Errors
+///
+/// Truncated or malformed input, or an unknown tag.
+pub fn get_state_error(r: &mut Reader<'_>) -> Result<StateError, Bad> {
+    Ok(match r.u8()? {
+        0 => StateError::Busy,
+        1 => StateError::Unsupported {
+            name: r.string()?,
+            reason: r.string()?,
+        },
+        2 => StateError::TooLarge,
+        3 => StateError::Corrupt { what: r.string()? },
+        4 => StateError::Incompatible {
+            format: u16::try_from(r.u32()?).map_err(|_| Bad("state format"))?,
+        },
+        5 => StateError::Py(get_exception(r)?),
+        _ => return Err(Bad("state error tag")),
     })
 }

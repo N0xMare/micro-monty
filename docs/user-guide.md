@@ -1098,8 +1098,8 @@ them small where you store them:
    ```
 
    It is byte-identical across processes and targets for the same build
-   \[M\] (on mm-wasm: `mm_session_new` with default options, then
-   `mm_snapshot`). Store it, or regenerate it at start-up.
+   \[M\] (on mm-wasm: `op::SESSION_NEW` with default options, then
+   `op::SNAPSHOT`). Store it, or regenerate it at start-up.
 2. **Compress each image with zstd level 1, the base as a raw prefix and the
    frame checksum on**: `ZSTD_CCtx_refPrefix` / `ZSTD_DCtx_refPrefix` in
    libzstd, `zstd -1 --check --patch-from=base.mmsnap` on the command line.
@@ -1112,7 +1112,7 @@ them small where you store them:
    69,578 to 9,454 B (excluding the shared base and envelope), at about
    120 µs to compress and 41 µs to decompress \[M\].
 3. **Store with each blob:** the codec, the engine build id
-   (`micro_monty::build_id()`, `mm_build_id`) and the hash of the exact
+   (`micro_monty::build_id()`, `op::BUILD_ID`) and the hash of the exact
    base bytes, plus the full-image length. A raw-prefix frame does not
    record its base, and the build id alone does not identify a configured
    template. Verify the base hash, bound the decoded length before
@@ -1177,7 +1177,7 @@ An upgrade that changes nothing the build id covers keeps the id, and its
 old images restore on the new build. When the id changes, drain:
 
 1. Store each image with its build id (bytes 10..42 of the image,
-   `micro_monty::build_id()`, `mm_build_id`).
+   `micro_monty::build_id()`, `op::BUILD_ID`).
 2. On upgrade, start new sessions on the new build and keep the old build
    loaded or installed, keyed by build id.
 3. Restore each stored image on the build its id names. When every image of
@@ -1201,11 +1201,38 @@ Ways to keep the old build:
   one revision and feature set share a build id, so a native host can drain
   old snapshots under `mm-wasm-host` with each shipped build's guest.
 
-**Carrying an idle session instead.** Between cells, a host can move a
-session to a new build in ordinary cells, with no snapshot: export the
-globals as records on the old build and rebuild them on the new one.
-`conformance/codemode/real/carry.py` is the reference; its README says how,
-and what does not carry (lambdas, closures, class instances, coroutines,
+**In-engine logical state snapshots (`export_state` / `import_state`).**
+Between cells (when `phase() == Phase::Idle`), a host can carry `__main__`
+globals across any engine upgrade without keeping the old build loaded:
+`Session::export_state(policy, max_bytes)` writes a compact,
+build-ID-independent binary graph (`MMSTATE\0\x01`, trailing `xxh64` checksum)
+and `Session::import_state(&bytes)` rebuilds it directly into another idle
+session (exposed in `mm-wasm-host` as `export_state`/`import_state` and in
+`hosts/js` as `exportState`/`importState`).
+
+- **Supported graph:** `None`, `bool`, `int` (small and arbitrary-precision),
+  `float` (exact IEEE-754 bits, preserving `-0.0`, `NaN`, `±Inf`), `str`,
+  `bytes`, `bytearray`, `range`, `slice`, `list`, `tuple`, `dict` (arbitrary
+  hashable keys, insertion order preserved), `set`, `frozenset`,
+  `datetime.{timedelta, date, time, datetime, timezone}` (including
+  `timezone.utc` identity) and `decimal.Decimal` (finite, `±Inf`, `NaN`,
+  `sNaN`). Object identity, shared references and cyclic mutable containers
+  are preserved.
+- **Policy:** `StatePolicy::Skip` (`"skip"` in JS) skips globals containing
+  non-exportable objects (functions, classes, modules, generators, user
+  instances) and reports `(name, reason)` pairs in `StateExport::skipped`
+  while silently omitting standard module dunders and host bindings;
+  `StatePolicy::Strict` (`"strict"`) fails with `StateError::Unsupported`.
+- **Atomicity & safety:** Fails with `StateError::Busy` while a cell is
+  stopped, `StateError::Incompatible` on an unknown format version,
+  `StateError::Corrupt` on malformed, truncated, or forged cyclic-immutable
+  inputs, and leaves target globals unchanged on any error (including
+  `MemoryError`).
+
+**Carrying an idle session in Python instead.** `conformance/codemode/real/carry.py`
+is an alternative Python-level carrier that exports globals as records in
+ordinary cells and rebuilds them on the new build; its README says how, and
+what does not carry (lambdas, closures, class instances, coroutines,
 generators, tasks: drain those sessions). It carries 1,136 of 1,136 recorded
 code-mode cells from v0.0.1 with their output unchanged \[M\].
 
@@ -1511,21 +1538,29 @@ gates.
 
 `crates/mm-wasm-guest` builds micro-monty as a wasm module for
 `wasm32-unknown-unknown` or `wasm32-wasip1` speaking the `mm-wasm` interface
-(`crates/mm-wasm-abi`, `ABI_VERSION` 5): a host sizes an input buffer, calls
-exports such as `mm_session_new`, `mm_define`, `mm_start`, `mm_resume` and
-`mm_snapshot`, and answers the `mm_host` imports (clock, `park_poll`, wall
-clock, entropy, output, time zones). The guest reads no WASI clock,
-randomness or files. micro-monty is 0.0.x with no compatibility layers: any
-change to the interface, a new option tag or optional export included, bumps
-`ABI_VERSION`, and a host and a guest must agree on it. A session's options
-(its limits, and the settings an image does not carry) are a tagged record
-that `mm_session_new` and `mm_session_restore` both take.
+(`crates/mm-wasm-abi`, `ABI_VERSION` 6): the guest exports only 4 items
+(`memory`, `mm_abi_version`, `mm_input`, `mm_call`), and all operations
+(`op::SESSION_NEW`, `op::DEFINE`, `op::START`, `op::RESUME`, `op::SNAPSHOT`,
+`op::EXPORT_STATE`, `op::IMPORT_STATE`, `op::RESERVE_STR`/`op::RESERVE_BYTES`,
+etc.) dispatch through `mm_call(op, id, a, b) -> u64`, while the host answers
+the `mm_host` imports (clock, `park_poll`, wall clock, entropy, output, time
+zones). `mm_input` allocates fallibly and returns `0` on linear-memory
+exhaustion (`Error::OutOfMemory` in Rust, `MmError` kind `"oom"` in JS)
+without trapping the instance. The guest reads no WASI clock, randomness or
+files. micro-monty is 0.0.x with no compatibility layers: any change to the
+interface, a new option tag or operation included, bumps `ABI_VERSION`, and a
+host and a guest must agree on it. A session's options (its limits, and the
+settings an image does not carry, including opt-in `direct_views` /
+`directViews` for zero-copy `>= 4 KiB` outbound `str`/`bytes` views) are a
+tagged record that `op::SESSION_NEW` and `op::SESSION_RESTORE` both take;
+large `>= 4 KiB` inbound `str`/`bytes` payloads automatically stream directly
+into the heap via `op::RESERVE_STR`/`op::RESERVE_BYTES`.
 
-`mm_setup_done` is `Session::setup_done` ("Driving a session"): a host
-calls it once a session's setup is done, after `mm_define` and the
-bootstrap cell's `mm_start` have finished and before the first cell, and
-again after a setup it runs again following `mm_reset`. The mark is in an
-image, so an `mm_session_restore` of an image taken after the call needs
+`op::SETUP_DONE` is `Session::setup_done` ("Driving a session"): a host
+calls it once a session's setup is done, after `op::DEFINE` and the
+bootstrap cell's `op::START` have finished and before the first cell, and
+again after a setup it runs again following `op::RESET`. The mark is in an
+image, so an `op::SESSION_RESTORE` of an image taken after the call needs
 none. The
 reference host has `Session::setup_done`, the JavaScript host
 `session.setupDone()`.
@@ -1712,8 +1747,8 @@ sessions stay alive. Calls into a shared instance must not overlap; account
 for the combined linear memory and shared trap boundary even when the runtime
 would otherwise give each session its own instance.
 
-The guest exports `mm_template_capture`, `mm_template_instantiate`,
-`mm_reset_to`, and `mm_template_drop`. Template ids are not portable.
+The guest dispatches `op::TEMPLATE_CAPTURE`, `op::TEMPLATE_INSTANTIATE`,
+`op::RESET_TO`, and `op::TEMPLATE_DROP` through `mm_call`. Template ids are not portable.
 For another instance or isolate, use a snapshot instead: it still carries
 compiled typed definitions and restores on any guest of the same build id.
 

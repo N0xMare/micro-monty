@@ -194,6 +194,8 @@ pub use host::{
     HostDefinition, HostError, HostErrorKind, HostException, HostModule, HostParam, HostSignature,
     HostValue, MAX_HOST_DEPTH, ParamKind, Unconverted,
 };
+#[doc(hidden)]
+pub use host::{HostCallHook, HostConv, HostWire, ReservedBuf, ReservedKind};
 pub use prelude::{PRELUDE_CHUNKS, PRELUDE_UNITS, prelude_programs};
 pub use snapshot::{NotAtSafepoint, SnapError, build_fingerprint, put_host_value, read_host_value};
 pub use vm::{

@@ -50,6 +50,8 @@ import {
 	getProgress,
 	getResumeError,
 	getSnapshotError,
+	getStateError,
+	getStateExport,
 	getStubs,
 	type HostCallRecord,
 	type HostFunctionRef,
@@ -58,6 +60,7 @@ import {
 	IMPORT_MODULE,
 	imageBuildId,
 	importName,
+	op,
 	optionalU64,
 	type Phase,
 	type Progress,
@@ -72,7 +75,11 @@ import {
 	type ResumeError,
 	type SessionOptions,
 	type SnapshotError,
+	type StateError,
+	type StateExport,
+	type StatePolicy,
 	sessionOptions,
+	statePolicyCode,
 	status,
 	type TextCut,
 	textCutCode,
@@ -83,13 +90,31 @@ import {
 
 export * from "./abi.ts";
 
-export type MmErrorKind = "trap" | "compile" | "resume" | "py" | "define" | "snapshot" | "abi" | "unknown-build";
+export type MmErrorKind =
+	| "trap"
+	| "compile"
+	| "resume"
+	| "py"
+	| "define"
+	| "snapshot"
+	| "state"
+	| "oom"
+	| "abi"
+	| "unknown-build";
 
 /** Why a call failed (`mm_wasm_host::Error`). */
 export class MmError extends Error {
 	readonly kind: MmErrorKind;
-	/** The decoded detail: a `CompileError`, `ResumeError`, `PyException`, `DefineError`, `SnapshotError` or build id. */
-	readonly detail: CompileError | ResumeError | PyException | DefineError | SnapshotError | Uint8Array | undefined;
+	/** The decoded detail: a `CompileError`, `ResumeError`, `PyException`, `DefineError`, `SnapshotError`, `StateError` or build id. */
+	readonly detail:
+		| CompileError
+		| ResumeError
+		| PyException
+		| DefineError
+		| SnapshotError
+		| StateError
+		| Uint8Array
+		| undefined;
 	constructor(kind: MmErrorKind, message: string, detail?: MmError["detail"]) {
 		super(message);
 		this.name = "MmError";
@@ -136,12 +161,36 @@ export interface RuntimeConfig {
 }
 
 type Fn = (...args: never[]) => unknown;
-type Required = Exclude<(typeof exportName)[keyof typeof exportName], "mm_test_panic">;
-type Exports = { [K in Required]: Fn } & {
+type RequiredExport = (typeof exportName)[keyof typeof exportName];
+type Exports = { [K in RequiredExport]: Fn } & {
 	memory: WebAssembly.Memory;
-	mm_test_panic?: Fn;
 	_initialize?: Fn;
 };
+
+const RESERVE_THRESHOLD = 4096;
+const textEncoder = new TextEncoder();
+
+/** Exact UTF-8 byte length matching `TextEncoder.encodeInto` (including lone-surrogate replacement). */
+function utf8ByteLength(s: string): number {
+	let n = 0;
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 0x80) n += 1;
+		else if (c < 0x800) n += 2;
+		else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+			const c2 = s.charCodeAt(i + 1);
+			if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+				n += 4;
+				i++;
+			} else {
+				n += 3;
+			}
+		} else {
+			n += 3;
+		}
+	}
+	return n;
+}
 
 interface Guest {
 	module: WebAssembly.Module;
@@ -332,8 +381,8 @@ export class Runtime {
 		const { input, fuel } = available ? available.prepare(prepare) : prepare();
 		const inst = available ?? new Instance(guest, this.config, (inst) => this.track(inst));
 		const restore = image !== undefined;
-		const create = restore ? inst.f.mm_session_restore : inst.f.mm_session_new;
-		return inst.open(input, () => create() as number, restore, fuel);
+		const code = restore ? op.SESSION_RESTORE : op.SESSION_NEW;
+		return inst.open(input, () => inst.opI32(code), restore, fuel);
 	}
 
 	/** Keeps ownership and new-session eligibility current after a handle change or trap. */
@@ -532,16 +581,43 @@ class Instance {
 		});
 	}
 
+	/** Dispatches one `mm_call(op, id, a, b) -> u64` export (raw unsigned `bigint`). */
+	opU64(opCode: number, id = 0, a = 0n, b = 0n): bigint {
+		return unsigned(this.call(() => this.f.mm_call(opCode as never, id as never, a as never, b as never) as bigint));
+	}
+
+	/** Dispatches `mm_call` returning a `u32` status/event/phase code. */
+	opU32(opCode: number, id = 0, a = 0n, b = 0n): number {
+		return Number(BigInt.asUintN(32, this.opU64(opCode, id, a, b)));
+	}
+
+	/** Dispatches `mm_call` returning a signed `i32` handle or negative error code. */
+	opI32(opCode: number, id = 0, a = 0n, b = 0n): number {
+		return Number(BigInt.asIntN(32, this.opU64(opCode, id, a, b)));
+	}
+
 	/** Encodes input without letting getters re-enter and overwrite the shared writer. */
 	input(fill: (w: Writer) => void): void {
 		this.prepare(() => fill(this.w.reset()));
 		this.write(this.w.bytes());
 	}
 
+	/** Sizes the guest's input buffer, throwing `MmError("oom")` if `mm_input` returns `0`. */
+	allocInput(len: number): number {
+		const n = transferLength(len);
+		const at = u32(this.call(() => this.f.mm_input(n as never) as number));
+		if (at === 0) {
+			const msg = this.decode((r) => r.string());
+			throw new MmError("oom", msg);
+		}
+		return at;
+	}
+
 	/** Sizes the guest's input buffer and fills it. */
 	write(bytes: Uint8Array): void {
 		const len = transferLength(bytes.length);
-		const at = u32(this.call(() => this.f.mm_input(len as never) as number));
+		const at = this.allocInput(len);
+		if (len === 0) return;
 		const m = this.mem();
 		if (at + len > m.length) throw new MmError("abi", `mm_input returned ${at}, out of bounds for ${len} bytes`);
 		m.set(bytes, at);
@@ -549,7 +625,7 @@ class Instance {
 
 	/** The output buffer as a reader over linear memory (valid until the next call). */
 	output(): Reader {
-		const packed = unsigned(this.call(() => this.f.mm_output() as bigint));
+		const packed = this.opU64(op.OUTPUT);
 		const at = Number(packed >> 32n);
 		const len = Number(packed & 0xffffffffn);
 		const m = this.mem();
@@ -567,7 +643,7 @@ class Instance {
 	}
 
 	buildId(): Uint8Array {
-		this.call(() => this.f.mm_build_id());
+		this.opU32(op.BUILD_ID);
 		return this.output().take(32).slice();
 	}
 
@@ -580,7 +656,7 @@ class Instance {
 		this.creating = session;
 		let id: number;
 		try {
-			id = this.call(create);
+			id = create();
 		} finally {
 			this.creating = undefined;
 		}
@@ -615,7 +691,7 @@ export class SessionTemplate {
 
 	static capture(session: Session): SessionTemplate {
 		const inst = session.inst;
-		const id = session.call(() => inst.f.mm_template_capture(session.sid as never) as number);
+		const id = session.opI32(op.TEMPLATE_CAPTURE);
 		if (id === -1) {
 			const e = inst.decode(getSnapshotError);
 			throw new MmError("snapshot", snapshotMessage(e), e);
@@ -631,7 +707,7 @@ export class SessionTemplate {
 		const inst = this.inst;
 		if (!inst) throw new MmError("abi", "the template was disposed");
 		const input = inst.prepare(() => sessionInput(options));
-		return inst.open(input, () => inst.f.mm_template_instantiate(this.id as never) as number, true, this.cellFuel);
+		return inst.open(input, () => inst.opI32(op.TEMPLATE_INSTANTIATE, this.id), true, this.cellFuel);
 	}
 
 	/** @internal */
@@ -646,7 +722,7 @@ export class SessionTemplate {
 		if (!inst) return;
 		inst.checkNotBusy();
 		try {
-			if (inst.dead === undefined) inst.call(() => inst.f.mm_template_drop(this.id as never));
+			if (inst.dead === undefined) inst.opU32(op.TEMPLATE_DROP, this.id);
 		} finally {
 			this.inst = undefined;
 			inst.templates--;
@@ -720,6 +796,24 @@ export class Session {
 		return this.inst.call(f);
 	}
 
+	/** @internal Dispatches a `mm_call` op on this session returning raw `u64`. */
+	opU64(opCode: number, a = 0n, b = 0n): bigint {
+		this.checkAccess();
+		return this.inst.opU64(opCode, this.sid, a, b);
+	}
+
+	/** @internal Dispatches a `mm_call` op on this session returning `u32`. */
+	opU32(opCode: number, a = 0n, b = 0n): number {
+		this.checkAccess();
+		return this.inst.opU32(opCode, this.sid, a, b);
+	}
+
+	/** @internal Dispatches a `mm_call` op on this session returning signed `i32`. */
+	opI32(opCode: number, a = 0n, b = 0n): number {
+		this.checkAccess();
+		return this.inst.opI32(opCode, this.sid, a, b);
+	}
+
 	private failure(code: number): MmError {
 		const r = this.inst.output();
 		try {
@@ -736,6 +830,12 @@ export class Session {
 					const e = getDefineError(r);
 					return new MmError("define", defineMessage(e), e);
 				}
+				case status.STATE_ERROR: {
+					const e = getStateError(r);
+					return new MmError("state", stateMessage(e), e);
+				}
+				case status.OUT_OF_MEMORY:
+					return new MmError("oom", r.string());
 				default:
 					return new MmError("abi", r.string());
 			}
@@ -759,10 +859,12 @@ export class Session {
 					const e = getResumeError(r);
 					throw new MmError("resume", resumeMessage(e), e);
 				}
+				case event.OUT_OF_MEMORY:
+					throw new MmError("oom", r.string());
 				case event.BAD_REQUEST:
 					throw new MmError("abi", r.string());
 				default:
-					return getProgress(code, r);
+					return getProgress(code, r, this.inst.mem());
 			}
 		});
 	}
@@ -772,8 +874,38 @@ export class Session {
 		this.inst.input(fill);
 	}
 
-	private get f(): Exports {
-		return this.inst.f;
+	/** Reserves a large `string` or `Uint8Array` directly in guest linear memory, or returns `undefined` to inline. */
+	private tryReserveValue(v: string | Uint8Array): number | undefined {
+		if (typeof v === "string") {
+			if (v.length * 3 < RESERVE_THRESHOLD) return undefined;
+			const byteLen = utf8ByteLength(v);
+			if (byteLen < RESERVE_THRESHOLD) return undefined;
+			const res = this.opU64(op.RESERVE_STR, BigInt(byteLen));
+			if (res === U64_MAX) return undefined;
+			const handle = Number(res >> 32n);
+			const ptr = Number(res & 0xffffffffn);
+			const m = this.inst.mem();
+			if (ptr + byteLen > m.length) {
+				throw new MmError("abi", `OP_RESERVE_STR returned ${ptr}, out of bounds for ${byteLen} bytes`);
+			}
+			const { written } = textEncoder.encodeInto(v, m.subarray(ptr, ptr + byteLen));
+			if (written !== byteLen) {
+				throw new MmError("abi", `UTF-8 length mismatch: expected ${byteLen}, wrote ${written}`);
+			}
+			return handle;
+		}
+		if (v.length < RESERVE_THRESHOLD) return undefined;
+		const byteLen = transferLength(v.length);
+		const res = this.opU64(op.RESERVE_BYTES, BigInt(byteLen));
+		if (res === U64_MAX) return undefined;
+		const handle = Number(res >> 32n);
+		const ptr = Number(res & 0xffffffffn);
+		const m = this.inst.mem();
+		if (ptr + byteLen > m.length) {
+			throw new MmError("abi", `OP_RESERVE_BYTES returned ${ptr}, out of bounds for ${byteLen} bytes`);
+		}
+		m.set(v, ptr);
+		return handle;
 	}
 
 	/** Whether a trap ended this session (and every other session of its instance). */
@@ -795,14 +927,14 @@ export class Session {
 	/** `Session::define`. */
 	define(module: HostModule): HostFunctionRef[] {
 		this.input((w) => putModule(w, module));
-		const code = this.call(() => this.f.mm_define(this.sid as never) as number);
+		const code = this.opU32(op.DEFINE);
 		if (code !== status.OK) throw this.failure(code);
 		return this.inst.decode(getFunctionRefs);
 	}
 
 	private runStep(step: () => number): Progress {
 		this.inst.parkSeenSig = 0;
-		const p = this.progress(this.call(step));
+		const p = this.progress(step());
 		if (p.kind === "parked" && p.reason === "requested") {
 			this.parked = false;
 			const sig = this.config.parkSignal;
@@ -818,33 +950,71 @@ export class Session {
 			w.str(filename);
 			w.str(source);
 		});
-		return this.runStep(() => this.f.mm_start(this.sid as never) as number);
+		return this.runStep(() => this.opU32(op.START));
 	}
 
-	/** `Session::resume`. */
+	/** `Session::resume` (automatically streams `>= 4 KiB` strings/bytes directly via `OP_RESERVE_*`). */
 	resume(resume: Resume): Progress {
-		this.input((w) => putResume(w, resume));
-		return this.runStep(() => this.f.mm_resume(this.sid as never) as number);
+		const simple =
+			resume.kind === "continue" ||
+			resume.kind === "error" ||
+			resume.kind === "future" ||
+			(resume.kind === "value" &&
+				(resume.value === null ||
+					typeof resume.value === "boolean" ||
+					typeof resume.value === "number" ||
+					typeof resume.value === "bigint" ||
+					(typeof resume.value === "string" && resume.value.length * 3 < RESERVE_THRESHOLD) ||
+					(resume.value instanceof Uint8Array && resume.value.length < RESERVE_THRESHOLD)));
+		if (simple) {
+			this.input((w) => putResume(w, resume));
+			return this.runStep(() => this.opU32(op.RESUME));
+		}
+		this.checkAccess();
+		this.inst.checkReady();
+		let reservedAny = false;
+		const w = new Writer();
+		try {
+			putResume(w, resume, (v) => {
+				const h = this.tryReserveValue(v);
+				if (h !== undefined) reservedAny = true;
+				return h;
+			});
+			this.inst.write(w.bytes());
+		} catch (e) {
+			if (reservedAny && !this.isDead) {
+				try {
+					this.inst.opU32(op.RELEASE_RESERVED, this.sid);
+				} catch {
+					// Ignore cleanup failure after trap or OOM.
+				}
+			}
+			throw e;
+		}
+		return this.runStep(() => this.opU32(op.RESUME));
+	}
+
+	/** Releases any unconsumed reserved staging handles on this session (`OP_RELEASE_RESERVED`). */
+	releaseReserved(): void {
+		this.checkStatus(this.opU32(op.RELEASE_RESERVED));
 	}
 
 	/** `Session::cancel`: whether a cell was stopped. */
 	cancel(): boolean {
-		const code = this.call(() => this.f.mm_cancel(this.sid as never) as number);
+		const code = this.opU32(op.CANCEL);
 		if (code === 0 || code === 1) return code === 1;
 		throw this.failure(code);
 	}
 
 	/** `Session::reset`. */
 	reset(): void {
-		const code = this.call(() => this.f.mm_reset(this.sid as never) as number);
-		if (code !== status.OK) throw this.failure(code);
+		this.checkStatus(this.opU32(op.RESET));
 	}
 
 	/** `Session::reset_to`: resets Python state to this instance's saved setup. */
 	resetTo(template: SessionTemplate): void {
 		const id = template.idFor(this.inst);
-		const code = this.call(() => this.f.mm_reset_to(this.sid as never, id as never) as number);
-		if (code !== status.OK) throw this.failure(code);
+		this.checkStatus(this.opU32(op.RESET_TO, BigInt(id)));
 	}
 
 	/** Disposes this session, then restores a same-build image in its instance. */
@@ -855,7 +1025,7 @@ export class Session {
 			return { input: sessionInput(options, image), fuel: options.limits.fuel };
 		});
 		this.dispose();
-		return this.inst.open(input, () => this.f.mm_session_restore() as number, true, fuel);
+		return this.inst.open(input, () => this.inst.opI32(op.SESSION_RESTORE), true, fuel);
 	}
 
 	/**
@@ -866,7 +1036,7 @@ export class Session {
 	 * needs none.
 	 */
 	setupDone(): void {
-		this.checkStatus(this.call(() => this.f.mm_setup_done(this.sid as never) as number));
+		this.checkStatus(this.opU32(op.SETUP_DONE));
 	}
 
 	/**
@@ -876,21 +1046,44 @@ export class Session {
 	 */
 	snapshot(maxBytes?: number): Uint8Array {
 		const max = optionalU64(maxBytes === undefined ? null : maxBytes);
-		const code = this.call(() => this.f.mm_snapshot(this.sid as never, max as never) as number);
+		const code = this.opU32(op.SNAPSHOT, max);
 		if (code !== status.OK) throw this.failure(code);
 		const r = this.inst.output();
 		return r.data.slice();
 	}
 
+	/**
+	 * `Session::export_state`: exports this idle session's `__main__` globals as a
+	 * build-independent `MMSTATE\0\x01` payload (preserving identity, sharing, and cyclic containers).
+	 */
+	exportState(options: { policy?: StatePolicy; maxBytes?: number | bigint | null } = {}): StateExport {
+		const policy = statePolicyCode(options.policy ?? "skip");
+		const max = optionalU64(options.maxBytes === undefined ? null : options.maxBytes);
+		const code = this.opU32(op.EXPORT_STATE, BigInt(policy), max);
+		if (code !== status.OK) throw this.failure(code);
+		return this.inst.decode(getStateExport);
+	}
+
+	/**
+	 * `Session::import_state`: imports a build-independent `MMSTATE\0\x01` payload
+	 * into this idle session's `__main__` globals.
+	 */
+	importState(bytes: Uint8Array): void {
+		this.checkAccess();
+		if (!(bytes instanceof Uint8Array)) throw new Bad("expected state bytes");
+		this.inst.write(bytes);
+		this.checkStatus(this.opU32(op.IMPORT_STATE));
+	}
+
 	/** `Session::set_fuel`; `null` is unlimited. */
 	setFuel(fuel: number | bigint | null): void {
 		const n = optionalU64(fuel);
-		this.checkStatus(this.call(() => this.f.mm_set_fuel(this.sid as never, n as never) as number));
+		this.checkStatus(this.opU32(op.SET_FUEL, n));
 	}
 
 	/** `Session::fuel`; `null` is unlimited. */
 	fuel(): number | null {
-		const value = unsigned(this.call(() => this.f.mm_fuel(this.sid as never) as bigint));
+		const value = this.opU64(op.FUEL);
 		return value === U64_MAX ? null : safeNumber(value);
 	}
 
@@ -902,21 +1095,21 @@ export class Session {
 	fuelWanted(): number;
 	/** @internal */ fuelWanted(exact: true): bigint;
 	fuelWanted(exact?: true): number | bigint {
-		const value = unsigned(this.call(() => this.f.mm_fuel_wanted(this.sid as never) as bigint));
+		const value = this.opU64(op.FUEL_WANTED);
 		return exact ? value : safeNumber(value);
 	}
 
 	/** `Session::set_fuel_total`; `null` is no cap. */
 	setFuelTotal(total: number | bigint | null): void {
 		const n = optionalU64(total);
-		this.checkStatus(this.call(() => this.f.mm_set_fuel_total(this.sid as never, n as never) as number));
+		this.checkStatus(this.opU32(op.SET_FUEL_TOTAL, n));
 	}
 
 	/** `Session::fuel_total`; `null` is no cap. */
 	fuelTotal(): number | null;
 	/** @internal */ fuelTotal(exact: true): bigint | null;
 	fuelTotal(exact?: true): number | bigint | null {
-		const value = unsigned(this.call(() => this.f.mm_fuel_total(this.sid as never) as bigint));
+		const value = this.opU64(op.FUEL_TOTAL);
 		return value === U64_MAX ? null : exact ? value : safeNumber(value);
 	}
 
@@ -925,13 +1118,13 @@ export class Session {
 	 * session's too), or `null` between cells.
 	 */
 	pending(): Progress | null {
-		const p = this.progress(this.call(() => this.f.mm_pending(this.sid as never) as number));
+		const p = this.progress(this.opU32(op.PENDING));
 		return p.kind === "complete" && p.completion === null ? null : p;
 	}
 
 	/** `Session::phase`. */
 	phase(): Phase {
-		const code = this.call(() => this.f.mm_phase(this.sid as never) as number);
+		const code = this.opU32(op.PHASE);
 		try {
 			return phaseFromCode(code);
 		} catch (e) {
@@ -945,20 +1138,19 @@ export class Session {
 			w.str(group);
 			w.optStr(text);
 		});
-		const code = this.call(() => this.f.mm_set_hint(this.sid as never) as number);
-		if (code !== status.OK) throw this.failure(code);
+		this.checkStatus(this.opU32(op.SET_HINT));
 	}
 
 	/** `Session::set_text_cut`. */
 	setTextCut(cut: TextCut): void {
 		const code = textCutCode(cut);
-		this.checkStatus(this.call(() => this.f.mm_set_text_cut(this.sid as never, code as never) as number));
+		this.checkStatus(this.opU32(op.SET_TEXT_CUT, BigInt(code)));
 	}
 
 	/** `Session::set_local_timezone` (session state: snapshots carry it). */
 	setLocalTimezone(tzif: Uint8Array | null): void {
 		this.input((w) => w.optBytes(tzif));
-		this.checkStatus(this.call(() => this.f.mm_set_local_timezone(this.sid as never) as number));
+		this.checkStatus(this.opU32(op.SET_LOCAL_TIMEZONE));
 	}
 
 	/** `Session::set_zone_source`. Host-side: set it again after a restore; answers only with `zoneSource` on. */
@@ -969,25 +1161,25 @@ export class Session {
 
 	/** `Session::call_log`. */
 	callLog(): HostCallRecord[] {
-		this.checkStatus(this.call(() => this.f.mm_call_log(this.sid as never) as number));
+		this.checkStatus(this.opU32(op.CALL_LOG));
 		return this.inst.decode(getCallLog);
 	}
 
 	/** `Session::environment`: this session's limits and fuel total. */
 	environment(): string {
-		this.checkStatus(this.call(() => this.f.mm_environment(this.sid as never) as number));
+		this.checkStatus(this.opU32(op.ENVIRONMENT));
 		return this.inst.decode((r) => r.string());
 	}
 
 	/** `Session::stubs`: (module, stub text) pairs. */
 	stubs(): [string, string][] {
-		this.checkStatus(this.call(() => this.f.mm_stubs(this.sid as never) as number));
+		this.checkStatus(this.opU32(op.STUBS));
 		return this.inst.decode(getStubs);
 	}
 
 	/** `Session::host_modules`. */
 	hostModules(): HostModule[] {
-		this.checkStatus(this.call(() => this.f.mm_host_modules(this.sid as never) as number));
+		this.checkStatus(this.opU32(op.HOST_MODULES));
 		return this.inst.decode(getModules);
 	}
 
@@ -997,20 +1189,19 @@ export class Session {
 			w.optStr(name);
 			w.optStr(file);
 		});
-		const code = this.call(() => this.f.mm_set_module_dunders(this.sid as never) as number);
-		if (code !== status.OK) throw this.failure(code);
+		this.checkStatus(this.opU32(op.SET_MODULE_DUNDERS));
 	}
 
 	/** `Session::set_int_bits_text`. */
 	setIntBitsText(on: boolean): void {
 		if (typeof on !== "boolean") throw new Bad("expected a boolean");
-		this.checkStatus(this.call(() => this.f.mm_set_int_bits_text(this.sid as never, (on ? 1 : 0) as never) as number));
+		this.checkStatus(this.opU32(op.SET_INT_BITS_TEXT, on ? 1n : 0n));
 	}
 
 	/** `Session::set_gc_stress` (engine testing). */
 	setGcStress(on: boolean): void {
 		if (typeof on !== "boolean") throw new Bad("expected a boolean");
-		this.checkStatus(this.call(() => this.f.mm_set_gc_stress(this.sid as never, (on ? 1 : 0) as never) as number));
+		this.checkStatus(this.opU32(op.SET_GC_STRESS, on ? 1n : 0n));
 	}
 
 	/**
@@ -1021,7 +1212,7 @@ export class Session {
 		this.checkAccess();
 		this.inst.checkReady();
 		if (typeof on !== "boolean") throw new Bad("expected a boolean");
-		this.checkStatus(this.call(() => this.f.mm_set_gc_yield(this.sid as never, (on ? 1 : 0) as never) as number));
+		this.checkStatus(this.opU32(op.SET_GC_YIELD, on ? 1n : 0n));
 		this.gcYield = on;
 	}
 
@@ -1043,7 +1234,7 @@ export class Session {
 				if (at > MAX_CLOCK_NS) throw new RangeError("deadline is outside the clock range");
 			}
 		}
-		this.checkStatus(this.call(() => this.f.mm_set_deadline(this.sid as never, at as never) as number));
+		this.checkStatus(this.opU32(op.SET_DEADLINE, at));
 	}
 
 	/**
@@ -1061,12 +1252,18 @@ export class Session {
 		return this.inst.memoryBytes();
 	}
 
+	/** @internal Exercises `mm_input(len)` directly (testing fallible OOM handling). */
+	allocInput(len: number): number {
+		this.checkAccess();
+		return this.inst.allocInput(len);
+	}
+
 	/** Fault injection, when the guest was built with `test-hooks`. */
-	testPanic(op: number): void {
-		const f = this.f.mm_test_panic;
-		if (!f) throw new MmError("abi", "guest built without test-hooks");
-		transferLength(op);
-		this.call(() => f(op as never));
+	testPanic(opKind: number): void {
+		transferLength(opKind);
+		this.checkAccess();
+		const code = this.inst.opU32(op.TEST_PANIC, opKind);
+		if (code !== status.OK) throw this.failure(code);
 	}
 
 	/**
@@ -1080,7 +1277,7 @@ export class Session {
 		this.inst.checkNotBusy();
 		if (this.inst.dead === undefined) {
 			try {
-				this.inst.call(() => this.inst.f.mm_session_drop(this.sid as never));
+				this.inst.opU32(op.SESSION_DROP, this.sid);
 			} catch {
 				// The instance is unusable anyway.
 			}
@@ -1090,6 +1287,23 @@ export class Session {
 		this.zones = undefined;
 		this.inst.sessions.delete(this.sid);
 		this.inst.changed?.(this.inst);
+	}
+}
+
+function stateMessage(e: StateError): string {
+	switch (e.kind) {
+		case "busy":
+			return "cannot export or import logical state while a cell is stopped";
+		case "unsupported":
+			return `cannot export '${e.name}': ${e.reason}`;
+		case "too-large":
+			return "logical state exceeds maximum byte limit";
+		case "corrupt":
+			return `corrupt logical state: ${e.what}`;
+		case "incompatible":
+			return `logical state has incompatible format ${e.format}`;
+		case "py":
+			return `${e.error.typeName}: ${e.error.message}`;
 	}
 }
 

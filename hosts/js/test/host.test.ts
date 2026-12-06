@@ -1372,3 +1372,207 @@ test("the driver: yieldTimeMs cooperatively yields during compute and async tool
 		s.dispose();
 	}
 });
+
+test("ABI v6: guest exports only the 4 required exports (memory, mm_abi_version, mm_input, mm_call)", () => {
+	const mod = new WebAssembly.Module(guest(main));
+	const mmExports = WebAssembly.Module.exports(mod)
+		.map((e) => e.name)
+		.filter((n) => n.startsWith("mm_") || n === "memory")
+		.sort();
+	assert.deepEqual(mmExports, ["memory", "mm_abi_version", "mm_call", "mm_input"]);
+});
+
+test("ABI v6: directViews large outbound str/bytes + automatic OP_RESERVE_* inbound + snapshot materialization", () => {
+	const viewOpts = sessionOptions({
+		limits: { memory: 64 << 20, recursionDepth: 200, fuel: null },
+		directViews: true,
+	});
+	const plainOpts = sessionOptions({
+		limits: { memory: 64 << 20, recursionDepth: 200, fuel: null },
+		directViews: false,
+	});
+	const s = rt.session(viewOpts);
+	try {
+		s.define(untypedModule("", ["echo"]));
+		const p = s.start(`
+big_ascii = 'A' * (1024 * 1024)
+big_uni = 'café🚀' * 12000
+big_bytes = bytes(range(256)) * 4096
+res = echo(big_ascii, big_uni, payload=big_bytes)
+(res[0], res[1], len(res[0]), len(res[1]))
+`);
+		const expectedAscii = "A".repeat(1024 * 1024);
+		const expectedUni = "café🚀".repeat(12000);
+		const expectedBytes = new Uint8Array(256 * 4096);
+		for (let i = 0; i < expectedBytes.length; i++) expectedBytes[i] = i & 0xff;
+
+		const checkCall = (prog: typeof p) => {
+			assert.equal(prog.kind, "host-call");
+			assert.equal(prog.name, "echo");
+			assert.equal(prog.args[0], expectedAscii);
+			assert.equal(prog.args[1], expectedUni);
+			assert.deepEqual(prog.kwargs.get("payload"), expectedBytes);
+		};
+		checkCall(p);
+		checkCall(s.pending()!);
+
+		// Snapshot mid-HostCall with directViews on must materialize self-contained bytes.
+		const img = s.snapshot();
+		for (const opts of [plainOpts, viewOpts]) {
+			const r = rt.restore(img, opts);
+			try {
+				checkCall(r.pending()!);
+				const retStr = "日本語-".repeat(200_000);
+				const retBytes = new Uint8Array(1024 * 1024);
+				for (let i = 0; i < retBytes.length; i++) retBytes[i] = (255 - i) & 0xff;
+				const done = r.resume({ kind: "value", value: [retStr, retBytes] });
+				assert.equal(done.kind, "complete");
+				assert.ok(done.completion?.value instanceof Tuple);
+				const items = done.completion.value.items;
+				assert.equal(items[0], retStr);
+				assert.deepEqual(items[1], retBytes);
+				assert.equal(items[2], 800_000);
+				assert.equal(items[3], 1024 * 1024);
+			} finally {
+				r.dispose();
+			}
+		}
+	} finally {
+		s.dispose();
+	}
+
+	// Oversized string resume past session memory limit falls back cleanly so Python catches MemoryError.
+	const tight = rt.session(sessionOptions({ limits: { memory: 4 << 20, recursionDepth: 200, fuel: null } }));
+	try {
+		tight.define(untypedModule("", ["huge"]));
+		const p = tight.start("try:\n    huge()\n    res = 'missed'\nexcept MemoryError:\n    res = 'caught'\nres");
+		assert.equal(p.kind, "host-call");
+		const done = tight.resume({ kind: "value", value: "x".repeat(6 << 20) });
+		assert.ok(done.kind === "complete" && done.completion?.repr === "'caught'", JSON.stringify(done));
+	} finally {
+		tight.dispose();
+	}
+});
+
+test("ABI v6: fallible mm_input OOM returns MmError('oom') without trapping the instance", () => {
+	const s = rt.session(options);
+	try {
+		const before = s.start("1 + 2");
+		assert.ok(before.kind === "complete" && before.completion?.repr === "3");
+		assert.throws(
+			() => s.allocInput(0xffff_fff0),
+			(e: unknown) => e instanceof MmError && e.kind === "oom" && e.message.includes("MemoryError"),
+		);
+		assert.equal(s.isDead, false);
+		const after = s.start("40 + 2");
+		assert.ok(after.kind === "complete" && after.completion?.repr === "42");
+	} finally {
+		s.dispose();
+	}
+});
+
+test("ABI v6: build-independent idle logical snapshots (exportState / importState)", () => {
+	const s1 = rt.session(options);
+	const s2 = rt.session(options);
+	try {
+		s1.define(untypedModule("", ["pause"]));
+		const init = s1.start(`
+try:
+    from datetime import datetime, timedelta, timezone
+    has_dt = True
+    ts = datetime(2026, 12, 6, 8, 30, 0, tzinfo=timezone.utc)
+    tz_ist = timezone(timedelta(hours=5, minutes=30), 'IST')
+    del datetime, timedelta, timezone
+except ModuleNotFoundError:
+    has_dt = False
+
+try:
+    from decimal import Decimal
+    has_dec = True
+    price = Decimal('12345.67890')
+    del Decimal
+except ModuleNotFoundError:
+    has_dec = False
+
+def unexportable():
+    return 1
+
+n = 10 ** 100
+z = -0.0
+cyc = []
+cyc.append(cyc)
+shared = {'k': [1, 2]}
+alias = shared
+`);
+		assert.equal(init.kind, "complete", JSON.stringify(init));
+
+		// Strict rejects the function.
+		assert.throws(
+			() => s1.exportState({ policy: "strict" }),
+			(e: unknown) =>
+				e instanceof MmError &&
+				e.kind === "state" &&
+				typeof e.detail === "object" &&
+				e.detail !== null &&
+				"kind" in e.detail &&
+				e.detail.kind === "unsupported" &&
+				e.detail.name === "unexportable",
+		);
+
+		// Skip exports clean MMSTATE\0\x01 bytes and reports `unexportable`.
+		const exp = s1.exportState({ policy: "skip" });
+		assert.deepEqual([...exp.bytes.subarray(0, 9)], [...new TextEncoder().encode("MMSTATE\0\x01")]);
+		assert.equal(exp.skipped.length, 1);
+		assert.equal(exp.skipped[0]?.[0], "unexportable");
+
+		// Busy while stopped at HostCall.
+		assert.equal(s1.start("pause()").kind, "host-call");
+		assert.throws(
+			() => s1.exportState(),
+			(e: unknown) =>
+				e instanceof MmError &&
+				e.kind === "state" &&
+				typeof e.detail === "object" &&
+				e.detail !== null &&
+				"kind" in e.detail &&
+				e.detail.kind === "busy",
+		);
+		assert.equal(s1.cancel(), true);
+
+		// Import into an independent session & instance.
+		s2.importState(exp.bytes);
+		const check = s2.start(`
+import math
+
+assert n == 10 ** 100
+assert math.copysign(1.0, z) == -1.0
+assert cyc[0] is cyc
+assert shared is alias and shared == {'k': [1, 2]}
+if has_dt:
+    from datetime import datetime, timedelta, timezone
+    assert ts == datetime(2026, 12, 6, 8, 30, 0, tzinfo=timezone.utc)
+    assert ts.tzinfo is timezone.utc
+    assert tz_ist == timezone(timedelta(hours=5, minutes=30), 'IST')
+if has_dec:
+    assert str(price) == '12345.67890'
+assert 'unexportable' not in globals()
+'ALL_OK'
+`);
+		assert.ok(check.kind === "complete" && check.completion?.repr === "'ALL_OK'", JSON.stringify(check));
+
+		// Corrupt bytes rejected cleanly.
+		assert.throws(
+			() => s2.importState(new Uint8Array([1, 2, 3])),
+			(e: unknown) =>
+				e instanceof MmError &&
+				e.kind === "state" &&
+				typeof e.detail === "object" &&
+				e.detail !== null &&
+				"kind" in e.detail &&
+				e.detail.kind === "corrupt",
+		);
+	} finally {
+		s1.dispose();
+		s2.dispose();
+	}
+});

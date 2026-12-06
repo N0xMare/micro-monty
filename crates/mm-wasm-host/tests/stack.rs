@@ -81,7 +81,11 @@ fn the_deepest_legal_inputs_leave_a_tenth_of_the_stack() {
             "ascending-precedence operator chains in lists",
             format!(
                 "x = {}\n",
-                nest("[1 or 1 and not 1 == 1 | 1 ^ 1 & 1 << 1 + 1 * -{}]", "1", 70)
+                nest(
+                    "[1 or 1 and not 1 == 1 | 1 ^ 1 & 1 << 1 + 1 * -{}]",
+                    "1",
+                    70
+                )
             ),
             "RecursionError",
         ),
@@ -89,7 +93,11 @@ fn the_deepest_legal_inputs_leave_a_tenth_of_the_stack() {
             "ascending-precedence operator chains in parens",
             format!(
                 "x = {}\n",
-                nest("(1 or 1 and not 1 == 1 | 1 ^ 1 & 1 << 1 + 1 * -{})", "1", 70)
+                nest(
+                    "(1 or 1 and not 1 == 1 | 1 ^ 1 & 1 << 1 + 1 * -{})",
+                    "1",
+                    70
+                )
             ),
             "RecursionError",
         ),
@@ -100,7 +108,10 @@ fn the_deepest_legal_inputs_leave_a_tenth_of_the_stack() {
         ),
         (
             "operator chains inside nested yields",
-            format!("def g():\n    return {}\n", nest("(yield 1+1*{})", "1", 180)),
+            format!(
+                "def g():\n    return {}\n",
+                nest("(yield 1+1*{})", "1", 180)
+            ),
             "RecursionError",
         ),
         ("blocks at the indentation limit", blocks("if 1:", 99), ""),

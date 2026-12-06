@@ -54,7 +54,10 @@ fn main() {
     let after_cell = rss();
     let lin_cell = idle[0].memory_bytes();
     for s in &mut idle {
-        run(s, "import json, re, collections\ny = json.dumps({'a': [1, 2]})");
+        run(
+            s,
+            "import json, re, collections\ny = json.dumps({'a': [1, 2]})",
+        );
     }
     let after_imports = rss();
     let lin_imports = idle[0].memory_bytes();

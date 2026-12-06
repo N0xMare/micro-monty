@@ -18,6 +18,7 @@ publish = false
 # `opt-level = "z"` so `mm-wasm-guest`'s opt-3 trampolines stay thin.
 guest = []
 host-bundle = ["micro-monty/host-bundle"]
+test-hooks = ["micro-monty/test-hooks"]
 
 [dependencies]
 # Only for the facade's plain data types (HostValue, Progress, ...). No
