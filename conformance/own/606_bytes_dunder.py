@@ -90,7 +90,6 @@ t('bytearray', lambda: bytearray(B()))
 t('subclass call', lambda: MB(B2()))
 t('__new__', lambda: bytes.__new__(bytes, B2()))
 t('from_bytes', lambda: int.from_bytes(B2(), 'big'))
-t('%b', lambda: b'%b' % B2())
 
 
 # No `__bytes__`, `__index__`, `__iter__` or `__getitem__`: CPython's error.

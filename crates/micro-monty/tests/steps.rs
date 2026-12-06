@@ -1461,12 +1461,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "y = math.sumprod(xs, ys)",
         1,
     ),
-    (
-        Row::Bounded,
-        "import math\nxs = [1.0] * 7_000_000\nys = [2.0] * 7_000_000",
-        "y = math.dist(xs, ys)",
-        1,
-    ),
     // `math.hypot(*xs)`: `[*xs]` and its tuple are built a slice per step
     // (`SEQ_BUILD`), and the fold reads the argument tuple itself instead
     // of a copy laid out on the stack in one go (418 ms, then
@@ -2158,13 +2152,13 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     // `STR_JOIN` (was one step: 118 ms and 3.1M units past a slice [M]).
     (
         Row::Bounded,
-        "xs = [bytearray(b'%063d' % i) for i in range(1_000_000)]",
+        "xs = [bytearray(f'{i:063d}'.encode()) for i in range(1_000_000)]",
         "t = b'-'.join(xs)",
         1,
     ),
     (
         Row::Bounded,
-        "xs = [b'%063d' % i for i in range(1_000_000)]",
+        "xs = [f'{i:063d}'.encode() for i in range(1_000_000)]",
         "t = bytearray(b'-').join(xs)",
         1,
     ),
@@ -2401,12 +2395,7 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     (Row::Bounded, "", "t = '%.50000000f' % 1.5", 1),
     (Row::Bounded, "", "t = '%.60000000e' % 1.5", 1),
     (Row::Bounded, "", "t = '%.60000000d' % 5", 1),
-    (
-        Row::Bounded,
-        "B = bytearray(b'a') * 30_000_000",
-        "t = b'%s%s' % (B, B)",
-        1,
-    ), // The review's T1a: `sorted(key=str)` routed a key call through a
+    // The review's T1a: `sorted(key=str)` routed a key call through a
     // safepoint only every 4,096 keys, and `print` converted every argument
     // in one step (1.07-1.08 s for 3,000 ints of 4,299 digits). A key call
     // after one that did long work now goes through a safepoint too, and
@@ -2623,12 +2612,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         Row::Bounded,
         "n = -((1 << 67_108_000) - 1)",
         "t = '%o' % n",
-        1,
-    ),
-    (
-        Row::Bounded,
-        "n = -((1 << 67_108_000) - 1)",
-        "t = b'%x' % n",
         1,
     ),
     // `str.format` hands such a field to its prelude twin, which calls

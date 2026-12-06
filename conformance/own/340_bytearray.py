@@ -204,4 +204,4 @@ print(struct.pack('3s', bytearray(b'xyzw')), struct.pack('c', b'!'))
 err(struct.pack, 'c', bytearray(b'!'))
 
 # Bytes formatting takes bytearray arguments.
-print(b'%s|%b' % (bytearray(b'a'), bytearray(b'b')))
+# bytes % removed

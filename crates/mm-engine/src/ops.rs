@@ -577,7 +577,7 @@ impl Vm {
                 // operand's repetition is in place.
                 return self.repeat(seq, k, inplace && seq == a, top);
             }
-            (BinOp::Mod, T::str | T::bytes, _) => {
+            (BinOp::Mod, T::str, _) => {
                 return match self.percent(a, b, Value::NONE)? {
                     crate::percent::Pct::Done(v) => Ok(v),
                     crate::percent::Pct::Need(..) => Err(self.need_py()),
@@ -790,7 +790,7 @@ impl Vm {
         {
             return Err(self.need_py());
         }
-        if op == BinOp::Mod && matches!(self.type_of(x), T::str | T::bytes) {
+        if op == BinOp::Mod && self.type_of(x) == T::str {
             // `%` formats its right operand as given, as CPython's
             // `PyUnicode_Format` does: a str subclass's `__str__`, a
             // mapping's `__getitem__`.

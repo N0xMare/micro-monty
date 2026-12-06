@@ -1451,7 +1451,6 @@ fn big_int_builtins_the_fuel_cannot_pay_park_before_they_start() {
             "63399 1",
         ),
         ("print(math.factorial(30_000).bit_length())", "402909"),
-        ("print(math.comb(40_000, 20_000).bit_length())", "39993"),
         ("print(math.isqrt(z).bit_length())", "15850"),
         ("print(math.gcd(z, w * 2).bit_length())", "15850"),
         ("print(sum([x] * 3_000).bit_length())", "63411"),
@@ -1521,8 +1520,6 @@ fn a_long_sort_and_a_big_factorial_ask_for_their_real_cost_before_starting() {
         ("ys = sorted(t, reverse=True)", 20_000_000),
         ("ys = sorted(xs, key=abs)", 20_000_000),
         ("y = math.factorial(40_000)", 2_000_000),
-        ("y = math.perm(40_000)", 2_000_000),
-        ("y = math.perm(80_000, 40_000)", 2_000_000),
         ("ys = sorted(xs[:1000])", 0),
     ] {
         let out = Arc::new(Mutex::new(String::new()));

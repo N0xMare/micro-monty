@@ -47,6 +47,7 @@ for i in range(3000):
         if not big:
             bad.append((b.hex(), n, "overflow"))
         continue
-    if big or r != r or abs(Fraction(r) - exact) > Fraction(math.ulp(r)):
+    u = 5e-324 if r == 0.0 else math.ldexp(1.0, max(math.frexp(abs(r))[1] - 53, -1074))
+    if big or r != r or abs(Fraction(r) - exact) > Fraction(u):
         bad.append((b.hex(), n, repr(r)))
 print(overflows > 100, bad)

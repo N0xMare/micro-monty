@@ -17,7 +17,7 @@ assert divmod(o, 2) == (0.0, 1.25) and divmod(3, o) == (2.0, 0.5)
 assert math.fsum([o, o]) == 2.5 and math.isclose(o, 1.25)
 assert math.fmod(o, 1) == 0.25 and math.modf(o) == (0.25, 1.0)
 assert math.copysign(o, -1) == -1.25 and math.ldexp(o, 1) == 2.5
-assert math.frexp(o) == (0.625, 1) and math.dist([o], [0]) == 1.25
+assert math.frexp(o) == (0.625, 1) and math.hypot(o) == 1.25
 assert float(o) == 2.5 and o + 1 == 2.25 and round(o, 1) == 1.2
 
 

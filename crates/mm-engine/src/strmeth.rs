@@ -2903,17 +2903,6 @@ fn rfind_in(h: &[u8], lo: usize, hi: usize, p: &[u8]) -> Option<usize> {
 /// Builds the concatenation of `parts`, each bytes `a..b` of a str
 /// repeated (`a` is 0 when `b` passes its length), a step at a time.
 pub(crate) fn fill_parts(vm: &mut Vm, parts: &[(Value, usize, usize)]) -> Result<Value, Raised> {
-    fill_kind(vm, parts, false)
-}
-
-/// [`fill_parts`] making a `bytes` when `bytes` (its pieces are strs or
-/// `bytes`).
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn fill_kind(
-    vm: &mut Vm,
-    parts: &[(Value, usize, usize)],
-    bytes: bool,
-) -> Result<Value, Raised> {
     let total = parts
         .iter()
         .try_fold(0usize, |t, &(_, a, b)| t.checked_add(b.saturating_sub(a)));
@@ -2929,7 +2918,7 @@ pub(crate) fn fill_kind(
     walk(
         vm,
         op::STR_FILL,
-        [Value::NONE, items, Value::from_bool(bytes), out],
+        [Value::NONE, items, Value::FALSE, out],
         [0; 7],
     )
 }

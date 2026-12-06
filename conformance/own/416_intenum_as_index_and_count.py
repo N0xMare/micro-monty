@@ -17,7 +17,7 @@ tests = [lambda: xs[N.TWO], lambda: xs[N.TWO:N.THREE], lambda: list(range(N.THRE
  lambda: xs.insert(N.TWO, 0) or xs, lambda: 'abcdef'.ljust(N.THREE), lambda: 'a,b,c'.split(',', N.TWO[0] if False else N.TWO) ,
  lambda: sum([N.TWO, N.THREE]), lambda: max(N), lambda: sorted([N.THREE, 1]), lambda: {N.TWO: 'x'}[2], lambda: N.TWO == 2,
  lambda: isinstance(N.TWO, int), lambda: N.TWO.bit_length(), lambda: (N.THREE).to_bytes(2, 'big'), lambda: str(F.R | F.W),
- lambda: F.R & 4, lambda: math.comb(N.THREE, N.TWO), lambda: list(itertools.islice('abcdef', N.TWO, None)),
+ lambda: F.R & 4, lambda: math.gcd(N.THREE, N.TWO), lambda: list(itertools.islice('abcdef', N.TWO, None)),
  lambda: 'x'.zfill(N.THREE), lambda: '{:>{}}'.format('a', N.THREE), lambda: bytearray(b'abc')[N.TWO], lambda: memo.get(N.TWO),
  lambda: [1,2,3,4][::N.TWO], lambda: list(enumerate('ab', N.TWO)), lambda: 'abc'.find('c', N.TWO), lambda: int('11', N.TWO), lambda: N.TWO < 2.5,
 ]

@@ -182,7 +182,6 @@ ops.rs::str_concat
 ops.rs::truthy_slow
 ops.rs::unary
 percent.rs::bytes
-percent.rs::pct_data
 percent.rs::pct_int
 percent.rs::pct_next
 percent.rs::pct_one

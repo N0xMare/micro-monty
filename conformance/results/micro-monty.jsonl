@@ -14,7 +14,7 @@
 {"file":"args__list_append_too_many.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"args__list_insert_too_few.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"args__list_insert_too_many.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"args__macro_errors.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"args__macro_errors.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AttributeError: module 'math' has no attribute 'dist'","category":"unexpected AttributeError"}
 {"file":"args__repr_no_args.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"arith__div_zero_float.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"arith__div_zero_int.py","tags":["cpython"],"status":"pass","reason":""}
@@ -60,7 +60,7 @@
 {"file":"bisect__behavior.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bisect__errors.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bisect__index.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"bool__arithmetic.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"bool__arithmetic.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: TypeError: unsupported operand type(s) for %: 'bytes' and 'bool'","category":"unexpected TypeError"}
 {"file":"bool__ops.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"builtin__add_type_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"builtin__eval_exec.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: NameError: name 'eval' is not defined. micro-monty does not support eval()","category":"missing builtin"}
@@ -92,7 +92,7 @@
 {"file":"bytes__methods.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__negative_count.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__ops.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"bytes__percent_format.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
+{"file":"bytes__percent_format.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: TypeError: unsupported operand type(s) for %: 'bytes' and 'bytes'","category":"unexpected TypeError"}
 {"file":"bytes__startswith_str_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"call_object.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"chain_comparison__all.py","tags":["cpython"],"status":"pass","reason":""}
@@ -439,10 +439,10 @@
 {"file":"match__error_repeated_attr.py","tags":["cpython"],"status":"fail","reason":"traceback line 2: expected …tch__error_repeated_attr.py\", line 6, got …tch__error_repeated_attr.py\", line 5","category":"does not support match statements"}
 {"file":"match__error_wildcard_unreachable.py","tags":["cpython"],"status":"fail","reason":"traceback line 2: expected …ror_wildcard_unreachable.py\", line 2, got …ror_wildcard_unreachable.py\", line 1","category":"does not support match statements"}
 {"file":"math__acos_domain_error.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"math__acosh_domain_error.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"math__aggregates.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"math__acosh_domain_error.py","tags":["cpython"],"status":"fail","reason":"traceback line 4: expected ~~~~~~~~~~~~~~~, got ~~~~~~~~~~","category":"wrong traceback"}
+{"file":"math__aggregates.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AttributeError: module 'math' has no attribute 'dist'","category":"unexpected AttributeError"}
 {"file":"math__asin_domain_error.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"math__atanh_domain_error.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"math__atanh_domain_error.py","tags":["cpython"],"status":"fail","reason":"traceback line 4: expected ~~~~~~~~~~~~~, got ~~~~~~~~~~","category":"wrong traceback"}
 {"file":"math__cos_inf_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"math__cosh_overflow_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"math__exp_overflow_error.py","tags":["cpython"],"status":"pass","reason":""}
@@ -452,14 +452,14 @@
 {"file":"math__floor_nan_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"math__floor_str_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"math__fmod_inf_error.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"math__gamma_neg_int_error.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"math__gamma_neg_int_error.py","tags":["cpython"],"status":"fail","reason":"traceback line 4: expected ~~~~~~~~~~~~~, got ~~~~~~~~~~","category":"wrong traceback"}
 {"file":"math__gcd_float_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"math__isqrt_negative_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"math__ldexp_overflow_error.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"math__log1p_domain_error.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"math__log1p_domain_error.py","tags":["cpython"],"status":"fail","reason":"traceback line 4: expected ~~~~~~~~~~~~~~, got ~~~~~~~~~~","category":"wrong traceback"}
 {"file":"math__log_base1_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"math__log_zero_error.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"math__module.py","tags":["cpython"],"status":"pass","reason":""}
+{"file":"math__module.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AttributeError: module 'math' has no attribute 'cbrt'","category":"unexpected AttributeError"}
 {"file":"math__pow_domain_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"math__sin_inf_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"math__sqrt_negative_error.py","tags":["cpython"],"status":"pass","reason":""}

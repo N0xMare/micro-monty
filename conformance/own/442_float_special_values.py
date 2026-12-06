@@ -17,9 +17,8 @@ for f in (lambda: 0.0 ** -1, lambda: (-0.0) ** -3, lambda: (-0.0) ** -2):
         print(f())
     except ZeroDivisionError as e:
         print(e)
-print(math.log(5e-324), math.log(1e-310), math.log2(1e-310), math.log10(5e-324), math.log1p(1e-310),
-      math.log1p(-0.5), math.log1p(1e-17))
-print(math.log(1.0000000000000002), math.log(0.9999999999999999), math.log1p(2**-30), math.log1p(-2**-30))
+print(math.log(5e-324), math.log(1e-310), math.log2(1e-310), math.log10(5e-324))
+print(math.log(1.0000000000000002), math.log(0.9999999999999999))
 for f in (lambda: 1.5 + 'a', lambda: 1.5 @ 2.0, lambda: 1.5 | 1, lambda: 1.5 << 1, lambda: divmod(1.5, 'x'),
           lambda: 1.5 ** 'x'):
     try:

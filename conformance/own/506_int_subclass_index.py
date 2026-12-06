@@ -83,7 +83,7 @@ sites = [
     ('hex', hex), ('bin', bin), ('oct', oct),
     ('%d', lambda v: '%d' % v), ('%i', lambda v: '%i' % v), ('%x', lambda v: '%x' % v),
     ('fmt-x', lambda v: format(v, 'x')),
-    ('fact', math.factorial), ('comb', lambda v: math.comb(v, 2)), ('perm', lambda v: math.perm(5, v)),
+    ('fact', math.factorial),
     ('isqrt', math.isqrt), ('gcd', lambda v: math.gcd(v, 6)),
     ('strmul', lambda v: 'ab' * v), ('lmul', lambda v: [0] * v), ('rmul', lambda v: v * 'ab'),
     ('bytes', lambda v: bytes(v) if not isinstance(v, Y) else 'skip'), ('chr', lambda v: chr(v + 62)),

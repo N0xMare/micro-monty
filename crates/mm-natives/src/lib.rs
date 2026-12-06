@@ -92,20 +92,8 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
     patch(
         &mut funcs,
         &mut seen,
-        mm_engine::native_index(None, Some("math"), "expm1"),
-        math::m_expm1,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
         mm_engine::native_index(None, Some("math"), "atan"),
         math::m_atan,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "sinh"),
-        math::m_sinh,
     );
     patch(
         &mut funcs,
@@ -116,32 +104,8 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
     patch(
         &mut funcs,
         &mut seen,
-        mm_engine::native_index(None, Some("math"), "tanh"),
-        math::m_tanh,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "asinh"),
-        math::m_asinh,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "erf"),
-        math::m_erf,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
         mm_engine::native_index(None, Some("math"), "erfc"),
         math::m_erfc,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "cbrt"),
-        math::m_cbrt,
     );
     patch(
         &mut funcs,
@@ -200,18 +164,6 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
     patch(
         &mut funcs,
         &mut seen,
-        mm_engine::native_index(None, Some("math"), "acosh"),
-        math::m_acosh,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "atanh"),
-        math::m_atanh,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
         mm_engine::native_index(None, Some("math"), "sqrt"),
         math::m_sqrt,
     );
@@ -226,12 +178,6 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
         &mut seen,
         mm_engine::native_index(None, Some("math"), "log10"),
         math::m_log10,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "log1p"),
-        math::m_log1p,
     );
     patch(
         &mut funcs,
@@ -284,20 +230,8 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
     patch(
         &mut funcs,
         &mut seen,
-        mm_engine::native_index(None, Some("math"), "gamma"),
-        math::m_gamma,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
         mm_engine::native_index(None, Some("math"), "lgamma"),
         math::m_lgamma,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "ulp"),
-        math::m_ulp,
     );
     patch(
         &mut funcs,
@@ -332,20 +266,8 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
     patch(
         &mut funcs,
         &mut seen,
-        mm_engine::native_index(None, Some("math"), "remainder"),
-        math::m_remainder,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
         mm_engine::native_index(None, Some("math"), "copysign"),
         math::m_copysign,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "fma"),
-        math::m_fma,
     );
     patch(
         &mut funcs,
@@ -356,26 +278,8 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
     patch(
         &mut funcs,
         &mut seen,
-        mm_engine::native_index(None, Some("math"), "nextafter"),
-        math::m_nextafter,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "comb"),
-        math::m_comb,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
         mm_engine::native_index(None, Some("math"), "log"),
         math::m_log,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "perm"),
-        math::m_perm,
     );
     patch(
         &mut funcs,
@@ -412,12 +316,6 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
         &mut seen,
         mm_engine::native_index(None, Some("math"), "hypot"),
         math::m_hypot,
-    );
-    patch(
-        &mut funcs,
-        &mut seen,
-        mm_engine::native_index(None, Some("math"), "dist"),
-        math::m_dist,
     );
     patch(
         &mut funcs,

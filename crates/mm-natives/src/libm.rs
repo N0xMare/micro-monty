@@ -8,16 +8,10 @@
 //! - fdlibm (Sun Microsystems, freely redistributable): `log_fd`
 //!   (`e_log.c`), `rem_pio2` (`e_rem_pio2.c`, medium range), `atan_fd`
 //!   (`s_atan.c`), `atan2` (`e_atan2.c`), `asin_fd`/`acos_fd`/`rpq`
-//!   (`e_asin.c`, `e_acos.c`), `erf`/`erfc`/`erf_pp`/`erf_pq`/`erf_tail`
-//!   (`s_erf.c`), `log10` (`e_log10.c`), `expm1` (`s_expm1.c`), `log1p`
-//!   (`s_log1p.c`), `sinh`/`cosh`/`tanh` (`e_sinh.c`, `e_cosh.c`,
-//!   `s_tanh.c`), `asinh`/`acosh`/`atanh` (`s_asinh.c`, `e_acosh.c`,
-//!   `e_atanh.c`).
-//! - FreeBSD msun (fdlibm licence; optimized by Bruce D. Evans): `cbrt`
-//!   (`s_cbrt.c`).
+//!   (`e_asin.c`, `e_acos.c`), `erfc`/`erf_pp`/`erf_pq`/`erf_tail`
+//!   (`s_erf.c`), `log10` (`e_log10.c`), `cosh` (`e_cosh.c`).
 //! - CPython `Modules/mathmodule.c` (PSF licence): `sinpi` (`m_sinpi`),
-//!   `lanczos_sum`, `gamma` (`m_tgamma`), `lgamma` (`m_lgamma`),
-//!   `vector_norm`.
+//!   `lanczos_sum`, `lgamma` (`m_lgamma`).
 //! - Textbook algorithms written here: `two_sum` (Knuth), `quick_two_sum`,
 //!   `two_prod` (Dekker/Veltkamp splitting), the `Dd` double-double
 //!   arithmetic, `exp_dd`/`exp`, `log_dd`/`log`/`log2` (Newton on `exp`),
@@ -444,7 +438,6 @@ fn sinpi(x: f64) -> f64 {
 }
 
 const LANCZOS_G: f64 = 6.024_680_040_776_729_583_740_234_375;
-const LANCZOS_G_MINUS_HALF: f64 = 5.524_680_040_776_729_583_740_234_375;
 const LANCZOS_NUM: [f64; 13] = [
     23_531_376_880.410_759_688_572_007_674_451_636_754_734_846_804_940,
     42_919_803_642.649_098_768_957_899_047_001_988_850_926_355_848_959,
@@ -492,77 +485,6 @@ fn lanczos_sum(x: f64) -> f64 {
     num / den
 }
 
-/// `Gamma(x)` for valid `x` (CPython's `m_tgamma`); `None` for a domain
-/// error, infinity for overflow.
-pub(crate) fn gamma(x: f64) -> Option<f64> {
-    if !x.is_finite() {
-        if x.is_nan() || x > 0.0 {
-            return Some(x);
-        }
-        return None;
-    }
-    if x == 0.0 {
-        return None;
-    }
-    if x == mm_engine::ops::floor(x) {
-        if x < 0.0 {
-            return None;
-        }
-        if x <= 23.0 {
-            let mut f = 1.0;
-            let mut k = 2.0;
-            while k < x {
-                f *= k;
-                k += 1.0;
-            }
-            return Some(f);
-        }
-    }
-    let absx = fabs(x);
-    if absx < 1e-20 {
-        return Some(1.0 / x);
-    }
-    if absx > 200.0 {
-        if x < 0.0 {
-            return Some(0.0 / sinpi(x));
-        }
-        return Some(f64::INFINITY);
-    }
-    let y = absx + LANCZOS_G_MINUS_HALF;
-    let z = if absx > LANCZOS_G_MINUS_HALF {
-        let q = y - absx;
-        q - LANCZOS_G_MINUS_HALF
-    } else {
-        let q = y - LANCZOS_G_MINUS_HALF;
-        q - absx
-    };
-    let z = z * LANCZOS_G / y;
-    let r = if x < 0.0 {
-        let mut r = -PI / sinpi(absx) / absx * exp(y) / lanczos_sum(absx);
-        r -= z * r;
-        if absx < 140.0 {
-            r /= pow(y, absx - 0.5);
-        } else {
-            let sp = pow(y, absx / 2.0 - 0.25);
-            r /= sp;
-            r /= sp;
-        }
-        r
-    } else {
-        let mut r = lanczos_sum(absx) / exp(y);
-        r += z * r;
-        if absx < 140.0 {
-            r *= pow(y, absx - 0.5);
-        } else {
-            let sp = pow(y, absx / 2.0 - 0.25);
-            r *= sp;
-            r *= sp;
-        }
-        r
-    };
-    Some(r)
-}
-
 /// `log|Gamma(x)|` (CPython's `m_lgamma`); `None` for a domain error.
 pub(crate) fn lgamma(x: f64) -> Option<f64> {
     const LOGPI: f64 = 1.144_729_885_849_400_174_143_427_351_353_058_711_647;
@@ -588,8 +510,6 @@ pub(crate) fn lgamma(x: f64) -> Option<f64> {
 }
 
 const E_ERX: f64 = 8.45062911510467529297e-01;
-const E_EFX: f64 = 1.28379167095512586316e-01;
-const E_EFX8: f64 = 1.02703333676410069053e+00;
 const E_PP0: f64 = 1.28379167095512558561e-01;
 const E_PP1: f64 = -3.25042107247001499370e-01;
 const E_PP2: f64 = -2.84817495755985104766e-02;
@@ -682,38 +602,6 @@ fn erf_tail(ax: f64, ix: u32, cut: u32) -> f64 {
     };
     let z = with_lo(ax, 0);
     exp(-z * z - 0.5625) * exp((z - ax) * (z + ax) + r / ss)
-}
-
-/// `erf` (fdlibm `s_erf.c`).
-pub(crate) fn erf(x: f64) -> f64 {
-    let hx = hi(x);
-    let ix = hx & 0x7fff_ffff;
-    let neg = hx >> 31 == 1;
-    if ix >= 0x7ff0_0000 {
-        if x.is_nan() {
-            return x;
-        }
-        return if neg { -1.0 } else { 1.0 };
-    }
-    if ix < 0x3feb_0000 {
-        if ix < 0x3e30_0000 {
-            if ix < 0x0080_0000 {
-                return 0.125 * (8.0 * x + E_EFX8 * x);
-            }
-            return x + E_EFX * x;
-        }
-        return x + x * erf_pp(x * x);
-    }
-    if ix < 0x3ff4_0000 {
-        let (p, q) = erf_pq(fabs(x) - 1.0);
-        return if neg { -E_ERX - p / q } else { E_ERX + p / q };
-    }
-    if ix >= 0x4018_0000 {
-        return if neg { -1.0 } else { 1.0 };
-    }
-    let ax = fabs(x);
-    let r = erf_tail(ax, ix, 0x4006_DB6E);
-    if neg { r / ax - 1.0 } else { 1.0 - r / ax }
 }
 
 /// `erfc` (fdlibm `s_erf.c`).
@@ -1257,42 +1145,6 @@ pub(crate) fn acos(x: f64) -> f64 {
     Dd::from(y0).add(c.sub(Dd::from(x)).div(s)).round()
 }
 
-/// Cube root (FreeBSD msun `s_cbrt.c`, fdlibm as optimized by Bruce D.
-/// Evans; the same algorithm as musl's `cbrt.c`): a 5-bit estimate from the
-/// exponent, a polynomial to 23 bits, then one Newton step (< 0.667 ulp).
-pub(crate) fn cbrt(x: f64) -> f64 {
-    const B1: u32 = 715_094_163; // (1023 - 1023/3 - 0.03306235651) * 2**20
-    const B2: u32 = 696_219_795; // (1023 - 1023/3 - 54/3 - 0.03306235651) * 2**20
-    const P0: f64 = 1.87595182427177009643;
-    const P1: f64 = -1.88497979543377169875;
-    const P2: f64 = 1.621429720105354466140;
-    const P3: f64 = -0.758397934778766047437;
-    const P4: f64 = 0.145996192886612446982;
-    let mut hx = hi(x);
-    let sign = hx & 0x8000_0000;
-    hx ^= sign;
-    if hx >= 0x7ff0_0000 {
-        return x + x;
-    }
-    let mut t = if hx < 0x0010_0000 {
-        if hx | lo(x) == 0 {
-            return x;
-        }
-        let t = x * 18_014_398_509_481_984.0; // 2**54
-        f64::from_bits(u64::from(sign | ((hi(t) & 0x7fff_ffff) / 3 + B2)) << 32)
-    } else {
-        f64::from_bits(u64::from(sign | (hx / 3 + B1)) << 32)
-    };
-    let r = (t * t) * (t / x);
-    t *= (P0 + r * (P1 + r * P2)) + ((r * r) * r) * (P3 + r * P4);
-    t = f64::from_bits((t.to_bits() + 0x8000_0000) & 0xffff_ffff_c000_0000);
-    let s = t * t;
-    let r = x / s;
-    let w = t + t;
-    let r = (r - t) / (w + r);
-    t + t * r
-}
-
 // ----------------------------------------------- fdlibm functions
 
 /// `log10` (fdlibm `e_log10.c` on top of the correctly rounded `log`).
@@ -1320,220 +1172,6 @@ pub(crate) fn log10(x: f64) -> f64 {
     z + y * LOG10_2HI
 }
 
-/// `e^x - 1` (fdlibm `s_expm1.c`).
-pub(crate) fn expm1(x: f64) -> f64 {
-    const Q1: f64 = -3.333_333_333_333_313_164_28e-02;
-    const Q2: f64 = 1.587_301_587_254_814_601_65e-03;
-    const Q3: f64 = -7.936_507_578_674_879_424_73e-05;
-    const Q4: f64 = 4.008_217_827_329_362_395_52e-06;
-    const Q5: f64 = -2.010_992_181_836_243_713_26e-07;
-    const INVLN2: f64 = 1.442_695_040_888_963_387_00e+00;
-    let mut hx = hi(x);
-    let neg = hx & 0x8000_0000 != 0;
-    hx &= 0x7fff_ffff;
-    if hx >= 0x4043_687A {
-        if hx >= 0x4086_2E42 {
-            if x.is_nan() {
-                return x;
-            }
-            if x.is_infinite() {
-                return if neg { -1.0 } else { x };
-            }
-            if x > 7.097_827_128_933_839_730_96e+02 {
-                return f64::INFINITY;
-            }
-        }
-        if neg {
-            return -1.0;
-        }
-    }
-    let (xr, c, k): (f64, f64, i32);
-    if hx > 0x3fd6_2e42 {
-        let (hi_, lo_);
-        if hx < 0x3FF0_A2B2 {
-            if neg {
-                hi_ = x + LN2_HI;
-                lo_ = -LN2_LO;
-                k = -1;
-            } else {
-                hi_ = x - LN2_HI;
-                lo_ = LN2_LO;
-                k = 1;
-            }
-        } else {
-            k = (INVLN2 * x + if neg { -0.5 } else { 0.5 }) as i32;
-            let t = f64::from(k);
-            hi_ = x - t * LN2_HI;
-            lo_ = t * LN2_LO;
-        }
-        xr = hi_ - lo_;
-        c = (hi_ - xr) - lo_;
-    } else if hx < 0x3c90_0000 {
-        return x;
-    } else {
-        xr = x;
-        c = 0.0;
-        k = 0;
-    }
-    let hfx = 0.5 * xr;
-    let hxs = xr * hfx;
-    let r1 = 1.0 + hxs * (Q1 + hxs * (Q2 + hxs * (Q3 + hxs * (Q4 + hxs * Q5))));
-    let t = 3.0 - r1 * hfx;
-    let mut e = hxs * ((r1 - t) / (6.0 - xr * t));
-    if k == 0 {
-        return xr - (xr * e - hxs);
-    }
-    e = xr * (e - c) - c;
-    e -= hxs;
-    if k == -1 {
-        return 0.5 * (xr - e) - 0.5;
-    }
-    if k == 1 {
-        if xr < -0.25 {
-            return -2.0 * (e - (xr + 0.5));
-        }
-        return 1.0 + 2.0 * (xr - e);
-    }
-    let add_exp = |y: f64| with_hi(y, hi(y).wrapping_add((k << 20) as u32));
-    if k <= -2 || k > 56 {
-        let y = 1.0 - (e - xr);
-        let y = if k == 1024 {
-            add_exp(y * 0.5) * 2.0
-        } else {
-            add_exp(y)
-        };
-        return y - 1.0;
-    }
-    if k < 20 {
-        let t = f64::from_bits(u64::from(0x3ff0_0000u32 - (0x20_0000u32 >> k)) << 32);
-        let y = t - (e - xr);
-        add_exp(y)
-    } else {
-        let t = f64::from_bits(u64::from((0x3ffu32 - k as u32) << 20) << 32);
-        let mut y = xr - (e + t);
-        y += 1.0;
-        add_exp(y)
-    }
-}
-
-/// `log(1 + x)` (fdlibm `s_log1p.c`).
-pub(crate) fn log1p(x: f64) -> f64 {
-    const LP: [f64; 7] = [
-        6.666_666_666_666_735_130e-01,
-        3.999_999_999_940_941_908e-01,
-        2.857_142_874_366_239_149e-01,
-        2.222_219_843_214_978_396e-01,
-        1.818_357_216_161_805_012e-01,
-        1.531_383_769_920_937_332e-01,
-        1.479_819_860_511_658_591e-01,
-    ];
-    let hx = hi(x) as i32;
-    let ax = hx & 0x7fff_ffff;
-    let mut k = 1;
-    let mut f = 0.0;
-    let mut hu: i32 = 0;
-    let mut c = 0.0;
-    if hx < 0x3FDA_827A {
-        if ax >= 0x3ff0_0000 {
-            if x == -1.0 {
-                return f64::NEG_INFINITY;
-            }
-            return f64::NAN;
-        }
-        if ax < 0x3e20_0000 {
-            if ax < 0x3c90_0000 {
-                return x;
-            }
-            return x - x * x * 0.5;
-        }
-        if hx > 0 || hx <= 0xbfd2_bec3_u32 as i32 {
-            k = 0;
-            f = x;
-            hu = 1;
-        }
-    }
-    if hx >= 0x7ff0_0000 {
-        return x + x;
-    }
-    if k != 0 {
-        let mut u;
-        if hx < 0x4340_0000 {
-            u = 1.0 + x;
-            hu = hi(u) as i32;
-            k = (hu >> 20) - 1023;
-            c = if k > 0 { 1.0 - (u - x) } else { x - (u - 1.0) };
-            c /= u;
-        } else {
-            u = x;
-            hu = hi(u) as i32;
-            k = (hu >> 20) - 1023;
-            c = 0.0;
-        }
-        hu &= 0x000f_ffff;
-        if hu < 0x6a09e {
-            u = with_hi(u, (hu | 0x3ff0_0000) as u32);
-        } else {
-            k += 1;
-            u = with_hi(u, (hu | 0x3fe0_0000) as u32);
-            hu = (0x0010_0000 - hu) >> 2;
-        }
-        f = u - 1.0;
-    }
-    let hfsq = 0.5 * f * f;
-    let dk = f64::from(k);
-    if hu == 0 {
-        if f == 0.0 {
-            if k == 0 {
-                return 0.0;
-            }
-            c += dk * LN2_LO;
-            return dk * LN2_HI + c;
-        }
-        let r = hfsq * (1.0 - 0.666_666_666_666_666_66 * f);
-        if k == 0 {
-            return f - r;
-        }
-        return dk * LN2_HI - ((r - (dk * LN2_LO + c)) - f);
-    }
-    let s = f / (2.0 + f);
-    let z = s * s;
-    let r = z
-        * (LP[0] + z * (LP[1] + z * (LP[2] + z * (LP[3] + z * (LP[4] + z * (LP[5] + z * LP[6]))))));
-    if k == 0 {
-        return f - (hfsq - s * (hfsq + r));
-    }
-    dk * LN2_HI - ((hfsq - (s * (hfsq + r) + (dk * LN2_LO + c))) - f)
-}
-
-/// `sinh` (fdlibm `e_sinh.c`).
-pub(crate) fn sinh(x: f64) -> f64 {
-    let jx = hi(x) as i32;
-    let ix = jx & 0x7fff_ffff;
-    if ix >= 0x7ff0_0000 {
-        return x + x;
-    }
-    let h = if jx < 0 { -0.5 } else { 0.5 };
-    if ix < 0x4036_0000 {
-        if ix < 0x3e30_0000 {
-            return x;
-        }
-        let t = expm1(fabs(x));
-        if ix < 0x3ff0_0000 {
-            return h * (2.0 * t - t * t / (t + 1.0));
-        }
-        return h * (t + t / (t + 1.0));
-    }
-    if ix < 0x4086_2E42 {
-        return h * exp(fabs(x));
-    }
-    if fabs(x) <= 7.104_758_600_739_439e2 {
-        let w = exp(0.5 * fabs(x));
-        let t = h * w;
-        return t * w;
-    }
-    x * f64::INFINITY
-}
-
 /// `cosh` (fdlibm `e_cosh.c`).
 pub(crate) fn cosh(x: f64) -> f64 {
     let ix = (hi(x) & 0x7fff_ffff) as i32;
@@ -1541,11 +1179,11 @@ pub(crate) fn cosh(x: f64) -> f64 {
         return x * x;
     }
     if ix < 0x3fd6_2e43 {
-        let t = expm1(fabs(x));
-        let w = 1.0 + t;
         if ix < 0x3c80_0000 {
-            return w;
+            return 1.0;
         }
+        let w = exp(fabs(x));
+        let t = w - 1.0;
         return 1.0 + (t * t) / (w + w);
     }
     if ix < 0x4036_0000 {
@@ -1561,91 +1199,4 @@ pub(crate) fn cosh(x: f64) -> f64 {
         return t * w;
     }
     f64::INFINITY
-}
-
-/// `tanh` (fdlibm `s_tanh.c`).
-pub(crate) fn tanh(x: f64) -> f64 {
-    let jx = hi(x) as i32;
-    let ix = jx & 0x7fff_ffff;
-    if ix >= 0x7ff0_0000 {
-        return if jx >= 0 {
-            1.0 / x + 1.0
-        } else {
-            1.0 / x - 1.0
-        };
-    }
-    let z = if ix < 0x4036_0000 {
-        if ix < 0x3c80_0000 {
-            return x * (1.0 + x);
-        }
-        if ix >= 0x3ff0_0000 {
-            let t = expm1(2.0 * fabs(x));
-            1.0 - 2.0 / (t + 2.0)
-        } else {
-            let t = expm1(-2.0 * fabs(x));
-            -t / (t + 2.0)
-        }
-    } else {
-        1.0
-    };
-    if jx >= 0 { z } else { -z }
-}
-
-const LN2: f64 = 6.931_471_805_599_452_862_27e-01;
-
-/// `asinh` (fdlibm `s_asinh.c`).
-pub(crate) fn asinh(x: f64) -> f64 {
-    let hx = hi(x) as i32;
-    let ix = hx & 0x7fff_ffff;
-    if ix >= 0x7ff0_0000 {
-        return x + x;
-    }
-    if ix < 0x3e30_0000 {
-        return x;
-    }
-    let w = if ix > 0x41b0_0000 {
-        log(fabs(x)) + LN2
-    } else if ix > 0x4000_0000 {
-        let t = fabs(x);
-        log(2.0 * t + 1.0 / (mm_engine::ops::sqrt(x * x + 1.0) + t))
-    } else {
-        let t = x * x;
-        log1p(fabs(x) + t / (1.0 + mm_engine::ops::sqrt(1.0 + t)))
-    };
-    if hx > 0 { w } else { -w }
-}
-
-/// `acosh` for `x >= 1` (fdlibm `e_acosh.c`).
-pub(crate) fn acosh(x: f64) -> f64 {
-    let hx = hi(x) as i32;
-    if hx >= 0x41b0_0000 {
-        if hx >= 0x7ff0_0000 {
-            return x + x;
-        }
-        return log(x) + LN2;
-    }
-    if x == 1.0 {
-        return 0.0;
-    }
-    if hx > 0x4000_0000 {
-        let t = x * x;
-        return log(2.0 * x - 1.0 / (x + mm_engine::ops::sqrt(t - 1.0)));
-    }
-    let t = x - 1.0;
-    log1p(t + mm_engine::ops::sqrt(2.0 * t + t * t))
-}
-
-/// `atanh` for `|x| < 1` (fdlibm `e_atanh.c`).
-pub(crate) fn atanh(x: f64) -> f64 {
-    let ax = fabs(x);
-    if ax < 3.725_290_298_461_914e-9 {
-        return x;
-    }
-    let t = if ax < 0.5 {
-        let t = ax + ax;
-        0.5 * log1p(t + t * ax / (1.0 - ax))
-    } else {
-        0.5 * log1p((ax + ax) / (1.0 - ax))
-    };
-    if x >= 0.0 { t } else { -t }
 }

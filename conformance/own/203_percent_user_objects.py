@@ -40,10 +40,10 @@ class Bad:
 
 
 print('%s %r %a %d %x %c %f %.1f %s' % (S(), S(), S(), I(), I(), I(), F(), I(), [S()]))
-print('%d' % N(), '%(ab)s|%(c)r' % M(), b'%s %b %a %c' % (B(), B(), S(), I()))
+print('%d' % N(), '%(ab)s|%(c)r' % M())
 print('%-6s|%6r|%-*d|%0*.*f' % (S(), S(), 4, I(), 8, 2, F()))
 print('%s and %s' % ({'k': S()}, (S(),)), '%(x)s' % {'x': S()})
-for t, a in [('%x', N()), ('%c', F()), (b'%s', S()), ('%f', N()), (b'%s', Bad()),
+for t, a in [('%x', N()), ('%c', F()), ('%f', N()),
              ('%(a)s', M()), ('%s %s', S()), ('%d', S())]:
     try:
         print(t % a)
@@ -52,6 +52,3 @@ for t, a in [('%x', N()), ('%c', F()), (b'%s', S()), ('%f', N()), (b'%s', Bad())
 x = 'abc %s %s'
 x %= (S(), 5)
 print(x)
-y = b'%c%c'
-y %= (I(), 66)
-print(y)

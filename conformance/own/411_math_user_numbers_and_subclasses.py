@@ -19,7 +19,7 @@ for f in (lambda: math.prod([2, Bad()]), lambda: math.sumprod([1, Bad()], [1, 2]
 class FloatLike:
     def __init__(self, v): self.v = v
     def __float__(self): return self.v
-print(math.dist((FloatLike(14.), 1), (2, -4)), math.dist([F(3), 0], [0, F(4)]))
+print(math.hypot(FloatLike(3.0), 4), math.hypot(F(3), F(4)))
 print(statistics.geometric_mean([F(1), F(4)]), statistics.linear_regression([F(1), F(2), F(3)], [F(2), F(4), F(7)]))
 print(statistics.correlation([F(1), F(2), F(3)], [F(2), F(4), F(7)]))
 try: math.prod([1, 'a', 2])
@@ -27,14 +27,14 @@ except TypeError as e: print(e)
 print(math.prod(['ab', 3]))
 
 # int and float subclasses without their own __index__/__float__ are their
-# value: comb/perm/isqrt took only exact ints, isinf/floor only floats.
+# value: isqrt took only exact ints, isinf/floor only floats.
 import enum
 class I(int): pass
 class Fl(float): pass
 class Size(enum.IntEnum):
     N = 6
-print(math.comb(I(5), I(2)), math.perm(I(5), 2), math.isqrt(I(17)), math.factorial(I(4)),
-      math.gcd(I(4), 6), math.comb(Size.N, 2), math.isqrt(Size.N))
+print(math.isqrt(I(17)), math.factorial(I(4)),
+      math.gcd(I(4), 6), math.isqrt(Size.N))
 x = Fl(2.5)
 print(math.isinf(x), math.floor(x), math.sqrt(Fl(6.25)), math.isnan(Fl('nan')), math.isfinite(x),
       math.log2(I(8)), math.exp(Fl(0)))

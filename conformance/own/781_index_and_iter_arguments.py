@@ -21,7 +21,7 @@ assert chr(o) == '\x02' and [1, 2, 3].pop(o) == 3
 assert 'abc'.zfill(o) == 'abc' and 'a'.ljust(o, '*') == 'a*'
 assert 'a b c d'.split(' ', o) == ['a', 'b', 'c d']
 assert round(1.555, o) == 1.55 and (5).to_bytes(o, 'big') == b'\x00\x05'
-assert math.factorial(o) == 2 and math.comb(o, 1) == 2 and math.isqrt(o) == 1
+assert math.factorial(o) == 2 and math.isqrt(o) == 1
 xs = [1, 2, 3]
 xs.insert(o, 9)
 assert xs == [1, 2, 9, 3]

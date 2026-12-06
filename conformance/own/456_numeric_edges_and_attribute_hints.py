@@ -4,7 +4,6 @@
 # attribute hints per builtin type.
 import math, re
 print(math.log(5e-324), math.log2(5e-324), math.log10(5e-324), math.log(2.2250738585072014e-308 / 3))
-print([math.log1p(x) for x in (1e-5, 0.2, -0.2, 0.4, 0.41, -0.29, 1e-10, 0.7)])
 print(OSError.__str__(OSError(2, 'x')), OSError.__str__(OSError(2, 'x', 'f')))
 e = ValueError()
 e.__cause__ = KeyError('k')

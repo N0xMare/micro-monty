@@ -891,7 +891,7 @@ def _op_binop(a, b, op, inplace):
         out = ua if inplace else _dict((ua,), _MISSING)
         _dict_fill(out, ub)
         return a if inplace else out
-    if op == 5 and (tu is str or tu is bytes):
+    if op == 5 and tu is str:
         # The format's value; the right operand as given (a str subclass's
         # `__str__`, a mapping's `__getitem__`).
         return _percent(ua, b)
@@ -992,8 +992,6 @@ def _percent(fmt, args):
             x = repr(v)
         elif c == 'a':
             x = ascii(v)
-        elif c == 'b':
-            x = _call_bytes(type(v).__bytes__, v)
         elif c == 'i':
             # PyNumber_Long: `__int__` before `__index__`.
             x = int(v)
@@ -1382,7 +1380,7 @@ def _mreal(x):
     return float(_index(x)) if _has_index(x) else x
 
 
-_MATH_INTS = ('math.factorial', 'math.gcd', 'math.lcm', 'math.isqrt', 'math.comb', 'math.perm')
+_MATH_INTS = ('math.factorial', 'math.gcd', 'math.lcm', 'math.isqrt')
 
 
 def _call_bytes(f, x):
@@ -1439,23 +1437,6 @@ def _mcall(f, args, kw):
         if next(q, _MISSING) is not _MISSING:
             raise ValueError('Inputs are not the same length')
         return f(ps, qs) if total is _MISSING else total
-    if name == 'math.dist':
-        # CPython's order: p[i], then q[i], up to the first that is not a
-        # real number, which the native then raises for.
-        p = tuple(args[0])
-        q = tuple(args[1])
-        if len(p) != len(q):
-            return f(p, q)
-        ps = []
-        qs = []
-        for i in range(len(p)):
-            x = _mreal(p[i])
-            y = _mreal(q[i]) if type(x) in (int, bool, float) else 0.0
-            ps.append(x)
-            qs.append(y)
-            if type(x) not in (int, bool, float) or type(y) not in (int, bool, float):
-                break
-        return f(ps, qs)
     if (name == 'math.gcd' or name == 'math.lcm') and len(args) > 2:
         # Pairwise, as CPython's loop: each pair a native call, with its
         # own estimate and step.
@@ -2123,7 +2104,7 @@ _DIR_EXTRA = {
     'str': '__add__ __format__ __getattribute__ __getnewargs__ __mod__ __mul__ '
     '__rmod__ __rmul__ __sizeof__',
     'bytes': '__add__ __buffer__ __bytes__ __getattribute__ __getnewargs__ '
-    '__mod__ __mul__ __rmod__ __rmul__',
+    '__mul__ __rmul__',
     'tuple': '__add__ __class_getitem__ __getattribute__ __getnewargs__ '
     '__mul__ __rmul__',
     'list': '__add__ __class_getitem__ __getattribute__ __iadd__ __imul__ '

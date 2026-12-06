@@ -104,7 +104,7 @@ const LIBM_CASES: &[&str] = &[
     "456_numeric_edges_and_attribute_hints.py",
     "458_number_specials_and_reordering.py",
 ];
-const LIBM_PROBE: &str = "import math\nprint(math.asinh(0.1), math.atanh(-0.5))\n";
+const LIBM_PROBE: &str = "import math\nprint(math.cosh(10.0), math.erfc(3.0))\n";
 
 /// Why this host's libm is not the oracle for [`LIBM_CASES`], if it is not.
 fn libm_differs(py: &Path) -> Option<String> {

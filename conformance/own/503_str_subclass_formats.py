@@ -66,20 +66,6 @@ for f in (lambda: '%(a)s' % D(a=1), lambda: '%s-%s' % TS((1, 2)), lambda: '%s' %
           lambda: 'x' % G('g'), lambda: 'q' * 600_000 % TS((1,))):
     print(attempt(f))
 
-
-class B(bytes):
-    def __bytes__(self):
-        return b'BYT'
-
-
-class P:
-    def __bytes__(self):
-        return b'PB'
-
-
-print(b'%b' % (B(b'q'),), b'%s' % (B(b'q'),), b'%b' % B(b'q'), b'%b|%b' % (P(), B(b'r')))
-print(b'%r' % B(b'q'), attempt(lambda: b'%b' % (T('z'),)))
-
 for n in (10, 600_000):
     t = T('a' * n)
     e = 'a' * n
@@ -206,9 +192,8 @@ def t(f):
 for fmt in ('%d', '%i', '%u', '%x', '%X', '%o', '%c', '%f', '%.1f', '%g', '%e'):
     for v in (I3(5), Fl(2.5), FI(2.5), II(65), X(), Xi(), Xf(), SI('z'), E.W, I(66)):
         rows.append('%s %s %s %s %s' % (fmt, type(v).__name__, t(lambda: fmt % v), t(lambda: fmt % (v,)), t(lambda: ('%(a)' + fmt[1:]) % {'a': v})))
-        rows.append('  b %s' % t(lambda: fmt.encode() % (v,)))
 for f in (lambda: '%*d' % (I(4), 5), lambda: '%*d' % (E.W, 5), lambda: '%.*f' % (I(2), 1.5), lambda: '%-*d|' % (I(4), 5),
-          lambda: '%*s|' % (I(3), 'a'), lambda: b'%*d' % (I(4), 5), lambda: b'%.*f' % (E.W, 1.5), lambda: '%*d' % I(3),
+          lambda: '%*s|' % (I(3), 'a'), lambda: '%*d' % I(3),
           lambda: '%*d' % (Xi(), 5), lambda: '%.*f' % (2.0, 1.5), lambda: '%*d' % 3):
     rows.append(t(f))
 y = '%d|%f'
@@ -219,7 +204,7 @@ z %= I3(5)
 rows.append(z)
 class BI(bytes):
     def __index__(self): return 67
-rows.append(' '.join([t(lambda: b'%c' % (BI(b'q'),)), t(lambda: b'%c' % BI(b'q')), t(lambda: '%c' % (SI('z'),)),
+rows.append(' '.join([t(lambda: '%c' % (SI('z'),)),
                       t(lambda: '%c' % (BI(b'q'),))]))
 print('\n'.join(rows))
 

@@ -69,12 +69,8 @@ ys = [float(i % 13) for i in range(300_000)]
 ns = [i % 13 for i in range(300_000)]
 print(math.sumprod(xs[:300_000], ys), math.sumprod(ns, ns), math.sumprod(ns, ys))
 print(math.sumprod(ns + [Fraction(1, 2)], ns + [3]))
-print(math.dist(xs[:200_000], ys[:200_000]), math.hypot(*xs[:200_000]))
-print(math.dist([5e-324] * 300_000, [0.0] * 300_000), math.hypot(*([1e-310] * 300_000)))
-try:
-    math.dist(xs, ys)
-except ValueError as e:
-    print('ValueError', e)
+print(math.hypot(*xs[:200_000]))
+print(math.hypot(*([1e-310] * 300_000)))
 
 # `float.fromhex` of a long text reads it in one go, a word at a time; an
 # overflow is reported before junk after the number, as CPython does.

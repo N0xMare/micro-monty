@@ -594,42 +594,20 @@ impl Vm {
                 }
                 cost
             }
-            (Some("math"), "factorial" | "perm" | "comb") => {
+            (Some("math"), "factorial") => {
                 if !ints(self, &[x]) || x.as_int().is_none() {
                     return false;
                 }
-                // `falling`'s charge: k factors of n's size; factorial and
-                // a missing k are k = n, comb the smaller of k and n - k.
                 let nn = x.as_int().unwrap_or(0).max(0).unsigned_abs();
-                let k = match y.as_int() {
-                    Some(k) if n.name() != "factorial" => {
-                        let k = k.max(0).unsigned_abs().min(nn);
-                        if n.name() == "comb" { k.min(nn - k) } else { k }
-                    }
-                    _ if n.name() == "factorial" || y == Value::UNDEFINED || y == Value::NONE => nn,
-                    _ => return false,
-                };
-                let bits = k.saturating_mul(u64::from(64 - nn.leading_zeros()).max(1));
-                // Results too large to build, or work the cap refuses,
-                // fail at once (`falling`, `m_comb`).
-                if k > 1 << 22 || bits > MAX_BITS {
+                let bits = nn.saturating_mul(u64::from(64 - nn.leading_zeros()).max(1));
+                if nn > 1 << 22 || bits > MAX_BITS {
                     return false;
                 }
-                let cost = crate::nstep::product_cost;
-                if n.name() == "comb" {
-                    // `k!` too, and the division of the two products.
-                    let kbits = k.saturating_mul(u64::from(64 - k.leading_zeros()).max(1));
-                    let made = cost(bits) + cost(kbits);
-                    let div = div_ns(bits / 32 + 1, kbits / 32 + 1);
-                    if made.saturating_mul(6).saturating_add(div) > WORK_MAX {
-                        return false;
-                    }
-                    made + (bits / 32) * (kbits / 32) / 8
-                } else if cost(bits).saturating_mul(6) > WORK_MAX {
+                let cost = crate::nstep::product_cost(bits);
+                if cost.saturating_mul(6) > WORK_MAX {
                     return false;
-                } else {
-                    cost(bits)
                 }
+                cost
             }
             // `dt_iso`'s charge, a unit per 8 bytes of the string, for
             // `fromisoformat` of a long one.

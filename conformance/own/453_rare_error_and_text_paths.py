@@ -63,7 +63,7 @@ except ValueError as e:
 class R:
     def __repr__(self):
         return 'é!'
-print('%a' % R(), '%a|%a' % ([R()], {1: R()}), b'%a' % [R()])
+print('%a' % R(), '%a|%a' % ([R()], {1: R()}))
 
 class E(OSError):
     pass

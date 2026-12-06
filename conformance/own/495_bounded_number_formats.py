@@ -48,7 +48,7 @@ class Ix:
 for v in (n, -n, I(n), Ix()):
     for p in ['%x', '%X', '%o', '%#x', '%#o', '%+x', '% o', '%+#X', '%4300000x',
               '%-4300000o', '%04300000x', '%#04300000X', '%.5x', '%.1100000x', '%.1500000o']:
-        show(p, lambda: (fp(p % v), fp(p.encode() % v)))
+        show(p, lambda: fp(p % v))
 print(fp('%x-%o|%s|%X' % (n, n, 'mid', -n)))
 print(fp('%(a)x %(b)#o' % {'a': n, 'b': -n}))
 

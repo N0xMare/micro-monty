@@ -162,11 +162,11 @@ impl Vm {
         }
         let fa = self.dunder(a, names[0]);
         let (ca, cb) = (self.class_of(a), self.class_of(b));
-        // `str`/`bytes` `%` never declines, so the right operand's `__rmod__`
+        // `str` `%` never declines, so the right operand's `__rmod__`
         // runs first only when its class is a subclass of the left's.
         let percent = fa.is_none()
             && BinOp::ALL.get((opb & 0x7f) as usize) == Some(&BinOp::Mod)
-            && matches!(self.type_of(self.unbx(a)), T::str | T::bytes);
+            && self.type_of(self.unbx(a)) == T::str;
         // `x *= dq`: a deque repeats through its sequence slot, which
         // CPython's in-place multiply reads only when `x`'s type has no
         // sequence slots (a class defined in Python has them, empty).

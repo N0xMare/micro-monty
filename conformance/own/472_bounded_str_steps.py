@@ -91,9 +91,6 @@ Bb = bytes(range(256)) * 9_000
 show('bytes repr', lambda: repr(Bb))
 show('bytes fstr', lambda: (f'{Bb}', f'{Bb!a}', str([Bb])[:30]))
 show('bytes quotes', lambda: (repr(b"it's" * 600_000), repr(b"'\"" * 600_000)))
-show('bytes pct plain', lambda: (b'ab' * 600_000) % ())
-show('bytes pct error', lambda: (b'ab' * 600_000) % (1,))
-show('bytes pct spec', lambda: (b'ab' * 600_000 + b'%s%%') % (b'q',))
 show('pct long', lambda: ('%%' * 600_000 + '%s' + 'é' * 600_000) % ('q',))
 show('join one', lambda: ''.join(['é' * 2_000_000]))
 J = [('%06d' % i).encode() for i in range(140_000)]
@@ -135,7 +132,6 @@ show('pct steps py', lambda: ('%s,' * 40_000) % tuple(PU() if i % 9_999 == 5 els
 show('pct steps x', lambda: ('%x;' * 30_000) % tuple(PU() if i == 29_000 else i for i in range(30_000)))
 show('pct steps map', lambda: (L + '%(a)s' + L + '%(b)r') % {'a': 'A', 'b': 'é'})
 show('pct steps pct', lambda: ('%%' * 200_000 + '%s') % ('q',))
-show('pct steps bytes', lambda: (b'a' * 200_000 + b'%s%%%b' * 1_000) % ((b'x', b'y') * 1_000))
 show('pct steps error', lambda: (L + '%s' * 5 + L + '%y') % (1, 2, 3, 4, 5, 6))
 show('pct steps short', lambda: (L + '%s%s') % ('x',))
 show('pct steps big spec', lambda: ('%' + '0' * 150_000 + '5d' + L) % 42)

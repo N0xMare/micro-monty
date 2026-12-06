@@ -1,6 +1,5 @@
-//! printf-style formatting: `str % args` and `bytes % args`, following
-//! CPython 3.14's `PyUnicode_Format` and `_PyBytes_FormatEx` (argument
-//! walk, flags, error messages and their order).
+//! printf-style formatting: `str % args`, following CPython 3.14's
+//! `PyUnicode_Format` (argument walk, flags, error messages and their order).
 //!
 //! Builtin values format natively. A value that needs Python code (a user
 //! object's `__str__`, `__index__`, a user mapping's `__getitem__`, ...)
@@ -10,10 +9,9 @@
 //! A format longer than [`WINDOW`] is parsed a window at a time, and a
 //! step at a time (`nstep::op::STR_PCT`, docs/spec.md §5): long literal
 //! and `%%` runs become pieces of the result, uncopied, which a fill
-//! builds a step at a time; str and `bytes` share the one parse.
+//! builds a step at a time.
 
 use crate::bigint::Big;
-use crate::class::Dn;
 use crate::class::f;
 use crate::cont::Cont;
 use crate::nstep::{STEP_WORK, Step, op};
@@ -29,8 +27,8 @@ use mm_core::{Ref, Value};
 /// The outcome of a formatting run.
 pub(crate) enum Pct {
     Done(Value),
-    /// Python code must convert this value (`conv`: `s`, `r`, `a`, `b`
-    /// bytes, `i` int, `x` index, `f` float, `k` the item `v[0][v[1]]`).
+    /// Python code must convert this value (`conv`: `s`, `r`, `a`,
+    /// `i` int, `x` index, `f` float, `k` the item `v[0][v[1]]`).
     Need(Value, char),
 }
 
@@ -93,7 +91,6 @@ fn chars(b: &[u8]) -> usize {
 }
 
 struct Run {
-    bytes: bool,
     /// The format, the arguments it was given and whether they are a
     /// mapping.
     fmt: Value,
@@ -121,7 +118,7 @@ impl Run {
             self.argidx.cast_unsigned(),
             self.arglen.cast_unsigned(),
             u64::from(self.used),
-            u64::from(self.bytes) | u64::from(self.mapping) << 1,
+            u64::from(self.mapping) << 1,
         ]
     }
 
@@ -219,11 +216,7 @@ impl Text {
             Self::Native(bytes) => bytes,
             Self::Rendered(text) => text.as_bytes(),
             Self::Arena(v, end) => {
-                let bytes = if Vm::is_bytes_like(*v) {
-                    vm.bytes_data(*v)
-                } else {
-                    vm.str_bytes_hot(*v)
-                };
+                let bytes = vm.str_bytes_hot(*v);
                 &bytes[..(*end).min(bytes.len())]
             }
         }
@@ -245,10 +238,9 @@ impl Vm {
     /// rest a step at a time once this first step has done [`STEP_WORK`]
     /// units (`nstep::op::STR_PCT`, [`Vm::pct_step`]).
     pub(crate) fn percent(&mut self, fmt: Value, args: Value, pre: Value) -> Result<Pct, Raised> {
-        let bytes = Vm::is_bytes(fmt);
-        let n = self.pct_data(fmt).len();
-        if n >= PIECE && !self.pct_data(fmt).contains(&b'%') {
-            return self.pct_plain(fmt, args, bytes);
+        let n = self.str_bytes_hot(fmt).len();
+        if n >= PIECE && !self.str_bytes_hot(fmt).contains(&b'%') {
+            return self.pct_plain(fmt, args);
         }
         // A builtin-type subclass instance is typed by the value it
         // extends; a tuple's items are read from it (`PyTuple_Check`).
@@ -257,13 +249,11 @@ impl Vm {
         let args = if tuple { self.unbx_hot(args) } else { args };
         let mapping = !tuple
             && ta != T::str
-            && !(bytes && ta == T::bytes)
             && (matches!(ta, T::dict | T::list | T::bytes | T::range)
                 || (self.uflags(args) & f::GETITEM != 0
                     // C deque has `sq_item` only.
                     && self.type_name(args) != "collections.deque"));
         let mut r = Run {
-            bytes,
             fmt,
             given: args,
             mapping,
@@ -293,7 +283,7 @@ impl Vm {
         match self.pct_run(&mut r, &mut parts, &mut out, start)? {
             Ok(true) => self.pct_done(&r, Value::NONE, parts, out).map(Pct::Done),
             Ok(false) => {
-                self.pct_flush(&mut out, &mut parts, bytes)?;
+                self.pct_flush(&mut out, &mut parts)?;
                 let list = self.pct_keep(Value::NONE, &parts)?;
                 let v = [fmt, args, r.args, pre, list];
                 let w = r.words();
@@ -314,15 +304,17 @@ impl Vm {
         else {
             return Err(self.bad_step());
         };
-        let n = self.pct_data(fmt).len();
+        if !Vm::is_str(fmt) || list == Value::NONE {
+            return Err(self.bad_step());
+        }
+        let n = self.str_bytes(fmt).len();
         let (Ok(i), Ok(used)) = (usize::try_from(i), u32::try_from(used)) else {
             return Err(self.bad_step());
         };
-        if !(Vm::is_str(fmt) || Vm::is_bytes(fmt)) || i > n || list == Value::NONE {
+        if i > n {
             return Err(self.bad_step());
         }
         let mut r = Run {
-            bytes: flags & 1 != 0,
             fmt,
             given,
             mapping: flags & 2 != 0,
@@ -340,7 +332,7 @@ impl Vm {
         match self.pct_run(&mut r, &mut parts, &mut out, start)? {
             Ok(true) => Ok(Step::Done(self.pct_done(&r, list, parts, out)?)),
             Ok(false) => {
-                self.pct_flush(&mut out, &mut parts, r.bytes)?;
+                self.pct_flush(&mut out, &mut parts)?;
                 self.pct_keep(list, &parts)?;
                 if let Some(s) = state.as_obj() {
                     self.set_slot(s, 2, r.args);
@@ -370,7 +362,7 @@ impl Vm {
         out: &mut NativeVec<u8>,
         begun: u64,
     ) -> Result<Result<bool, Pct>, Raised> {
-        let (n, bytes, fmt) = (r.n, r.bytes, r.fmt);
+        let (n, fmt) = (r.n, r.fmt);
         let long = n > WINDOW;
         // A literal or `%%` run this long is a piece of the result.
         let piece = if long { RUN } else { PIECE };
@@ -398,7 +390,7 @@ impl Vm {
                     .map_err(|_| mm_core::Error::OutOfMemory);
                 self.hx_hot(res)?;
             }
-            let data = self.pct_data(fmt);
+            let data = self.str_bytes_hot(fmt);
             let mut end = base.saturating_add(win).min(n);
             while data.get(end).is_some_and(|&b| b & 0xC0 == 0x80) {
                 end += 1;
@@ -425,7 +417,7 @@ impl Vm {
                 if c != b'%' {
                     let end = f[i..].iter().position(|&b| b == b'%').map_or(m, |k| i + k);
                     if end - (i - 1) >= piece {
-                        self.pct_flush(out, parts, bytes)?;
+                        self.pct_flush(out, parts)?;
                         pct_piece(parts, fmt, base + i - 1, base + end);
                     } else {
                         let res = out.extend_from_slice(&mut self.heap, &f[i - 1..end]);
@@ -446,7 +438,7 @@ impl Vm {
                     }
                     let k = (i - start) / 2;
                     if k >= piece {
-                        self.pct_flush(out, parts, bytes)?;
+                        self.pct_flush(out, parts)?;
                         let pc = self.intern_hot("%")?;
                         pct_piece(parts, pc, 0, k);
                     } else {
@@ -485,11 +477,7 @@ impl Vm {
                     }
                     let key = &f[start..i];
                     i += 1;
-                    let key = if bytes {
-                        self.new_bytes(key)?
-                    } else {
-                        self.new_str(core::str::from_utf8(key).unwrap_or(""))?
-                    };
+                    let key = self.new_str(core::str::from_utf8(key).unwrap_or(""))?;
                     let args = r.given;
                     r.args = if self.user_class(args).is_some() {
                         let pair = self.alloc_tuple_hot(&[args, key])?;
@@ -537,10 +525,10 @@ impl Vm {
                         while at(i).is_ascii_digit() {
                             v = v.saturating_mul(10).saturating_add(u64::from(at(i) - b'0'));
                             if v > max {
-                                let msg = match (part, bytes) {
-                                    (0, _) => "width too big",
-                                    (_, true) => "prec too big",
-                                    _ => "precision too big",
+                                let msg = if part == 0 {
+                                    "width too big"
+                                } else {
+                                    "precision too big"
                                 };
                                 return Err(self.err(T::ValueError, msg));
                             }
@@ -572,13 +560,8 @@ impl Vm {
                     r.i = base + conv_at;
                     return Ok(Ok(false));
                 }
-                let ok: &[u8] = if bytes {
-                    b"sbracdiuxXoeEfFgG"
-                } else {
-                    b"sracdiuxXoeEfFgG"
-                };
-                if !ok.contains(&conv) {
-                    return Err(self.pct_unsupported(fmt, base + pos, bytes));
+                if !b"sracdiuxXoeEfFgG".contains(&conv) {
+                    return Err(self.pct_unsupported(fmt, base + pos));
                 }
                 let (text, head, (zat, zeros)) = match self.pct_one(r, conv, v, prec, flags)? {
                     Ok(p) => p,
@@ -587,13 +570,7 @@ impl Vm {
                 let data = text.bytes(self);
                 let dl = data.len();
                 // Width: numbers zero-fill after their sign and prefix.
-                let len = if width == 0 {
-                    0
-                } else if bytes {
-                    data.len() + zeros
-                } else {
-                    chars(data) + zeros
-                } as u64;
+                let len = if width == 0 { 0 } else { chars(data) + zeros } as u64;
                 if width > len && !self.heap.would_fit(width) {
                     return Err(self.err(T::MemoryError, ""));
                 }
@@ -611,22 +588,18 @@ impl Vm {
                     } else {
                         self.intern_hot(" ")?
                     };
-                    // A bytearray is a piece too: no Python code runs
-                    // between here and the fill.
                     let whole = match text {
-                        Text::Arena(v, end) if Vm::is_str(v) || Vm::is_bytes_like(v) => {
-                            Some((v, end.min(dl)))
-                        }
+                        Text::Arena(v, end) if Vm::is_str(v) => Some((v, end.min(dl))),
                         _ => None,
                     };
-                    self.pct_flush(out, parts, bytes)?;
+                    self.pct_flush(out, parts)?;
                     let t = if let Some((v, _)) = whole {
                         v
                     } else {
                         let t = text.bytes(self).to_vec();
-                        self.pct_text(&t, bytes)?
+                        self.new_str(core::str::from_utf8(&t).unwrap_or(""))?
                     };
-                    let tl = whole.map_or_else(|| self.pct_data(t).len(), |w| w.1);
+                    let tl = whole.map_or_else(|| self.str_bytes_hot(t).len(), |w| w.1);
                     if zeros == 0 {
                         parts.extend([(t, 0, split), (pad, 0, fill), (t, split, tl)]);
                     } else if flags & 1 != 0 {
@@ -683,27 +656,22 @@ impl Vm {
         mut out: NativeVec<u8>,
     ) -> Result<Value, Raised> {
         if r.argidx < r.arglen && !r.mapping {
-            let msg = format!(
-                "not all arguments converted during {} formatting",
-                if r.bytes { "bytes" } else { "string" }
-            );
-            return Err(self.err(T::TypeError, &msg));
+            return Err(self.err(
+                T::TypeError,
+                "not all arguments converted during string formatting",
+            ));
         }
         if list == Value::NONE && parts.is_empty() {
-            return if r.bytes {
-                self.new_bytes(&out)
-            } else {
-                self.new_str(core::str::from_utf8(&out).unwrap_or(""))
-            };
+            return self.new_str(core::str::from_utf8(&out).unwrap_or(""));
         }
-        self.pct_flush(&mut out, &mut parts, r.bytes)?;
+        self.pct_flush(&mut out, &mut parts)?;
         let kept = self.seq_words(list).as_chunks::<3>().0.iter().map(|w| {
             let v = |i: usize| Value::from_bits(w[i]).unwrap_or(Value::NONE);
             let at = |i: usize| v(i).as_int().and_then(|x| usize::try_from(x).ok());
             (v(0), at(1).unwrap_or(0), at(2).unwrap_or(0))
         });
         let all: Vec<_> = kept.chain(parts).collect();
-        crate::strmeth::fill_kind(self, &all, r.bytes)
+        crate::strmeth::fill_parts(self, &all)
     }
 
     /// `list` (a new one for `None`) with `parts` appended, a piece as
@@ -729,15 +697,6 @@ impl Vm {
         self.alloc_tuple(&[v, c])
     }
 
-    /// A new `bytes` (`str`) of `t`.
-    fn pct_text(&mut self, t: &[u8], bytes: bool) -> Result<Value, Raised> {
-        if bytes {
-            self.new_bytes(t)
-        } else {
-            self.new_str(core::str::from_utf8(t).unwrap_or(""))
-        }
-    }
-
     /// The short text since the last piece of a long result, as a piece.
     #[cold]
     #[cfg_attr(mm_shipped, optimize(size))]
@@ -745,72 +704,46 @@ impl Vm {
         &mut self,
         out: &mut NativeVec<u8>,
         parts: &mut Vec<(Value, usize, usize)>,
-        bytes: bool,
     ) -> Result<(), Raised> {
         if !out.is_empty() {
-            let t = self.pct_text(out, bytes)?;
+            let t = self.new_str(core::str::from_utf8(out).unwrap_or(""))?;
             parts.push((t, 0, out.len()));
             out.truncate(0);
         }
         Ok(())
     }
 
-    /// The text of a str `fmt`, or the data of a `bytes` one.
-    fn pct_data(&self, fmt: Value) -> &[u8] {
-        if Vm::is_bytes(fmt) {
-            self.bytes_data(fmt)
-        } else {
-            self.str_bytes_hot(fmt)
-        }
-    }
-
     /// `fmt % args` for a long `fmt` without conversions: `fmt` itself,
     /// or CPython's error when `args` has items to convert.
     #[cold]
-    fn pct_plain(&mut self, fmt: Value, args: Value, bytes: bool) -> Result<Pct, Raised> {
+    fn pct_plain(&mut self, fmt: Value, args: Value) -> Result<Pct, Raised> {
         let ta = self.type_of(self.unbx(args));
         let ok = if ta == T::tuple {
             self.tuple_len(self.unbx(args)) == 0
         } else {
             ta != T::str
-                && !(bytes && ta == T::bytes)
                 && (matches!(ta, T::dict | T::list | T::bytes | T::range)
                     || (self.uflags(args) & f::GETITEM != 0
                         && self.type_name(args) != "collections.deque"))
         };
         if !ok {
-            let msg = format!(
-                "not all arguments converted during {} formatting",
-                if bytes { "bytes" } else { "string" }
-            );
-            return Err(self.err(T::TypeError, &msg));
+            return Err(self.err(
+                T::TypeError,
+                "not all arguments converted during string formatting",
+            ));
         }
-        self.burn_bytes(self.pct_data(fmt).len());
+        self.burn_bytes(self.str_bytes(fmt).len());
         Ok(Pct::Done(fmt))
     }
 
     #[cold]
-    fn pct_unsupported(&mut self, fmt: Value, pos: usize, bytes: bool) -> Raised {
-        let f = self.pct_data(fmt);
-        let (c, at) = if bytes {
-            if f.get(pos).is_some_and(|&b| b >= 0x80) {
-                return self.err(
-                    T::OverflowError,
-                    "character argument not in range(0x110000)",
-                );
-            }
-            (char::from(f.get(pos).copied().unwrap_or(0)), pos)
-        } else {
-            let s = core::str::from_utf8(f.get(pos..).unwrap_or(&[])).unwrap_or("?");
-            let c = s.chars().next().unwrap_or('?');
-            (c, chars(f.get(..pos).unwrap_or(&[])))
-        };
+    fn pct_unsupported(&mut self, fmt: Value, pos: usize) -> Raised {
+        let f = self.str_bytes(fmt);
+        let s = core::str::from_utf8(f.get(pos..).unwrap_or(&[])).unwrap_or("?");
+        let c = s.chars().next().unwrap_or('?');
+        let at = chars(f.get(..pos).unwrap_or(&[]));
         let code = c as u32;
-        let shown = if bytes || (31..=126).contains(&code) {
-            c
-        } else {
-            '?'
-        };
+        let shown = if (31..=126).contains(&code) { c } else { '?' };
         let msg = format!("unsupported format character '{shown}' (0x{code:x}) at index {at}");
         self.err(T::ValueError, &msg)
     }
@@ -860,7 +793,6 @@ impl Vm {
         prec: Option<u64>,
         flags: u8,
     ) -> Result<Result<Piece, Pct>, Raised> {
-        let bytes = r.bytes;
         let user = self.user_class(v).is_some();
         let original = v;
         let uf = self.uflags(v);
@@ -870,7 +802,7 @@ impl Vm {
         let int_back = back.filter(|&b| Vm::is_intlike(b));
         let float_back = back.filter(|b| b.is_float());
         let mut text = match conv {
-            b's' | b'r' | b'a' if !bytes => {
+            b's' | b'r' | b'a' => {
                 if conv == b's' && Vm::is_str(v) {
                     // An exact str has no children to scan or Python code
                     // to call. Keep the scan's check for exhausted fuel.
@@ -900,60 +832,15 @@ impl Vm {
                     }
                 }
             }
-            b's' | b'b' => {
-                // CPython's `format_obj`: a bytes or bytearray (a subclass
-                // too) as it is, before `__bytes__`.
-                if let Some(b) = self.backing_hot(v)
-                    && Vm::is_bytes_like(b)
-                {
-                    v = b;
-                } else if user && self.user_method(v, Dn::Bytes).is_some() {
-                    v = need!(r.converted(self, v, 'b'));
-                }
-                if !Vm::is_bytes_like(v) {
-                    let tn = self.type_name(original);
-                    let msg = format!(
-                        "%b requires a bytes-like object, or an object that implements __bytes__, not '{tn}'"
-                    );
-                    return Err(self.err(T::TypeError, &msg));
-                }
-                Text::Arena(v, usize::MAX)
-            }
-            b'r' | b'a' => {
-                if user || self.text_needs_py(v) {
-                    let s = need!(r.converted(self, v, 'a'));
-                    Text::Arena(s, usize::MAX)
-                } else {
-                    let saved = self.exec.exc;
-                    match self.repr(v) {
-                        Err(_) if self.exec.slow => {
-                            self.exec.slow = false;
-                            self.exec.exc = saved;
-                            let s = need!(r.converted(self, v, 'a'));
-                            Text::Arena(s, usize::MAX)
-                        }
-                        Err(e) => return Err(e),
-                        Ok(text) => Text::Rendered(ascii_escape(self, text)?),
-                    }
-                }
-            }
             b'c' => {
-                // A one-char str (a one-byte bytes for `b'%c'`) before
-                // `__index__`, as CPython's `formatchar`/`byte_converter`.
-                let same = |b: Value| {
-                    if bytes {
-                        Vm::is_bytes(b)
-                    } else {
-                        Vm::is_str(b)
-                    }
-                };
-                if let Some(b) = int_back.or(back.filter(|&b| same(b))) {
+                // A one-char str before `__index__`, as CPython's `formatchar`.
+                if let Some(b) = int_back.or(back.filter(|&b| Vm::is_str(b))) {
                     v = b;
                 } else if uf & f::INDEX != 0 {
                     v = need!(r.converted(self, v, 'x'));
                 }
                 return self
-                    .pct_char(v, bytes, original)
+                    .pct_char(v, original)
                     .map(|t| Ok((Text::Native(t), None, (0, 0))));
             }
             b'e' | b'E' | b'f' | b'F' | b'g' | b'G' => {
@@ -965,9 +852,7 @@ impl Vm {
                 } else if let Some(b) = int_back {
                     v = b;
                 }
-                return self
-                    .pct_float(v, conv, prec, flags, bytes, original)
-                    .map(Ok);
+                return self.pct_float(v, conv, prec, flags, original).map(Ok);
             }
             _ => {
                 // d i u x X o
@@ -996,15 +881,12 @@ impl Vm {
         if let Some(p) = prec {
             let p = usize::try_from(p).unwrap_or(usize::MAX);
             let data = text.bytes(self);
-            let cut = if bytes {
-                p.min(data.len())
-            } else {
-                data.iter()
-                    .enumerate()
-                    .filter(|&(_, &c)| c & 0xC0 != 0x80)
-                    .nth(p)
-                    .map_or(data.len(), |(k, _)| k)
-            };
+            let cut = data
+                .iter()
+                .enumerate()
+                .filter(|&(_, &c)| c & 0xC0 != 0x80)
+                .nth(p)
+                .map_or(data.len(), |(k, _)| k);
             match &mut text {
                 Text::Native(data) => data.truncate(cut),
                 Text::Rendered(text) => text.text.truncate(cut),
@@ -1015,45 +897,29 @@ impl Vm {
     }
 
     /// `%c`.
-    fn pct_char(&mut self, v: Value, bytes: bool, original: Value) -> Result<Vec<u8>, Raised> {
-        let (limit, what) = if bytes {
-            (256, "an integer in range(256) or a single byte")
-        } else {
-            (0x11_0000, "an int or a unicode character")
-        };
+    fn pct_char(&mut self, v: Value, original: Value) -> Result<Vec<u8>, Raised> {
+        let what = "an int or a unicode character";
         let v = self.unbx(v);
         if Vm::is_intlike(v) {
-            let Some(c) = self.int_of_o(v).filter(|&i| (0..limit).contains(&i)) else {
-                let msg = format!(
-                    "%c arg not in range({})",
-                    if bytes { "256" } else { "0x110000" }
-                );
-                return Err(self.err(T::OverflowError, &msg));
+            let Some(c) = self.int_of_o(v).filter(|&i| (0..0x11_0000).contains(&i)) else {
+                return Err(self.err(T::OverflowError, "%c arg not in range(0x110000)"));
             };
-            if bytes {
-                return Ok(alloc::vec![c as u8]);
-            }
             let Some(c) = char::from_u32(c as u32) else {
                 return Err(self.surrogate("%c", c));
             };
             return Ok(String::from(c).into_bytes());
         }
-        let (len, data) = if bytes && Vm::is_bytes_like(v) {
-            let d = self.bytes_data(v);
-            (d.len(), d)
-        } else if !bytes && Vm::is_str(v) {
-            let s = self.str_ref(v);
-            (char_len(s), s.as_bytes())
-        } else {
+        if !Vm::is_str(v) {
             let tn = self.type_name(original);
             let msg = format!("%c requires {what}, not {tn}");
             return Err(self.err(T::TypeError, &msg));
-        };
-        if len == 1 {
-            return Ok(data.to_vec());
         }
-        let kind = if bytes { "a bytes object" } else { "a string" };
-        let msg = format!("%c requires {what}, not {kind} of length {len}");
+        let s = self.str_ref(v);
+        let len = char_len(s);
+        if len == 1 {
+            return Ok(s.as_bytes().to_vec());
+        }
+        let msg = format!("%c requires {what}, not a string of length {len}");
         Err(self.err(T::TypeError, &msg))
     }
 
@@ -1200,7 +1066,6 @@ impl Vm {
         conv: u8,
         prec: Option<u64>,
         flags: u8,
-        bytes: bool,
         original: Value,
     ) -> Result<Piece, Raised> {
         let v = self.unbx(v);
@@ -1210,15 +1075,11 @@ impl Vm {
             None => None,
         };
         let Some(x) = x else {
-            if !bytes && Vm::is_intlike(v) {
+            if Vm::is_intlike(v) {
                 return Err(self.err(T::OverflowError, "int too large to convert to float"));
             }
             let tn = self.type_name(original);
-            let msg = if bytes {
-                format!("float argument required, not {tn}")
-            } else {
-                format!("must be real number, not {tn}")
-            };
+            let msg = format!("must be real number, not {tn}");
             return Err(self.err(T::TypeError, &msg));
         };
         let mut p = prec.unwrap_or(6);

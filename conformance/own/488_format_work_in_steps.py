@@ -19,9 +19,6 @@ S = 'a\n' * 1_050_000
 E = 'é\x01' * 700_000
 for t in ('%r' % S, '%a' % E, '%s' % [S], '%5r|' % 'x', '%-.3a' % E, '%10.4r|' % E):
     print(len(t), ascii(t[:8]), ascii(t[-8:]))
-B = bytearray(b'xy') * 1_100_000
-print(len(b'%s%s' % (B, B)), (b'%s%s' % (B, b'!'))[-4:], (b'%r' % B)[:20])
-print(len(b'%a' % bytes(B)), (b'%4s|' % bytearray(b'q')))
 
 for f in ('%.1100000f', '%#.1100000g', '%+20.1100000E', '%-1100100.1100000F'):
     for x in (-2.5e-300, 1e300, float('inf')):
@@ -31,7 +28,6 @@ for f in ('%+.1100000x', '%#.1100000o', '%-1100100.1100000d', '%01100000.1d'):
     for x in (-12345, 10**100):
         t = f % x
         print(f, len(t), t[:8], t[-8:])
-print(len(b'%.1100000f' % 1.5), (b'%.1100000d' % -7)[:3], (b'%.1100000e' % 2.0)[-6:])
 
 # A key call after one that did long work, and `print` past a step's work.
 import sys

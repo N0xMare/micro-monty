@@ -116,7 +116,7 @@ class R:
     def __repr__(self):
         return 'Ré'
 print('%a %a' % (R(), 'é'), '%r' % R(), ascii(R()), ascii([R()]), '%a' % ([R(), 'ü'],))
-print(b'%a' % 'é', b'%a' % R())
+print('%a' % 'é', '%a' % R())
 
 print('-- inst_attr_names')
 class A:

@@ -2917,7 +2917,7 @@ fn percent_buffers_share_the_memory_budget() {
                 let mut session = engine.restore(&image).expect("restore");
                 let recovery = engine
                     .compile(
-                        "data = None\ntext = None\nassert '%-5s:%04d' % ('ok', -7) == 'ok   :-007'\nassert b'%5s:%04d' % (b'ok', -7) == b'   ok:-007'",
+                        "data = None\ntext = None\nassert '%-5s:%04d' % ('ok', -7) == 'ok   :-007'",
                         "recovery.py",
                     )
                     .expect("compiles");
