@@ -240,7 +240,11 @@ impl NumScan {
             }
             ESTART | ESIGN | EDIG if digit => {
                 self.phase = EDIG;
-                self.exp = (self.exp * 10 + u64::from(c - b'0')).min(1 << 40);
+                self.exp = self
+                    .exp
+                    .saturating_mul(10)
+                    .saturating_add(u64::from(c - b'0'))
+                    .min(1 << 40);
                 return;
             }
             ESTART | ESIGN => {

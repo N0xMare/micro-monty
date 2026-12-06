@@ -65,10 +65,6 @@ class Complex(Number):
     """
 
 
-    @abstractmethod
-    def __complex__(self):
-        """Return a builtin complex instance. Called for complex(self)."""
-
     def __bool__(self):
         """True if self != 0. Called for bool(self)."""
         return self != 0

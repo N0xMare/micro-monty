@@ -182,35 +182,27 @@ raise `TypeError`; use the functional form instead. A class-body annotation
 captures the names it reads from enclosing functions, as CPython's
 `__annotate__` closes over them, without evaluating them.
 
-- Literals: `int` (arbitrary precision), `float`, `complex`, `str`, `bytes`,
+- Literals: `int` (arbitrary precision), `float`, `str`, `bytes`,
   `bytearray` (§7.4), f-strings, `list`, `tuple`, `dict`, `set`, `None`,
-  `True`, `False`, `Ellipsis`.
+  `True`, `False`, `Ellipsis`. (`complex` numbers and `cmath` are left out.)
 - Functions: defaults, keyword-only, `*args`, `**kwargs`, closures,
   `nonlocal`, `global`, lambdas, decorators.
 - Control flow: `if`/`elif`/`else`, `while`/`for` with `else`,
   `break`/`continue`, `try`/`except`/`else`/`finally`, `raise ... from`, `with`,
-  `assert`, `del`, walrus, conditional expressions, chained comparisons,
-  `match` (PEP 634).
+  `assert`, `del`, walrus, conditional expressions, chained comparisons.
+  (`match` / PEP 634 and `except*` / `ExceptionGroup` are left out.)
 - Comprehensions and lazy generator expressions.
 - `async def`, `await`, top-level `await` in cells, `asyncio.gather`/`run`;
-  `asyncio.create_task`, `Task`/`Future` `done`/`result`/`exception`/
-  `cancel`/`cancelled`, `CancelledError`, `wait_for`, `as_completed`,
-  `Semaphore`/`BoundedSemaphore`, `Lock`, `Event`, `Condition`, the queues,
-  `TaskGroup`, `timeout`/`timeout_at`, `shield`, `wait`, the running loop's
-  callbacks and timers, task names and done callbacks, `ExceptionGroup`,
-  `Barrier`, `Runner`, `new_event_loop`/`set_event_loop` with
-  `run_until_complete`, the asyncio submodules, per-task `contextvars`,
-  the never-retrieved report and `KeyboardInterrupt`/`SystemExit` leaving
-  `asyncio.run` (§8.5; `conformance/own/369`, `381`, `382`, `388`, `389`).
-- `async for`, `async with` and async comprehensions (allowed in module
-  code too, as top-level `await` is), `__aiter__`/`__anext__`,
-  `__aenter__`/`__aexit__`, async generators (`asend`, `athrow`, `aclose`,
-  async generator expressions) and `aiter`/`anext`, with CPython's
-  messages (`conformance/own/322_async_iter_with.py`). An async generator
-  runs as a generator frame on the awaiting task's stack, so it parks and
-  snapshots like the rest. Nothing finalizes one that is abandoned unfinished
-  when it is collected (there are no finalizers); `asyncio.run` closes
-  those it leaves unfinished when it ends (§8.5), and `anext(it, default)` is a `coroutine`, not an `anext_awaitable`.
+  `asyncio.create_task`, `ensure_future`, `sleep` (virtual clock or
+  host-registered `"asyncio.sleep"`), `Task`/`Future` `done`/`result`/
+  `exception`/`cancel`/`cancelled`/`get_name`/`set_name`/`get_coro`,
+  `CancelledError`, `InvalidStateError`, `Semaphore`, `Lock`, `Event`,
+  `current_task`, `all_tasks`, `isfuture`, the asyncio submodules, per-task
+  `contextvars`, the never-retrieved report and
+  `KeyboardInterrupt`/`SystemExit` leaving `asyncio.run` (§8.5;
+  `conformance/own/369`, `381`, `382`).
+- `async with` and `__aenter__`/`__aexit__`. (`async for`, async
+  comprehensions, async generators and `aiter`/`anext` are left out.)
 - Classes: class bodies, methods, `property`, `staticmethod`, `classmethod`,
   single and multiple inheritance with C3 MRO, `super()`, exception subclasses,
   class decorators, and the core dunder set (`__init__`, simple `__new__`,
@@ -220,10 +212,7 @@ captures the names it reads from enclosing functions, as CPython's
   `__getattr__`/`__setattr__`, `__init_subclass__`, `__set_name__`).
 - Generators: `yield`, `yield from`, `send`, `close`, `throw`.
 - `typing` as runtime no-ops; `enum` in Python over the metaclass support.
-  `except*` (`conformance/own/387`): the compiler keeps a state list
-  `[orig, rest, raised...]`; opcode `EXC_STAR` calls the prelude's
-  `_star_match` per clause and `_star_prep` (CPython's
-  `_PyExc_PrepReraiseStar`) at the end. t-strings: no.
+  t-strings: no.
 - Metaclasses: a `type` subclass as `metaclass=`, with class keywords passed to
   its `__new__`/`__init__`, `__call__` overrides, metaclass methods and
   properties, inheritance of the metaclass, and three-argument calls of the
@@ -527,7 +516,7 @@ messages; copy wording where behaviour matches.
 - **Natives charge fuel** in proportion to work (sort, replace, join, bigint,
   json, re), so a long native call still reaches the deadline check. Int
   `*`, `**`, `/`, `//` and `%`, and the big-int builtins a `CALL` runs
-  directly (`pow`, `divmod`, `math.factorial`/`perm`/`comb`/`isqrt`/
+  directly (`pow`, `divmod`, `math.factorial`/`isqrt`/
   `gcd`/`lcm`, `sorted` and `list.sort` of a list or tuple, and the
   `fromisoformat` parse of a long string; `Vm::native_short`), estimate their charge first; one of at least 2^16
   units that the fuel left cannot pay parks with the instruction not
@@ -783,22 +772,21 @@ messages; copy wording where behaviour matches.
     scanned to exhaustion even if a comparison shrinks the probed set.
     On an exact set with itself, `-=` and `^=` clear the table as the
     named updates do; `|=` is a no-op and does not compare keys.
-  - **Numbers.** `int()`, `float()` and `complex()` read a long text 2 MB
+  - **Numbers.** `int()` and `float()` read a long text 2 MB
     (a non-ASCII char counting 32) per step in one chunked text engine
     (`op::NUM_TEXT`: one char loop and step, a grammar per op), keeping a
-    few words of state: `float`/`complex` reduce it to a short canonical
+    few words of state: `float` reduces it to a short canonical
     text (800 significant digits and a sticky one, one exponent), `int`
     its digit range, and a long `int()` text's digits are then converted
     into the result's block a piece per step. A failing `int()` shows
     CPython's `%.200R` of its first 800 bytes, its quote chosen from the
-    whole text; a failing `float()` or `complex()` past 64 KB raises in
-    `_num_error`. The `math` folds (`fsum`, `prod`, `sumprod`, `dist`,
+    whole text; a failing `float()` past 64 KB raises in
+    `_num_error`. The `math` folds (`fsum`, `prod`, `sumprod`,
     `hypot`) go a slice per step (`op::MATH_FOLD`); a long `bytes` repeat
     that `prod` or `sumprod` makes is finished in the fold's step, so the
     next operation sees it, not the `_steps` sentinel (21–33 ms at 60 MB
-    [M]). Under the object cap two more stay one step:
-    `float.fromhex` reads a word at a time (38 ms at 64 MiB [M]) and
-    `int.to_bytes` fills its result in the arena (34 ms at 64 MiB [M]).
+    [M]). `int.to_bytes` fills its result in the arena (34 ms at 64 MiB
+    [M], and negative sign padding goes a step at a time).
     A codec name of 64 KiB or more is normalized by the prelude
     (`_codec_long`) a char per safepoint, then passed on as a short name
     that normalizes alike; shorter ones natively, 1.8 ms at most [M].
@@ -999,7 +987,7 @@ messages; copy wording where behaviour matches.
   `{:e}` already yields shortest round-trip digits (verified for `0.1`, `1e16`,
   `1/3`, `5e-324` [M]); lay them out with Python's repr rules. Float parsing:
   `f64::from_str`. Case mapping: `char::to_uppercase`/`to_lowercase` (full
-  mappings, `"ß".upper()` is `"SS"` [M]); check `isalpha`/`isdigit`/`isnumeric`
+  mappings, `"ß".upper()` is `"SS"` [M]); check `isalpha`/`isdigit`/`isalnum`
   against Python's categories, which differ in places.
 - **Hand-roll the rest:** a fast fixed-seed hash (a folded 64×64→128 multiply
   per 8 bytes; plain Fx spreads poorly in power-of-two tables [M]), a compact
@@ -1316,7 +1304,8 @@ measured slower than none, and `-O3` is within a few percent of `-Oz` and
 
 **Profiles.** `[profile.release]` is opt 3, fat LTO, one codegen unit,
 `panic = "abort"`, stripped. Off the dispatch path, `mm-parse` builds at
-`z`, `mm-compile` at `s` and the facade at `z` (51.6 KB off the guest,
+`z`, `mm-compile` at `s`, `mm-wasm-abi` at `z`, and the facade at `z`
+(51.6 KB off the guest,
 16.2 KB off `hello.wasm`, bench Ir within +0.21% [M]); `mm-core` at `s`/`z`
 costs 3–22% Ir, and `mm-engine`, which holds the VM, builtins and native
 modules, stays at 3. `Vm::new` is kept out of line and the snapshot writer
@@ -1640,8 +1629,11 @@ restore replace the heap, and the table with it.
   assignment, with CPython's checks and messages).
 - **Left out.** `memoryview` (views need exported-buffer pinning that
   blocks resizing), subclasses of `bytearray`, `__alloc__`,
-  `bytearray % args`, `bytes.translate`/`maketrans` (absent for `bytes`
-  too), bytearray host values (the host boundary carries `bytes`), and
+  `bytes`/`bytearray` `%` formatting, `bytes.maketrans`, `bytes.expandtabs`,
+  and unused text-formatting `bytes` methods (`capitalize`, `title`,
+  `swapcase`, `center`, `rjust`, `zfill`, `rindex`, `splitlines`,
+  `removeprefix`, `removesuffix`, `isspace`/`islower`/`isupper`/`istitle`),
+  bytearray host values (the host boundary carries `bytes`), and
   bytearray arguments to modules that check for `bytes` (`hashlib`, `re`,
   `json`; `binascii` and `base64` take them as bytes). The shared methods
   keep `bytes` in descriptor names and argument errors (`bytes.find()`).
@@ -1917,11 +1909,11 @@ coroutine and no second dispatch loop runs.
 
 `asyncio.create_task` spawns a scheduler task and returns its `Task`
 handle, which runs when the creating task next yields, as on CPython.
-A task's first step and a loop callback start with the exception
+A task's first step starts with the exception
 `asyncio.run`'s caller handles as the handled one (`Vm::run_handled`, in
 the image's run queue; `None` in a cell whose top level awaits): CPython
-runs them from the loop, beneath which that handler is still open, and
-not under the task that made them.
+runs it from the loop, beneath which that handler is still open, and
+not under the task that made it.
 Cancellation is CPython 3.14's `Task.cancel()`: the request goes to what
 the task waits on (a task, a gather's children, a future, a sleep, a host
 future) through one iterative walk (`Vm::cancel_walk`, no recursion and no
@@ -1932,38 +1924,25 @@ steps"); when nothing there takes it, the task keeps
 `__await__` iterator it steps, so `except` and `finally` run in the task.
 `asyncio.run` is prelude Python around the main coroutine: the loop counts
 iterations as CPython's `_run_once` does, and when the coroutine ends the
-remaining tasks are cancelled and run until done; then every async
-generator that took its first step inside the run, has not finished and is
-suspended where a handler covers its `yield` is closed (`_aio_asyncgens`,
-a prelude global; `aclose()` awaited on each, 256 at a time), which
-stands for CPython's `shutdown_asyncgens` and, as the engine has no
-finalizers, for its close at collection too. One suspended where no
-handler covers its `yield` has nothing to run when closed: the list drops
-it, so the run does not hold it. The end of a cell clears the list, so no
-later cell's run closes an earlier cell's generators. All of it is engine
+remaining tasks are cancelled and run until done. All of it is engine
 state, so a cell parks and snapshots in the middle of a cancellation.
-`Semaphore`, `wait_for` (CPython 3.12+'s: the awaitable runs in the calling
-task and a timer task cancels it) and `as_completed` are prelude Python
-over a loop-settled `Future` and a first-done gather. Deadlines are
-virtual-time sleeps, and every sleep waits first for the cell's pending
-host calls (each unsettled host future of the cell, awaited or not): host
-calls take no virtual time, so `wait_for(host_call(), t)` never times out
-on the engine's clock and a loop polling with `sleep(t)` gets its answer;
-real timeouts belong to the host (`HostError` `TimeoutError`). A host
-future does not outlive its cell: cell end forgets its call, and awaiting
-it in a later cell raises the scheduler's `RuntimeError`.
+`Semaphore`, `Lock` and `Event` are prelude Python over a loop-settled
+`Future`. Sleeps use virtual time by default (or a host-registered
+`"asyncio.sleep"` coroutine) and every virtual sleep waits first for the
+cell's pending host calls (each unsettled host future of the cell, awaited
+or not): host calls take no virtual time, so a loop polling with
+`sleep(t)` gets its answer; real timeouts belong to the host (`HostError`
+`TimeoutError`). A host future does not outlive its cell: cell end forgets
+its call, and awaiting it in a later cell raises the scheduler's
+`RuntimeError`.
 
-The other primitives (`Lock`, `Event`, `Condition`, the queues,
-`TaskGroup`, `timeout`, `shield`, `wait`, the loop's `call_soon`/
-`call_later`/`call_at`) are ports of CPython 3.14's Python sources in the
-prelude, over three engine pieces. A pending task, future or gather keeps
-an ordered list of what waits on it (a gather, a task's wakeup, or a done
-callback), woken in that order when it settles, which gives CPython's FIFO
-release and callback order. A single waiter needs no buffer. Further
-registrations append into spare capacity; when it is full, registration
-charges for the scan, drops dead entries and doubles the room for the
-live ones. The image keeps the spare capacity and the reader checks
-that the length fits it. A gather is done in its children's done callbacks,
+A pending task, future or gather keeps an ordered list of what waits on it
+(a gather or a task's wakeup), woken in that order when it settles, which
+gives CPython's FIFO release order. A single waiter needs no buffer.
+Further registrations append into spare capacity; when it is full,
+registration charges for the scan, drops dead entries and doubles the room
+for the live ones. The image keeps the spare capacity and the reader checks
+that the length fits it. A gather is done in its children's notifications,
 as with CPython's `_done_callback`: a child's settle queues one
 notification that names it, and the gather counts them as they run
 (`aw::LEFT`: its distinct children still pending, and its notifications
@@ -1976,93 +1955,56 @@ pending, is refused). It does not check that the child is one of the
 gather's: an image naming another settled awaitable there, which only a
 forged one can, runs it as one of the gather's notifications, so the
 gather fails with that awaitable's error, or settles a notification
-early, a Python result and never a panic. A callback (`add_done_callback`,
-`call_soon`, a timer's) runs in a task slot of its own, with no `Task`
-handle, through the prelude's `_aio_callback` from the bottom of the slot's
-stack, so a callback that raises goes to the loop's exception handler and a
-cell parks inside one like anywhere else. `call_soon` queues its
-`asyncio.Handle`; the scheduler skips one cancelled by then, charging the
-tick and passing the safepoint its start would, and runs the callback in
-the handle's own context, as CPython's `Handle._run` does.
-`call_later`/`call_at` timers are scheduler-internal tasks sleeping on the
-virtual clock, left out of `all_tasks()`; a due timer queues its handle
-first in the iteration, where its task stood. A timer's task, and those of
-`wait_for` and `as_completed(timeout=)`, is given its deadline when the
-timer is made, so its first step allocates nothing.
+early, a Python result and never a panic.
 
-A callback's start is everything before the callback itself runs: its
-arguments, its context, its slot, `_aio_callback`'s frame stopped at its
-call of the callback and, for a Python function or a method of one, the
-function's frame entered by that call's own code (`Vm::call_ex`), so no
-guest code that can fail for room runs first. A call that does not bind
-(`TypeError`) is the callback's error, raised by that call when the slot
-runs and reported; any other callable (a native, a `functools.partial`, an
-object with `__call__`) is called when the slot runs, and that call is its
-run.
-
-The scheduler never discards what it accepted for lack of room. A queue
-entry (a callback, or a task's first step) that cannot get its task slot,
-stack or context copy goes back first in its iteration. The first time,
-the scheduler waits for a full collection, held at safepoints with no
-guest code between them as an instruction's retry after `MemoryError` is
-(`Vm::start_failed`; the wait is the `LOOP_START_WAIT` loop flag, in the
-image, so a park or a restore inside it resumes it), and tries once more.
-A second failure raises `MemoryError` in the main task at its `await`,
-where the guest can catch it, free memory and await again; the entry then
-runs. So a full queue runs in one of two regimes, by what the collection
-frees: if it frees the garbage of the callbacks that ran (their arguments
-and context copies) or memory the program dropped, every start succeeds
-after its wait, the `await` returns normally and the iteration runs to its
-end, each failed start charged a collection (a unit per 64 bytes of the
-limit, §9.2), so such a queue's fuel grows with how often its starts
-reach the limit; if it frees nothing, every turn fails, charged that one
-collection, and nothing runs until the guest drops memory. Where the edge
-between them falls moves with the heap's layout. The asyncio natives the
-guest uses to await, queue and settle again change nothing before what
-they allocate, so after `MemoryError` they too wait for a collection and
-run once more (§9.2, `Vm::native_pure`): `asyncio.sleep`,
-`loop.create_future()`, a timer's deadline, `call_soon`'s queue entry,
-`add_done_callback`, `remove_done_callback`, `set_result`,
-`set_exception` (its hand-off to the prelude, whose unit loads on first
-use and is taken out again when it does not fit, and its settle),
-`cancel` and a task's name; `create_task`,
-`gather`, `wait`'s and `as_completed`'s waits and `current_task()` do not (each takes a task number or slot, queues or
-registers before an allocation that can fail), nor does making a prelude
-object (`Handle`, `Event`, `Lock`, `Queue`), nor `result()` and
-`exception()`, which raise the future's own exception. An exception that
-leaves `_aio_callback` (`SystemExit`, `KeyboardInterrupt`, or a
-`MemoryError` its report could not get past)
-goes to the same `await`; anything else its report raises (a
-`sys.stderr` that fails) is dropped, as CPython's
-`call_exception_handler` drops it. In `asyncio.run` after the run's coroutine has
-ended, `asyncio.run` raises it once its teardown is done (`Vm::escape`).
-A cancel that cannot pass to what a task waits on for lack of room makes
+The scheduler never discards what it accepted for lack of room. A task's
+first step that cannot get its task slot, stack or context copy goes back
+first in its iteration. The first time, the scheduler waits for a full
+collection, held at safepoints with no guest code between them as an
+instruction's retry after `MemoryError` is (`Vm::start_failed`; the wait
+is the `LOOP_START_WAIT` loop flag, in the image, so a park or a restore
+inside it resumes it), and tries once more. A second failure raises
+`MemoryError` in the main task at its `await`, where the guest can catch
+it, free memory and await again; the task then runs. So a full queue runs
+in one of two regimes, by what the collection frees: if it frees memory
+the program dropped, every start succeeds after its wait, the `await`
+returns normally and the iteration runs to its end, each failed start
+charged a collection (a unit per 64 bytes of the limit, §9.2), so such a
+queue's fuel grows with how often its starts reach the limit; if it frees
+nothing, every turn fails, charged that one collection, and nothing runs
+until the guest drops memory. Where the edge between them falls moves with
+the heap's layout. The asyncio natives the guest uses to await and settle
+again change nothing before what they allocate, so after `MemoryError`
+they too wait for a collection and run once more (§9.2, `Vm::native_pure`):
+`asyncio.sleep`, `asyncio.Future()`, `set_result`, `set_exception` (its
+hand-off to the prelude, whose unit loads on first use and is taken out
+again when it does not fit, and its settle), `cancel` and a task's name;
+`create_task`, `gather` and `current_task()` do not (each takes a task
+number or slot, queues or registers before an allocation that can fail),
+nor does making a prelude object (`Event`, `Lock`, `Semaphore`), nor
+`result()` and `exception()`, which raise the future's own exception. A
+cancel that cannot pass to what a task waits on for lack of room makes
 the task raise `CancelledError` at its `await` instead. `Semaphore` and
 `Lock` give a permit handed to a waiter back on any exception at its
-`await`, not only `CancelledError`. Task numbers, names, callback slots,
-the run queue (with its handles) and the loop flags are VM state in the
-snapshot.
+`await`, not only `CancelledError`. Task numbers, names, the run queue and
+the loop flags are VM state in the snapshot.
 
 The running `contextvars` context is a dict in `Vm::context`; each task
 keeps its own (`Task.context`, a copy of its creator's at spawn, or the
 one `create_task(context=)` gives), swapped in and out when the task is
-activated and blocked, and snapshotted with it. `Runner.run()` and
-`loop.run_until_complete()` are each one `asyncio.run` of the same
-dispatch loop (`_mm.aio_run(main, root, open)`; the `RUN_OPEN` coroutine
-bit skips the two numbered shutdown tasks of `Runner.close()`), so no
-nested loop runs. A `KeyboardInterrupt` or `SystemExit` that ends a task
-other than the main one is kept in `Vm::escape`, the main task is
-cancelled, and `_aio_main` raises it after the shutdown; failed tasks and
-futures nobody retrieved (`Vm::unretrieved`) are reported when
-`asyncio.run` ends, not when they are collected.
+activated and blocked, and snapshotted with it. A `KeyboardInterrupt` or
+`SystemExit` that ends a task other than the main one is kept in
+`Vm::escape`, the main task is cancelled, and `_aio_main` raises it after
+the shutdown; failed tasks and futures nobody retrieved (`Vm::unretrieved`)
+are reported when `asyncio.run` ends, not when they are collected.
 
 `mod-asyncio` gates the module (its natives, prelude units and the
 scheduler's task, gather, sleep and loop paths); coroutines, `await` and
 host futures are core and stay without it.
 
 Importing `asyncio` also attaches and registers its supported submodules:
-`events`, `exceptions`, `futures`, `locks`, `queues`, `runners`, `taskgroups`,
-`tasks` and `timeouts`. Each has a real module dictionary and a precomputed
+`exceptions`, `futures`, `locks`, `runners` and `tasks`. Each has a real
+module dictionary and a precomputed
 list of supported public exports for `__all__`. The parent and children
 start with the same original native and prelude objects, but changes to one
 namespace do not change the others. Prelude entries carry lazy markers,
@@ -3257,8 +3199,8 @@ One limit per resource the engine can exhaust:
 | Wall time | deadline | the host's clock (`set_deadline`, or `set_deadline_with` and the host's own `now()`) read at each safepoint check (§8.6); one-shot, parks (`Parked{Deadline}`) | host-set (none by default) |
 | Python stack | frame depth | `RecursionError` | 1000 |
 | Rust stack | native nesting depth | parser and compiler depth-counted (`MAX_NESTING`); run-time nesting on arena stacks (§5) | 256 KiB host thread to run, about 650 KiB to compile [M] |
-| CPU in one native call | int ↔ str digits; fuel charged by natives | CPython's 4300-digit limit; proportional fuel; an operation estimated at 65,536 units or more parks before starting when the fuel left cannot pay (`Session::fuel_wanted`): the int operators `*`, `**`, `/`, `//`, `%` and, called straight from Python code, `pow`, `divmod`, each big-int addition or product of `sum` and `math.prod` of a list or tuple, `math.factorial`/`perm`/`comb`/`isqrt`/`gcd`/`lcm`, `sorted`, `list.sort` and the `fromisoformat` parse of a long string; other long natives run in steps of at most 2^17 units (§5) | 4300 |
-| Int size and superlinear int work | bits; estimated native time | an int past 2^26 bits (`intops::MAX_BITS`; linear operations on it take at most about 21 ms [M]) and a superlinear operation (`*`, `//`, `%`, `divmod`, `**`, `pow(a, e, m)`, `str()` and `int()` with the digit limit off, `math.factorial`/`comb`/`perm`/`isqrt`/`gcd`/`lcm`, `round(x, -k)`) whose time, estimated from its algorithm (Karatsuba's products, the squarings of `**`), is past 45 ms (`intops::WORK_MAX`) raise `MemoryError` before starting (the latter with "integer operation too large"), so no such step runs past 50 ms. Reducing an int at the cap by a modulus of up to 128 bits (`%`, `//`, `divmod`, `pow(a, e, m)`'s base, `math.gcd`) takes short division and is not refused [M]. CPython computes these: `3 ** (2 ** 22)` in 0.61 s, `math.factorial(50_000)` | 2^26 bits; 45 ms |
+| CPU in one native call | int ↔ str digits; fuel charged by natives | CPython's 4300-digit limit; proportional fuel; an operation estimated at 65,536 units or more parks before starting when the fuel left cannot pay (`Session::fuel_wanted`): the int operators `*`, `**`, `/`, `//`, `%` and, called straight from Python code, `pow`, `divmod`, each big-int addition or product of `sum` and `math.prod` of a list or tuple, `math.factorial`/`isqrt`/`gcd`/`lcm`, `sorted`, `list.sort` and the `fromisoformat` parse of a long string; other long natives run in steps of at most 2^17 units (§5) | 4300 |
+| Int size and superlinear int work | bits; estimated native time | an int past 2^26 bits (`intops::MAX_BITS`; linear operations on it take at most about 21 ms [M]) and a superlinear operation (`*`, `//`, `%`, `divmod`, `**`, `pow(a, e, m)`, `str()` and `int()` with the digit limit off, `math.factorial`/`isqrt`/`gcd`/`lcm`, `round(x, -k)`) whose time, estimated from its algorithm (Karatsuba's products, the squarings of `**`), is past 45 ms (`intops::WORK_MAX`) raise `MemoryError` before starting (the latter with "integer operation too large"), so no such step runs past 50 ms. Reducing an int at the cap by a modulus of up to 128 bits (`%`, `//`, `divmod`, `pow(a, e, m)`'s base, `math.gcd`) takes short division and is not refused [M]. CPython computes these: `3 ** (2 ** 22)` in 0.61 s, `math.factorial(50_000)` | 2^26 bits; 45 ms |
 | Output | byte cap | host callback | host-set |
 | Completion text | `repr`/`str` of a cell's result | cut by the facade (`Session::set_text_limit`, `set_text_cut`) | 1 MiB, or the memory limit if less |
 | Source | size and nesting | checked before and during parsing | 256 KiB (`MAX_SOURCE_BYTES`) |
@@ -3374,16 +3316,8 @@ bound owned capacities, not an allocator's transient peak or process RSS.
   storage is reserved up front so unwinding does not allocate.
 - **Scheduler.** Task, future and gather tables and the blocked and ready
   queues. Registration reserves room for every task wakeup and gather
-  callback before it can become pending, and for the done callbacks of a
-  task, gather or host future, which settle where nothing may fail, so
-  settling and unwinding them need no queue allocation. A loop future
-  (`asyncio.Future`), which only the program settles and which can outlive
-  its cell, reserves for its done callbacks when it settles, and a cancel
-  for everything its tree will queue, in one reservation before anything
-  changes: no room raises `MemoryError` with nothing changed. So a
-  program that fills memory and then settles such a future gets that
-  `MemoryError` at `set_result` where CPython completes: a loud failure,
-  never a dropped callback. The room
+  notification before it can become pending, so settling and unwinding them
+  need no queue allocation. The room
   already taken is a count kept as entries are queued and taken, not a
   walk of the queue. Host futures use an id-sorted vector with logarithmic
   lookup, keeping settled ids until the cell ends. Cell end releases
@@ -3482,9 +3416,9 @@ borrows (§5).
 - **Formatting.** After parsing a builtin format spec, width × UTF-8 fill
   size must fit the budget before type-specific rendering (so an oversized
   width can raise `MemoryError` before a type error); user `__format__`
-  gets its spec unchanged. `str % args` and `bytes % args` admit their input
-  copy and output before growth, read the selected tuple slot per field,
-  and keep prelude-converted text as arena values through precision and
+  gets its spec unchanged. `str % args` admits its input
+  copy and output before growth, reads the selected tuple slot per field,
+  and keeps prelude-converted text as arena values through precision and
   padding.
 - **Printing.** Native `print` borrows separators, endings and builtin
   strings; accumulated output uses an admitted buffer kept through the host
@@ -3519,7 +3453,7 @@ borrows (§5).
   fast path (formats past 4,096 tokens go to Python); `ast.parse` (512
   bytes per source byte, at most 32 KiB of source) and `tokenize` (64; at
   most 64 KiB); `unicodedata.normalize` (16 bytes per decomposed char);
-  power-of-two digits; float and complex precision text; `expandtabs`;
+  power-of-two digits; float precision text; `str.expandtabs`;
   host-call argument vectors.
 
 ### The memory bound
@@ -3623,7 +3557,7 @@ all of a session's cells together, though refuelling a parked cell with
 
 The default module set is the facade's `default` features
 (`crates/micro-monty/Cargo.toml` is the source of truth): `mod-json`,
-`mod-re`, `mod-collections`, `mod-itertools`, `mod-functools`,
+`mod-re`, `mod-collections`, `mod-collections-abc`, `mod-itertools`, `mod-functools`,
 `mod-datetime`, `mod-random`, `mod-asyncio`, `mod-typing`, `mod-base64`,
 `mod-hashlib`, `mod-dataclasses`, `mod-operator`, `mod-copy`, `mod-heapq`,
 `mod-bisect`, `mod-string`, `mod-textwrap`, `mod-enum`, `mod-abc`,
@@ -3635,18 +3569,15 @@ The default module set is the facade's `default` features
 `mod-tempfile`, `mod-decimal`, `mod-numbers`, `mod-contextvars`,
 `mod-fractions`, `mod-statistics`, `mod-tomllib`, `mod-calendar`,
 `mod-hmac`, `mod-zlib`, `mod-zoneinfo`, `mod-tokenize` (with `token`;
-mm-engine feature `tokenize`), `mod-xml`, `mod-email` and `mod-cmath`
-(mm-engine feature `cmath`). Optional:
+mm-engine feature `tokenize`), `mod-xml` and `mod-email`. Optional:
 `mod-uuid`, `mod-unicodedata`, `mod-html-entities` (32,470 bytes of bytecode
 [M]) and `mod-ast` (mm-engine feature `ast`; about 48 KB of `hello.wasm`
 [M]). `mm` enables all four, so `cargo xtask check` runs their own cases,
 conformance and durability.
 
-`mod-asyncio`, `mod-json` and `mod-cmath` gate the engine's own modules
-(mm-engine features `asyncio`, `json` and `cmath`): their natives, prelude
-units and, for `asyncio`, the scheduler's task, gather, sleep and loop
-paths. `cmath` is only its namespace and natives; the `complex` type and
-its arithmetic are core. The facade
+`mod-asyncio` and `mod-json` gate the engine's own modules (mm-engine
+features `asyncio` and `json`): their natives, prelude units and, for
+`asyncio`, the scheduler's task, gather, sleep and loop paths. The facade
 forwards every `mod-*` feature and its `default` feature is the default set
 (mm-stdlib's own default is empty). `math`, `sys` and `importlib`
 are engine modules, always built, with no feature. `sys.modules` is a live
@@ -3684,14 +3615,15 @@ needs `mod-datetime` (which itself needs `mod-time`, so declaring it would
 make a cycle), `Fraction.from_decimal` `mod-decimal`, `os.path.expandvars`
 `mod-re`, `types.coroutine` on a plain function `mod-functools`, `typing`'s
 `Pattern` and `Match` aliases subclassed or in `isinstance()` `mod-re` and
-its context-manager aliases `mod-contextlib`, and in the prelude, asyncio's report of an exception nobody retrieved
-`mod-traceback` and `asyncio.Runner` `mod-contextvars` (`re`'s deprecation
-warnings and `urllib.parse`'s check of a non-ASCII netloc are skipped
-without `mod-warnings` and `mod-unicodedata`). The facade's `codemode`
-preset lists these for its modules.
+its context-manager aliases `mod-contextlib` (`re`'s deprecation
+warnings, `urllib.parse`'s check of a non-ASCII netloc, and asyncio's
+unretrieved-exception traceback formatting fall back cleanly without
+`mod-warnings`, `mod-unicodedata`, and `mod-traceback`). The facade's
+`codemode`, `codemode-shell`, and `codemode-ptc` presets bundle curated
+subsets for code-mode agents.
 `cargo xtask check` builds the engine with no module features and the
 facade with none, and runs `crates/micro-monty/tests/features.rs` on a
-facade that opts out of `asyncio`, `json` and `cmath` and into `ast`.
+facade that opts out of `asyncio` and `json` and into `ast`.
 
 ### Native or Python: the hybrid stdlib
 

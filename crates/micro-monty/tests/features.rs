@@ -170,13 +170,20 @@ fn collections_works_without_heapq_or_collections_abc() {
             run_to_end(
                 &engine,
                 &mut s,
-                "from collections import Counter, deque, defaultdict\n\
+                "from collections import Counter, ChainMap, UserDict, deque, defaultdict\n\
                  c = Counter('abracadabra')\n\
                  d = defaultdict(list)\n\
                  d['k'].append(1)\n\
-                 [c.most_common(2), list(deque([1, 2, 3], maxlen=2)), dict(d)]"
+                 cm = ChainMap({'a': 1}, {'b': 2})\n\
+                 ud = UserDict({'x': 9})\n\
+                 [c.most_common(2), list(deque([1, 2, 3], maxlen=2)), dict(d),\n\
+                  cm == {'a': 1, 'b': 2}, dict(cm | {'c': 3}), dict({'c': 3} | cm),\n\
+                  sorted(cm.keys()), sorted(cm.items()), sorted(cm.values()),\n\
+                  list(ud.keys()), list(ud.items()), list(ud.values())]"
             ),
-            "[[('a', 5), ('b', 2)], [2, 3], {'k': [1]}]"
+            "[[('a', 5), ('b', 2)], [2, 3], {'k': [1]}, True, \
+             {'b': 2, 'a': 1, 'c': 3}, {'c': 3, 'b': 2, 'a': 1}, \
+             ['a', 'b'], [('a', 1), ('b', 2)], [1, 2], ['x'], [('x', 9)], [9]]"
         );
         if !cfg!(feature = "mod-collections-abc") {
             assert_eq!(
@@ -188,5 +195,49 @@ fn collections_works_without_heapq_or_collections_abc() {
                 "'missing'"
             );
         }
+    }
+}
+
+#[test]
+fn numbers_real_subclass_needs_no_complex_method() {
+    if cfg!(feature = "mod-numbers") {
+        let engine = Engine::new(EngineConfig::default());
+        let mut s = Session::new(&engine).expect("session");
+        assert_eq!(
+            run_to_end(
+                &engine,
+                &mut s,
+                r"import numbers
+class R(numbers.Real):
+    def __init__(self, v): self.v = float(v)
+    def __float__(self): return self.v
+    def __trunc__(self): return int(self.v)
+    def __floor__(self): return int(self.v)
+    def __ceil__(self): return int(self.v)
+    def __round__(self, n=None): return round(self.v, n)
+    def __abs__(self): return abs(self.v)
+    def __neg__(self): return -self.v
+    def __pos__(self): return +self.v
+    def __add__(self, o): return self.v + float(o)
+    def __radd__(self, o): return float(o) + self.v
+    def __mul__(self, o): return self.v * float(o)
+    def __rmul__(self, o): return float(o) * self.v
+    def __truediv__(self, o): return self.v / float(o)
+    def __rtruediv__(self, o): return float(o) / self.v
+    def __floordiv__(self, o): return self.v // float(o)
+    def __rfloordiv__(self, o): return float(o) // self.v
+    def __mod__(self, o): return self.v % float(o)
+    def __rmod__(self, o): return float(o) % self.v
+    def __pow__(self, o): return self.v ** float(o)
+    def __rpow__(self, o): return float(o) ** self.v
+    def __eq__(self, o): return self.v == float(o)
+    def __lt__(self, o): return self.v < float(o)
+    def __le__(self, o): return self.v <= float(o)
+r = R(3.5)
+(float(r), r.real, r.imag, '__complex__' in numbers.Real.__abstractmethods__)
+",
+            ),
+            "(3.5, 3.5, 0, False)"
+        );
     }
 }

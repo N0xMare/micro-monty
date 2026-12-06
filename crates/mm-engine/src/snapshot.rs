@@ -1057,7 +1057,7 @@ struct CheckCtx {
 }
 
 /// Validates one arena object against its declarative [`crate::types::ObjSchema`]
-/// (`16..=59`, rejecting any unknown tag): value-slot and raw-word counts,
+/// (`16..=56`, rejecting any unknown tag): value-slot and raw-word counts,
 /// per-type structural invariants, inline/indexed dict checks (`ctx.dict_err`),
 /// awaitable waiters (`ctx.waiters_ok`), and max class `ctx.version`.
 #[inline(never)]
@@ -1201,7 +1201,7 @@ fn layout_ok(
 }
 
 /// Single-pass arena validator: checks every word-space engine object against
-/// [`crate::types::SCHEMAS`] (`16..=59`, rejecting unknown tags), validates all
+/// [`crate::types::SCHEMAS`] (`16..=56`, rejecting unknown tags), validates all
 /// value-slot references (`ref_in`), dict hash indexes and linear bounds, and
 /// awaitable waiters. Returns the largest class version for the VM check.
 #[cfg_attr(mm_shipped, optimize(size))]

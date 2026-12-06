@@ -245,46 +245,6 @@ fn codec_alias(n: &[u8], aliases_only: bool) -> Option<Codec> {
     })
 }
 
-/// The UTF-16 length of `s` with `c`'s BOM, `None` on overflow.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn wide_len(s: &str, c: Codec) -> Option<usize> {
-    match c {
-        Codec::Utf16 { bom, .. } => s
-            .chars()
-            .map(char::len_utf16)
-            .sum::<usize>()
-            .checked_add(usize::from(bom))?
-            .checked_mul(2),
-        _ => Some(0),
-    }
-}
-
-/// Writes the UTF-16 bytes of `s` into `out`, sized by [`wide_len`]
-/// (cannot fail: no lone surrogates).
-#[cfg_attr(mm_shipped, optimize(size))]
-fn encode_wide(s: &str, c: Codec, out: &mut [u8]) {
-    let Codec::Utf16 { be, bom } = c else {
-        return;
-    };
-    let mut at = 0;
-    let mut unit = |u: u16| {
-        let b = if be { u.to_be_bytes() } else { u.to_le_bytes() };
-        if let Some(dst) = out.get_mut(at..at + 2) {
-            dst.copy_from_slice(&b);
-        }
-        at += 2;
-    };
-    if bom {
-        unit(0xFEFF);
-    }
-    for ch in s.chars() {
-        let mut buf = [0u16; 2];
-        for u in ch.encode_utf16(&mut buf) {
-            unit(*u);
-        }
-    }
-}
-
 /// The next step of a UTF-16 decode at `i`: `Ok((char, len))` or
 /// `Err((bad_len, reason))`.
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -671,11 +631,13 @@ impl Vm {
         };
         let n = self.str_bytes(source).len();
         if n == 0 {
-            // Only a BOM, if any.
-            let mut b = [0; 4];
-            let len = wide_len("", c).unwrap_or(0).min(4);
-            encode_wide("", c, &mut b[..len]);
-            return self.new_kind(ba, &b[..len]);
+            // Only a UTF-16 BOM, if any (UTF-8-sig was handled above).
+            let bom: &[u8] = if matches!(c, Codec::Utf16 { bom: true, .. }) {
+                &[0xFF, 0xFE]
+            } else {
+                &[]
+            };
+            return self.new_kind(ba, bom);
         }
         let mut j = Job::new(job::ENCODE, source, 0, n, res);
         j.w[W_A] = codec_word(c);
@@ -2755,7 +2717,10 @@ impl Vm {
             job::CRC32 | job::ADLER => 32,
             _ => 64,
         };
-        #[cfg_attr(not(feature = "binascii"), allow(unused_mut))]
+        #[cfg_attr(
+            not(feature = "binascii"),
+            allow(unused_mut, reason = "mutated under binascii")
+        )]
         let mut acc = j.w[W_C];
         let early = loop {
             let (i, end) = (j.at(W_I), j.at(W_END));

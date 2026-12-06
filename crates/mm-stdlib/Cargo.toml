@@ -27,8 +27,8 @@ mm-parse.workspace = true
 # One feature per module, with the modules it imports; the build script
 # fails if a module imports, when it is imported, a module its feature does
 # not turn on (`check_feature_graph`). `math` and `sys` are engine
-# modules and always built, with no feature; the engine's `asyncio`, `json`
-# and `cmath` have one. The default module
+# modules and always built, with no feature; the engine's `asyncio` and
+# `json` have one. The default module
 # set is micro-monty's `default` feature, which forwards every `mod-*`
 # feature (embedders depend on micro-monty, never on this crate); add a new
 # module feature there too.

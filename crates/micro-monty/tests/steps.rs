@@ -1464,20 +1464,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         "y = math.hypot(*xs)",
         1,
     ),
-    // `float.fromhex` in one go, a word at a time, at the 64 MiB object
-    // cap: a sticky digit after a long zero run, and an all-zero tail.
-    (
-        Row::Bounded,
-        "s = '0x1.' + '0' * 67_000_000 + '1p0'",
-        "f = float.fromhex(s)",
-        1,
-    ),
-    (
-        Row::Bounded,
-        "s = '0x1' + '0' * 67_000_000 + 'p0'",
-        "try:\n    f = float.fromhex(s)\nexcept OverflowError:\n    pass",
-        1,
-    ),
     // `int.to_bytes` at the 64 MiB object cap: a negative int's sign
     // padding is filled a step at a time (`bytes::job::PAD`). In one go,
     // 64 MiB of fresh pages took 41-48 ms on a quiet core; 3.6-6.6 ms a

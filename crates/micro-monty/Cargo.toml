@@ -30,10 +30,9 @@ host-bundle = ["mm-stdlib/host-bundle"]
 # features and list the ones you want, or take the `codemode` preset
 # (below). `mod-ast`, `mod-uuid`,
 # `mod-unicodedata` and `mod-html-entities` are opt-in. A module brings the
-# modules it imports (`mod-datetime` brings `mod-time`, `mod-re`,
-# `mod-warnings` and `mod-operator`; mm-stdlib's build script checks the
-# graph). `math` and `sys` are always built, with no feature; `mod-cmath`
-# is only the `cmath` module, as `complex` is core.
+# modules it imports (`mod-datetime` brings `mod-time` and `mod-re`;
+# mm-stdlib's build script checks the graph). `math` and `sys` are always
+# built, with no feature.
 # Module features are part of the build id.
 default = [
     "mod-json",
@@ -97,10 +96,10 @@ default = [
 # The code-mode preset, for use with `default-features = false`: the modules
 # the 2,841 recorded code-mode cells import (conformance/codemode/real), with
 # every module those import, also inside functions (`re` warns through
-# `warnings`, `typing` imports `contextlib`, asyncio's report of an
-# unretrieved task exception imports `traceback`, its runner `contextvars`);
-# mm-stdlib's graph check covers only imports at import time. No recorded
-# cell imports `cmath`. Every recorded session replays on it as on the
+# `warnings`, `typing` imports `contextlib`; asyncio's unretrieved-exception
+# report falls back cleanly without `traceback`);
+# mm-stdlib's graph check covers only imports at import time. Every recorded
+# session replays on it as on the
 # default set, and the guest is about 204 KB smaller [M] (docs/user-guide.md,
 # "Smaller module sets for code-mode agents").
 codemode = [
@@ -151,7 +150,7 @@ codemode-shell = [
 ]
 # Programmatic Tool Calling (PTC) preset (27 root modules; 37 with transitive
 # deps): passes 100% of all 1,793 synthetic PTC solutions (`conformance/codemode`)
-# while omitting 20 unused default modules (`cmath`, `codecs`, `collections-abc`,
+# while omitting 20 unused default modules (`codecs`, `collections-abc`,
 # `contextlib`, `copy`, `dataclasses`, `difflib`, `fnmatch`, `gc`, `heapq`,
 # `logging`, `pathlib`, `platform`, `posixpath`, `pprint`, `string`, `tempfile`,
 # `tokenize`, `traceback`, `typing`, `warnings`).

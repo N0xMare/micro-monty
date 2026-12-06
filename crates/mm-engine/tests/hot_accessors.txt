@@ -33,6 +33,7 @@ builtins.rs::bi_str
 builtins.rs::call_native
 builtins.rs::exc_init_unbound
 builtins.rs::install
+builtins.rs::merge_lt
 builtins.rs::sort_by_keys
 builtins.rs::sort_lt
 builtins.rs::sort_more

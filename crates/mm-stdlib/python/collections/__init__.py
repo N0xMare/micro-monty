@@ -1164,16 +1164,25 @@ class ChainMap:
         return f'{self.__class__.__name__}({", ".join(map(repr, self.maps))})'
 
     def keys(self):
-        from collections.abc import KeysView
-        return KeysView(self)
+        try:
+            from collections.abc import KeysView
+            return KeysView(self)
+        except ImportError:
+            return dict.fromkeys(self).keys()
 
     def items(self):
-        from collections.abc import ItemsView
-        return ItemsView(self)
+        try:
+            from collections.abc import ItemsView
+            return ItemsView(self)
+        except ImportError:
+            return {k: self[k] for k in self}.items()
 
     def values(self):
-        from collections.abc import ValuesView
-        return ValuesView(self)
+        try:
+            from collections.abc import ValuesView
+            return ValuesView(self)
+        except ImportError:
+            return {k: self[k] for k in self}.values()
 
     def __eq__(self, other):
         if isinstance(other, ChainMap):
@@ -1255,8 +1264,11 @@ class ChainMap:
 
 
 def _is_mapping(x):
-    from collections.abc import Mapping
-    return isinstance(x, Mapping)
+    try:
+        from collections.abc import Mapping
+        return isinstance(x, Mapping)
+    except ImportError:
+        return isinstance(x, (dict, ChainMap, UserDict))
 
 
 ################################################################################
@@ -1302,16 +1314,25 @@ class UserDict:
         return default
 
     def keys(self):
-        from collections.abc import KeysView
-        return KeysView(self)
+        try:
+            from collections.abc import KeysView
+            return KeysView(self)
+        except ImportError:
+            return dict.fromkeys(self).keys()
 
     def items(self):
-        from collections.abc import ItemsView
-        return ItemsView(self)
+        try:
+            from collections.abc import ItemsView
+            return ItemsView(self)
+        except ImportError:
+            return {k: self[k] for k in self}.items()
 
     def values(self):
-        from collections.abc import ValuesView
-        return ValuesView(self)
+        try:
+            from collections.abc import ValuesView
+            return ValuesView(self)
+        except ImportError:
+            return {k: self[k] for k in self}.values()
 
     def update(self, other=(), /, **kwds):
         if hasattr(other, 'keys'):

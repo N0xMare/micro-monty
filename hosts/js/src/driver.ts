@@ -140,8 +140,11 @@ export async function run(session: Session, source: string, o: RunOptions): Prom
 	if (fuelBudget !== undefined && (!Number.isSafeInteger(fuelBudget) || fuelBudget < 0)) {
 		throw new RangeError("fuelBudget must be a nonnegative safe integer");
 	}
-	if (yieldTimeMs !== undefined && (!Number.isFinite(yieldTimeMs) || yieldTimeMs <= 0)) {
-		throw new RangeError("yieldTimeMs must be a positive finite number");
+	if (
+		yieldTimeMs !== undefined &&
+		(!Number.isFinite(yieldTimeMs) || yieldTimeMs <= 0 || yieldTimeMs > 2_147_483_647)
+	) {
+		throw new RangeError("yieldTimeMs must be a positive finite number <= 2147483647");
 	}
 	if (o.sleep && typeof o.sleep === "object" && o.sleep.maxSeconds !== undefined) {
 		if (!Number.isFinite(o.sleep.maxSeconds) || o.sleep.maxSeconds < 0) {

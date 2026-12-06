@@ -1429,8 +1429,8 @@ main in handler ValueError('m1') re ValueError('m1') ValueError('m1')
 worker 1 in handler KeyError(1) re KeyError(1) KeyError(1)
 worker 1 nested IndexError(1) re IndexError(1) IndexError(1)
 worker 1 after nested KeyError(1) re KeyError(1) KeyError(1)
-worker 1 after None none None
 worker 2 in handler KeyError(2) re KeyError(2) KeyError(2)
+worker 1 after None none None
 worker 2 nested IndexError(2) re IndexError(2) IndexError(2)
 worker 2 after nested KeyError(2) re KeyError(2) KeyError(2)
 worker 2 after None none None
@@ -2283,7 +2283,7 @@ fn nstate_words(image: &[u8], op: u8, vals: usize, raw: usize) -> Option<usize> 
     let at = 8 + 8 * vals;
     (0..image.len().saturating_sub(8 + 8 * n)).find_map(|i| {
         let h = &image[i..i + 8];
-        (h[..2] == 54u16.to_le_bytes()
+        (h[..2] == 53u16.to_le_bytes()
             && usize::from(h[3]) == vals
             && h[4..] == u32::try_from(n).unwrap_or(0).to_le_bytes()
             && image[i + at..i + at + 8] == u64::from(op).to_le_bytes())
@@ -2563,9 +2563,9 @@ fn a_checked_restore_refuses_trusted_counts_and_keeps_the_hosts_depth() {
         assert!(matches!(p, Progress::Complete(_)), "{p:?}");
         let image = s.snapshot().expect("snapshot");
         assert!(e.restore(&image).is_ok());
-        // `re.Match` (type 59): pattern and subject, then four words and
+        // `re.Match` (type 56): pattern and subject, then four words and
         // four a group; the count is word 5.
-        let forged = forge_object(&image, (59, 2, 10), 5, 1 << 40);
+        let forged = forge_object(&image, (56, 2, 10), 5, 1 << 40);
         assert_eq!(e.restore(&forged).err(), corrupt("references"));
     }
     let fsum = (

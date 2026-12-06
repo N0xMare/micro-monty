@@ -2041,7 +2041,10 @@ impl<'s, 'a> Parser<'s, 'a> {
         let (mut s, mut body) = (s, body);
         let orelse = loop {
             self.bump();
-            let test = self.pratt(P_OR)?;
+            self.enter()?;
+            let test = self.pratt(P_OR);
+            self.leave();
+            let test = test?;
             if !self.eat(T::Else) {
                 if self.cur() == T::Error {
                     return Err(self.fail());
@@ -2204,16 +2207,27 @@ impl<'s, 'a> Parser<'s, 'a> {
     #[inline(never)]
     fn binop_rhs(&mut self, s: u32, left: Expr, op: BinOp, prec: u8) -> R<Expr> {
         self.bump();
-        let right = self.pratt(prec + 1)?;
-        Ok(self.binop(s, left, op, right))
+        self.enter()?;
+        let right = self.pratt(prec + 1);
+        self.leave();
+        Ok(self.binop(s, left, op, right?))
     }
 
     #[inline(never)]
     fn boolop(&mut self, s: u32, first: Expr, k: T, next: u8) -> R<Expr> {
         let mut values = vec![first];
+        self.enter()?;
         while self.eat(k) {
-            values.push(self.pratt(next)?);
+            let v = self.pratt(next);
+            match v {
+                Ok(e) => values.push(e),
+                Err(err) => {
+                    self.leave();
+                    return Err(err);
+                }
+            }
         }
+        self.leave();
         let op = if k == T::And { BoolOp::And } else { BoolOp::Or };
         Ok(Expr::new(ExprKind::BoolOp(op, values), self.span(s)))
     }
@@ -2221,6 +2235,7 @@ impl<'s, 'a> Parser<'s, 'a> {
     #[inline(never)]
     fn compare(&mut self, s: u32, first: Expr) -> R<Expr> {
         let mut rest = Vec::new();
+        self.enter()?;
         loop {
             let op = match self.cur() {
                 T::EqEqual => CmpOp::Eq,
@@ -2245,8 +2260,15 @@ impl<'s, 'a> Parser<'s, 'a> {
                 _ => break,
             };
             self.bump();
-            rest.push((op, self.pratt(P_BITOR)?));
+            match self.pratt(P_BITOR) {
+                Ok(e) => rest.push((op, e)),
+                Err(err) => {
+                    self.leave();
+                    return Err(err);
+                }
+            }
         }
+        self.leave();
         Ok(Expr::new(
             ExprKind::Compare(Box::new(first), rest),
             self.span(s),
@@ -2260,7 +2282,10 @@ impl<'s, 'a> Parser<'s, 'a> {
         while self.cur() == T::Not {
             nots.push(self.bump().s);
         }
-        let mut e = self.pratt(P_CMP)?;
+        self.enter()?;
+        let e = self.pratt(P_CMP);
+        self.leave();
+        let mut e = e?;
         while let Some(s) = nots.pop() {
             e = Expr::new(ExprKind::Unary(UnaryOp::Not, Box::new(e)), self.span(s));
         }
@@ -2294,7 +2319,10 @@ impl<'s, 'a> Parser<'s, 'a> {
             };
             ops.push((op, self.bump().s));
         }
-        let mut e = self.pratt(P_POWER)?;
+        self.enter()?;
+        let e = self.pratt(P_POWER);
+        self.leave();
+        let mut e = e?;
         // Positions of the nodes folded into `e`, innermost first.
         let mut chain: Vec<Pos> = Vec::new();
         while let Some((op, s)) = ops.pop() {
@@ -2332,13 +2360,16 @@ impl<'s, 'a> Parser<'s, 'a> {
     fn await_expr(&mut self) -> R<Expr> {
         let s = self.bump().s;
         let ps = self.start();
-        let e = self.atom()?;
-        let v = if matches!(self.cur(), T::Dot | T::LPar | T::LSqb) {
-            self.postfix(ps, e)?
-        } else {
-            e
-        };
-        Ok(Expr::new(ExprKind::Await(Box::new(v)), self.span(s)))
+        self.enter()?;
+        let v = self.atom().and_then(|e| {
+            if matches!(self.cur(), T::Dot | T::LPar | T::LSqb) {
+                self.postfix(ps, e)
+            } else {
+                Ok(e)
+            }
+        });
+        self.leave();
+        Ok(Expr::new(ExprKind::Await(Box::new(v?)), self.span(s)))
     }
 
     #[inline(never)]

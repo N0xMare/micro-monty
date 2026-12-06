@@ -175,7 +175,7 @@ entropy, so the driving loop above is the whole integration.
 | One object | 64 MiB of a `str`'s or `bytes`' data, or of a list's, tuple's, dict's or set's slots, whatever `Limits::memory` is: at most 8,388,608 list items, 2,097,152 dict entries, 5,033,164 set items \[M\] | catchable `MemoryError` |
 | `json.dumps` result | min(0.48 × `Limits::memory`, 64 MiB) of text \[M\]: the old and new buffers coexist while it grows. At a 16 MiB limit, about 7.7 MiB | catchable `MemoryError` |
 | Starred displays, calls and f-strings | the largest result beside inputs as large as itself, as a fraction of `Limits::memory` (at most 64 MiB) \[M\]: `[*a, *b]` 0.35; `(*a, *b)`, unpacking and `f(*a, *b)` 0.25; an f-string 0.30 | catchable `MemoryError` |
-| Int size and int work | 2^26 bits per int; a superlinear int operation (`*`, `//`, `%`, `divmod`, `**`, `pow(a, e, m)`, `math.factorial`/`comb`/`perm`/`isqrt`/`gcd`/`lcm`, ...) estimated to take more than about 45 ms; reducing an int of any size by a modulus of up to 128 bits (`%`, `//`, `divmod`, `pow(a, e, m)`'s base, `gcd`) is not refused | `MemoryError` before it starts (`integer operation too large` for the work cap), whatever the fuel |
+| Int size and int work | 2^26 bits per int; a superlinear int operation (`*`, `//`, `%`, `divmod`, `**`, `pow(a, e, m)`, `math.factorial`/`isqrt`/`gcd`/`lcm`, ...) estimated to take more than about 45 ms; reducing an int of any size by a modulus of up to 128 bits (`%`, `//`, `divmod`, `pow(a, e, m)`'s base, `gcd`) is not refused | `MemoryError` before it starts (`integer operation too large` for the work cap), whatever the fuel |
 | `ast.parse` / `tokenize` source | 32 KiB / 64 KiB | `MemoryError` |
 | Snapshot output | `snapshot_with_limit(max_bytes)` (default: the memory limit) | `SnapshotError::TooLarge` |
 
@@ -456,8 +456,8 @@ session.define(&HostModule {
 
 A host class is an immutable value with named fields. In Python,
 `files.Entry('a.txt', 3)` builds one, and fields read as attributes or by
-index. Instances compare and hash by value, match `case Entry(path, size)`,
-and refuse assignment; they are `tuple` subclasses, like named tuples.
+index. Instances compare and hash by value and refuse assignment; they
+are `tuple` subclasses, like named tuples.
 
 An instance crosses the boundary in either direction as `HostValue::Object {
 class: "files.Entry", fields: [("path", ..), ("size", ..)] }`, with fields
@@ -741,7 +741,7 @@ it too.
 | `HtmlParsing` | `bs4`, `lxml`, `html5lib` | Use re and str methods on the text, or a tool |
 | `XmlEmail` | covers no modules; its key stays for hosts that set it | micro-monty does not bundle '{module}'; use re and str methods on the text, or a tool |
 | `NotEnabled` | a bundled module whose `mod-*` feature this build leaves out | '{module}' is not enabled in this build of micro-monty |
-| `Asyncio` | a name `asyncio` lacks; its streams get `Network`, and `create_subprocess_*`, `to_thread`, `run_coroutine_threadsafe` get `Processes` | micro-monty's asyncio has ALL_COMPLETED, Barrier, ... ; pass coroutines to asyncio.gather (the list is generated) |
+| `Asyncio` | a name `asyncio` lacks; its streams get `Network`, and `create_subprocess_*`, `to_thread`, `run_coroutine_threadsafe` get `Processes` | micro-monty's asyncio has Event, Future, ... ; pass coroutines to asyncio.gather (the list is generated) |
 | `OsHooks` | a refused OS hook (`open`, `Path.*`, `os.environ`, `tempfile`) | Use a tool for files, environment variables and commands |
 
 `Session::set_hint(group, Some(text))` replaces a sentence (`{module}`
@@ -808,14 +808,12 @@ message is read, so a long message costs nothing).
 | `unsupported format string passed to T.__format__` | `format(coro, '>3')` |
 | `descriptor 'upper' for 'str' objects doesn't apply to a 'T' object` | `str.upper(coro)` |
 | `..., not 'T'` or `..., not T` | `int(coro)`, `json.loads(coro)`, `'ab'[coro]` |
-| `..., got 'T'` or `..., got T` | `re.search('a', coro)`, `async for x in coro` |
+| `..., got 'T'` or `..., got T` | `re.search('a', coro)` |
 | `... of type 'T'` | `'x' * coro`, `iter()` of a class whose `__iter__` returns a coroutine |
 | `cannot convert 'T' object to ...` | `bytes(coro)`, `bytearray(coro)` |
 | `...: a 'T' object cannot be passed to the host` | `tool(tool())` |
 
-A `Task`, an async generator (which `async for` iterates), a type wanted
-(`a coroutine was expected`, `asyncio.wait(coro)`'s `expect a list of
-futures, not coroutine`), a parameter, keyword or attribute named
+A `Task`, a type wanted (`a coroutine was expected`), a parameter, keyword or attribute named
 `coroutine`, a class whose name merely contains one of the three names
 (`MyFuture`) and a subclass's message get none. Messages that name the
 wrong value without one of these templates get none either:
@@ -1793,7 +1791,7 @@ micro-monty = { version = "0.0.4", features = ["mod-uuid", "mod-ast"] }
 
 To leave default modules out, turn off the default features and list the
 modules to keep; a module brings the modules it imports (`mod-datetime`
-brings `time`, `re`, `warnings` and `operator`). A few functions import a
+brings `time` and `re`). A few functions import a
 module only when called and need it listed too: `time.strptime` needs
 `mod-datetime`, `Fraction.from_decimal` `mod-decimal`,
 `os.path.expandvars` `mod-re`, and `types.coroutine` on a plain function
@@ -1810,17 +1808,17 @@ micro-monty = { version = "0.0.4", default-features = false, features = ["mod-re
 A preset and two lists measured against 2,841 cells from real code-mode
 sessions (`conformance/codemode/real`) and 1,782 one-shot solutions to API
 and data tasks (`conformance/codemode`); take the one that fits. Each set
-holds every module its modules import, also inside functions: asyncio's
-report of a task exception nobody retrieved imports `traceback`, `typing`
-imports `contextlib` and `re` warns through `warnings`, so a set without
-them raises `ModuleNotFoundError` on those paths. Leaving modules out
+holds every module its modules import, also inside functions: `typing`
+imports `contextlib` and `re` warns through `warnings` (asyncio's report of
+an unretrieved task exception falls back cleanly when `mod-traceback` is
+omitted). Leaving modules out
 changes no speed \[M\], but a first import of a Python stdlib module runs
 0.3–0.6% more instructions in a smaller set (its strings are shared with
 fewer modules) \[M\].
 
-**The `codemode` preset** (26 features): the modules the recorded real
+**The `codemode` preset** (27 features): the modules the recorded real
 cells import, with the modules they import: `abc`, `asyncio`, `base64`,
-`binascii`, `bisect`, `collections`, `contextlib`, `contextvars`,
+`binascii`, `bisect`, `collections`, `collections.abc`, `contextlib`, `contextvars`,
 `fnmatch`, `functools`, `hashlib`, `heapq`, `io`, `itertools`, `json`,
 `operator`, `os`, `pathlib`, `random`, `re`, `struct`, `textwrap`,
 `tokenize`, `traceback`, `typing` and `warnings`, plus `sys` and `math`. Every recorded session replays on it
@@ -1847,7 +1845,7 @@ micro-monty = { version = "0.0.4", default-features = false, features = ["codemo
 
 **The `codemode-ptc` preset** (27 root modules; 37 with transitive dependencies):
 passes all 1,793 synthetic programmatic-tool-calling solutions
-(`conformance/codemode`) while leaving out 19 unused default modules (
+(`conformance/codemode`) while leaving out 20 unused default modules (
 `codecs`, `collections-abc`, `contextlib`, `copy`, `dataclasses`, `difflib`,
 `fnmatch`, `gc`, `heapq`, `logging`, `pathlib`, `platform`, `posixpath`,
 `pprint`, `string`, `tempfile`, `tokenize`, `traceback`, `typing`, `warnings`).
@@ -1877,7 +1875,7 @@ micro-monty = { version = "0.0.4", default-features = false, features = [
 ] }
 ```
 
-**Code review** (19 features; `mod-abc` comes with `mod-collections`): the
+**Code review** (19 features): the
 smallest set that every recorded real cell still succeeds on. It saves
 about 220 KB of `hello.wasm` (10%), 230 KB of native `hello` and 220 KB of
 the guest \[E\], but 549 of the 1,782 synthetic solutions (31%) fail on an
@@ -1896,7 +1894,7 @@ micro-monty = { version = "0.0.4", default-features = false, features = [
 ## Known differences from CPython
 
 micro-monty aims at the Python that agents write, with output equal to
-CPython 3.14 wherever a feature is supported: 546 of the 568 CPython-scored
+CPython 3.14 wherever a feature is supported: 510 of the 568 CPython-scored
 cases of Monty's test corpus pass \[M\] (`conformance/results/micro-monty.md`).
 Unsupported syntax fails at compile time with "micro-monty does not support
 X".
@@ -1995,7 +1993,7 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
   C; incremental and stream codecs (and codecs from `codecs.register` are
   not seen by `str.encode`); `zoneinfo.available_timezones()`; caller
   locations in log records. `hmac.compare_digest` is not constant-time.
-- **Codecs** other than UTF-8 (and `utf-8-sig`), UTF-16, UTF-32, ASCII and
+- **Codecs** other than UTF-8 (and `utf-8-sig`), UTF-16, ASCII and
   Latin-1 raise `LookupError`.
 - **`input()`** raises `EOFError: input(): there is no stdin in this
   sandbox; put the value in the code or get it from a tool`, where CPython
@@ -2022,7 +2020,19 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
   `ElementInclude` and DTD validation
   (`parse` and `write` of a file name need a host `open`); `email` beyond
   `email.utils`'s date functions.
-- **Subclassing** `frozenset`, `complex`, `property`, `classmethod`,
+- **Trimmed syntax and builtin methods:** `match`/`case` (PEP 634),
+  `complex` numbers and `cmath`, `try`/`except*` and `ExceptionGroup`,
+  `async for` / async comprehensions / async generators / `aiter`/`anext`,
+  `float.hex`/`float.fromhex`, `bytes`/`bytearray` `%` formatting,
+  `str.{swapcase,isnumeric,isprintable,istitle,format_map}`, unused
+  text-formatting `bytes` methods (`capitalize`, `title`, `swapcase`,
+  `center`, `rjust`, `zfill`, `rindex`, `splitlines`, `removeprefix`,
+  `removeprefix`, `removesuffix`, `maketrans`, `expandtabs`,
+  `isspace`/`islower`/`isupper`/`istitle`), and rarely used `math` special
+  functions (`cbrt`, `comb`, `expm1`, `log1p`, `sinh`, `tanh`, `asinh`,
+  `acosh`, `atanh`, `erf`, `gamma`, `fma`, `dist`, `remainder`,
+  `nextafter`, `ulp`, `perm`).
+- **Subclassing** `frozenset`, `property`, `classmethod`,
   `staticmethod`, `zip`, `enumerate` or `super`; `map`, `filter` and
   `reversed` are functions, not types.
 - **Named Unicode escapes** (`'\N{BULLET}'`) are a `SyntaxError`.
@@ -2039,31 +2049,34 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
   session's importer without path or loader hooks.
 
 **asyncio** follows CPython 3.14 for `run`, `gather`, `sleep`,
-`create_task`, `wait_for`, `wait`, `as_completed`, `shield`, `TaskGroup`,
-`timeout`/`timeout_at`, the locks, events, conditions, semaphores and
-barriers, the queues, `Runner`, `current_task`, `all_tasks`, the running
-loop's `time()`, `create_future`, `call_soon`, `call_later` and `call_at`,
-`contextvars` contexts per task, cancellation and `ExceptionGroup`s. What
-differs:
+`create_task`, `ensure_future`, `Future`, `Task`, `Lock`, `Event`,
+`Semaphore`, `current_task`, `all_tasks`, `isfuture`, `CancelledError`,
+`InvalidStateError`, per-task `contextvars` contexts, and cancellation.
+What differs:
 
-- `import asyncio` makes `events`, `exceptions`, `futures`, `locks`,
-  `queues`, `runners`, `taskgroups`, `tasks` and `timeouts` available as
-  attributes and in `sys.modules`. Their supported exports are built on
-  first use (`vars()` builds all of that module's exports; `dir()` does
-  not). `asyncio.Lock` and `asyncio.locks.Lock` start as the same object,
-  but assignment or deletion in one module does not affect the other.
-- Event-loop policies, threads (`to_thread`, `run_in_executor`),
-  subprocesses, streams, sockets and eager task factories are not
-  available; they raise with the `Processes` or `Network` hint.
-  `asyncio.Future` is a function, not a type; futures, tasks and gathers
-  have no `__await__` or `__iter__` (`yield from fut` in a `types.coroutine`
-  generator raises `TypeError`); `run_forever()` raises.
-- Time is virtual, and host calls take none of it: every sleep and timeout
-  waits for the cell's pending host calls, so a timeout over a loop of host
-  calls never fires unless the loop sleeps (then output is CPython's). Time
-  out slow host calls on the host side. `sleep(0)` lets in no time and no
-  host answer: `while not t.done(): await asyncio.sleep(0)` never ends. A
-  host future awaited in a later cell than its own raises the scheduler's
+- `import asyncio` makes `exceptions`, `futures`, `locks`, `runners` and
+  `tasks` available as attributes and in `sys.modules`. Their supported
+  exports are built on first use (`vars()` builds all of that module's
+  exports; `dir()` does not). `asyncio.Lock` and `asyncio.locks.Lock`
+  start as the same object, but assignment or deletion in one module does
+  not affect the other.
+- Higher-level and loop-callback APIs (`TaskGroup`, `Queue`/`LifoQueue`/
+  `PriorityQueue`, `Condition`, `Barrier`, `BoundedSemaphore`, `Runner`,
+  `wait_for`, `wait`, `as_completed`, `shield`, `timeout`/`timeout_at`,
+  `get_running_loop`/`get_event_loop`/`new_event_loop`, `call_soon`/
+  `call_later`/`call_at`, `add_done_callback`/`remove_done_callback`,
+  `Task.cancelling`/`uncancel`), event-loop policies, threads (`to_thread`,
+  `run_in_executor`), subprocesses, streams, sockets and eager task
+  factories are not available; they raise with the `Asyncio`, `Processes`,
+  or `Network` hint. `asyncio.Future` is a function, not a type; futures,
+  tasks and gathers have no `__await__` or `__iter__` (`yield from fut` in
+  a `types.coroutine` generator raises `TypeError`).
+- Time is virtual unless the host registers `"asyncio.sleep"`, and host
+  calls take no virtual time: every virtual sleep waits for the cell's
+  pending host calls. Time out slow host calls on the host side.
+  `sleep(0)` lets in no time and no host answer:
+  `while not t.done(): await asyncio.sleep(0)` never ends. A host future
+  awaited in a later cell than its own raises the scheduler's
   `RuntimeError`.
 - `create_task` outside a running loop raises CPython's `RuntimeError: no
   running event loop` (a cell whose top level awaits has a running loop
@@ -2071,112 +2084,42 @@ differs:
   this cell, or create the task inside asyncio.run()`, so at the calls
   that make a task `str(e) == 'no running event loop'` is false where it
   is true on CPython; match the start of the text. `ensure_future(coro)`
-  and `shield(coro)` there raise the same text, not CPython's `There is no
-  current event loop`, and `gather(coro)` there is
-  still accepted. Tasks left at the end of `asyncio.run`, the timers
-  behind `call_later` and `wait_for` included, are cancelled in creation
-  order (CPython 3.14.7 cancels them in the iteration order of
-  `asyncio.all_tasks()`, a set of tasks hashed by identity, which no rule
-  fixes: `asyncio/runners.py`, `_cancel_all_tasks`, `for task in
-  to_cancel: task.cancel()`; so the order in which their `except
-  CancelledError` blocks run can differ, and differs between CPython runs
-  that lay tasks out differently), "Task exception was never retrieved" is reported when it ends, and
-  task reprs and reports have no `coro=<...>` or source locations.
-- A cancel hands its message to the gathers whose last child the
-  cancelled task is, which reads the task's waiters. A task with very
-  many done callbacks, cancelled very many times by separate `cancel()`
-  calls, takes about 3.4 times as long as before for those calls, at the
-  same fuel; no single step is long.
+  there raises the same text, not CPython's `There is no current event
+  loop`, and `gather(coro)` there is still accepted. Tasks left at the end
+  of `asyncio.run` are cancelled in creation order (CPython 3.14.7 cancels
+  them in the iteration order of `asyncio.all_tasks()`, a set of tasks
+  hashed by identity), "Task exception was never retrieved" is reported
+  when it ends, and task reprs and reports have no `coro=<...>` or source
+  locations.
 - A task that awaits itself gets CPython's `RuntimeError: Task cannot
-  await on itself: <Task …>` at its next step. Two things differ after
-  it. On CPython 3.14.7 any later `await` of that task while it is
-  pending, by itself or by another task, raises `RuntimeError: await
-  wasn't used with future`; here a second self-await raises the
-  self-await error again and another task awaits it normally and gets
-  its result. And the task's repr in the message lists no callbacks
-  (CPython adds `cb=[…]` when the task has done callbacks), as it has no
-  `coro=`.
+  await on itself: <Task …>` at its next step. On CPython 3.14.7 any later
+  `await` of that task while it is pending, by itself or by another task,
+  raises `RuntimeError: await wasn't used with future`; here a second
+  self-await raises the self-await error again and another task awaits it
+  normally and gets its result.
 - A `SystemExit` or `KeyboardInterrupt` that leaves a task ends the run
-  and `asyncio.run` raises it, as on CPython, with two differences in
-  what the other tasks see. CPython then cancels every pending task
-  directly as well as through the main task, so a task that the main
-  task's cancel also reaches counts two cancels (`cancelling()` is 2
-  where it is 1 here). And when the exception leaves in the loop
-  iteration where the main coroutine ends, with another task pending,
-  CPython 3.14.7 raises `RuntimeError: Event loop stopped before Future
-  completed.` in place of it; here `asyncio.run` raises the
-  `SystemExit` or `KeyboardInterrupt`.
-- When `asyncio.run`'s main coroutine has ended with no task left and
-  an async generator to close, the run makes fewer loop iterations
-  than CPython before it stops: a `call_soon` callback that queues the
-  next one runs links 0 to 3 here and 0 to 7 on CPython 3.14.7, so a
-  callback queued that late is dropped here.
+  and `asyncio.run` raises it, as on CPython, even when it leaves in the
+  loop iteration where the main coroutine ends with another task pending
+  (where CPython 3.14.7 raises `RuntimeError: Event loop stopped before
+  Future completed.`).
 - A cancelled gather raises the `CancelledError` of its last listed
   child. When that child is a task that cancelled itself with a
   message, caught it and returned before the gather was made, CPython
   3.14.7 gives the error that message; here it is `CancelledError()`.
-- Near the memory limit the loop drops nothing it accepted. A done
-  callback, a `call_soon` or timer callback, or a task's first step that
-  has no room to start waits for one collection and is tried again; if it
-  still does not fit it stays queued and `MemoryError` is raised at the
-  main task's `await` (inside `asyncio.run`, at its main coroutine's
-  `await`, or from `asyncio.run` itself once that coroutine has returned).
-  Free memory and await again, and it runs. CPython would complete there.
-  When the collection frees what earlier callbacks left behind, the start
-  succeeds and the `await` returns normally, but each such collection is
-  charged (a unit per 64 bytes of the memory limit), so a long queue run
-  near the limit can cost far more fuel than the same queue with room;
-  when it frees nothing, every `await` raises until memory is dropped.
-  Which of the two a program meets moves with the heap's layout.
-  `asyncio.sleep`, `loop.create_future()`, `call_soon`'s queueing,
-  `add_done_callback` and settling a future wait for a collection after
-  `MemoryError` and run once more, so they succeed after `pad = None`
-  without `gc.collect()`; `create_task`, `gather` and making an `Event`,
-  `Lock` or `Queue` do not, so call `gc.collect()` first.
-- A loop future's done callbacks take their queue room when it settles:
-  `set_result`, `set_exception` and `cancel` (of a future, or of a task or
-  gather that cancels one) reserve it first, and with no room left raise
-  `MemoryError` with nothing changed, where CPython completes. Free memory
-  and settle it again.
-- An unfinished async generator is closed, and its `finally` run, by
-  `aclose()` and at the end of the `asyncio.run` (or `Runner`) it first
-  stepped in, after the left-over tasks are cancelled, as CPython's
-  `shutdown_asyncgens` does. There are no finalizers, so one that became
-  garbage during the run is closed at the run's end, not when it is
-  collected, and is kept alive until then; the closes run in order of
-  first iteration, 256 at a time (CPython: all at once), and those first
-  stepped while the others were closed (in a `finally`) are closed in one
-  second pass; one first stepped during that pass is not closed. Where each
-  `finally` steps a new generator, a chain of five, CPython 3.14.7 runs
-  the `finally` of the first four and here the first two run. A close
-  that raises `KeyboardInterrupt` or `SystemExit` stops the closing on
-  CPython; here every `finally` still runs and `asyncio.run` then raises
-  that exception. A generator suspended inside `try`/`except
-  GeneratorExit` that becomes garbage as the main coroutine ends, with no
-  loop iteration left, has its handler run by the run's end here and not
-  on CPython. The run keeps
-  only generators with something to run when closed: one suspended at a
-  `yield` that no `try`, `with` or `async with` covers is dropped from
-  its list, so its memory is freed when the program lets go of it, and if
-  the program still holds it at the run's end it is not closed (it can be
-  iterated on afterwards, where CPython's is finished). Nothing closes one
-  in a cell whose top level awaits (no run ends there), one driven outside
-  a loop, one whose `asyncio.run` the cell left unfinished, or one a cell
-  left on a loop it did not close (`run_until_complete()`, a `Runner`
-  without `close()`): no later cell's run closes an earlier cell's
-  generators. Use `contextlib.aclosing` where the cleanup must run at a
-  known point. Each generator first stepped inside a run costs one fuel
-  unit, and each `asyncio.run` one.
-- Callbacks still queued when `asyncio.run`'s main coroutine has ended
-  run in the loop iterations its shutdown makes, as in CPython.
-  `run_until_complete()` and `Runner.run()` drop them with the tasks they
-  leave, where CPython runs them in the loop's next run or at `close()`.
-- A task's first step and a loop callback start with the exception being
-  handled where `asyncio.run` was called, as in CPython (`None` for a
-  cell whose top level awaits).
-- An object that is not callable passed to `add_done_callback` is
-  reported with CPython's `TypeError` when the future is done, but
-  `remove_done_callback` does not find it (0, CPython 1).
+- Near the memory limit the loop drops nothing it accepted. A task's first
+  step that has no room to start waits for one collection and is tried
+  again; if it still does not fit it stays queued and `MemoryError` is
+  raised at the main task's `await` (inside `asyncio.run`, at its main
+  coroutine's `await`, or from `asyncio.run` itself once that coroutine
+  has returned). Free memory and await again, and it runs. CPython would
+  complete there. `asyncio.sleep`, `asyncio.Future()`, and settling a
+  future wait for a collection after `MemoryError` and run once more, so
+  they succeed after `pad = None` without `gc.collect()`; `create_task`,
+  `gather`, and making an `Event`, `Lock`, or `Semaphore` do not, so call
+  `gc.collect()` first.
+- A task's first step starts with the exception being handled where
+  `asyncio.run` was called, as in CPython (`None` for a cell whose top
+  level awaits).
 - Coroutines have no `cr_frame`, `cr_await` or `cr_code`.
 
 ### Other differences from CPython
@@ -2184,7 +2127,7 @@ differs:
 - **Stdlib and host functions and classes are read-only.** Setting or
   deleting an attribute of a function or class defined by the engine's own
   stdlib code (`asyncio.Lock.x = 1`, `json.dumps.cache = {}`,
-  `del asyncio.Queue.put`) or by the host (`Session::define`: a typed host
+  `del asyncio.Semaphore.acquire`) or by the host (`Session::define`: a typed host
   function, a host class or host exception class, their methods:
   `fetch.calls = 0`, `Entry.__repr__ = f`) raises CPython's error for a
   builtin function or an immutable type, where CPython allows it for
@@ -2260,8 +2203,8 @@ differs:
   delegating generator is refused one level earlier per delegation than
   CPython's; refused below its own frame, it ends with the
   `RecursionError`, as CPython's does.
-- **Numbers.** `math.cbrt`, `exp`, `log`, the trigonometric and hyperbolic
-  functions, `erf`, `gamma`, `atan2` and float `**` can differ from glibc's
+- **Numbers.** `math.exp`, `log`, `cosh`, the trigonometric functions,
+  `erfc`, `lgamma`, `atan2` and float `**` can differ from glibc's
   results in the last digit (108 of 92,000 random calls \[M\]). `range`
   bounds must fit in 64 bits: `range(2**63)` raises `OverflowError`.
 - **Objects.** One object holds at most 64 MiB whatever the memory limit.

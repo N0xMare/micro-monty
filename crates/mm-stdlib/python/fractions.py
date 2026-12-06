@@ -461,9 +461,6 @@ class Fraction:
     def __float__(self):
         return int(self._numerator) / int(self._denominator)
 
-    def __complex__(self):
-        return complex(float(self))
-
     @property
     def real(self):
         return +self

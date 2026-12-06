@@ -77,6 +77,32 @@ fn the_deepest_legal_inputs_leave_a_tenth_of_the_stack() {
             format!("x = {}\n", nest("({})", "1", 199)),
             "",
         ),
+        (
+            "ascending-precedence operator chains in lists",
+            format!(
+                "x = {}\n",
+                nest("[1 or 1 and not 1 == 1 | 1 ^ 1 & 1 << 1 + 1 * -{}]", "1", 70)
+            ),
+            "RecursionError",
+        ),
+        (
+            "ascending-precedence operator chains in parens",
+            format!(
+                "x = {}\n",
+                nest("(1 or 1 and not 1 == 1 | 1 ^ 1 & 1 << 1 + 1 * -{})", "1", 70)
+            ),
+            "RecursionError",
+        ),
+        (
+            "operator chains inside nested calls",
+            format!("x = {}\n", nest("f(1+1*{})", "1", 170)),
+            "RecursionError",
+        ),
+        (
+            "operator chains inside nested yields",
+            format!("def g():\n    return {}\n", nest("(yield 1+1*{})", "1", 180)),
+            "RecursionError",
+        ),
         ("blocks at the indentation limit", blocks("if 1:", 99), ""),
         ("defs at the indentation limit", blocks("def f():", 99), ""),
         // Running code: Python recursion and the walks over nested data

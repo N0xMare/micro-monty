@@ -1,4 +1,4 @@
-{"cell": "phase1/codex-ptc-mm/builtins-callbacks/1"}
+{"cell": "phase1/codex-ptc-mm/builtins-callbacks/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const r = await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/builtins.rs\",workdir:\"/home/me/dev/mm-review/w6\",yield_time_ms:10000,max_output_tokens:20000}); text(r);\n          ^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; assign variables without 'const'/'let'/'var'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-mm/builtins-callbacks/2"}
 {"cell": "phase1/codex-ptc-mm/builtins-callbacks/3"}
 {"cell": "phase1/codex-ptc-mm/builtins-callbacks/4"}
@@ -64,7 +64,7 @@
 {"cell": "phase1/codex-ptc-monty/dict-review/7"}
 {"cell": "phase1/codex-ptc-monty/dict-review/8"}
 {"cell": "phase1/codex-ptc-monty/dict-review/9"}
-{"cell": "phase1/codex-ptc-monty/fuel-loops/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const = await (async()=> await (await import('x')) )()\n                   ^^^^^\nSyntaxError: invalid syntax", "stored": {}, "generation_lost": false}, "why": "Monty's parser message (ruff's: \"Expected an identifier, but found a keyword `async`\", \"Expected `,`, found `}`\") and `~` caret; mm's SyntaxError is CPython 3.14's, message, line and caret"}
+{"cell": "phase1/codex-ptc-monty/fuel-loops/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const = await (async()=> await (await import('x')) )()\n                   ^^^^^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; use 'lambda' or 'def' instead of '=>'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-monty/fuel-loops/2"}
 {"cell": "phase1/codex-ptc-monty/fuel-loops/3"}
 {"cell": "phase1/codex-ptc-monty/fuel-loops/4"}
@@ -1182,13 +1182,13 @@
 {"cell": "phase2/codex-ptc-cache/snapshot-format/4"}
 {"cell": "phase2/codex-ptc-cache/snapshot-format/5"}
 {"cell": "phase2/codex-ptc-cache/snapshot-format/6"}
-{"cell": "phase2/codex-ptc-cache/todo-census/1"}
+{"cell": "phase2/codex-ptc-cache/todo-census/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const = await (async()=>await import('asyncio'))()\n                   ^^^^^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; use 'lambda' or 'def' instead of '=>'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-cache/todo-census/2"}
 {"cell": "phase2/codex-ptc-cache/todo-census/3"}
 {"cell": "phase2/codex-ptc-cache/todo-census/4"}
 {"cell": "phase2/codex-ptc-cache/todo-census/5"}
 {"cell": "phase2/codex-ptc-cache/todo-census/6"}
-{"cell": "phase2/codex-ptc-native/builtins-callbacks/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const x = await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/builtins.rs\",workdir:\"/home/me/dev/mm-review/w5\",yield_time_ms:10000,max_output_tokens:30000}); text(x.stdout ?? x)\n          ^\nSyntaxError: invalid syntax", "stored": {}, "generation_lost": false}, "why": "`?`, `$` and the backtick are tokens only the parser rejects, so the parser's earlier error stands: the caret at `const x`, as in CPython 3.14"}
+{"cell": "phase2/codex-ptc-native/builtins-callbacks/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const x = await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/builtins.rs\",workdir:\"/home/me/dev/mm-review/w5\",yield_time_ms:10000,max_output_tokens:30000}); text(x.stdout ?? x)\n          ^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; assign variables without 'const'/'let'/'var'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-native/builtins-callbacks/2"}
 {"cell": "phase2/codex-ptc-native/builtins-callbacks/3"}
 {"cell": "phase2/codex-ptc-native/builtins-callbacks/4"}
@@ -1203,7 +1203,7 @@
 {"cell": "phase2/codex-ptc-native/codec-review/6"}
 {"cell": "phase2/codex-ptc-native/codec-review/7"}
 {"cell": "phase2/codex-ptc-native/codec-review/8"}
-{"cell": "phase2/codex-ptc-native/dict-review/1"}
+{"cell": "phase2/codex-ptc-native/dict-review/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const = await (await import('asyncio')).gather((await import('builtins')).__dict__.get('x', None))\n                         ^^^^^^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; use 'import module' instead of 'import(...)'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-native/dict-review/2"}
 {"cell": "phase2/codex-ptc-native/dict-review/3"}
 {"cell": "phase2/codex-ptc-native/dict-review/4"}
@@ -1212,14 +1212,14 @@
 {"cell": "phase2/codex-ptc-native/fuel-loops/2"}
 {"cell": "phase2/codex-ptc-native/fuel-loops/3"}
 {"cell": "phase2/codex-ptc-native/fuel-loops/4"}
-{"cell": "phase2/codex-ptc-native/loc-census/1"}
+{"cell": "phase2/codex-ptc-native/loc-census/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const = await (async () => await exec_command({cmd:\"find crates -type f -path '*/src/*' -name '*.rs' -print0 | xargs -0 wc -l\",workdir:\".\",yield_time_ms:10000,max_output_tokens:20000}))(); console.log(const)\n                   ^^^^^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; use 'lambda' or 'def' instead of '=>'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-native/loc-census/2"}
 {"cell": "phase2/codex-ptc-native/loc-census/3"}
 {"cell": "phase2/codex-ptc-native/own-exceptions/1"}
 {"cell": "phase2/codex-ptc-native/own-exceptions/2"}
 {"cell": "phase2/codex-ptc-native/own-exceptions/3"}
 {"cell": "phase2/codex-ptc-native/own-exceptions/4"}
-{"cell": "phase2/codex-ptc-native/snapshot-format/1"}
+{"cell": "phase2/codex-ptc-native/snapshot-format/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const r = await exec_command({cmd:\"sed -n '1,260p' crates/mm-core/src/snapshot.rs && printf '\\n--- ENGINE ---\\n' && sed -n '1,320p' crates/mm-engine/src/snapshot.rs\",workdir:\"/home/me/dev/mm-review/w5\",yield_time_ms:10000,max_output_tokens:20000}); text(r.stdout);\n          ^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; assign variables without 'const'/'let'/'var'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-native/snapshot-format/2"}
 {"cell": "phase2/codex-ptc-native/snapshot-format/3"}
 {"cell": "phase2/codex-ptc-native/snapshot-format/4"}
@@ -1230,14 +1230,14 @@
 {"cell": "phase2/codex-ptc-native/todo-census/2"}
 {"cell": "phase2/codex-ptc-native/todo-census/3"}
 {"cell": "phase2/codex-ptc-native/todo-census/4"}
-{"cell": "phase2/codex-ptc-wasm/builtins-callbacks/1"}
+{"cell": "phase2/codex-ptc-wasm/builtins-callbacks/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({\"cmd\":\"sed -n '1,240p' crates/mm-engine/src/builtins.rs && printf '\\n--- dispatch references ---\\n' && rg -n 'native fast path|handoff|callback|prelude|CallArgs|run loop|dispatch' crates/mm-engine/src crates/mm-engine -g '*.rs' | head -200\",\"workdir\":\"/home/me/dev/mm-review/w7\",\"yield_time_ms\":10000,\"max_output_tokens\":15000}); console.log(const);\n                                                                                                                                                                                                                                                                                                                                                                          ^^^^^^^\nNameError: name 'console' is not defined. This is Python, not JavaScript; use 'print(...)'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to rendered NameError traceback for 'console' (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-wasm/builtins-callbacks/2"}
 {"cell": "phase2/codex-ptc-wasm/builtins-callbacks/3"}
 {"cell": "phase2/codex-ptc-wasm/builtins-callbacks/4"}
 {"cell": "phase2/codex-ptc-wasm/builtins-callbacks/5"}
 {"cell": "phase2/codex-ptc-wasm/builtins-callbacks/6"}
 {"cell": "phase2/codex-ptc-wasm/builtins-callbacks/7"}
-{"cell": "phase2/codex-ptc-wasm/codec-review/1"}
+{"cell": "phase2/codex-ptc-wasm/codec-review/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const = await (async()=>await import('asyncio'))(); const r=await const.to_thread;\n                   ^^^^^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; use 'lambda' or 'def' instead of '=>'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-wasm/codec-review/2"}
 {"cell": "phase2/codex-ptc-wasm/codec-review/3"}
 {"cell": "phase2/codex-ptc-wasm/codec-review/4"}
@@ -1251,7 +1251,7 @@
 {"cell": "phase2/codex-ptc-wasm/codec-review/12"}
 {"cell": "phase2/codex-ptc-wasm/codec-review/13"}
 {"cell": "phase2/codex-ptc-wasm/codec-review/14"}
-{"cell": "phase2/codex-ptc-wasm/dict-review/1"}
+{"cell": "phase2/codex-ptc-wasm/dict-review/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const r = await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/dict.rs && printf '\\n--- SPEC ---\\n' && sed -n '1,200p' docs/spec.md\",workdir:\"/home/me/dev/mm-review/w7\",yield_time_ms:10000,max_output_tokens:15000}); text(r);\n          ^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; assign variables without 'const'/'let'/'var'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-wasm/dict-review/2"}
 {"cell": "phase2/codex-ptc-wasm/dict-review/3"}
 {"cell": "phase2/codex-ptc-wasm/dict-review/4"}
@@ -1275,7 +1275,7 @@
 {"cell": "phase2/codex-ptc-wasm/own-exceptions/1"}
 {"cell": "phase2/codex-ptc-wasm/own-exceptions/2"}
 {"cell": "phase2/codex-ptc-wasm/own-exceptions/3"}
-{"cell": "phase2/codex-ptc-wasm/snapshot-format/1"}
+{"cell": "phase2/codex-ptc-wasm/snapshot-format/1", "outcome": {"outcome": "failed", "message": "  File \"plak-py-ptc.py\", line 1\n    const = await (await import('asyncio')).gather\n                         ^^^^^^\nSyntaxError: invalid syntax\n  Hint: This is Python, not JavaScript; use 'import module' instead of 'import(...)'.", "stored": {}, "generation_lost": false}, "why": "product-boundary JavaScript-ism hint appended to CompileError::rendered for common JS syntax in Python cells (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-wasm/snapshot-format/2"}
 {"cell": "phase2/codex-ptc-wasm/snapshot-format/3"}
 {"cell": "phase2/codex-ptc-wasm/snapshot-format/4"}

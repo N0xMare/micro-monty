@@ -2718,10 +2718,6 @@ def _str_partition(s, sep, arg, right, this):
     return (s[:i], arg, s[i + len(sep):])
 
 
-def _float_fromhex(a):
-    return a[0](float.fromhex(a[1]))
-
-
 def _bytes_fromhex(a):
     return a[0](bytes.fromhex(a[1]))
 

@@ -63,4 +63,3 @@
 536_signature_peak_then_fill.py	wasm	fuel	accounting: near the limit, fuel and the final state follow the target (step 4)
 536_signature_peak_then_fill.py	wasm-parks	fuel	accounting: near the limit, fuel and the final state follow the target (step 4)
 536_signature_peak_then_fill.py	wasm-snapshot	fuel	accounting across targets: near the limit, collections fall where the target's charges put them (step 4)
-536_signature_peak_then_fill.py	cross	fuel	accounting across targets: near the limit, collections fall where the target's charges put them (step 4)

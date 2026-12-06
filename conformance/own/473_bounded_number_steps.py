@@ -72,26 +72,7 @@ print(math.sumprod(ns + [Fraction(1, 2)], ns + [3]))
 print(math.hypot(*xs[:200_000]))
 print(math.hypot(*([1e-310] * 300_000)))
 
-# `float.fromhex` of a long text reads it in one go, a word at a time; an
-# overflow is reported before junk after the number, as CPython does.
-for t in ['0x1.' + '0' * N + '1p0', ' ' * N + '-0x1.8p1 ', '0x' + '0' * N + '.' + 'f' * N + 'p-4',
-          '0x1' + '0' * N + 'p-' + str(4 * N), '1' * N + 'p0', '0x1p99999x', '0x1.' + '0' * N + 'p0z',
-          ' ' * N + 'inf', ' ' * N + '-Infinity ', ' ' * N + 'nanx', '0x8' + '0' * N + '1p-' + str(4 * N + 1077)]:
-    try:
-        print(float.fromhex(t).hex())
-    except (ValueError, OverflowError) as e:
-        print(type(e).__name__, e)
 for x, n, order in [(-5, N, 'big'), (-(2 ** 100), N + 1, 'little'), (7, N, 'big'), (-1, 70, 'little')]:
     b = x.to_bytes(n, order, signed=True)
     print(len(b), b[:14].hex(), b[-14:].hex(), b.count(255))
 print(hex(3 ** 5000)[-20:], oct(-(3 ** 5000))[:20], bin(3 ** 5000).count('1'))
-
-# Non-ASCII words through the word-at-a-time scans (space, hex digits,
-# exponent digits, trailing space): an invalid text, never a wrapped sum.
-for t in ['0x' + '\u00e9' * 8, '0x1p' + '\u00e9' * 4, '0p' + chr(0xfffd) * 2, '\u00e9' * 8 + '0x1p0',
-          '0x1p0' + '\u00e9' * 8, '0x1p1' + '\u00e9' * 8, '0x1.' + '\u00e9' * 8, '\u3000' * 8 + '0x1p0',
-          '0x1p0' + ' ' * 7 + '\u00e9' * 8]:
-    try:
-        print(float.fromhex(t).hex())
-    except ValueError as e:
-        print(type(e).__name__, e)

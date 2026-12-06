@@ -13,7 +13,7 @@ prints records, `ascii()` lists of tuples of str and int only, one line per `CHU
 behind `MARK`, until `budget` bytes have been printed; its last line says where to start the
 next export cell and which names it could not carry. Records:
 
-    ('N', id)  ('B', id, 0|1)  ('I', id, hex)  ('F', id, float.hex)  ('C', id, re, im)
+    ('N', id)  ('B', id, 0|1)  ('I', id, hex)  ('F', id, ieee754_be_hex)
     ('S', id, text)  ('Y', id, hex)  ('A', id, hex)        str, bytes, bytearray
     ('Q', id, start, stop, step)                           range, hex
     ('L'|'U'|'E'|'R', id, [ids])  ('D', id, [k, v, ...])   list, tuple, set, frozenset, dict
@@ -23,8 +23,8 @@ next export cell and which names it could not carry. Records:
                                                            statements have run (below)
     ('=', name, id)                                        a global and its value
 
-Ids number objects, so sharing and cycles survive; floats travel as `float.hex`, so nan, inf
-and -0.0 do. A function, class or builtin is carried as a `P` record: by the name it is bound
+Ids number objects, so sharing and cycles survive; floats travel as big-endian IEEE 754 hex bytes
+(`struct.pack('>d', v).hex()`), so nan, inf and -0.0 do. A function, class or builtin is carried as a `P` record: by the name it is bound
 to, which the host re-creates by running again the last top-level statement that bound it in
 the cells it sent (a `def`, `class`, `import` or `from ... import`), or which the bootstrap
 defines (the tools). A global that reaches anything else is not carried, and the export says
@@ -64,7 +64,7 @@ def __mm_carry_export(skip, start, budget):
     keep = []
     recs = []
     dropped = []
-    plain = (type(None), bool, int, float, complex, str, bytes, bytearray, range)
+    plain = (type(None), bool, int, float, str, bytes, bytearray, range)
     funcs = ('function', 'builtin_function_or_method', 'method_descriptor', 'wrapper_descriptor')
 
     def pieces(n, tag, text, step):
@@ -81,9 +81,7 @@ def __mm_carry_export(skip, start, budget):
         if t is int:
             return ('I', n, hex(v))
         if t is float:
-            return ('F', n, v.hex())
-        if t is complex:
-            return ('C', n, v.real.hex(), v.imag.hex())
+            return ('F', n, __import__('struct').pack('>d', v).hex())
         if t is str:
             return ('S', n, v)
         if t is bytes:
@@ -211,9 +209,7 @@ def __mm_carry_import(recs):
         elif tag == 'I':
             vals[n] = int(d, 16)
         elif tag == 'F':
-            vals[n] = float.fromhex(d)
-        elif tag == 'C':
-            vals[n] = complex(float.fromhex(d[0]), float.fromhex(d[1]))
+            vals[n] = __import__('struct').unpack('>d', bytes.fromhex(d))[0]
         elif tag == 'S':
             vals[n] = d
         elif tag == 'Y':

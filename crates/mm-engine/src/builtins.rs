@@ -972,8 +972,6 @@ const DEFS: &[Def] = &[
         NO,
         crate::intops::float_as_integer_ratio
     ),
-    n!("hex", FL, 1, 1, NO, NO, crate::intops::float_hex),
-    n!("fromhex", FL, 2, 2, NO, NO, crate::intops::float_fromhex),
     // sys.stdout / sys.stderr
     n!("write", IO, 2, 2, NO, NO, stream_write),
     n!("flush", IO, 1, 1, NO, NO, stream_flush),
@@ -2051,7 +2049,7 @@ const fn pack() -> Packed {
 pub(crate) fn is_classmethod(n: &Native) -> bool {
     matches!(
         (n.owner, n.name()),
-        (Some(T::bytes | T::float), "fromhex")
+        (Some(T::bytes), "fromhex")
             | (Some(T::str), "maketrans")
             | (Some(T::int), "from_bytes")
             | (Some(T::dict), "fromkeys")
@@ -3534,29 +3532,38 @@ fn aio_main_end(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 #[cfg(feature = "asyncio")]
+#[cold]
+#[inline(never)]
+fn aio_host_sleep(vm: &mut Vm, d: Value, r: Value, f: Value) -> Result<Value, Raised> {
+    let secs = vm.sleep_delay(d)?;
+    let r = if r == Value::UNDEFINED {
+        Value::NONE
+    } else {
+        r
+    };
+    let yield0 = vm.sleep(Value::float(0.0), r)?;
+    vm.prelude_request(
+        "_aio_host_sleep",
+        alloc::vec![f, Value::float(secs.max(0.0)), r, yield0],
+        Cont::None,
+    )
+}
+
+#[cfg(feature = "asyncio")]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn aio_sleep(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (d, r) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
     // A host function registered as `asyncio.sleep` replaces the virtual
     // sleep via a genuine coroutine (`_aio_host_sleep`) so `create_task`,
     // `gather`, arbitrary Python `result` values, cancellation, and snapshots
-    // behave identically to CPython.
-    if let Some(f) = vm
-        .find_interned("asyncio.sleep")
-        .and_then(|k| vm.dict_get_str(vm.code.builtins, k))
+    // behave identically to CPython. Skip the intern-table lookup when no
+    // host functions are registered.
+    if !vm.host.host_ids.is_empty()
+        && let Some(f) = vm
+            .find_interned("asyncio.sleep")
+            .and_then(|k| vm.dict_get_str(vm.code.builtins, k))
     {
-        let secs = vm.sleep_delay(d)?;
-        let r = if r == Value::UNDEFINED {
-            Value::NONE
-        } else {
-            r
-        };
-        let yield0 = vm.sleep(Value::float(0.0), r)?;
-        return vm.prelude_request(
-            "_aio_host_sleep",
-            alloc::vec![f, Value::float(secs.max(0.0)), r, yield0],
-            Cont::None,
-        );
+        return aio_host_sleep(vm, d, r, f);
     }
     vm.sleep(d, r)
 }
@@ -4922,7 +4929,7 @@ fn merge_lt(
         kind::INTS => Ok(x.as_int() < y.as_int()),
         kind::FLOATS => Ok(x.as_float() < y.as_float()),
         kind::STRS => {
-            let (a, b) = (vm.str_bytes(x), vm.str_bytes(y));
+            let (a, b) = (vm.str_bytes_hot(x), vm.str_bytes_hot(y));
             *visits += (a.len().min(b.len()) / 64) as u64;
             Ok(a < b)
         }
@@ -5010,33 +5017,62 @@ fn merge_slice(
             // The two items compared next, decoded once, with their keys.
             let (mut xl, mut xr) = (item(l), item(r));
             let (mut kl, mut kr) = (sort_key(kw, xl), sort_key(kw, xr));
-            loop {
-                if *visits >= SORT_SLICE || k == end {
-                    break 'pass Merge::Paused;
-                }
-                *visits += 1;
-                let right = match merge_lt(vm, kind, kr, kl, visits) {
-                    Ok(b) => b,
-                    Err(e) => break 'pass Merge::Fail(e),
-                };
-                if !out.push_within(if right { xr } else { xl }) {
-                    break 'pass Merge::Oom;
-                }
-                k += 1;
-                if right {
-                    r += 1;
-                    if r == hi {
-                        break;
+            if kind == kind::INTS {
+                loop {
+                    if *visits >= SORT_SLICE || k == end {
+                        break 'pass Merge::Paused;
                     }
-                    xr = item(r);
-                    kr = sort_key(kw, xr);
-                } else {
-                    l += 1;
-                    if l == mid {
-                        break;
+                    *visits += 1;
+                    let right = kr.as_int() < kl.as_int();
+                    if !out.push_within(if right { xr } else { xl }) {
+                        break 'pass Merge::Oom;
                     }
-                    xl = item(l);
-                    kl = sort_key(kw, xl);
+                    k += 1;
+                    if right {
+                        r += 1;
+                        if r == hi {
+                            break;
+                        }
+                        xr = item(r);
+                        kr = sort_key(kw, xr);
+                    } else {
+                        l += 1;
+                        if l == mid {
+                            break;
+                        }
+                        xl = item(l);
+                        kl = sort_key(kw, xl);
+                    }
+                }
+            } else {
+                loop {
+                    if *visits >= SORT_SLICE || k == end {
+                        break 'pass Merge::Paused;
+                    }
+                    *visits += 1;
+                    let right = match merge_lt(vm, kind, kr, kl, visits) {
+                        Ok(b) => b,
+                        Err(e) => break 'pass Merge::Fail(e),
+                    };
+                    if !out.push_within(if right { xr } else { xl }) {
+                        break 'pass Merge::Oom;
+                    }
+                    k += 1;
+                    if right {
+                        r += 1;
+                        if r == hi {
+                            break;
+                        }
+                        xr = item(r);
+                        kr = sort_key(kw, xr);
+                    } else {
+                        l += 1;
+                        if l == mid {
+                            break;
+                        }
+                        xl = item(l);
+                        kl = sort_key(kw, xl);
+                    }
                 }
             }
         }
@@ -9357,14 +9393,14 @@ pub(crate) fn sort_step_ok(_: &Vm, vals: &[u64], _: &[u64]) -> bool {
     t == Value::NONE || t.is_obj_kind(ty::LIST as u8)
 }
 
-/// Snapshot validator for `op::FOLD`: a `sum` stage is one of `0..=3`.
+/// Snapshot validator for `op::FOLD`: a `sum` stage is one of `0..=2`.
 #[allow(
     clippy::inline_always,
     reason = "single restore-only caller in check_steps, inherits caller size codegen"
 )]
 #[inline(always)]
 pub(crate) fn fold_step_ok(_: &Vm, _: &[u64], raw: &[u64]) -> bool {
-    nstep::step_word(raw, 1) <= 3
+    nstep::step_word(raw, 1) <= 2
 }
 
 /// Snapshot validator for `op::NUM_TEXT` (numeric string scan or power-of-two

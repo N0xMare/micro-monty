@@ -134,7 +134,7 @@ pub(crate) enum ExtraCheck {
     ByteArray,
 }
 
-/// Compact 3-byte arena object schema for one engine [`ty`] (`16..=59`),
+/// Compact 3-byte arena object schema for one engine [`ty`] (`16..=56`),
 /// indexed by `type_id - mm_core::types::FIRST_ENGINE`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ObjSchema {
