@@ -363,28 +363,13 @@ class TracebackException:
                 else:
                     context = None
 
-                if e is not None and isinstance(e, BaseExceptionGroup):
-                    exceptions = []
-                    for exc in e.exceptions:
-                        texc = TracebackException(
-                            type(exc), exc, exc.__traceback__,
-                            limit=limit, lookup_lines=lookup_lines,
-                            capture_locals=capture_locals,
-                            max_group_width=max_group_width,
-                            max_group_depth=max_group_depth, _seen=_seen)
-                        exceptions.append(texc)
-                else:
-                    exceptions = None
-
                 te.__cause__ = cause
                 te.__context__ = context
-                te.exceptions = exceptions
+                te.exceptions = None
                 if cause:
                     queue.append((te.__cause__, e.__cause__))
                 if context:
                     queue.append((te.__context__, e.__context__))
-                if exceptions:
-                    queue.extend(zip(te.exceptions, e.exceptions))
 
     @classmethod
     def from_exception(cls, exc, *args, **kwargs):
@@ -520,62 +505,10 @@ class TracebackException:
         for msg, exc in reversed(output):
             if msg is not None:
                 yield from _ctx.emit(msg)
-            if exc.exceptions is None:
-                if exc.stack:
-                    yield from _ctx.emit('Traceback (most recent call last):\n')
-                    yield from _ctx.emit(exc.stack.format())
-                yield from _ctx.emit(exc.format_exception_only())
-            elif _ctx.exception_group_depth > self.max_group_depth:
-                yield from _ctx.emit(
-                    f"... (max_group_depth is {self.max_group_depth})\n")
-            else:
-                is_toplevel = (_ctx.exception_group_depth == 0)
-                if is_toplevel:
-                    _ctx.exception_group_depth += 1
-
-                if exc.stack:
-                    yield from _ctx.emit(
-                        'Exception Group Traceback (most recent call last):\n',
-                        margin_char='+' if is_toplevel else None)
-                    yield from _ctx.emit(exc.stack.format())
-
-                yield from _ctx.emit(exc.format_exception_only())
-                num_excs = len(exc.exceptions)
-                if num_excs <= self.max_group_width:
-                    n = num_excs
-                else:
-                    n = self.max_group_width + 1
-                _ctx.need_close = False
-                for i in range(n):
-                    last_exc = (i == n - 1)
-                    if last_exc:
-                        _ctx.need_close = True
-
-                    if self.max_group_width is not None:
-                        truncated = (i >= self.max_group_width)
-                    else:
-                        truncated = False
-                    title = f'{i + 1}' if not truncated else '...'
-                    yield (_ctx.indent() +
-                           ('+-' if i == 0 else '  ') +
-                           f'+---------------- {title} ----------------\n')
-                    _ctx.exception_group_depth += 1
-                    if not truncated:
-                        yield from exc.exceptions[i].format(chain=chain, _ctx=_ctx)
-                    else:
-                        remaining = num_excs - self.max_group_width
-                        plural = 's' if remaining > 1 else ''
-                        yield from _ctx.emit(
-                            f"and {remaining} more exception{plural}\n")
-
-                    if last_exc and _ctx.need_close:
-                        yield (_ctx.indent() +
-                               "+------------------------------------\n")
-                        _ctx.need_close = False
-                    _ctx.exception_group_depth -= 1
-
-                if is_toplevel:
-                    _ctx.exception_group_depth = 0
+            if exc.stack:
+                yield from _ctx.emit('Traceback (most recent call last):\n')
+                yield from _ctx.emit(exc.stack.format())
+            yield from _ctx.emit(exc.format_exception_only())
 
     def print(self, *, file=None, chain=True, **kwargs):
         """Print the result of self.format(chain=chain) to 'file'."""

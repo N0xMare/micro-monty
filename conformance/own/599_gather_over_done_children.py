@@ -1,5 +1,5 @@
-# A gather made over children already done runs their done callbacks before
-# it returns, in argument order (CPython 3.14): the first that failed or was
+# A gather made over children already done notifies before it returns,
+# in argument order (CPython 3.14): the first that failed or was
 # cancelled settles it at once, unless `return_exceptions`, and a gather of
 # children all done is done with its list.
 import asyncio
@@ -8,16 +8,15 @@ async def sleeper():
 async def raiser():
     raise asyncio.CancelledError('stored')
 async def main():
-    loop = asyncio.get_running_loop()
-    ok = loop.create_future()
+    ok = asyncio.Future()
     ok.set_result(1)
-    bad = loop.create_future()
+    bad = asyncio.Future()
     bad.set_exception(ValueError('v'))
-    c1 = loop.create_future()
-    c2 = loop.create_future()
+    c1 = asyncio.Future()
+    c2 = asyncio.Future()
     c2.cancel('second')
     c1.cancel('first')
-    p = loop.create_future()
+    p = asyncio.Future()
     cases = [
         ('one cancelled', (c1,), False),
         ('cancelled and pending', (p, c1), False),
@@ -30,10 +29,14 @@ async def main():
     for name, args, keep in cases:
         g = asyncio.gather(*args, return_exceptions=keep)
         print(name, g.done())
-        try:
-            print(' ', await asyncio.wait_for(g, 0.01))
-        except BaseException as e:
-            print(' ', type(e).__name__, e.args)
+        if g.done():
+            try:
+                print(' ', await g)
+            except BaseException as e:
+                print(' ', type(e).__name__, e.args)
+        else:
+            p.set_result(9)
+            print('  after p:', await g)
     # A sibling still pending does not hold the failure back.
     t = asyncio.create_task(sleeper())
     await asyncio.sleep(0)

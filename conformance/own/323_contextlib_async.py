@@ -1,45 +1,10 @@
-# contextlib's async helpers: asynccontextmanager, aclosing,
-# AsyncContextDecorator and AsyncExitStack under `async with`.
+# contextlib's async helpers: aclosing, AsyncContextDecorator and
+# AsyncExitStack under `async with`.
 import asyncio
 from contextlib import (AsyncContextDecorator, AsyncExitStack, aclosing,
-                        asynccontextmanager, nullcontext)
+                        nullcontext)
 
 events = []
-
-
-@asynccontextmanager
-async def resource(name, fail=False):
-    events.append(f'open {name}')
-    await asyncio.sleep(0)
-    try:
-        yield name.upper()
-    except KeyError as e:
-        events.append(f'{name} saw {e!r}')
-        if not fail:
-            raise
-    finally:
-        await asyncio.sleep(0)
-        events.append(f'close {name}')
-
-
-@asynccontextmanager
-async def no_yield():
-    if False:
-        yield
-
-
-@asynccontextmanager
-async def two_yields():
-    yield 1
-    yield 2
-
-
-@asynccontextmanager
-async def swallow():
-    try:
-        yield
-    except Exception as e:
-        events.append(f'swallowed {type(e).__name__}')
 
 
 class Timer(AsyncContextDecorator):
@@ -58,18 +23,10 @@ async def timed(x):
     return x * 2
 
 
-@resource('deco')
-async def decorated():
-    events.append('in decorated')
-    return 'decorated result'
-
-
-async def numbers():
-    try:
-        for i in range(10):
-            yield i
-    finally:
-        events.append('numbers closed')
+class Closeable:
+    async def aclose(self):
+        await asyncio.sleep(0)
+        events.append('closeable closed')
 
 
 class Res:
@@ -85,34 +42,9 @@ class Res:
 
 
 async def main():
-    async with resource('a') as a, resource('b') as b:
-        events.append(a + b)
-    try:
-        async with resource('c'):
-            raise KeyError('k')
-    except KeyError as e:
-        events.append(f'propagated {e!r}')
-    async with resource('d', fail=True):
-        raise KeyError('swallowed')
-    try:
-        async with no_yield():
-            pass
-    except RuntimeError as e:
-        events.append(str(e))
-    try:
-        async with two_yields():
-            pass
-    except RuntimeError as e:
-        events.append(str(e))
-    async with swallow():
-        raise ValueError
     events.append(await timed(21))
-    events.append(await decorated())
-    async with aclosing(numbers()) as nums:
-        async for n in nums:
-            if n == 2:
-                break
-    events.append(n)
+    async with aclosing(Closeable()) as c:
+        events.append(type(c).__name__)
     async with AsyncExitStack() as stack:
         names = [await stack.enter_async_context(Res(n)) for n in 'xyz']
         stack.push_async_callback(asyncio.sleep, 0)
@@ -121,7 +53,7 @@ async def main():
     try:
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(Res('p'))
-            await stack.enter_async_context(resource('q'))
+            await stack.enter_async_context(Res('q'))
             raise KeyError('in stack')
     except KeyError as e:
         events.append(f'stack propagated {e!r}')

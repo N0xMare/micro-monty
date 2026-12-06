@@ -88,17 +88,3 @@ print(K().m())
 print((lambda: list((lw := i) for i in range(2)) and lw)())
 # A lambda inside the generator is a scope of its own.
 print(list((lambda: (q := 1)) for x in [1])[0]())
-
-import asyncio
-
-
-async def agen():
-    async def src():
-        for i in range(3):
-            yield i
-
-    g = ((al := x) async for x in src())
-    print([x async for x in g], al)
-
-
-asyncio.run(agen())

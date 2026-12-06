@@ -45,7 +45,7 @@ class Meta(type):
         return type.__call__(cls, 'from meta')
 class ViaMeta(Exception, metaclass=Meta): pass
 
-for cls in [ValueError, UnicodeDecodeError, UnicodeEncodeError, NeedsArg, Inits, News, BadInit, KeyError, StopIteration, OSError, ExceptionGroup, ViaMeta, SystemExit, ImportError]:
+for cls in [ValueError, UnicodeDecodeError, UnicodeEncodeError, NeedsArg, Inits, News, BadInit, KeyError, StopIteration, OSError, ViaMeta, SystemExit, ImportError]:
     log = []
     g = gen(log)
     next(g)
@@ -89,7 +89,7 @@ t('delegated NeedsArg', lambda: g.throw(NeedsArg))
 print(log)
 t('close', g.close)
 
-# coroutine and async generator
+# coroutine
 class Aw:
     def __await__(self):
         try:
@@ -103,23 +103,3 @@ c = co(); c.send(None)
 t('coro', lambda: c.throw(UnicodeDecodeError))
 c = co(); c.send(None)
 t('coro NeedsArg', lambda: c.throw(NeedsArg))
-async def agen():
-    try:
-        yield 1
-    except BaseException as e:
-        print('in agen', type(e).__name__, e)
-    yield 2
-import asyncio
-async def main():
-    a = agen(); await anext(a)
-    t('agen', lambda: None)
-    try:
-        print(await a.athrow(UnicodeDecodeError))
-    except BaseException as e:
-        print('athrow raised', type(e).__name__, e)
-    a = agen(); await anext(a)
-    try:
-        print(await a.athrow(Inits))
-    except BaseException as e:
-        print('athrow raised', type(e).__name__, e)
-asyncio.run(main())

@@ -1,6 +1,6 @@
 # Native-to-Python hand-off sites (`need_py()` calls): file, enclosing
 # function, count. Written by `cargo xtask handoffs`; checked in
-# `cargo xtask check`. 120 sites in 86 functions in 15 files.
+# `cargo xtask check`. 115 sites in 83 functions in 13 files.
 crates/mm-engine/src/builtins.rs	any_all	1
 crates/mm-engine/src/builtins.rs	bi_ascii	1
 crates/mm-engine/src/builtins.rs	bi_dir	1
@@ -74,7 +74,8 @@ crates/mm-engine/src/strmeth.rs	translate_char	1
 crates/mm-engine/src/text.rs	exc_str	2
 crates/mm-engine/src/text.rs	format_in	1
 crates/mm-engine/src/text.rs	repr	2
-crates/mm-engine/src/text.rs	repr_walk	2
+crates/mm-engine/src/text.rs	repr_cold_type	1
+crates/mm-engine/src/text.rs	repr_walk	1
 crates/mm-engine/src/text.rs	str_capped	1
 crates/mm-engine/src/text.rs	stringify	1
 crates/mm-natives/src/math.rs	fold_seq	1

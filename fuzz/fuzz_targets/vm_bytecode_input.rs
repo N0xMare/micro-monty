@@ -12,7 +12,7 @@ const PROGRAMS: [&str; 6] = [
     "def f(n):\n    if n < 2:\n        return n\n    return f(n - 1) + f(n - 2)\nclass C:\n    def __init__(self, v):\n        self.v = v\n    def __repr__(self):\n        return f'C({self.v!r})'\n    def __add__(self, o):\n        return C(self.v + o.v)\nprint(C(f(10)) + C(2), [C(i) for i in range(3)])\n",
     "def g(n):\n    try:\n        for i in range(n):\n            yield i\n    finally:\n        print('done')\nt = 0\nfor v in g(10):\n    t += v\ntry:\n    1 / 0\nexcept ZeroDivisionError as e:\n    print(type(e).__name__, e, t)\n",
     "def outer():\n    n = 0\n    def inc(k=1):\n        nonlocal n\n        n += k\n        return n\n    return inc\ni = outer()\nprint(i(), i(5), (lambda *a, **k: (a, k))(1, 2, z=3))\nclass M:\n    def __enter__(self):\n        return 3\n    def __exit__(self, *a):\n        return True\nwith M() as c:\n    print(c)\n    raise KeyError(c)\n",
-    "match [1, (2, 3), {'k': 'v'}]:\n    case [int(a), (b, *rest), {'k': str() as s}] if a < b:\n        print(a, b, rest, s)\n    case _:\n        print('no')\ns = 'hello world'\nprint(s[::-2], s.split(), f'{3.14159:>10.3f}|{2**70:,}|{s!r:^20}')\n",
+    "d = {'k': 'v'}\na, (b, *rest) = 1, (2, 3, 4)\nprint(a, b, rest, d['k'])\ns = 'hello world'\nprint(s[::-2], s.split(), f'{3.14159:>10.3f}|{2**70:,}|{s!r:^20}')\n",
     "import asyncio\nasync def one(i):\n    await asyncio.sleep(0)\n    return i * 2\nasync def main():\n    return await asyncio.gather(*[one(i) for i in range(4)])\nprint(asyncio.run(main()), {1, 2} | {3}, (1, 2) < (1, 3), 7 // 2, -7 % 3, 2 ** -1)\n",
 ];
 

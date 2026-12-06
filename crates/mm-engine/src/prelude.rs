@@ -27,7 +27,7 @@ include!(concat!(env!("OUT_DIR"), "/prelude_units.rs"));
 
 /// Prelude functions that are builtins: put in the builtins on their first
 /// lookup.
-pub(crate) const AS_BUILTINS: [&str; 12] = [
+pub(crate) const AS_BUILTINS: [&str; 10] = [
     "__import__",
     "map",
     "filter",
@@ -38,8 +38,6 @@ pub(crate) const AS_BUILTINS: [&str; 12] = [
     "input",
     "globals",
     "locals",
-    "BaseExceptionGroup",
-    "ExceptionGroup",
 ];
 
 /// How many chunks the prelude's units are packed in.

@@ -70,9 +70,6 @@ struct CancelWalk {
     /// The second pass.
     act: bool,
     frames: Vec<Frame>,
-    /// The callbacks its settles queue into room it reserves: found by the
-    /// first pass, still to queue in the second.
-    callbacks: usize,
     /// The most frames the first pass held.
     deepest: usize,
     /// The work the first pass found for the second ([`CANCEL_STEP`]'s
@@ -151,14 +148,8 @@ pub(crate) mod coro {
     pub const THROW: u64 = 1;
     /// State bit: the coroutine is `asyncio.run`'s; other tasks end with it.
     pub const RUN_ROOT: u64 = 4;
-    /// State bit, with [`RUN_ROOT`]: a `run_until_complete()`, not an
-    /// `asyncio.run` (its loop is not closed when it ends).
-    pub const RUN_OPEN: u64 = 16;
-    /// State bit, with [`RUN_OPEN`]: the run awaits a future made before
-    /// it, so its own task takes no number.
-    pub const RUN_ANON: u64 = 32;
     /// The bits a coroutine keeps while it runs and suspends.
-    pub const RUN_BITS: u64 = RUN_ROOT | RUN_OPEN | RUN_ANON;
+    pub const RUN_BITS: u64 = RUN_ROOT;
     /// State bit: a task (`create_task`, `gather`) runs it, so it is not
     /// "never awaited" even if the task never runs.
     pub const SCHEDULED: u64 = 8;
@@ -191,14 +182,9 @@ pub(crate) mod aw {
     pub const LEFT: u32 = 6;
     pub const LEFT_MASK: u64 = 0xFFFF_FFFF;
     pub const UNRUN_SHIFT: u32 = 32;
-    /// The same word of a task: its cancel requests (`cancelling()`, the
-    /// low [`COUNT`] bits), [`INTERNAL`], and its `Task-N` number above.
-    pub const CANCELS: u32 = 6;
-    pub const COUNT: u64 = 0x7FFF_FFFF;
-    /// A task of the scheduler's own (a timer), which `asyncio.run` and
-    /// `all_tasks()` leave out.
+    /// The same word of a task: its `Task-N` number above [`NUMBER_SHIFT`].
     #[cfg(feature = "asyncio")]
-    pub const INTERNAL: u64 = 1 << 31;
+    pub const CANCELS: u32 = 6;
     #[cfg(feature = "asyncio")]
     pub const NUMBER_SHIFT: u32 = 32;
     /// A gather's flags: [`CANCEL_REQUESTED`].
@@ -275,9 +261,6 @@ pub enum FutureStatus {
 }
 
 const REUSED: &str = "cannot reuse already awaited coroutine";
-
-/// A gather's `AUX` for `_aio_first`: it settles with its first child done.
-const FIRST: u64 = 2;
 
 /// A future's `AUX` when the loop settles it (`asyncio.Future`), not a host.
 #[cfg(feature = "asyncio")]
@@ -629,12 +612,6 @@ impl Vm {
         if let Some(r) = v.as_obj() {
             self.set_slot_hot(r, aw::WAITERS, Value::NONE);
         }
-        // Whether the callbacks' room is in `cb_slots`: not a loop future's
-        // (reserved by its settle), nor an earlier cell's task or host
-        // future's (released with that cell; a cancel reserves it). A gather
-        // settles only in its own cell: an earlier cell's `FIRST` waiter
-        // future holds task wakeups only.
-        let held = !self.pays_at_settle(v) && (v.is_obj_kind(ty::GATHER as u8) || self.live(v));
         // Slot numbers can be reused. Only the latest registration of a
         // task blocked on v is its wakeup; an older one might still be in
         // the buffer. Claim that wakeup last-to-first, then put the new
@@ -652,12 +629,6 @@ impl Vm {
                 continue;
             }
             if !g.is_obj_kind(ty::GATHER as u8) {
-                // `add_done_callback`: called soon with the awaitable.
-                if held {
-                    self.sched.cb_slots = self.sched.cb_slots.saturating_sub(1);
-                }
-                self.sched.ready.push_back(Ready::Call(g, v));
-                self.sched.callback_queue += 1;
                 continue;
             }
             // Gathers dropped with their `asyncio.run` no longer listen.
@@ -698,9 +669,7 @@ impl Vm {
             self.sched.run_handled = Value::NONE;
             // CPython's `Runner.close()` runs `shutdown_asyncgens()` and
             // `shutdown_default_executor()` as two more numbered tasks.
-            if state & coro::RUN_OPEN == 0 {
-                self.sched.task_counter += 2;
-            }
+            self.sched.task_counter += 2;
         }
     }
 
@@ -1056,10 +1025,6 @@ impl Vm {
                 let w = self.new_delegation(a)?;
                 Ok(Awaited::Retry(w))
             }
-            ty::AGENOP => Ok(match self.agen_await(a)? {
-                Some(v) => Awaited::Value(v),
-                None => Awaited::Request,
-            }),
             ty::TASK | ty::FUTURE | ty::GATHER => {
                 if kind == ty::FUTURE {
                     self.set_raw_of_hot(a, aw::AWAITED, 1);
@@ -1151,8 +1116,7 @@ impl Vm {
 
     // ------------------------------------------------------ scheduler
 
-    /// Pending child notifications plus callbacks already queued. Duplicate
-    /// child references overestimate pending notifications, never undercount.
+    /// Pending child notifications plus gather notifications already queued.
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
     fn callback_slots(&self) -> usize {
         debug_assert_eq!(
@@ -1160,23 +1124,7 @@ impl Vm {
             self.count_callback_queue(),
             "callback_queue out of step"
         );
-        self.sched
-            .callback_queue
-            .saturating_add(self.sched.cb_slots)
-    }
-
-    /// The run queue's room beyond what a reservation needs for the tasks
-    /// and the callbacks that hold room (`callback_slots`): what callbacks
-    /// registered on pending loop futures grew it by, less what their
-    /// settles have taken. Part of the image, and reserved again by the
-    /// restore, so a restored session has the room the running one had.
-    pub(crate) fn queue_spare(&self) -> usize {
-        self.sched.ready.capacity().saturating_sub(
-            self.sched
-                .tasks
-                .capacity()
-                .saturating_add(self.callback_slots()),
-        )
+        self.sched.callback_queue
     }
 
     /// [`Vm::callback_queue`] counted: the queue's entries that are not a
@@ -1346,100 +1294,6 @@ impl Vm {
         Ok(())
     }
 
-    /// The prelude global that lists the async generators first iterated
-    /// inside `asyncio.run` (CPython's `loop._asyncgens`, which its
-    /// `shutdown_asyncgens()` closes): a list, or `None`. In the prelude's
-    /// globals, so it is in an image with no field of its own.
-    #[cfg(feature = "asyncio")]
-    const ASYNCGENS: &'static str = "_aio_asyncgens";
-
-    /// An async generator takes its first step inside `asyncio.run`: the
-    /// run closes it when it ends, if it has not finished by then. There
-    /// is no finalizer to close one that became garbage earlier, as
-    /// CPython's does, so the list holds it until the run ends; each time
-    /// its length reaches a power of two, the finished ones leave it.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn track_asyncgen(&mut self, agen: Value) -> Result<(), Raised> {
-        let key = self.intern_hot(Self::ASYNCGENS)?;
-        let list = match self.dict_lookup_str(self.code.prelude_globals, key) {
-            Some(l) if l.is_obj_kind(ty::LIST as u8) => l,
-            _ => {
-                let l = self.new_list(&[])?;
-                self.dict_set(self.code.prelude_globals, key, l)?;
-                l
-            }
-        };
-        self.sched.asyncgens_listed = true;
-        let n = self.list_len_hot(list);
-        if n >= 32 && n.is_power_of_two() {
-            self.burn(n as u64);
-            let live = self.unfinished_asyncgens(list);
-            self.list_set_items(list, &live)?;
-        }
-        self.list_push(list, agen)
-    }
-
-    /// The generators of `list` the run still has to close: not finished,
-    /// and not suspended at a yield no handler covers. Closing one of those
-    /// runs none of its code (no `finally`, `except` or `async with` is
-    /// open), so the run does not hold it, or what its frame holds, to its
-    /// end.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn unfinished_asyncgens(&self, list: Value) -> Vec<Value> {
-        use crate::generator::g;
-        let mut live = self.list_items(list);
-        live.retain(|&gn| match self.gen_state(gn) {
-            g::DONE => false,
-            // Suspended at a yield no handler covers: a close would run
-            // none of its code, so the run need not hold it.
-            g::SUSPENDED => {
-                let ypc = self.gen_raw(gn, g::YPC) & !g::CLEARED;
-                let code = usize::try_from(self.gen_raw(gn, g::CODE))
-                    .ok()
-                    .and_then(|ci| self.code.codes.get(ci));
-                match (code, u32::try_from(ypc)) {
-                    (Some(c), Ok(pc)) => c.code.handler(pc).is_some(),
-                    _ => true,
-                }
-            }
-            _ => true,
-        });
-        live
-    }
-
-    /// `_mm.aio_asyncgens()`: the tracked async generators that have not
-    /// finished, as a list the run then closes, or `None` for none; the
-    /// run tracks none after it.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn take_asyncgens(&mut self) -> Result<Value, Raised> {
-        let Some(key) = self.find_interned(Self::ASYNCGENS) else {
-            return Ok(Value::NONE);
-        };
-        let Some(list) = self
-            .dict_lookup_str(self.code.prelude_globals, key)
-            .filter(|l| l.is_obj_kind(ty::LIST as u8))
-        else {
-            return Ok(Value::NONE);
-        };
-        self.dict_set(self.code.prelude_globals, key, Value::NONE)?;
-        self.burn(self.list_len(list) as u64);
-        let live = self.unfinished_asyncgens(list);
-        if live.is_empty() {
-            return Ok(Value::NONE);
-        }
-        self.list_set_items(list, &live)?;
-        Ok(list)
-    }
-
-    /// Is anything in the run queue (with every task done: callbacks)?
-    #[cfg(feature = "asyncio")]
-    pub(crate) fn callbacks_queued(&self) -> bool {
-        !self.sched.ready.is_empty()
-    }
-
     /// Ends the cell that completed or raised: reports what it never
     /// awaited, then drops its frames, tasks and futures.
     pub(crate) fn finish_cell(&mut self) {
@@ -1468,17 +1322,6 @@ impl Vm {
     pub(crate) fn end_cell(&mut self) {
         self.check_parked_bytes();
         self.abandon_calls();
-        // No run of a later cell closes an async generator of this one: not
-        // those of a run the cell did not finish, of a loop it left open
-        // (`run_until_complete()`, a `Runner` not closed), or first stepped
-        // while a run's end was closing the others.
-        if self.sched.asyncgens_listed {
-            self.sched.asyncgens_listed = false;
-            #[cfg(feature = "asyncio")]
-            if let Some(key) = self.find_interned(Self::ASYNCGENS) {
-                let _ = self.dict_set(self.code.prelude_globals, key, Value::NONE);
-            }
-        }
         if self.sched.cur != 0
             && let Some(Some(t)) = self.sched.tasks.first()
         {
@@ -1511,7 +1354,6 @@ impl Vm {
         self.gc.gens_at = 0;
         self.gc.oom_wait = false;
         self.gc.oom_rerun = u64::MAX;
-        self.sched.cb_slots = 0;
         self.sched.task_names = Value::NONE;
         self.sched.escape = Value::NONE;
         self.sched.cancelling = Value::NONE;
@@ -1713,31 +1555,23 @@ impl Vm {
     /// than 200 bytes is cut, as the text is built outside the arena.
     fn await_self_error(&mut self, h: Value) -> Value {
         #[cfg(feature = "asyncio")]
-        let (state, name) = {
-            let state = if self.cancelling(h) == 0 {
-                "pending"
-            } else {
-                "cancelling"
-            };
-            let name = self.task_name(h).map_or_else(
-                |Raised| String::new(),
-                |n| {
-                    let s = self.str_ref(n);
-                    let mut end = s.len().min(200);
-                    while !s.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    crate::text::str_repr(&s[..end])
-                },
-            );
-            (state, name)
-        };
+        let name = self.task_name(h).map_or_else(
+            |Raised| String::new(),
+            |n| {
+                let s = self.str_ref(n);
+                let mut end = s.len().min(200);
+                while !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                crate::text::str_repr(&s[..end])
+            },
+        );
         #[cfg(not(feature = "asyncio"))]
-        let (state, name) = ("pending", String::new());
+        let name = String::new();
         let _ = h;
         let _ = self.err(
             T::RuntimeError,
-            &format!("Task cannot await on itself: <Task {state} name={name}>"),
+            &format!("Task cannot await on itself: <Task pending name={name}>"),
         );
         self.exec.exc
     }
@@ -1800,7 +1634,7 @@ impl Vm {
         let w = self.vslot(a, aw::WAITERS);
         (0..self.waiter_count(w))
             .map(|i| self.waiter_at(w, i))
-            .any(|g| g.is_obj_kind(ty::GATHER as u8) && self.raw_of(g, aw::AUX) != FIRST)
+            .any(|g| g.is_obj_kind(ty::GATHER as u8))
     }
 
     /// Failed `a` reports \"exception was never retrieved\" at the end of
@@ -1903,9 +1737,7 @@ impl Vm {
     fn new_task_handle(&mut self, c: Value, i: usize, name: Value) -> Result<Value, Raised> {
         // As CPython's `_task_name_counter`, only unnamed tasks take a
         // number.
-        let word = if name == Value::FALSE {
-            aw::INTERNAL
-        } else if Vm::is_str(name) {
+        let word = if Vm::is_str(name) {
             0
         } else {
             self.sched.task_counter += 1;
@@ -2089,13 +1921,6 @@ impl Vm {
         let unrun = (left >> aw::UNRUN_SHIFT).saturating_sub(1);
         let left = unrun << aw::UNRUN_SHIFT | left & aw::LEFT_MASK;
         self.heap.set_raw_guarded(r, aw::LEFT, left);
-        if aux == FIRST {
-            if let Some(c) = self.first_done(g) {
-                self.untrack_gather(g);
-                self.settle(g, true, c);
-            }
-            return;
-        }
         let keep_errors = aux != 0;
         let failed = matches!(
             self.raw_of_hot(child, aw::STATE),
@@ -2217,44 +2042,6 @@ impl Vm {
                             if let Some(r) = self.safepoint(&st) {
                                 self.sched.loop_flags |= crate::vm::LOOP_SKIP_PARK;
                                 return Next::Park(r, st);
-                            }
-                        }
-                        continue;
-                    }
-                    Ready::Call(..) | Ready::Handle(_) => {
-                        match self.start_callback(entry) {
-                            // The start is the tick `_aio_callback`'s
-                            // `CALL_EX` charged: a callback with no call or
-                            // loop in its body passes a safepoint too, so a
-                            // queue of them is no single step.
-                            Ok(Some(st)) => {
-                                self.limits.ticks -= 1;
-                                if self.limits.ticks <= 0
-                                    && let Some(r) = self.safepoint(&st)
-                                {
-                                    return Next::Park(r, st);
-                                }
-                                return Next::Run(st);
-                            }
-                            // A cancelled handle runs nothing, but its start
-                            // charges the same tick, at the trampoline's
-                            // safepoint (`Vm::idle_state`), as on 0.0.2,
-                            // where `Handle._run` returned: a queue of them
-                            // is no single step either.
-                            Ok(None) => {
-                                self.limits.ticks -= 1;
-                                if self.limits.ticks <= 0 {
-                                    let st = self.idle_state();
-                                    if let Some(r) = self.safepoint(&st) {
-                                        self.sched.loop_flags |= crate::vm::LOOP_SKIP_PARK;
-                                        return Next::Park(r, st);
-                                    }
-                                }
-                            }
-                            Err(Raised) => {
-                                if let Some(n) = self.start_failed(entry, retry) {
-                                    return n;
-                                }
                             }
                         }
                         continue;
@@ -2744,331 +2531,6 @@ impl Vm {
         Ok(())
     }
 
-    /// `fut.add_done_callback(fn)`: `fn(fut)` runs soon after `fut` is
-    /// done, or soon if it is done already.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn add_done_callback(&mut self, fut: Value, f: Value) -> Result<(), Raised> {
-        let pending = self.raw_of(fut, aw::STATE) == aw::PENDING;
-        if pending && self.pays_at_settle(fut) {
-            // The settle reserves this callback's room; the queue grows by
-            // one past its spare room now if it can, while the heap has not
-            // yet committed the segments the program goes on to fill, which
-            // a collection does not give back. Without it, 3.5% fewer
-            // callbacks could be registered and run at 16 MiB [M]. The
-            // spare room is in the image (`Vm::queue_spare`), so a restored
-            // queue grows as the running one would.
-            let exc = self.exec.exc;
-            let want = self.queue_spare().saturating_add(1);
-            if self
-                .reserve_scheduler(self.sched.tasks.len(), self.sched.gathers.len(), want)
-                .is_err()
-            {
-                self.heap.take_refused();
-                self.exec.exc = exc;
-            }
-            self.add_waiter(fut, f)?;
-            return Ok(());
-        }
-        self.reserve_scheduler(self.sched.tasks.len(), self.sched.gathers.len(), 1)?;
-        if !pending {
-            self.sched.ready.push_back(Ready::Call(f, fut));
-            self.sched.callback_queue += 1;
-            return Ok(());
-        }
-        self.add_waiter(fut, f)?;
-        self.sched.cb_slots += 1;
-        Ok(())
-    }
-
-    /// `fut.remove_done_callback(fn)`: drops every callback equal to `fn`
-    /// (the same object, or a bound method of the same function and
-    /// object) and returns how many.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn remove_done_callback(&mut self, fut: Value, f: Value) -> usize {
-        let w = self.vslot(fut, aw::WAITERS);
-        let len = self.waiter_count(w);
-        self.burn(u64::from(len));
-        let same = |vm: &Vm, x: Value| {
-            if x == f {
-                return true;
-            }
-            let k = x.obj_kind().map(u16::from);
-            matches!(k, Some(ty::METHOD | ty::BOUND))
-                && f.obj_kind().map(u16::from) == k
-                && vm.vslot(x, 0) == vm.vslot(f, 0)
-                && vm.vslot(x, 1) == vm.vslot(f, 1)
-        };
-        let callable = |x: Value| x.as_int().is_none() && !x.is_obj_kind(ty::GATHER as u8);
-        let mut kept = 0;
-        for i in 0..len {
-            let x = self.waiter_at(w, i);
-            if callable(x) && same(self, x) {
-                continue;
-            }
-            if kept != i
-                && let Some(b) = w.as_obj()
-            {
-                self.set_slot(b, kept + 1, x);
-            }
-            kept += 1;
-        }
-        let n = (len - kept) as usize;
-        if n == 0 {
-            return 0;
-        }
-        let w = match kept {
-            0 => Value::NONE,
-            1 => self.waiter_at(w, 0),
-            _ => {
-                if let Some(b) = w.as_obj() {
-                    for i in kept..len {
-                        self.set_slot(b, i + 1, Value::NONE);
-                    }
-                    self.set_slot(b, 0, Value::int(i64::from(kept)).unwrap_or(Value::NONE));
-                }
-                w
-            }
-        };
-        if let Some(r) = fut.as_obj() {
-            self.set_slot(r, aw::WAITERS, w);
-        }
-        // Only room this cell reserved goes back: a loop future holds none,
-        // and an earlier cell's awaitable lost its room with that cell.
-        if !self.pays_at_settle(fut) && self.live(fut) {
-            self.sched.cb_slots = self.sched.cb_slots.saturating_sub(n);
-        }
-        n
-    }
-
-    /// `loop.call_soon(...)`: `asyncio.Handle` `h` runs at its turn in the
-    /// run queue.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn call_soon(&mut self, h: Value) -> Result<(), Raised> {
-        self.reserve_scheduler(self.sched.tasks.len(), self.sched.gathers.len(), 1)?;
-        self.sched.ready.push_back(Ready::Handle(h));
-        self.sched.callback_queue += 1;
-        Ok(())
-    }
-
-    /// A timer's handle `h` is due: it runs next, in this iteration, at the
-    /// place of the internal task that waited for it (`_aio_later`), as
-    /// CPython moves a due timer to the ready queue.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn fire_timer(&mut self, h: Value) -> Result<(), Raised> {
-        // The timer's task calls this as it ends, and a running task holds
-        // a queue entry it does not use (the queue's room covers every task
-        // slot): the handle takes it, so a due timer always fires. Only a
-        // direct call of `_mm.aio_fire` can find the queue full.
-        if self.sched.ready.len() >= self.sched.ready.capacity() {
-            return Err(self.err(T::MemoryError, "scheduler allocation failed"));
-        }
-        self.sched.ready.push_front(Ready::Handle(h));
-        self.sched.callback_queue += 1;
-        self.sched.iter_left += 1;
-        Ok(())
-    }
-
-    /// Starts queue entry `entry`, a done callback `f(fut)` or a handle's
-    /// `_callback(*_args)`, as a callback of the loop: in a task slot of its
-    /// own with no handle, through the prelude's `_aio_callback` (which
-    /// reports what it raises). `Ok(None)`: a cancelled handle, which runs
-    /// nothing.
-    ///
-    /// The start is everything up to the callback running: its arguments,
-    /// its context, its slot, `_aio_callback`'s frame and, for a Python
-    /// function (or a method of one), the function's frame entered from
-    /// `_aio_callback`'s `CALL_EX`, as that instruction would. So nothing
-    /// that can fail for room runs as guest code before the callback: a
-    /// failure is the start's, and the entry stays queued
-    /// (`Vm::start_failed`). A native callback, or another callable, is
-    /// called by that `CALL_EX` when the slot runs: the call is its run.
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    fn start_callback(&mut self, entry: Ready) -> Result<Option<State>, Raised> {
-        // What can fail comes first, so a failure leaves no slot taken.
-        let (f, args, h, context) = match entry {
-            Ready::Call(f, fut) => (
-                f,
-                self.alloc_tuple(&[fut])?,
-                Value::NONE,
-                self.context_copy()?,
-            ),
-            Ready::Handle(h) => {
-                let get = |vm: &mut Vm, name: &str| -> Result<Value, Raised> {
-                    let k = vm.intern(name)?;
-                    Ok(vm.inst_get(h, k).unwrap_or(Value::UNDEFINED))
-                };
-                match get(self, "_cancelled")? {
-                    Value::FALSE => {}
-                    // Deleted: the callback is `getattr(h, '_cancelled')`,
-                    // so its `AttributeError` is reported, as when
-                    // `Handle._run` read it (with a handle of its own: `h`'s
-                    // repr reads `_cancelled` too).
-                    Value::UNDEFINED => {
-                        let k = self.intern("getattr")?;
-                        let g = self.dict_get(self.code.builtins, k)?.unwrap_or(Value::NONE);
-                        let name = self.intern("_cancelled")?;
-                        let args = self.alloc_tuple(&[h, name])?;
-                        let context = self.context_copy()?;
-                        return self
-                            .start_in_slot(g, args, Value::NONE, context, g, args)
-                            .map(Some);
-                    }
-                    _ => return Ok(None),
-                }
-                // As CPython's `Handle._run`: in the handle's own context.
-                let none = |v: Value| {
-                    if v == Value::UNDEFINED {
-                        Value::NONE
-                    } else {
-                        v
-                    }
-                };
-                let f = none(get(self, "_callback")?);
-                let args = none(get(self, "_args")?);
-                let context = none(get(self, "_ctx")?);
-                // A context the program replaced with a non-dict: the call
-                // is `_mm.ctx_swap(context)`, whose `TypeError` is reported
-                // as the callback's, as `Handle._run`'s swap raised it.
-                if context != Value::NONE && !context.is_obj_kind(ty::DICT as u8) {
-                    let swap = Value::native(crate::builtins::CTX_SWAP);
-                    let call_args = self.alloc_tuple(&[context])?;
-                    return self
-                        .start_in_slot(f, args, h, Value::NONE, swap, call_args)
-                        .map(Some);
-                }
-                (f, args, h, context)
-            }
-            Ready::Task(_) | Ready::Gather(..) => return Ok(None),
-        };
-        // A method of a Python function: its function, called with the
-        // receiver first.
-        let (callee, call_args) = if f.is_obj_kind(ty::METHOD as u8)
-            && self.vslot(f, 1).is_obj_kind(ty::FUNC as u8)
-            && let Some((r, n)) = self.seq_slots(args)
-        {
-            let mut items = Vec::new();
-            if items.try_reserve_exact(n + 1).is_err() {
-                return Err(self.err(T::MemoryError, "callback arguments allocation failed"));
-            }
-            items.push(self.vslot(f, 0));
-            items.extend(self.values_of(r, n));
-            (self.vslot(f, 1), self.alloc_tuple(&items)?)
-        } else {
-            (f, args)
-        };
-        self.start_in_slot(f, args, h, context, callee, call_args)
-            .map(Some)
-    }
-
-    /// [`Vm::start_callback`]'s callback `f(*args)` of handle `h` (or
-    /// `None`) started in a task slot of its own, in `context`, with
-    /// `callee(*call_args)` the call `_aio_callback` makes.
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    fn start_in_slot(
-        &mut self,
-        f: Value,
-        args: Value,
-        h: Value,
-        context: Value,
-        callee: Value,
-        call_args: Value,
-    ) -> Result<State, Raised> {
-        let func = self.prelude_fn("_aio_callback")?;
-        let from = self.sched.task_hint.min(self.sched.tasks.len());
-        let i = self.sched.tasks[from..]
-            .iter()
-            .position(Option::is_none)
-            .map_or(self.sched.tasks.len(), |k| from + k);
-        if i == self.sched.tasks.capacity() {
-            self.check_parked_bytes();
-            self.reserve_scheduler(i.max(2) * 2, self.sched.gathers.len(), 0)?;
-        }
-        let task = Task::new(Value::NONE, Value::NONE);
-        if i == self.sched.tasks.len() {
-            self.sched.tasks.push(Some(task));
-        } else {
-            self.sched.tasks[i] = Some(task);
-        }
-        self.sched.task_hint = i + 1;
-        self.sched.cur = i;
-        self.exec.depth = 0;
-        self.exec.specials.clear();
-        self.exec.handled = self.sched.run_handled;
-        self.sched.context = context;
-        let st = self.enter_callback(func, [f, args, h], callee, call_args);
-        if st.is_err() {
-            self.sched.tasks[i] = None;
-            self.sched.task_hint = self.sched.task_hint.min(i);
-        }
-        st
-    }
-
-    /// `_aio_callback(f, args, h)`'s frame at its `CALL_EX` of `f(*args)`,
-    /// with `callee(*call_args)` in the call's registers (what the
-    /// instructions before it compute); a Python function's frame entered
-    /// above it ([`Vm::start_callback`]).
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    fn enter_callback(
-        &mut self,
-        func: Value,
-        params: [Value; 3],
-        callee: Value,
-        call_args: Value,
-    ) -> Result<State, Raised> {
-        use mm_compile::bytecode::{instr_len, op, operand};
-        let mut st = self.bottom_call(func, &params)?;
-        // Its instructions are read here, not in the dispatch loop: a
-        // restore may have left them out (`Vm::load_bytecode`).
-        self.load_bytecode(st.ci)?;
-        // Arguments that are not a list or tuple (a handle's `_args` the
-        // program replaced): `_aio_callback` runs from its start, and its
-        // `f(*args)` raises the `TypeError`, reported as the callback's.
-        if self.seq_slots(call_args).is_none() {
-            return Ok(st);
-        }
-        let bc = &self.code.codes[st.ci as usize].code.bytecode;
-        let mut pc = 0;
-        while let Some(&w) = bc.get(pc) {
-            if crate::interp::op_of(w) == op::CALL_EX {
-                break;
-            }
-            pc += instr_len(crate::interp::op_of(w));
-        }
-        if pc >= bc.len() {
-            return Err(self.err(T::SystemError, "micro-monty: _aio_callback has no call"));
-        }
-        let r = st.base + operand(bc, pc, 0);
-        self.exec.stack[r..r + 3].copy_from_slice(&[callee, call_args, Value::NONE]);
-        st.pc = pc;
-        if callee.is_obj_kind(ty::FUNC as u8) {
-            let ret_pc = pc + instr_len(op::CALL_EX);
-            let mut at = st.clone();
-            match self.call_ex(&mut at, r, pc, ret_pc) {
-                Ok(None) => return Ok(at),
-                // A generator or coroutine function returns its object at
-                // once.
-                Ok(Some(v)) => {
-                    st.acc = v;
-                    st.pc = ret_pc;
-                }
-                // No room: the start's failure.
-                Err(Raised) if self.exc_type(self.exec.exc) == T::MemoryError => {
-                    return Err(Raised);
-                }
-                // A call that does not bind (`TypeError`) or recurses too
-                // deep is the callback's own error: the `CALL_EX` raises it
-                // again when the slot runs, in `_aio_callback`'s `try`,
-                // which reports it.
-                Err(Raised) => self.exec.exc = Value::NONE,
-            }
-        }
-        Ok(st)
-    }
-
     /// Validates `asyncio.sleep(delay)`'s delay argument as CPython does.
     #[cfg(feature = "asyncio")]
     pub(crate) fn sleep_delay(&mut self, delay: Value) -> Result<f64, Raised> {
@@ -3107,7 +2569,7 @@ impl Vm {
     #[cfg(feature = "asyncio")]
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
     pub(crate) fn in_event_loop(&self, st: &State) -> bool {
-        let is_coro = |c: Value| c.is_obj_kind(ty::CORO as u8) || c.is_obj_kind(ty::AGEN as u8);
+        let is_coro = |c: Value| c.is_obj_kind(ty::CORO as u8);
         self.sched.cur != 0
             || is_coro(st.coro)
             || self.exec.specials.iter().any(|f| is_coro(f.coro))
@@ -3156,71 +2618,7 @@ impl Vm {
         if let Some(Some(t)) = self.sched.tasks.get_mut(0) {
             t.handle = handle;
         }
-        if s & coro::RUN_ANON != 0 {
-            self.sched.task_counter = self.sched.task_counter.saturating_sub(1);
-        }
         Ok(())
-    }
-
-    /// Marks `asyncio.run`'s coroutine `c` as a `run_until_complete()`.
-    /// (`anon`: its task takes no number).
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn mark_run_open(&mut self, c: Value, anon: bool) {
-        let s = self.raw_of(c, coro::STATE) | coro::RUN_OPEN;
-        let s = if anon { s | coro::RUN_ANON } else { s };
-        self.set_raw_of(c, coro::STATE, s);
-    }
-
-    /// `_aio_first(aws)`: an awaitable settled with the first of `aws`
-    /// (tasks or futures) to finish, at once if one already has.
-    #[cfg(feature = "asyncio")]
-    pub(crate) fn first_of(&mut self, items: &[Value]) -> Result<Value, Raised> {
-        if !items
-            .iter()
-            .all(|c| matches!(c.obj_kind().map(u16::from), Some(ty::TASK | ty::FUTURE)))
-        {
-            return Err(self.err(T::TypeError, "a task or future is required"));
-        }
-        let t = self.alloc_tuple(items)?;
-        let g = self.new_awaitable(ty::GATHER, Value::NONE, t, aw::PENDING, FIRST)?;
-        if let Some(c) = self.first_done(g) {
-            self.settle(g, true, c);
-            return Ok(g);
-        }
-        for &c in items {
-            self.add_waiter(c, g)?;
-        }
-        let capacity = self.gathers_room();
-        self.reserve_scheduler(self.sched.tasks.len(), capacity, items.len())?;
-        // Every item is pending and holds one waiter entry per place it
-        // has in `items`: what the gather waits for (`callback_queue`),
-        // and the notifications it has to run.
-        let n = items.len() as u64;
-        self.set_raw_of(g, aw::LEFT, n << aw::UNRUN_SHIFT | n);
-        self.track_gather(g);
-        self.sched.callback_queue += items.len();
-        Ok(g)
-    }
-
-    /// The finished child of gather `g` that settled first.
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    fn first_done(&self, g: Value) -> Option<Value> {
-        let children = self.tuple_items(self.vslot(g, aw::EXTRA));
-        children
-            .into_iter()
-            .filter(|&c| self.raw_of(c, aw::STATE) != aw::PENDING)
-            .min_by_key(|&c| self.raw_of(c, aw::SEQ))
-    }
-
-    /// `_aio_deadline(delay)`: a sleep that waits for pending host calls
-    /// before virtual time reaches it.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn deadline(&mut self, delay: Value) -> Result<Value, Raised> {
-        let s = self.sleep(delay, Value::UNDEFINED)?;
-        self.set_raw_of(s, aw::LEFT, 1);
-        Ok(s)
     }
 
     /// `asyncio.Future()`: a future the loop settles (`_aio_set`).
@@ -3242,60 +2640,15 @@ impl Vm {
         v.is_obj_kind(ty::FUTURE as u8) && self.raw_of(v, aw::AUX) == LOOP_FUTURE
     }
 
-    /// Settles a pending loop future; `false` if it was already done, and
-    /// `MemoryError`, with nothing changed, if its callbacks have no room.
+    /// Settles a pending loop future; `false` if it was already done.
     #[cfg(feature = "asyncio")]
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn settle_pending(&mut self, a: Value, ok: bool, v: Value) -> Result<bool, Raised> {
+    pub(crate) fn settle_pending(&mut self, a: Value, ok: bool, v: Value) -> bool {
         if self.raw_of(a, aw::STATE) != aw::PENDING {
-            return Ok(false);
-        }
-        let k = self.done_callbacks(a);
-        if k != 0 {
-            self.reserve_scheduler(self.sched.tasks.len(), self.sched.gathers.len(), k)?;
+            return false;
         }
         self.settle(a, ok, v);
-        Ok(true)
-    }
-
-    /// Whether `a`'s done callbacks get their run-queue room when it
-    /// settles rather than when they are registered: a loop future, which
-    /// only the program settles (`set_result`, `cancel`), so its settle can
-    /// raise `MemoryError`, and which can outlive its cell. Tasks, gathers
-    /// and host futures settle where nothing may fail (a task's end, a
-    /// host's answer), so their callbacks' room is reserved as they register
-    /// and held in `cb_slots` until the cell ends.
-    fn pays_at_settle(&self, a: Value) -> bool {
-        a.is_obj_kind(ty::FUTURE as u8) && self.raw_of(a, aw::AUX) >= STOP_FUTURE
-    }
-
-    /// Whether awaitable `a` belongs to the running cell: a task in the task
-    /// table, a gather the scheduler tracks, a host future whose call is
-    /// pending in this cell (call ids are never reused in a session). One
-    /// from an earlier cell holds no run-queue room: `end_cell` released
-    /// it with `cb_slots`.
-    fn live(&self, a: Value) -> bool {
-        match a.obj_kind().map(u16::from) {
-            Some(ty::TASK) => self.task_index(a).is_some(),
-            Some(ty::GATHER) => self.tracked(a),
-            Some(ty::FUTURE) => {
-                let id = self.raw_of(a, aw::AUX);
-                matches!(self.sched.futures.binary_search_by_key(&id, |&(id, _)| id),
-                    Ok(i) if self.sched.futures[i].1 == a)
-            }
-            _ => false,
-        }
-    }
-
-    /// How many done callbacks wait on `a` (its waiters that are neither a
-    /// task's wakeup nor a gather), counted in place.
-    #[cfg(feature = "asyncio")]
-    fn done_callbacks(&self, a: Value) -> usize {
-        let w = self.vslot(a, aw::WAITERS);
-        let callable = |x: Value| x.as_int().is_none() && !x.is_obj_kind(ty::GATHER as u8);
-        (0..self.waiter_count(w))
-            .filter(|&i| callable(self.waiter_at(w, i)))
-            .count()
+        true
     }
 
     /// The pending awaitable state as `asyncio.Future` reports it: 0
@@ -3359,7 +2712,7 @@ impl Vm {
         }
         let buf = self.alloc_buf(w.room())?;
         let frames = Value::from_ref(buf, ty::BUF as u8);
-        let raw = [u64::from(op::CANCEL), 0, 0, 0, 0, kind];
+        let raw = [u64::from(op::CANCEL), 0, 0, 0, kind];
         let state = self.nstate(op::CANCEL, &[root, msg, frames, owner], &raw)?;
         self.cancel_save(state, buf, &w);
         Ok(Begun::State(state))
@@ -3451,9 +2804,9 @@ impl Vm {
             return self.raise_at_main(e, false);
         }
         if let Some(([root, _, _, owner], raw)) =
-            self.nstate_get::<4, 6>(crate::nstep::op::CANCEL, state)
+            self.nstate_get::<4, 5>(crate::nstep::op::CANCEL, state)
         {
-            self.cancel_end(raw[5], root, owner, took, exc);
+            self.cancel_end(raw[4], root, owner, took, exc);
         }
         None
     }
@@ -3480,16 +2833,6 @@ impl Vm {
         let Some(mut w) = self.cancel_load(state, sched) else {
             return Err(self.bad_step());
         };
-        if w.act && w.callbacks != 0 {
-            // The room the second pass's settles queue into: a restore
-            // gave the run queue what it held (`Vm::queue_spare`), so
-            // this reserves nothing on a state a cancel wrote.
-            self.reserve_scheduler(
-                self.sched.tasks.len(),
-                self.sched.gathers.len(),
-                w.callbacks,
-            )?;
-        }
         let mut budget = CANCEL_STEP;
         let walked = self.cancel_walk(&mut w, &mut budget);
         self.force_check();
@@ -3527,25 +2870,17 @@ impl Vm {
             msg,
             act: false,
             frames,
-            callbacks: 0,
             deepest: 1,
             rest: 0,
         })
     }
 
-    /// The first pass has ended: room for the callbacks the second will
-    /// queue and for its frames, then the second pass from the root.
+    /// The first pass has ended: room for its frames, then the second pass
+    /// from the root.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_turn(&mut self, w: &mut CancelWalk) -> Result<(), Raised> {
         if w.frames.try_reserve(w.deepest).is_err() {
             return Err(self.err(T::MemoryError, "cancel allocation failed"));
-        }
-        if w.callbacks != 0 {
-            self.reserve_scheduler(
-                self.sched.tasks.len(),
-                self.sched.gathers.len(),
-                w.callbacks,
-            )?;
         }
         w.act = true;
         w.frames.push(Frame::root(w.root));
@@ -3555,13 +2890,13 @@ impl Vm {
     /// Walks `w` on until `budget` is spent, depth first, children in
     /// order: CPython's call order, an awaitable reached twice visited
     /// twice. The first pass changes nothing: it charges a fuel unit a
-    /// visit, counts what the settles will queue and checks the depth. The
-    /// second acts on each awaitable before its children, and an awaitable
-    /// reports to its parent once its children have reported to it: a
-    /// gather took the cancel if a child did; a task whose waiter did not
-    /// raises at its next step. Nothing else runs between the passes or
-    /// their steps, and the second pass's settles change no task's waiter
-    /// and no pending gather's children, so both walk the same tree.
+    /// visit and checks the depth. The second acts on each awaitable before
+    /// its children, and an awaitable reports to its parent once its
+    /// children have reported to it: a gather took the cancel if a child
+    /// did; a task whose waiter did not raises at its next step. Nothing
+    /// else runs between the passes or their steps, and the second pass's
+    /// settles change no task's waiter and no pending gather's children, so
+    /// both walk the same tree.
     fn cancel_walk(&mut self, w: &mut CancelWalk, budget: &mut u64) -> Result<Walked, Raised> {
         let limit = self.limits.recursion_limit as usize;
         while let Some(&f) = w.frames.last() {
@@ -3585,7 +2920,7 @@ impl Vm {
             }
             let pending = self.raw_of(c, aw::STATE) == aw::PENDING;
             let below = if pending { self.cancel_below(c) } else { None };
-            let (scan, wake, k) = self.settle_work(c, pending);
+            let (scan, wake) = self.settle_work(c, pending);
             let took = if w.act {
                 // As deep as the first pass went, which checked the depth
                 // and whose count the state's room is: deeper is a state
@@ -3594,23 +2929,11 @@ impl Vm {
                     return Err(self.bad_step());
                 }
                 *budget = budget.saturating_sub(scan.saturating_add(wake));
-                if pending && self.pays_room(c) {
-                    // Its callbacks queue into the room the first pass
-                    // counted; a state that counted less is not a cancel's.
-                    if k > w.callbacks {
-                        return Err(self.bad_step());
-                    }
-                    w.callbacks -= k;
-                }
                 self.cancel_act(c, pending, below.is_some(), w.msg)
             } else {
                 self.burn(1);
                 if w.frames.len() - 1 > limit {
                     return Err(self.err(T::RecursionError, "maximum recursion depth exceeded"));
-                }
-                // A future reached twice counts twice: room to spare.
-                if pending && self.pays_room(c) {
-                    w.callbacks = w.callbacks.saturating_add(k);
                 }
                 *budget = budget.saturating_sub(scan);
                 w.rest = w.rest.saturating_add(scan.saturating_add(wake));
@@ -3654,7 +2977,7 @@ impl Vm {
 
     /// What pending awaitable `c` passes a cancel to: a task what it waits
     /// on now (`_fut_waiter`: nothing while it runs or before it starts), a
-    /// gather (not `as_completed`'s or `wait_for`'s waiter) its children.
+    /// gather its children.
     fn cancel_below(&self, c: Value) -> Option<Value> {
         match c.obj_kind().map(u16::from) {
             Some(ty::TASK) => {
@@ -3672,63 +2995,47 @@ impl Vm {
                     ))
                 .then_some(w)
             }
-            Some(ty::GATHER) if self.raw_of(c, aw::AUX) != FIRST => Some(self.vslot(c, aw::EXTRA)),
+            Some(ty::GATHER) => Some(self.vslot(c, aw::EXTRA)),
             _ => None,
         }
-    }
-
-    /// Whether a cancel settling future `c` queues its done callbacks into
-    /// room the cancel reserves (a loop future's, an earlier cell's).
-    fn pays_room(&self, c: Value) -> bool {
-        c.is_obj_kind(ty::FUTURE as u8)
-            && self.raw_of(c, aw::AUX) != STOP_FUTURE
-            && (self.pays_at_settle(c) || !self.live(c))
     }
 
     /// The work of a cancel's visit of `c` (`pending` as it is reached), in
     /// [`CANCEL_STEP`]'s unit: what either pass reads (one, and the
     /// waiters of an awaitable the second pass settles, 8 a unit), and
     /// what the settle then scans besides (`Vm::settle_as`). A sleep's
-    /// looks at every blocked task (5 ns each [M]); a future's or a waiter
-    /// gather's takes each task it wakes out of the blocked list (under
-    /// 1 ns a task blocked [M]) and looks each gather that waits on it up
-    /// among the tracked ones, where a waiter gather is looked up too.
-    fn settle_work(&self, c: Value, pending: bool) -> (u64, u64, usize) {
+    /// looks at every blocked task (5 ns each [M]); a future's takes each
+    /// task it wakes out of the blocked list (under 1 ns a task blocked
+    /// [M]) and looks each gather that waits on it up among the tracked
+    /// ones.
+    fn settle_work(&self, c: Value, pending: bool) -> (u64, u64) {
         // Charge the tasks blocked, not the holes left by earlier wakes.
         let blocked = (self.sched.blocked.len() - self.sched.blocked_holes) as u64;
         let gathers = (self.sched.gathers.len() - self.sched.gathers_holes) as u64;
         match c.obj_kind().map(u16::from) {
-            Some(ty::SLEEP) if self.raw_of(c, aw::STATE) == aw::ARMED => (1, blocked / 16, 0),
-            Some(kind @ (ty::FUTURE | ty::GATHER))
-                if pending && (kind == ty::FUTURE || self.raw_of(c, aw::AUX) == FIRST) =>
-            {
+            Some(ty::SLEEP) if self.raw_of(c, aw::STATE) == aw::ARMED => (1, blocked / 16),
+            Some(ty::FUTURE) if pending => {
                 let w = self.vslot(c, aw::WAITERS);
-                let n = self.waiter_count(w) as usize;
-                let (mut wakes, mut listens) = (0, u64::from(kind == ty::GATHER));
-                for i in 0..n as u32 {
+                let n = self.waiter_count(w);
+                let (mut wakes, mut listens) = (0u64, 0u64);
+                for i in 0..n {
                     let x = self.waiter_at(w, i);
                     wakes += u64::from(x.is_int());
                     listens += u64::from(x.is_obj_kind(ty::GATHER as u8));
                 }
-                // Its done callbacks too (`Vm::done_callbacks`: the
-                // waiters that neither wake a task nor are a gather), from
-                // the same read: a second one doubled a first pass's time
-                // on a future with many waiters reached many times [M].
-                let waiting = listens - u64::from(kind == ty::GATHER);
-                let callbacks = n - usize::try_from(wakes + waiting).unwrap_or(n);
                 let wake = wakes
                     .saturating_mul(blocked / 128)
                     .saturating_add(listens.saturating_mul(gathers / 16));
-                (1 + n as u64 / 8, wake, callbacks)
+                (1 + u64::from(n) / 8, wake)
             }
             // A task that must raise the cancel itself hands its message
             // to the gathers that wait on it (`Vm::set_must_cancel`), one
             // read of its waiters.
             Some(ty::TASK) if pending => {
                 let w = self.vslot(c, aw::WAITERS);
-                (1 + u64::from(self.waiter_count(w)) / 8, 0, 0)
+                (1 + u64::from(self.waiter_count(w)) / 8, 0)
             }
-            _ => (1, 0, 0),
+            _ => (1, 0),
         }
     }
 
@@ -3738,21 +3045,11 @@ impl Vm {
     fn cancel_act(&mut self, c: Value, pending: bool, passes_on: bool, msg: Value) -> bool {
         match c.obj_kind().map(u16::from) {
             Some(ty::TASK) if pending => {
-                let n = self.raw_of(c, aw::CANCELS);
-                if n & aw::COUNT != aw::COUNT {
-                    self.set_raw_of(c, aw::CANCELS, n + 1);
-                }
                 // A task whose waiter is not in the tree raises at its
                 // next step.
                 if !passes_on {
                     self.set_must_cancel(c, msg);
                 }
-                true
-            }
-            Some(ty::GATHER) if pending && self.raw_of(c, aw::AUX) == FIRST => {
-                // `as_completed`'s and `wait_for`'s waiter future.
-                self.untrack_gather(c);
-                self.settle_cancelled(c, msg, Value::NONE);
                 true
             }
             Some(ty::FUTURE) if pending && self.raw_of(c, aw::AUX) != STOP_FUTURE => {
@@ -3800,12 +3097,7 @@ impl Vm {
         if let Some(r) = state.as_obj() {
             self.set_slot(r, 2, Value::from_ref(buf, ty::BUF as u8));
         }
-        let raw = [
-            u64::from(w.act),
-            w.callbacks as u64,
-            w.deepest as u64,
-            w.frames.len() as u64,
-        ];
+        let raw = [u64::from(w.act), w.deepest as u64, w.frames.len() as u64];
         self.nstate_put(state, 1, &raw);
     }
 
@@ -3815,8 +3107,8 @@ impl Vm {
     /// `None` for anything a cancel did not write (a forged or stale
     /// image).
     fn cancel_load(&self, state: Value, sched: bool) -> Option<CancelWalk> {
-        let ([root, msg, frames, owner], [_, act, callbacks, deepest, n, kind]) =
-            self.nstate_get::<4, 6>(crate::nstep::op::CANCEL, state)?;
+        let ([root, msg, frames, owner], [_, act, deepest, n, kind]) =
+            self.nstate_get::<4, 5>(crate::nstep::op::CANCEL, state)?;
         // Who goes on after it: the scheduler's has a kind of its own, and
         // only a task that awaits has an owner, that task.
         let owned = if kind == cancel_for::AWAIT {
@@ -3842,11 +3134,6 @@ impl Vm {
             msg,
             act: act != 0,
             frames: Vec::new(),
-            // A first pass may count more callbacks than any queue has
-            // room for (a future with many, reached many times): the
-            // reservation refuses them with `MemoryError`, as a cancel in
-            // one step's does.
-            callbacks: usize::try_from(callbacks).unwrap_or(usize::MAX),
             // A depth past any heap's objects is no cancel's, and sizes
             // no reservation.
             deepest: u32::try_from(deepest).ok()? as usize,
@@ -3911,42 +3198,13 @@ impl Vm {
         }
     }
 
-    /// The last listed child of gather `g` (`None` for a `FIRST` waiter
-    /// future, or one with no children).
+    /// The last listed child of gather `g` (`None` for one with no children).
     fn gather_last_child(&self, g: Value) -> Value {
-        if self.raw_of(g, aw::AUX) == FIRST {
-            return Value::NONE;
-        }
         let children = self.vslot(g, aw::EXTRA);
         match u32::try_from(self.tuple_len(children)) {
             Ok(n) if n != 0 => self.vslot(children, n - 1),
             _ => Value::NONE,
         }
-    }
-
-    /// `Task.cancelling()`.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn cancelling(&self, h: Value) -> u64 {
-        self.raw_of(h, aw::CANCELS) & aw::COUNT
-    }
-
-    /// `Task.uncancel()`: one cancel request fewer; none left drops a
-    /// pending one.
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn uncancel(&mut self, h: Value) -> u64 {
-        let w = self.raw_of(h, aw::CANCELS);
-        let n = w & aw::COUNT;
-        if n > 0 {
-            self.set_raw_of(h, aw::CANCELS, w - 1);
-            // A done task's word is its held `CancelledError` or its
-            // unretrieved mark, not a cancel to drop.
-            if n == 1 && self.raw_of(h, aw::STATE) == aw::PENDING {
-                self.set_raw_of(h, aw::MUST_CANCEL, 0);
-            }
-        }
-        n.saturating_sub(1)
     }
 
     /// The running task's handle (`asyncio.current_task()`); the main
@@ -4002,7 +3260,7 @@ impl Vm {
     }
 
     /// The program's pending tasks from slot `from` on (`asyncio.all_tasks`
-    /// with 0), not the scheduler's own or callbacks.
+    /// with 0).
     #[cfg(feature = "asyncio")]
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
     pub(crate) fn all_tasks(&self, from: usize) -> Vec<Value> {
@@ -4012,11 +3270,7 @@ impl Vm {
             .skip(from)
             .flatten()
             .map(|t| t.handle)
-            .filter(|&h| {
-                h.is_obj_kind(ty::TASK as u8)
-                    && self.raw_of(h, aw::STATE) == aw::PENDING
-                    && self.raw_of(h, aw::CANCELS) & aw::INTERNAL == 0
-            })
+            .filter(|&h| h.is_obj_kind(ty::TASK as u8) && self.raw_of(h, aw::STATE) == aw::PENDING)
             .collect()
     }
 
@@ -4075,18 +3329,11 @@ impl Vm {
         }
     }
 
-    /// The virtual clock (`loop.time()`).
-    #[cfg(feature = "asyncio")]
-    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
-    pub(crate) fn loop_time(&self) -> f64 {
-        self.sched.vclock
-    }
-
-    /// Is a loop running here (`get_running_loop()` succeeds)?
+    /// Is a loop running here?
     #[cfg(feature = "asyncio")]
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
     pub(crate) fn loop_running(&self) -> bool {
-        let is_coro = |c: Value| c.is_obj_kind(ty::CORO as u8) || c.is_obj_kind(ty::AGEN as u8);
+        let is_coro = |c: Value| c.is_obj_kind(ty::CORO as u8);
         self.sched.cur != 0
             || self.sched.loop_flags != 0
             || self.exec.specials.iter().any(|f| is_coro(f.coro))
@@ -4160,50 +3407,11 @@ impl Vm {
         self.raise_at_main(e, true)
     }
 
-    /// The running task ended with the pending exception. A callback's slot
-    /// (no handle) has no one to retrieve it: what leaves `_aio_callback`
-    /// is what it could not report (`MemoryError` in the report itself) or
-    /// does not catch (`SystemExit`, `KeyboardInterrupt`), and it goes to
-    /// the main task's `await` ([`Vm::raise_at_main`]) unless it ended an
-    /// `asyncio.run` already (`Vm::escape`). `None`: go on scheduling.
+    /// The running task ended with the pending exception.
     pub(crate) fn task_failed(&mut self) -> Option<Next> {
         let e = self.exec.exc;
-        // Anything else leaving `_aio_callback` came from its report (an
-        // exception handler or `sys.stderr` that raises), which CPython's
-        // `call_exception_handler` swallows: dropped, as there.
-        let callback = self.sched.cur != 0
-            && self
-                .sched
-                .tasks
-                .get(self.sched.cur)
-                .and_then(Option::as_ref)
-                .is_some_and(|t| t.handle == Value::NONE)
-            && [T::MemoryError, T::SystemExit, T::KeyboardInterrupt]
-                .into_iter()
-                .any(|t| self.instance_of(e, self.type_obj(t)));
-        // The scheduler's own tasks (a timer's wait, `_aio_later`) fail
-        // only for room, or when their timer is cancelled.
-        #[cfg(not(feature = "asyncio"))]
-        let internal = false;
-        #[cfg(feature = "asyncio")]
-        let internal = !callback
-            && self.sched.cur != 0
-            && self
-                .sched
-                .tasks
-                .get(self.sched.cur)
-                .and_then(Option::as_ref)
-                .is_some_and(|t| {
-                    t.handle.is_obj_kind(ty::TASK as u8)
-                        && self.raw_of(t.handle, aw::CANCELS) & aw::INTERNAL != 0
-                })
-            && !self.instance_of(e, self.type_obj(T::CancelledError));
         self.finish_task(false, e);
-        if !(callback || internal) || self.sched.escape == e {
-            return None;
-        }
-        self.heap.take_refused();
-        self.raise_at_main(e, false)
+        None
     }
 
     /// Runs the collection a failed start waits for, a step per safepoint

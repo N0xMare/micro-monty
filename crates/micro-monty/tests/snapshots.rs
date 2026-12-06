@@ -391,58 +391,6 @@ print(out, len(base))
     assert_eq!(restored, "['ok', 'ok', 'ok', 'ok'] 200000\n");
 }
 
-/// Callbacks registered on pending loop futures grow the run queue
-/// ahead of their settle (`Vm::queue_spare`); a restore that did not give
-/// the queue that room back left a restored session less of it than the
-/// one that went on, so after the program filled memory the settles raised
-/// `MemoryError` (after 71 futures at 3.2 MiB [M, reviewer]) where the
-/// unparked run settles all 2,000 and runs their 20,000 callbacks. A
-/// restore at every park must print the same.
-#[test]
-fn a_restored_run_queue_keeps_the_room_of_loop_future_callbacks() {
-    let src = "\
-import asyncio
-await asyncio.sleep(0)
-loop = asyncio.get_running_loop()
-ran = 0
-def cb(f):
-    global ran
-    ran += 1
-fs = [loop.create_future() for _ in range(2000)]
-for f in fs:
-    for _ in range(10):
-        f.add_done_callback(cb)
-pad = []
-try:
-    while True:
-        pad.append(bytearray(4096))
-except MemoryError:
-    del pad[-4:]
-settled = 0
-try:
-    for f in fs:
-        f.set_result(1)
-        settled += 1
-except MemoryError:
-    pass
-await asyncio.sleep(0)
-pad = None
-print(settled, ran)
-";
-    let e = Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(3_355_443)));
-    let out = Arc::new(Mutex::new(String::new()));
-    let mut s = Session::new(&e).expect("session");
-    attach(&mut s, &out);
-    let p = s.start(&e.compile(src, "hint.py").expect("compiles"));
-    let want = (out.lock().expect("output lock").clone(), outcome(&p));
-    assert_eq!(want.0, "2000 20000\n", "unparked");
-    for slice in [147_000, 167_000] {
-        let (text, end, parks) = hopping_in(&e, src, "hint.py", slice, 1);
-        assert!(parks > 0, "{slice}: {parks} parks");
-        assert_eq!((text, end), want, "restored at every park of {slice}");
-    }
-}
-
 /// Whether an operation that ran out of memory runs again after a
 /// collection must not depend on the host's snapshots: the retry needs
 /// 1 MiB allocated since the last collection (`Vm::oom_retry_if`), and a
@@ -1445,20 +1393,11 @@ returned
 caller None none None
 ",
         ),
-        // Asyncio tasks and an async generator.
+        // Asyncio tasks.
         (
             "handled_task.py",
             "\
 import asyncio
-async def agen():
-    try:
-        raise KeyError('agen')
-    except KeyError:
-        yield 1
-        see('agen in handler')
-        await asyncio.sleep(0)
-    see('agen after')
-    yield 2
 async def worker(n):
     try:
         raise KeyError(n)
@@ -1474,15 +1413,12 @@ async def worker(n):
     await asyncio.sleep(0)
     see('worker %d after' % n)
 async def main():
-    it = agen()
     try:
         raise ValueError('m1')
     except ValueError:
-        await anext(it)
         t = asyncio.create_task(worker(1))
         await asyncio.sleep(0)
         see('main in handler')
-    await anext(it)
     await asyncio.gather(t, worker(2))
     see('main end')
 asyncio.run(main())
@@ -1490,9 +1426,7 @@ see('module')
 ",
             "\
 main in handler ValueError('m1') re ValueError('m1') ValueError('m1')
-agen in handler KeyError('agen') re KeyError('agen') KeyError('agen')
 worker 1 in handler KeyError(1) re KeyError(1) KeyError(1)
-agen after None none None
 worker 1 nested IndexError(1) re IndexError(1) IndexError(1)
 worker 1 after nested KeyError(1) re KeyError(1) KeyError(1)
 worker 1 after None none None
@@ -1653,15 +1587,14 @@ def show(x):
     return x
 a = show(fetch({'k': 1}))
 closed = []
-async def stream(x):
-    try:
-        yield await slow(x)
-    finally:
-        closed.append(x)
+class Resource:
+    def __init__(self, x):
+        self.x = x
+    async def aclose(self):
+        closed.append(self.x)
 async def one(x):
-    async with aclosing(stream(x)) as values:
-        async for value in values:
-            return value
+    async with aclosing(Resource(x)):
+        return await slow(x)
 async def main():
     result = await asyncio.gather(one('a'), one('b'))
     assert sorted(closed) == ['a', 'b']
@@ -2148,88 +2081,6 @@ print(ZoneInfo('UTC').utcoffset(None))
          Asia/Tokyo (this sandbox has no time zone data: the host provides none; \
          datetime.timezone works for fixed offsets)'\n0:00:00\n"
     );
-}
-
-/// A host future that only a done callback waits on is pending, as one a
-/// task awaits is: `shield`, `wait` (with and without a timeout),
-/// `wait_for` over `shield` and an `Event` set from `add_done_callback`
-/// wait for the host to answer, as `CPython` waits, instead of raising
-/// "every task is waiting" or timing out at once. Each shape runs plain
-/// and with a snapshot and restore at every stop, with the same output.
-#[test]
-fn host_futures_waited_on_through_callbacks_are_pending() {
-    let e = engine();
-    let shapes = [
-        ("print(await asyncio.shield(fut(1)))", "10\n"),
-        (
-            "done, pend = await asyncio.wait([fut(3), fut(4)])\n    \
-             print(sorted(f.result() for f in done), len(pend))",
-            "[30, 40] 0\n",
-        ),
-        (
-            "done, pend = await asyncio.wait([fut(3), fut(4)], timeout=5)\n    \
-             print(sorted(f.result() for f in done), len(pend))",
-            "[30, 40] 0\n",
-        ),
-        (
-            "print(await asyncio.wait_for(asyncio.shield(fut(13)), 5))",
-            "130\n",
-        ),
-        (
-            "ev = asyncio.Event()\n    f = fut(2)\n    \
-             f.add_done_callback(lambda _: ev.set())\n    await ev.wait()\n    print(f.result())",
-            "20\n",
-        ),
-    ];
-    for (body, want) in shapes {
-        let src = format!("import asyncio\nasync def main():\n    {body}\nasyncio.run(main())\n");
-        let code = e.compile(&src, "futs.py").expect("compiles");
-        for restore in [false, true] {
-            let out = Arc::new(Mutex::new(String::new()));
-            let mut s = Session::new(&e).expect("session");
-            s.define(&HostModule::untyped("", &["fut"]))
-                .expect("defines");
-            attach(&mut s, &out);
-            let mut answers = Vec::new();
-            let mut p = s.start(&code);
-            loop {
-                if restore && !matches!(p, Progress::Complete(_) | Progress::Error(_)) {
-                    s = e
-                        .restore(&s.snapshot().expect("snapshot"))
-                        .expect("restores");
-                    attach(&mut s, &out);
-                }
-                let resume = match &p {
-                    Progress::HostCall { call, args, .. } => {
-                        let HostValue::Int(n) = args[0] else {
-                            panic!("{args:?}")
-                        };
-                        answers.push((*call, Ok(HostValue::Int(n * 10))));
-                        Resume::Future
-                    }
-                    Progress::Waiting { calls } => Resume::Batch(
-                        answers
-                            .iter()
-                            .filter(|(c, _)| calls.contains(c))
-                            .cloned()
-                            .collect(),
-                    ),
-                    _ => break,
-                };
-                p = s.resume(resume).expect("resumes");
-            }
-            assert_eq!(
-                outcome(&p),
-                "complete Some(\"None\")",
-                "{body} (restore {restore})"
-            );
-            assert_eq!(
-                *out.lock().expect("output lock"),
-                want,
-                "{body} (restore {restore})"
-            );
-        }
-    }
 }
 
 #[allow(
@@ -2837,51 +2688,26 @@ fn sleeps_wait_for_pending_host_calls() {
     let e = engine();
     let task =
         "import asyncio\nasync def w(f): return await f\nt = asyncio.create_task(w(fut(19)))\n";
-    let callback = "import asyncio\ngot = []\nf = fut(19)\nf.add_done_callback(lambda f: got.append(f.result()))\n";
-    let deadline = "try:\n    await asyncio.wait_for(asyncio.sleep(3), 1)\n    r = 'slept'\n\
-                    except TimeoutError:\n    r = 'timeout'\n";
     let shapes: Vec<(String, &str, bool)> = vec![
-        // Polling a task under `asyncio.timeout`, and without it.
-        (
-            format!("{task}async with asyncio.timeout(5):\n    while not t.done():\n        await asyncio.sleep(0.001)\nprint(t.result())\n"),
-            "19\n",
-            true,
-        ),
+        // Polling a task.
         (
             format!("{task}n = 0\nwhile not t.done() and n < 5000:\n    await asyncio.sleep(0.001)\n    n += 1\nprint(t.done() and t.result())\n"),
             "19\n",
             true,
         ),
-        // Polling for a done callback, with and without the timeout.
-        (
-            format!("{callback}async with asyncio.timeout(5):\n    while not got:\n        await asyncio.sleep(0.001)\nprint(got)\n"),
-            "[19]\n",
-            true,
-        ),
-        (
-            format!("{callback}n = 0\nwhile not got and n < 2000:\n    await asyncio.sleep(0.001)\n    n += 1\nprint(got)\n"),
-            "[19]\n",
-            true,
-        ),
-        // A deadline beside a done callback, and beside a task.
-        (format!("{callback}{deadline}print((r, got))\n"), "('timeout', [19])\n", true),
-        (format!("{task}{deadline}print((r, t.done()))\n"), "('timeout', True)\n", true),
-        // Sleeps of 2 s and 3 s and a 1 s deadline beside a task.
+        // Sleeps of 2 s and 3 s beside a task.
         (
             format!("{task}order = []\nasync def s(d):\n    await asyncio.sleep(d)\n    order.append(d)\n\
-                     async def dl():\n    try:\n        await asyncio.wait_for(asyncio.sleep(10), 1)\n    \
-                     except TimeoutError:\n        order.append('deadline')\n\
-                     await asyncio.gather(s(2), s(3), dl())\nprint(order, await t)\n"),
-            "['deadline', 2, 3] 19\n",
+                     await asyncio.gather(s(2), s(3))\nprint(order, await t)\n"),
+            "[2, 3] 19\n",
             true,
         ),
-        // A future nothing waits on: polled, and beside a deadline.
+        // A future nothing waits on: polled, and beside a sleep.
         (
             "import asyncio\nf = fut(1)\nwhile not f.done():\n    await asyncio.sleep(0.001)\nprint(f.result())\n".to_owned(),
             "1\n",
             true,
         ),
-        (format!("import asyncio\nf = fut(1)\n{deadline}print(f.done())\n"), "True\n", true),
         (
             "import asyncio\nf = fut(5)\nawait asyncio.sleep(1)\nprint('end', f.done())\n".to_owned(),
             "end True\n",
@@ -3010,227 +2836,6 @@ fn fuel_checks_fall_where_they_would_unparked() {
             }
         }
     }
-}
-
-/// A `call_soon` whose start cannot fit: a method of a Python function with
-/// 100,000 arguments, whose start builds the ~800 KB tuple of them, beside
-/// about 300 KB free (memory sized by a probe at 64 KiB, so the margins are
-/// far above the accounting's own drift). `garbage` leaves 2 MB the start's
-/// collection frees, so the held start succeeds; without it the retry fails
-/// too and `MemoryError` is raised at the cell's `await`. The arguments go
-/// on the handle, not through `call_soon(o.m, *args)`: a spread's register
-/// peak stays in the VM stack's capacity, which a restore trims, so a run
-/// restored only inside the hold would have that much more room.
-fn held_start_cell(garbage: bool) -> String {
-    format!(
-        "\
-import asyncio
-import gc
-class O:
-    def m(self, *a):
-        print('ran', len(a))
-o = O()
-junk = bytearray(2_000_000) if {garbage} else None
-loop = asyncio.get_running_loop()
-h = loop.call_soon(o.m)
-h._args = tuple(range(100_000))
-lo, hi = 0, 16 << 20
-while hi - lo > 65536:
-    mid = (lo + hi) // 2
-    try:
-        b = bytearray(mid)
-        lo = mid
-    except MemoryError:
-        hi = mid
-    b = None
-gc.collect()
-pad = bytearray(lo - 300_000)
-junk = None
-print('armed')
-try:
-    await asyncio.sleep(0)
-    print('await returned')
-except MemoryError:
-    print('MemoryError at the await')
-pad = None
-gc.collect()
-await asyncio.sleep(0)
-print('end')
-",
-        garbage = if garbage { "True" } else { "False" }
-    )
-}
-
-fn held_start_engine() -> Engine {
-    Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(8 << 20)))
-}
-
-const HELD_TOTAL: u64 = 1 << 40;
-
-fn with_sink(s: &mut Session) -> Arc<Mutex<String>> {
-    let out = Arc::new(Mutex::new(String::new()));
-    let sink = Arc::clone(&out);
-    s.set_output(Box::new(move |t: &str| {
-        sink.lock().expect("lock").push_str(t);
-    }));
-    out
-}
-
-/// A snapshot taken while the scheduler holds a failed start for its
-/// collection (`LOOP_START_WAIT`) and restored in a new process: the held
-/// start then succeeds, or fails again and raises at the cell's `await`,
-/// each with the output and fuel of the run that never parked.
-#[test]
-fn a_start_held_for_its_collection_restores_in_a_new_process() {
-    let e = held_start_engine();
-    for garbage in [true, false] {
-        let code = e
-            .compile(&held_start_cell(garbage), "held.py")
-            .expect("compiles");
-        let mut s = Session::new(&e).expect("session");
-        let out = with_sink(&mut s);
-        s.set_fuel_total(Some(HELD_TOTAL));
-        let p = s.start(&code);
-        assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-        let plain = (
-            out.lock().expect("lock").clone(),
-            HELD_TOTAL - s.fuel_total().expect("total"),
-        );
-        let want = if garbage {
-            "armed\nran 100000\nawait returned\nend\n"
-        } else {
-            "armed\nMemoryError at the await\nran 100000\nend\n"
-        };
-        assert_eq!(plain.0, want);
-
-        // Parked every 997 units; the park inside the hold is the first
-        // after `armed` whose slice paid a collection (`guest_collection`).
-        let mut s = Session::new(&e).expect("session");
-        let out = with_sink(&mut s);
-        s.set_fuel_total(Some(HELD_TOTAL));
-        s.set_fuel(Some(997));
-        let mut p = s.start(&code);
-        let mut last = HELD_TOTAL;
-        let image = loop {
-            assert!(
-                matches!(p, Progress::Parked { .. }),
-                "garbage {garbage}: no hold: {p:?}"
-            );
-            let left = s.fuel_total().expect("total");
-            if out.lock().expect("lock").contains("armed") && last - left > 50_000 {
-                break s.snapshot().expect("snapshot");
-            }
-            last = left;
-            s.set_fuel(Some(997));
-            p = s.resume(Resume::Continue).expect("resumes");
-        };
-        let before = out.lock().expect("lock").clone();
-        assert_eq!(before, "armed\n");
-        let path =
-            std::env::temp_dir().join(format!("mm-held-{}-{garbage}.img", std::process::id()));
-        std::fs::write(&path, &image).expect("write");
-        let child = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args(["held_start_in_a_child", "--exact", "--nocapture"])
-            .env("MM_HELD_IMAGE", &path)
-            .output()
-            .expect("runs");
-        let _ = std::fs::remove_file(&path);
-        assert!(child.status.success(), "{child:?}");
-        let stdout = String::from_utf8_lossy(&child.stdout);
-        let rest = stdout
-            .split("held output: <<")
-            .nth(1)
-            .and_then(|t| t.split(">>").next())
-            .expect("the child's output");
-        let left: u64 = stdout
-            .split("held fuel left: ")
-            .nth(1)
-            .and_then(|t| t.split_whitespace().next())
-            .and_then(|t| t.parse().ok())
-            .expect("the child's fuel");
-        assert_eq!(
-            (before + rest, HELD_TOTAL - left),
-            plain,
-            "garbage {garbage}"
-        );
-    }
-}
-
-/// The new process of the test above: restores `MM_HELD_IMAGE`, runs it to
-/// its end in slices of 997 units and prints its output and fuel left.
-#[test]
-fn held_start_in_a_child() {
-    let Some(path) = std::env::var_os("MM_HELD_IMAGE") else {
-        return;
-    };
-    let e = held_start_engine();
-    let mut s = e
-        .restore(&std::fs::read(path).expect("read"))
-        .expect("restores");
-    let out = with_sink(&mut s);
-    let mut p = Progress::Parked {
-        reason: micro_monty::ParkReason::Fuel,
-    };
-    while matches!(p, Progress::Parked { .. }) {
-        s.set_fuel(Some(997));
-        p = s.resume(Resume::Continue).expect("resumes");
-    }
-    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-    let text = out.lock().expect("lock").clone();
-    println!("held output: <<{text}>>");
-    println!("held fuel left: {}", s.fuel_total().expect("total"));
-}
-
-/// Live and cancelled `call_soon` handles interleaved, then a run of
-/// cancelled ones, parked at every unit and restored from a new image at
-/// every park: the parks that fall at a skipped handle hold
-/// `LOOP_SKIP_PARK` in their image, and the run ends with the output and
-/// fuel of the run that never parked.
-#[test]
-fn a_park_at_a_skipped_handle_restores() {
-    let e = Engine::new(EngineConfig::default());
-    let code = e
-        .compile(
-            "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()\n\
-             ran = []\ndef cb(i):\n    ran.append(i)\n\
-             for i in range(150):\n    h = loop.call_soon(cb, i)\n    if i % 3:\n        h.cancel()\n\
-             for i in range(100):\n    loop.call_soon(cb, -1).cancel()\n\
-             loop.call_soon(cb, 1000)\nawait asyncio.sleep(0)\nprint(len(ran), sum(ran))\n",
-            "skips.py",
-        )
-        .expect("compiles");
-    let mut s = Session::new(&e).expect("session");
-    let out = with_sink(&mut s);
-    s.set_fuel_total(Some(HELD_TOTAL));
-    let p = s.start(&code);
-    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-    let plain = (
-        out.lock().expect("lock").clone(),
-        HELD_TOTAL - s.fuel_total().expect("total"),
-    );
-    assert_eq!(plain.0, "51 4675\n");
-
-    let mut s = Session::new(&e).expect("session");
-    let mut out = with_sink(&mut s);
-    let mut text = String::new();
-    s.set_fuel_total(Some(HELD_TOTAL));
-    s.set_fuel(Some(1));
-    let mut p = s.start(&code);
-    let mut parks = 0;
-    while matches!(p, Progress::Parked { .. }) {
-        parks += 1;
-        text.push_str(&core::mem::take(&mut *out.lock().expect("lock")));
-        let image = s.snapshot().expect("snapshot");
-        drop(s);
-        s = e.restore(&image).expect("restores");
-        out = with_sink(&mut s);
-        s.set_fuel(Some(1));
-        p = s.resume(Resume::Continue).expect("resumes");
-    }
-    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-    text.push_str(&out.lock().expect("lock"));
-    assert!(parks > 250, "{parks}");
-    assert_eq!((text, HELD_TOTAL - s.fuel_total().expect("total")), plain);
 }
 
 /// A restore decodes a bundled program's instructions only when one of its
@@ -3420,43 +3025,6 @@ fn a_trusted_restore_collects_around_a_suspended_bundled_generator() {
         let cell = "import gc\ngc.collect()\n[first, *it]";
         let p = t.start(&e.compile(cell, "c.py").expect("compiles"));
         assert_eq!(outcome(&p), "complete Some(\"[0, 1, 2, 3, 4, 5, 6]\")");
-    }
-}
-
-/// A loop callback enters `_aio_callback`'s frame at its `CALL_EX` without
-/// the dispatch loop (`Vm::enter_callback` reads its instructions), so on a
-/// restore that left the prelude unit's instructions out it decodes them
-/// first: the callback runs as it does in the session that went on.
-#[test]
-fn a_restored_loop_runs_a_callback_whose_prelude_code_is_not_decoded() {
-    let setup = r"
-import asyncio
-seen = []
-async def main():
-    asyncio.get_running_loop().call_soon(seen.append, 1)
-    await asyncio.sleep(0)
-asyncio.run(main())
-";
-    let cell = r"
-def note(x):
-    seen.append(x * 10)
-async def again():
-    asyncio.get_running_loop().call_soon(note, 2)
-    await asyncio.sleep(0)
-asyncio.run(again())
-seen
-";
-    let e = engine();
-    let mut s = Session::new(&e).expect("session");
-    let p = s.start(&e.compile(setup, "s.py").expect("compiles"));
-    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-    let image = s.snapshot().expect("snapshot");
-    let fresh = engine();
-    let mut restored = fresh.restore(&image).expect("restore");
-    for s in [&mut s, &mut restored] {
-        let code = s.compile(cell, "c.py").expect("compiles");
-        let p = s.start(&code);
-        assert_eq!(outcome(&p), "complete Some(\"[1, 20]\")");
     }
 }
 

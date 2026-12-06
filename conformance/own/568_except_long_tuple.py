@@ -205,33 +205,6 @@ def coro(t):
     return out
 show('coro short', lambda: coro((KeyError,) * 5 + (ValueError,)))
 show('coro long', lambda: coro((KeyError,) * 20000 + (ValueError,)))
-# except* with a long tuple
-def star(t, bad=None):
-    out = []
-    try:
-        try:
-            raise ExceptionGroup('g', [ValueError(1), KeyError(2), TypeError(3), ExceptionGroup('n', [ValueError(4), OSError(5)])])
-        except* t as eg:
-            out.append(('star', repr(eg)[:120]))
-        except* OSError as eg:
-            out.append(('os', repr(eg)[:80]))
-    except BaseException as rest:
-        out.append(('rest', type(rest).__name__, repr(rest)[:100]))
-    try:
-        try:
-            raise ValueError('naked')
-        except* t as eg:
-            out.append(('naked', repr(eg)[:80]))
-    except BaseException as rest:
-        out.append(('rest2', type(rest).__name__))
-    return out
-show('star short', lambda: star((IndexError,) * 5 + (ValueError,)))
-show('star long', lambda: star((IndexError,) * 20000 + (ValueError,)))
-show('star long bad', lambda: star((IndexError,) * 20000 + (5,)))
-show('star short bad', lambda: star((IndexError,) * 5 + (5,)))
-show('star long nested', lambda: star((IndexError,) * 20000 + ((ValueError,),)))
-show('star long group', lambda: star((IndexError,) * 20000 + (ExceptionGroup,)))
-show('star short group', lambda: star((IndexError,) * 5 + (ExceptionGroup,)))
 # at the recursion limit
 def deep(t):
     def f(n):

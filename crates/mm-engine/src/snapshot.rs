@@ -81,7 +81,7 @@ const CODE_PRELUDE: u8 = 5;
 ///   set tables;
 /// - what an opcode's operands mean, with the same format;
 /// - how frames, generators or coroutines keep their state.
-pub(crate) const SNAPSHOT_EPOCH: u32 = 31;
+pub(crate) const SNAPSHOT_EPOCH: u32 = 32;
 
 /// This build's engine fingerprint for snapshot build ids: what an image
 /// written by this engine means. The layout epoch; the codecs and every
@@ -266,10 +266,8 @@ fn put_cont(out: &mut Sink<'_>, c: &Cont) {
         Cont::BxWrap(c) => (25, [c, Value::NONE, Value::NONE], [0; 4]),
         Cont::Native { op, state } => (26, [state, Value::NONE, Value::NONE], [op.into(), 0, 0, 0]),
         Cont::CallIterEq { it, exit, v } => (27, [it, v, Value::NONE], [exit, 0, 0, 0]),
-        Cont::ASend => (28, [Value::NONE; 3], [0; 4]),
-        Cont::AClose => (29, [Value::NONE; 3], [0; 4]),
-        Cont::CoroSend => (30, [Value::NONE; 3], [0; 4]),
-        Cont::AwaitStep(w) => (31, [w, Value::NONE, Value::NONE], [0; 4]),
+        Cont::CoroSend => (28, [Value::NONE; 3], [0; 4]),
+        Cont::AwaitStep(w) => (29, [w, Value::NONE, Value::NONE], [0; 4]),
     };
     put_u8(out, tag);
     for v in vals {
@@ -706,15 +704,6 @@ impl Vm {
                     put_value(out, g);
                     put_value(out, c);
                 }
-                Ready::Call(f, a) => {
-                    put_u8(out, 2);
-                    put_value(out, f);
-                    put_value(out, a);
-                }
-                Ready::Handle(h) => {
-                    put_u8(out, 3);
-                    put_value(out, h);
-                }
             }
         }
         put_len(out, self.sched.blocked.len());
@@ -725,8 +714,6 @@ impl Vm {
         put_len(out, self.sched.iter_left);
         put_bool(out, self.sched.iter_open);
         put_u32(out, self.sched.stop_wait);
-        put_len(out, self.sched.cb_slots);
-        put_len(out, self.queue_spare());
         put_u8(out, self.sched.sched_turns as u8);
         put_u64(out, self.sched.task_counter);
         put_value(out, self.sched.task_names);
@@ -734,7 +721,6 @@ impl Vm {
         put_value(out, self.sched.escape);
         put_value(out, self.sched.cancelling);
         put_value(out, self.sched.run_handled);
-        put_bool(out, self.sched.asyncgens_listed);
         put_values(out, &self.sched.unretrieved);
         put_u8(out, self.sched.loop_flags);
         put_len(out, self.sched.futures.len());
@@ -1561,10 +1547,8 @@ fn read_cont(r: &mut Rd<'_, '_>) -> Res<Cont> {
             exit: w[0],
             v: v[1],
         },
-        28 => Cont::ASend,
-        29 => Cont::AClose,
-        30 => Cont::CoroSend,
-        31 => Cont::AwaitStep(v[0]),
+        28 => Cont::CoroSend,
+        29 => Cont::AwaitStep(v[0]),
         _ => return Err(SnapError::Corrupt("continuation")),
     })
 }
@@ -2566,8 +2550,6 @@ impl Vm {
                     Ready::Task(need(usize::try_from(i).ok(), "run queue")?)
                 }
                 1 => Ready::Gather(need(r.value(), "run queue")?, need(r.value(), "run queue")?),
-                2 => Ready::Call(need(r.value(), "run queue")?, need(r.value(), "run queue")?),
-                3 => Ready::Handle(need(r.value(), "run queue")?),
                 _ => return Err(SnapError::Corrupt("run queue")),
             });
         }
@@ -2599,8 +2581,6 @@ impl Vm {
         }
         let iter_open = need(r.bool(), "run queue")?;
         let stop_wait = need(r.u32(), "run queue")?;
-        let cb_slots = read_index(r, "run queue")?;
-        let spare = read_index(r, "run queue")?;
         // The full domain of the encoded byte is exactly the valid interval.
         const { assert!(crate::aio::SCHED_TURNS == 256) };
         let sched_turns = u32::from(need(r.u8(), "run queue")?);
@@ -2614,7 +2594,6 @@ impl Vm {
             return Err(SnapError::Corrupt("run queue"));
         }
         let run_handled = need(r.value(), "run queue")?;
-        let asyncgens_listed = need(r.bool(), "run queue")?;
         let unretrieved = read_values(r, &mut budget, 0..=usize::MAX, "run queue")?;
         let loop_flags = need(r.u8(), "run queue")?;
         let nfut = need(r.count(16), "futures")?;
@@ -2808,7 +2787,7 @@ impl Vm {
             || !blocked.iter().all(|&i| i == crate::vm::HOLE || task_ok(i))
             || !ready.iter().all(|e| match e {
                 Ready::Task(i) => task_ok(*i),
-                Ready::Gather(..) | Ready::Call(..) | Ready::Handle(_) => true,
+                Ready::Gather(..) => true,
             })
         {
             return Err(SnapError::Corrupt("tasks"));
@@ -2932,7 +2911,6 @@ impl Vm {
                 iter_left,
                 iter_open,
                 stop_wait,
-                cb_slots,
                 callback_queue: 0,
                 sched_turns,
                 task_counter,
@@ -2943,7 +2921,6 @@ impl Vm {
                 run_handled,
                 unretrieved,
                 loop_flags,
-                asyncgens_listed,
                 futures,
                 seq,
                 vclock,
@@ -3005,9 +2982,7 @@ impl Vm {
         vm.sched.callback_queue = vm.count_callback_queue();
         vm.reserve_code(u64::from(n_ics) * size_of::<crate::vm::Ic>() as u64)
             .map_err(|_| SnapError::TooLarge)?;
-        // The queue's spare room too: a restored queue grows as the running
-        // one would (`Vm::queue_spare`).
-        vm.reserve_scheduler(ntasks, vm.sched.gathers.len(), spare)
+        vm.reserve_scheduler(ntasks, vm.sched.gathers.len(), 0)
             .map_err(|_| SnapError::TooLarge)?;
         // The capacities and charges of the session that wrote the image,
         // so the restored one is charged what that one is.
@@ -3238,9 +3213,7 @@ fn frame_owner_ok(heap: &Heap, coro: Value, ci: u32) -> bool {
     };
     let raw = |i| heap.get_raw(r, i).ok();
     match coro.obj_kind().map(u16::from) {
-        Some(ty::GEN | ty::AGEN) => {
-            raw(g::STATE) == Some(g::RUNNING) && raw(g::CODE) == Some(u64::from(ci))
-        }
+        Some(ty::GEN) => raw(g::STATE) == Some(g::RUNNING) && raw(g::CODE) == Some(u64::from(ci)),
         Some(ty::CORO) => {
             raw(coro::STATE).map(|s| s & 3) == Some(coro::RUNNING)
                 && heap
@@ -3266,7 +3239,7 @@ fn check_generators(
     let mut gens = Vec::new();
     let mut room = gens.try_reserve_exact(registry.len()).is_ok();
     heap.for_each_object(&mut |r, h| {
-        if !matches!(h.type_id(), ty::GEN | ty::AGEN) || !ok || !room {
+        if h.type_id() != ty::GEN || !ok || !room {
             return;
         }
         if gens.try_reserve(1).is_err() {

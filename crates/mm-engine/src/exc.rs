@@ -1654,50 +1654,19 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn render_exception(&mut self, exc: Value, keep_end: bool) -> String {
         let mut out = String::new();
-        let mut need_close = false;
-        self.render_into(exc, 0, &mut need_close, &mut out, keep_end);
+        self.render_into(exc, &mut out, keep_end);
         // Text cut in the last exception is a stop as well.
         self.report_stop(out.len(), false);
         out
     }
 
-    /// The tuple of sub-exceptions of an `ExceptionGroup` (the prelude
-    /// class keeps them in `_mm_excs`), `None` for other exceptions.
+    /// `exc`'s chain. `keep_end`: as [`Vm::render_exception`].
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn group_items(&self, e: Value) -> Option<Value> {
-        let k = self.find_interned("_mm_excs")?;
-        let t = self.inst_get(e, k)?;
-        t.is_obj_kind(ty::TUPLE as u8).then_some(t)
-    }
-
-    /// `exc`'s chain at exception-group depth `depth`. The recursion into
-    /// sub-exceptions stops at CPython's `max_group_depth` (10), so it is
-    /// bounded. `keep_end`: as [`Vm::render_exception`].
-    #[allow(clippy::too_many_lines, reason = "one walk of the chain")]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn render_into(
-        &mut self,
-        exc: Value,
-        depth: usize,
-        need_close: &mut bool,
-        out: &mut String,
-        keep_end: bool,
-    ) {
-        const MAX_WIDTH: usize = 15;
-        const MAX_DEPTH: usize = 10;
-        // In a host report, text stops at `limit`, margins included; says
-        // whether any was left out.
-        let emit = |out: &mut String, text: &str, d: usize, margin: char, limit: usize| {
+    fn render_into(&mut self, exc: Value, out: &mut String, keep_end: bool) {
+        let emit = |out: &mut String, text: &str, limit: usize| {
             for line in text.split_inclusive('\n') {
                 if out.len() > limit {
                     return true;
-                }
-                for _ in 0..2 * d {
-                    out.push(' ');
-                }
-                if d > 0 {
-                    out.push(margin);
-                    out.push(' ');
                 }
                 let n = report_len(limit, out.len(), line);
                 out.push_str(&line[..n]);
@@ -1708,15 +1677,10 @@ impl Vm {
             false
         };
         let cap = self.render.report_cap;
-        // A head-and-tail report walks a quarter of the cap and ends by
-        // half of it: the text stays well within the cap, which the
-        // message of each line may take while it renders.
-        let end = keep_end && depth == 0;
         let walk = if keep_end { cap / 4 } else { cap };
         let mut chain: Vec<(Option<&str>, Value)> = Vec::new();
         let mut seen = NativeIds::default();
         let mut e = exc;
-        // Out of memory, the chain stops there, as at a cycle.
         let _ = seen.insert(&mut self.heap, e);
         while e.is_obj_kind(ty::EXC as u8) {
             let cause = self.vslot(e, exc_slot::CAUSE);
@@ -1747,86 +1711,25 @@ impl Vm {
         }
         for i in (0..chain.len()).rev() {
             let (m, ex) = chain[i];
-            let last = end && i == 0;
-            // The report stops at the walk or, past 64 exceptions, at the
-            // deadline: shared groups can draw 15^10 of them.
+            let last = keep_end && i == 0;
             self.render.report_steps = self.render.report_steps.saturating_add(1);
             if out.len() > walk || self.report_stop(0, self.render.report_steps > 64) {
                 self.render.report_cut = true;
             }
             if !self.render.report_cut {
                 if let Some(m) = m {
-                    self.render.report_cut |= emit(out, m, depth, '|', walk);
-                }
-                if let Some(items) = self.group_items(ex) {
-                    if depth > MAX_DEPTH {
-                        emit(out, "... (max_group_depth is 10)\n", depth, '|', walk);
-                        continue;
-                    }
-                    let top = depth == 0;
-                    let d = if top { 1 } else { depth };
-                    let tb = self.format_tb(ex, walk.saturating_sub(out.len()));
-                    if let Some(rest) = tb.strip_prefix("Traceback (most recent call last):\n") {
-                        emit(
-                            out,
-                            "Exception Group Traceback (most recent call last):\n",
-                            d,
-                            if top { '+' } else { '|' },
-                            walk,
-                        );
-                        self.render.report_cut |= emit(out, rest, d, '|', walk);
-                    }
-                    let (last, cut) = self.final_line(ex, walk.saturating_sub(out.len()));
-                    self.render.report_cut |= emit(out, &last, d, '|', walk) || cut;
-                    // The first `MAX_WIDTH` are shown: read without a copy of the
-                    // rest.
-                    let len = self.tuple_len(items);
-                    let n = len.min(MAX_WIDTH + 1);
-                    *need_close = false;
-                    for j in 0..n {
-                        let sub = self.vslot(items, j as u32);
-                        let last_exc = j + 1 == n;
-                        if last_exc {
-                            *need_close = true;
-                        }
-                        for _ in 0..2 * d {
-                            out.push(' ');
-                        }
-                        out.push_str(if j == 0 { "+-" } else { "  " });
-                        if j >= MAX_WIDTH {
-                            out.push_str("+---------------- ... ----------------\n");
-                            let more = len - MAX_WIDTH;
-                            let text = format!(
-                                "and {more} more exception{}\n",
-                                if more > 1 { "s" } else { "" }
-                            );
-                            emit(out, &text, d + 1, '|', walk);
-                        } else {
-                            let _ = writeln!(out, "+---------------- {} ----------------", j + 1);
-                            self.render_into(sub, d + 1, need_close, out, keep_end);
-                        }
-                        if last_exc && *need_close {
-                            for _ in 0..2 * (d + 1) {
-                                out.push(' ');
-                            }
-                            out.push_str("+------------------------------------\n");
-                            *need_close = false;
-                        }
-                    }
-                    continue;
+                    self.render.report_cut |= emit(out, m, walk);
                 }
                 let tb = self.format_tb(ex, walk.saturating_sub(out.len()));
-                self.render.report_cut |= emit(out, &tb, depth, '|', walk);
+                self.render.report_cut |= emit(out, &tb, walk);
             }
             if self.render.report_cut {
-                if !end {
+                if !keep_end {
                     return;
                 }
                 if !last {
                     continue;
                 }
-                // Stopped before the last exception's line: the end is
-                // that line, past the marker.
                 if !out.is_empty() && !out.ends_with('\n') {
                     out.push('\n');
                 }
@@ -1834,7 +1737,7 @@ impl Vm {
             }
             let limit = if last { cap / 2 } else { walk };
             let (line, cut) = self.final_line(ex, limit.saturating_sub(out.len()));
-            if emit(out, &line, depth, '|', limit) || cut {
+            if emit(out, &line, limit) || cut {
                 self.render.report_cut = true;
                 if last {
                     out.push_str(" ... [more omitted]");

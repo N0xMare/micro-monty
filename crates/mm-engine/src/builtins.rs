@@ -3,7 +3,6 @@
 
 use crate::class::Dn;
 use crate::cont::{Cont, check};
-use crate::generator::ag;
 use crate::nstep;
 use crate::scratch::{NativeText, NativeValues};
 use crate::text::FormatSpec;
@@ -276,7 +275,6 @@ const BE: Option<T> = Some(T::BaseException);
 const UD: Option<T> = Some(T::UnicodeDecodeError);
 const UE: Option<T> = Some(T::UnicodeEncodeError);
 const GE: Option<T> = Some(T::generator);
-const AG: Option<T> = Some(T::async_generator);
 const CO: Option<T> = Some(T::coroutine);
 const CI: Option<T> = Some(T::callable_iterator);
 #[cfg(feature = "re")]
@@ -325,8 +323,6 @@ const DEFS: &[Def] = &[
     n!("id", None, 1, 1, NO, NO, bi_id),
     n!("iter", None, 1, 2, NO, NO, bi_iter),
     n!("next", None, 1, 2, NO, NO, bi_next),
-    n!("aiter", None, 1, 1, NO, NO, bi_aiter),
-    n!("anext", None, 1, 2, NO, NO, bi_anext),
     n!("reversed", None, 1, 1, NO, NO, bi_reversed),
     n!("round", None, 1, 2, &["number", "ndigits"], NO, bi_round),
     n!("divmod", None, 2, 2, NO, NO, bi_divmod),
@@ -569,11 +565,6 @@ const DEFS: &[Def] = &[
     n!("close", GE, 1, 1, NO, NO, gen_close),
     n!("__next__", GE, 1, 1, NO, NO, gen_next),
     n!("__iter__", GE, 1, 1, NO, NO, gen_iter),
-    n!("__aiter__", AG, 1, 1, NO, NO, agen_aiter),
-    n!("__anext__", AG, 1, 1, NO, NO, agen_anext),
-    n!("asend", AG, 2, 2, NO, NO, agen_asend),
-    n!("athrow", AG, 2, 4, NO, NO, agen_athrow),
-    n!("aclose", AG, 1, 1, NO, NO, agen_aclose),
     // coroutine
     n!("send", CO, 2, 2, NO, NO, coro_send),
     n!("throw", CO, 2, 4, NO, NO, coro_throw),
@@ -1037,7 +1028,7 @@ const DEFS: &[Def] = &[
         aio_gather
     ),
     #[cfg(feature = "asyncio")]
-    m!("_mm", "aio_run", 2, 3, NO, NO, aio_run),
+    m!("_mm", "aio_run", 2, 2, NO, NO, aio_run),
     #[cfg(feature = "asyncio")]
     m!(
         "asyncio",
@@ -1069,59 +1060,11 @@ const DEFS: &[Def] = &[
     #[cfg(feature = "asyncio")]
     n!("cancelled", TK, 1, 1, NO, NO, aio_cancelled),
     #[cfg(feature = "asyncio")]
-    n!("cancelling", TK, 1, 1, NO, NO, aio_cancelling),
-    #[cfg(feature = "asyncio")]
-    n!("uncancel", TK, 1, 1, NO, NO, aio_uncancel),
-    #[cfg(feature = "asyncio")]
     n!("get_name", TK, 1, 1, NO, NO, aio_get_name),
     #[cfg(feature = "asyncio")]
     n!("set_name", TK, 2, 2, &["self", "value"], NO, aio_set_name),
     #[cfg(feature = "asyncio")]
     n!("get_coro", TK, 1, 1, NO, NO, aio_get_coro),
-    #[cfg(feature = "asyncio")]
-    n!("get_loop", TK, 1, 1, NO, NO, aio_get_loop),
-    #[cfg(feature = "asyncio")]
-    n!(
-        "add_done_callback",
-        TK,
-        2,
-        2,
-        &["self", "fn"],
-        &["context"],
-        aio_add_cb
-    ),
-    #[cfg(feature = "asyncio")]
-    n!(
-        "remove_done_callback",
-        TK,
-        2,
-        2,
-        &["self", "fn"],
-        NO,
-        aio_remove_cb
-    ),
-    #[cfg(feature = "asyncio")]
-    n!("get_loop", FU, 1, 1, NO, NO, aio_get_loop),
-    #[cfg(feature = "asyncio")]
-    n!(
-        "add_done_callback",
-        FU,
-        2,
-        2,
-        &["self", "fn"],
-        &["context"],
-        aio_add_cb
-    ),
-    #[cfg(feature = "asyncio")]
-    n!(
-        "remove_done_callback",
-        FU,
-        2,
-        2,
-        &["self", "fn"],
-        NO,
-        aio_remove_cb
-    ),
     #[cfg(feature = "asyncio")]
     n!(
         "set_result",
@@ -1142,28 +1085,6 @@ const DEFS: &[Def] = &[
         NO,
         aio_set_exception
     ),
-    #[cfg(feature = "asyncio")]
-    n!("get_loop", GA, 1, 1, NO, NO, aio_get_loop),
-    #[cfg(feature = "asyncio")]
-    n!(
-        "add_done_callback",
-        GA,
-        2,
-        2,
-        &["self", "fn"],
-        &["context"],
-        aio_add_cb
-    ),
-    #[cfg(feature = "asyncio")]
-    n!(
-        "remove_done_callback",
-        GA,
-        2,
-        2,
-        &["self", "fn"],
-        NO,
-        aio_remove_cb
-    ),
     n!("done", FU, 1, 1, NO, NO, aio_done),
     n!("result", FU, 1, 1, NO, NO, aio_result),
     n!("exception", FU, 1, 1, NO, NO, aio_exception),
@@ -1180,39 +1101,15 @@ const DEFS: &[Def] = &[
     #[cfg(feature = "asyncio")]
     n!("cancelled", GA, 1, 1, NO, NO, aio_cancelled),
     #[cfg(feature = "asyncio")]
-    m!("_mm", "aio_spawn", 1, 1, NO, NO, aio_create_task),
-    #[cfg(feature = "asyncio")]
-    m!("_mm", "aio_first", 1, 1, NO, NO, aio_first),
-    #[cfg(feature = "asyncio")]
-    m!("_mm", "aio_deadline", 1, 1, NO, NO, aio_deadline),
-    #[cfg(feature = "asyncio")]
     m!("_mm", "aio_future", 0, 0, NO, NO, aio_future),
     #[cfg(feature = "asyncio")]
     m!("_mm", "aio_set", 2, 2, NO, NO, aio_set),
-    #[cfg(feature = "asyncio")]
-    m!("_mm", "aio_asyncgens", 0, 1, NO, NO, aio_asyncgens),
     #[cfg(feature = "asyncio")]
     m!("_mm", "aio_current_task", 0, 0, NO, NO, aio_current_task),
     #[cfg(feature = "asyncio")]
     m!("_mm", "aio_all_tasks", 0, 0, NO, NO, aio_all_tasks),
     #[cfg(feature = "asyncio")]
-    m!(
-        "_mm",
-        "aio_spawn_internal",
-        1,
-        1,
-        NO,
-        NO,
-        aio_spawn_internal
-    ),
-    #[cfg(feature = "asyncio")]
     m!("_mm", "aio_name_set", 2, 2, NO, NO, aio_name_set),
-    #[cfg(feature = "asyncio")]
-    m!("_mm", "aio_soon", 1, 1, NO, NO, aio_soon),
-    #[cfg(feature = "asyncio")]
-    m!("_mm", "aio_fire", 1, 1, NO, NO, aio_fire),
-    #[cfg(feature = "asyncio")]
-    m!("_mm", "aio_time", 0, 0, NO, NO, aio_time),
     #[cfg(feature = "asyncio")]
     m!("_mm", "aio_running", 0, 0, NO, NO, aio_running),
     #[cfg(feature = "asyncio")]
@@ -1348,24 +1245,6 @@ const DEFS: &[Def] = &[
         NO,
         NO,
         crate::mmmod::mm_make_class
-    ),
-    m!(
-        "_mm",
-        "exc_same_meta",
-        2,
-        2,
-        NO,
-        NO,
-        crate::mmmod::mm_exc_same_meta
-    ),
-    m!(
-        "_mm",
-        "exc_tb_here",
-        1,
-        1,
-        NO,
-        NO,
-        crate::mmmod::mm_exc_tb_here
     ),
     m!("_mm", "ctx_get", 0, 0, NO, NO, mm_ctx_get),
     m!("_mm", "ctx_swap", 1, 1, NO, NO, mm_ctx_swap),
@@ -1840,8 +1719,6 @@ const _: () = assert!(HOST_FIELD != u32::MAX, "no native _mm.host_field");
 
 pub(crate) const SIGNATURE: u32 = function_index("_mm", "signature");
 const _: () = assert!(SIGNATURE != u32::MAX, "no native _mm.signature");
-pub(crate) const CTX_SWAP: u32 = function_index("_mm", "ctx_swap");
-const _: () = assert!(CTX_SWAP != u32::MAX, "no native _mm.ctx_swap");
 
 // The index helpers are bound on first use, so they do not fill the prelude
 // globals of sessions that never need user-defined index conversion.
@@ -3368,12 +3245,6 @@ fn aio_run(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             "An asyncio.Future, a coroutine or an awaitable is required",
         ));
     }
-    // `_mm.aio_run(main, root, 1)`: a `run_until_complete()`; 2: of a
-    // future made before it.
-    let open = vm.arg_o(&a, 2);
-    if open != Value::UNDEFINED && open != Value::FALSE {
-        vm.mark_run_open(root, open != Value::TRUE);
-    }
     // The dispatch loop runs the coroutine in place (no nested loop).
     vm.exec.request = Some(Request::Run(root));
     Ok(Value::UNDEFINED)
@@ -3483,34 +3354,6 @@ fn aio_task_ctx(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 #[cfg(feature = "asyncio")]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn aio_asyncgens(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let gens = vm.take_asyncgens()?;
-    // `asyncio.run` with no task left to cancel (its empty list) and
-    // callbacks still queued: an empty list, for which the run goes on the
-    // iterations CPython's shutdown runs anyway.
-    let left = vm.arg_o(&a, 0);
-    if gens == Value::NONE
-        && left.is_obj_kind(ty::LIST as u8)
-        && vm.list_len(left) == 0
-        && vm.callbacks_queued()
-    {
-        return vm.new_list(&[]);
-    }
-    Ok(gens)
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_spawn_internal(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let c = vm.arg_o(&a, 0);
-    if !c.is_obj_kind(ty::CORO as u8) {
-        return Err(vm.err(T::TypeError, "a coroutine is required"));
-    }
-    vm.spawn_named(c, Value::FALSE)
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
 fn aio_get_name(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.task_name(vm.arg_o(&a, 0))
 }
@@ -3549,35 +3392,6 @@ fn aio_get_coro(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     })
 }
 
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_get_loop(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    vm.prelude_request("_aio_the_loop", alloc::vec![], Cont::None)
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_add_cb(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (f, cb) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
-    if cb == Value::NONE || cb.as_int().is_some() || cb.is_obj_kind(ty::GATHER as u8) {
-        // What the waiter list would read as an entry of its own (no
-        // callback, a task's wakeup, a gather's child): the prelude wraps
-        // it, so that it is called, and fails, as any callback that is
-        // not callable does.
-        return vm.prelude_request("_aio_add_uncallable", alloc::vec![f, cb], Cont::None);
-    }
-    vm.add_done_callback(f, cb)?;
-    Ok(Value::NONE)
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_remove_cb(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (f, cb) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
-    let n = vm.remove_done_callback(f, cb);
-    vm.new_int(i64::try_from(n).unwrap_or(i64::MAX))
-}
-
 /// `future.set_result(result)` of a loop future.
 #[cfg(feature = "asyncio")]
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -3589,7 +3403,7 @@ fn aio_set_result(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             "micro-monty: only asyncio.Future() futures can be settled by the program",
         ));
     }
-    if !vm.settle_pending(f, true, v)? {
+    if !vm.settle_pending(f, true, v) {
         return Err(vm.err(T::InvalidStateError, "invalid state"));
     }
     Ok(Value::NONE)
@@ -3616,32 +3430,11 @@ fn aio_set_exc(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if !e.is_obj_kind(ty::EXC as u8) && !vm.instance_of(e, vm.type_obj(T::BaseException)) {
         return Err(vm.err(T::TypeError, "invalid exception object"));
     }
-    if !vm.settle_pending(f, false, e)? {
+    if !vm.settle_pending(f, false, e) {
         return Err(vm.err(T::InvalidStateError, "invalid state"));
     }
     vm.note_unretrieved(f);
     Ok(Value::NONE)
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_soon(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    vm.call_soon(vm.arg_o(&a, 0))?;
-    Ok(Value::NONE)
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_fire(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    vm.fire_timer(vm.arg_o(&a, 0))?;
-    Ok(Value::NONE)
-}
-
-#[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_time(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    Ok(Value::float(vm.loop_time()))
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
@@ -3727,34 +3520,6 @@ fn aio_cancel(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 #[cfg(feature = "asyncio")]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn aio_cancelling(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let n = vm.cancelling(vm.arg_o(&a, 0));
-    vm.new_int(i64::try_from(n).unwrap_or(i64::MAX))
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_uncancel(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let n = vm.uncancel(vm.arg_o(&a, 0));
-    vm.new_int(i64::try_from(n).unwrap_or(i64::MAX))
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_first(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let items = vm.arg_o(&a, 0);
-    let items = vm.list_items(items);
-    vm.first_of(&items)
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn aio_deadline(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    vm.deadline(vm.arg_o(&a, 0))
-}
-
-#[cfg(feature = "asyncio")]
-#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn aio_future(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
     vm.loop_future()
 }
@@ -3767,7 +3532,7 @@ pub(crate) fn aio_set(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if !vm.is_loop_future(f) {
         return Err(vm.err(T::TypeError, "an asyncio.Future is required"));
     }
-    if !vm.settle_pending(f, true, v)? {
+    if !vm.settle_pending(f, true, v) {
         return Err(vm.err(T::InvalidStateError, "invalid state"));
     }
     Ok(Value::NONE)
@@ -7401,12 +7166,6 @@ fn gen_iter(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     own_self(vm, &a, &[ty::GEN], T::generator, "__iter__")
 }
 
-/// `async_generator.__aiter__()`: itself.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn agen_aiter(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    own_self(vm, &a, &[ty::AGEN], T::async_generator, "__aiter__")
-}
-
 #[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn self_iter(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
@@ -7550,63 +7309,6 @@ fn coro_close(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 fn coro_await(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let c = own_self(vm, &a, &[ty::CORO, ty::SLEEP], T::coroutine, "__await__")?;
     vm.prelude_request("_coro_wrapper", alloc::vec![c], Cont::None)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn agen_anext(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let g = own_self(vm, &a, &[ty::AGEN], T::async_generator, "__anext__")?;
-    vm.new_agen_op(g, ag::SEND, Value::NONE)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn agen_asend(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let g = own_self(vm, &a, &[ty::AGEN], T::async_generator, "asend")?;
-    vm.new_agen_op(g, ag::SEND, vm.arg_o(&a, 1))
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn agen_athrow(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let g = own_self(vm, &a, &[ty::AGEN], T::async_generator, "athrow")?;
-    let e = thrown(vm, &a)?;
-    if e == Value::UNDEFINED {
-        return throw_class(vm, &a, "athrow");
-    }
-    vm.new_agen_op(g, ag::THROW, e)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn agen_aclose(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let g = own_self(vm, &a, &[ty::AGEN], T::async_generator, "aclose")?;
-    vm.new_agen_op(g, ag::CLOSE, Value::NONE)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn bi_aiter(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    vm.aiter_of(vm.arg_o(&a, 0), false)
-}
-
-/// `anext(it[, default])`; with a default, the prelude's coroutine awaits
-/// `it.__anext__()` and catches `StopAsyncIteration`.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn bi_anext(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (it, d) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
-    if !vm.is_async_iterator(it) {
-        let msg = format!("'{}' object is not an async iterator", vm.type_name(it));
-        return Err(vm.err(T::TypeError, &msg));
-    }
-    if d != Value::UNDEFINED {
-        return vm.prelude_request("_anext_default", alloc::vec![it, d], Cont::None);
-    }
-    if it.is_obj_kind(ty::AGEN as u8) {
-        return vm.new_agen_op(it, ag::SEND, Value::NONE);
-    }
-    match vm.user_method(it, Dn::Anext) {
-        Some(m) => {
-            let n = vm.call_dunder(m, it, &[], Cont::None)?;
-            vm.next_request(n)
-        }
-        None => Err(vm.err(T::SystemError, "micro-monty: no __anext__")),
-    }
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]

@@ -43,14 +43,11 @@ async def steps(n, *named):
 
 
 async def main():
-    loop = asyncio.get_running_loop()
-
     # The later-made task settles first: its notification is queued
     # after the other's.
     tb = asyncio.create_task(child('b', 2))
     ta = asyncio.create_task(child('a', 1))
     g = asyncio.gather(ta, tb)
-    g.add_done_callback(lambda f: log.append('callback of g'))
     w = asyncio.create_task(watch('w', g))
     await steps(6, ('a', ta), ('b', tb), ('g', g), ('w', w))
     show('out of order:')
@@ -73,35 +70,34 @@ async def main():
     show('two failures:')
 
     # A future and a task that waits on it.
-    f = loop.create_future()
+    f = asyncio.Future()
     t = asyncio.create_task(wait_on(f))
     await asyncio.sleep(0)
     g = asyncio.gather(f, t)
-    g.add_done_callback(lambda fut: log.append('callback of g'))
     f.set_result(1)
     await steps(3, ('t', t), ('g', g))
     show('a future and its waiter:')
 
     # Children settled before the gather is made, one cancelled.
-    done = loop.create_future()
+    done = asyncio.Future()
     done.set_result(3)
-    gone = loop.create_future()
+    gone = asyncio.Future()
     gone.cancel('m')
     for keep in (False, True):
         g = asyncio.gather(done, gone, return_exceptions=keep)
         w = asyncio.create_task(watch('w', g))
         await steps(3, ('g', g), ('w', w))
         show(f'settled before, return_exceptions={keep}:')
-    bad = loop.create_future()
+    bad = asyncio.Future()
     bad.set_exception(KeyError('k'))
-    p = loop.create_future()
+    p = asyncio.Future()
     g = asyncio.gather(p, bad)
     w = asyncio.create_task(watch('w', g))
     await steps(2, ('g', g), ('w', w))
     p.set_result(0)
     await steps(2, ('g', g), ('w', w))
     show('failed before:')
-    p = loop.create_future()
+    p = asyncio.Future()
     g = asyncio.gather(done, p, done)
     w = asyncio.create_task(watch('w', g))
     await steps(2, ('g', g), ('w', w))

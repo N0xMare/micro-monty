@@ -59,11 +59,6 @@ async def inner(x):
     return x * 2
 
 
-async def agen():
-    for i in range(3):
-        yield i
-
-
 class CM:
     async def __aenter__(self):
         print('enter')
@@ -76,10 +71,9 @@ class CM:
 
 async def outer():
     v = await inner(3)
-    out = [i async for i in agen()]
     async with CM():
         raise KeyError('k')
-    return v, out
+    return v
 
 show(outer().send, None)
 

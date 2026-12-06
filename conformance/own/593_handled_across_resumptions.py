@@ -75,26 +75,6 @@ except TypeError:
     next(g)
     print(next(g))
 
-async def agen():
-    try:
-        raise KeyError('ak')
-    except KeyError:
-        yield 1
-    print('agen after handler', repr(sys.exception()))
-    yield 2
-
-async def main():
-    it = agen()
-    try:
-        raise ValueError('am')
-    except ValueError:
-        await anext(it)
-    await anext(it)
-    print('main', repr(sys.exception()))
-
-import asyncio
-asyncio.run(main())
-
 async def co():
     try:
         raise KeyError('ck')
@@ -315,55 +295,10 @@ g = g_with()
 under(ValueError('w1'), next, g)
 under(None, next, g)
 
-# 8. except*
-def g_star():
-    try:
-        raise ExceptionGroup('eg', [KeyError('a'), IndexError('b')])
-    except* KeyError:
-        yield 1
-        see('star 1')
-    except* IndexError:
-        yield 2
-        see('star 2')
-    see('star after')
-    yield 3
-
-g = g_star()
-under(ValueError('s1'), next, g)
-under(None, next, g)
-under(TypeError('s3'), next, g)
-
-# 9. async generator
+# 8. asyncio tasks
 import asyncio
 
-async def agen():
-    try:
-        raise KeyError('ag')
-    except KeyError:
-        yield 1
-        see('agen in handler')
-        await asyncio.sleep(0)
-        see('agen in handler 2')
-    see('agen after')
-    yield 2
-    see('agen after 2')
-
 async def amain():
-    it = agen()
-    try:
-        raise ValueError('am')
-    except ValueError:
-        await anext(it)
-    see('amain')
-    await anext(it)
-    try:
-        raise TypeError('am2')
-    except TypeError:
-        try:
-            await anext(it)
-        except StopAsyncIteration:
-            see('amain end')
-
     async def worker(n):
         try:
             raise KeyError(n)

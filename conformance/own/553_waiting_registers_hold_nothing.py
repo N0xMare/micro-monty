@@ -47,21 +47,6 @@ def suspended():
     return a, len(load())
 
 
-def async_generator():
-    import asyncio
-
-    async def agen():
-        n = len(load())
-        yield n
-
-    async def main():
-        a = agen()
-        v = await a.__anext__()
-        return v, len(load())
-
-    return asyncio.run(main())
-
-
 def delegating():
     # The outer generator's frame, saved at its `yield from`.
     def inner():
@@ -258,17 +243,9 @@ def by_close(out):
         out.append(use(a, b))
 
 
-async def by_asend():
-    a = mk(8)
-    b = mk(9)
-    yield 'a1'
-    yield use(a, b)
-
-
 def live_kept():
-    # Resumed by send, by throw into a handler, by close into a finally
-    # and by asend, each after a collection while it was suspended.
-    import asyncio
+    # Resumed by send, by throw into a handler and by close into a finally,
+    # each after a collection while it was suspended.
     import gc
 
     out = []
@@ -286,18 +263,11 @@ def live_kept():
     next(g)
     gc.collect()
     g.close()
-
-    async def drive(g):
-        await g.asend(None)
-        gc.collect()
-        return await g.asend(None)
-
-    out.append(asyncio.run(drive(by_asend())))
     return out
 
 
 SHAPES = [
-    suspended, async_generator, delegating, coroutine_send, task_await,
+    suspended, delegating, coroutine_send, task_await,
     unpack, starred, nested, for_targets, with_targets, descriptor,
     descriptor_on_class, prop, getattr_fallback, unpack_raises, live_kept,
 ]

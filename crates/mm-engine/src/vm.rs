@@ -980,10 +980,6 @@ pub(crate) enum Ready {
     /// This child of this gather settled: check the gather (its done
     /// callback for that child).
     Gather(Value, Value),
-    /// Call this function with this argument: a done callback.
-    Call(Value, Value),
-    /// Run this `asyncio.Handle` (`loop.call_soon`, a timer that is due).
-    Handle(Value),
 }
 
 /// What a builtin asked the dispatch loop to do by returning `UNDEFINED`.
@@ -1323,15 +1319,12 @@ pub(crate) struct Scheduler {
     /// Iteration ends until the main task's stop future settles
     /// (`_aio_stop`); 0 when it waits for none.
     pub(crate) stop_wait: u32,
-    /// Done callbacks registered on pending awaitables: run-queue slots
-    /// reserved for them.
-    pub(crate) cb_slots: usize,
-    /// The run-queue room the queue's callbacks and the gathers' pending
-    /// notifications take: the entries of `ready` that are not a task's
-    /// step, plus each tracked gather's `LEFT`. Kept as they change, so a
-    /// reservation reads it instead of walking the queue and every
-    /// gather's children (`Vm::callback_slots`); not in the image, which
-    /// holds both terms: a restore counts it (`Vm::count_callback_queue`).
+    /// The run-queue room the gathers' pending notifications take: the
+    /// entries of `ready` that are not a task's step, plus each tracked
+    /// gather's `LEFT`. Kept as they change, so a reservation reads it
+    /// instead of walking the queue and every gather's children
+    /// (`Vm::callback_slots`); not in the image, which holds both terms: a
+    /// restore counts it (`Vm::count_callback_queue`).
     pub(crate) callback_queue: usize,
     /// The task turns and gather notifications `Vm::next_task` has run
     /// since it last made a check of its own: past `SCHED_TURNS` it makes
@@ -1361,13 +1354,9 @@ pub(crate) struct Scheduler {
     /// Failed tasks and futures whose exception may never be retrieved
     /// ([`crate::aio::aw::LOG_TB`]), for the end of `asyncio.run`.
     pub(crate) unretrieved: Vec<Value>,
-    /// A loop runs for `get_running_loop()`: [`LOOP_TOP_AWAIT`] (the cell's
-    /// top level awaits) and [`LOOP_IN_RUN`] (inside `asyncio.run`).
+    /// A loop runs (`LOOP_TOP_AWAIT` when the cell's top level awaits,
+    /// `LOOP_IN_RUN` inside `asyncio.run`).
     pub(crate) loop_flags: u8,
-    /// The prelude global `_aio_asyncgens` may hold a list (an async
-    /// generator was tracked since the last cell ended), so the end of the
-    /// cell looks the name up; without it every cell would.
-    pub(crate) asyncgens_listed: bool,
     /// The cell's host futures by call id (settled ones stay until the
     /// cell ends, to tell "already settled" from "unknown"). Sorted by id.
     pub(crate) futures: Vec<(u64, Value)>,
@@ -1696,7 +1685,6 @@ impl Vm {
                 iter_left: 0,
                 iter_open: false,
                 stop_wait: 0,
-                cb_slots: 0,
                 callback_queue: 0,
                 sched_turns: 0,
                 task_counter: 0,
@@ -1707,7 +1695,6 @@ impl Vm {
                 run_handled: Value::NONE,
                 unretrieved: Vec::new(),
                 loop_flags: 0,
-                asyncgens_listed: false,
                 futures: Vec::new(),
                 seq: 0,
                 vclock: 0.0,
@@ -1876,7 +1863,6 @@ impl Vm {
                     iter_left,
                     iter_open,
                     stop_wait,
-                    cb_slots,
                     callback_queue,
                     sched_turns,
                     task_counter,
@@ -1887,7 +1873,6 @@ impl Vm {
                     run_handled,
                     unretrieved,
                     loop_flags,
-                    asyncgens_listed,
                     futures,
                     seq,
                     vclock,
@@ -2069,7 +2054,6 @@ impl Vm {
                 iter_left: *iter_left,
                 iter_open: *iter_open,
                 stop_wait: *stop_wait,
-                cb_slots: *cb_slots,
                 callback_queue: *callback_queue,
                 sched_turns: *sched_turns,
                 task_counter: *task_counter,
@@ -2080,7 +2064,6 @@ impl Vm {
                 run_handled: *run_handled,
                 unretrieved: copy_vec(unretrieved),
                 loop_flags: *loop_flags,
-                asyncgens_listed: *asyncgens_listed,
                 futures: copy_vec(futures),
                 seq: *seq,
                 vclock: *vclock,
@@ -2550,7 +2533,7 @@ impl Vm {
                 // changes nothing, its state included, until it fits.
                 (None, "_more") if n.module() == Some("_prelude") => {
                     let st = self.arg_o(a, 0);
-                    self.nstate_get::<4, 6>(crate::nstep::op::CANCEL, st)
+                    self.nstate_get::<4, 5>(crate::nstep::op::CANCEL, st)
                         .is_some_and(|(_, [op, act, ..])| {
                             op == u64::from(crate::nstep::op::CANCEL) && act == 0
                         })
@@ -2605,14 +2588,7 @@ impl Vm {
             // or `exception()` either: they raise the future's own
             // exception, which may be a `MemoryError` that no collection
             // changes.
-            Some(T::Future | T::Task | T::GatheringFuture)
-                if matches!(
-                    n.name(),
-                    "cancel" | "add_done_callback" | "remove_done_callback"
-                ) =>
-            {
-                true
-            }
+            Some(T::Future | T::Task | T::GatheringFuture) if n.name() == "cancel" => true,
             // `set_exception` only hands off to its prelude twin, whose
             // unit, loaded on first use, is taken out again when it does
             // not fit (`Vm::load_in`).
@@ -2623,8 +2599,6 @@ impl Vm {
                 "aio_set"
                     | "aio_set_exc"
                     | "aio_future"
-                    | "aio_deadline"
-                    | "aio_soon"
                     | "aio_stop"
                     | "aio_all_tasks"
                     | "aio_tasks"
@@ -4245,15 +4219,6 @@ impl Vm {
             ty::GATHER => T::GatheringFuture,
             ty::STREAM => T::TextIOWrapper,
             ty::TRACEBACK => T::traceback,
-            ty::AGEN => T::async_generator,
-            ty::AGENOP
-                if v.as_obj()
-                    .map_or(0, |r| self.raw_hot(r, crate::generator::ag::MODE))
-                    == crate::generator::ag::SEND =>
-            {
-                T::async_generator_asend
-            }
-            ty::AGENOP => T::async_generator_athrow,
             _ => T::object,
         }
     }

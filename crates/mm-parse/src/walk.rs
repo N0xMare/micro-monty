@@ -103,7 +103,7 @@ impl Walk<'_> {
                 self.body(body)?;
                 self.body(orelse)?;
             }
-            StmtKind::For(t, iter, body, orelse, _) => {
+            StmtKind::For(t, iter, body, orelse) => {
                 self.expr(t)?;
                 self.expr(iter)?;
                 self.body(body)?;

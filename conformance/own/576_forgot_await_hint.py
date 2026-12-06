@@ -18,10 +18,6 @@ async def fetch():
     return '{"k": 1}'
 
 
-async def numbers():
-    yield 1
-
-
 def line(e):
     return traceback.format_exception_only(e)[-1].rstrip('\n')
 
@@ -82,30 +78,14 @@ async def main():
     value = await fetch()
     whole('awaited subscript', lambda: value['k'] + 1)
     whole('awaited len', lambda: len(json.loads(value)) + value)
-    fut = asyncio.get_running_loop().create_future()
+    fut = asyncio.Future()
     fut.set_result(3)
     got = await fut
     whole('awaited future', lambda: len(got))
-    agen = numbers()
-    whole('async generator', lambda: len(agen))
-    whole('async generator subscript', lambda: agen[0])
     gathered = asyncio.gather(fetch(), fetch())
     show('gather subscript', lambda: gathered[0])
     show('gather len', lambda: len(gathered))
     await gathered
-    c = fetch()
-    try:
-        async for x in c:
-            pass
-    except TypeError as e:
-        print('async for', line(e).removesuffix(HINT))
-    c.close()
-    c = fetch()
-    try:
-        await asyncio.wait(c)
-    except TypeError as e:
-        print('wait', line(e))
-    c.close()
 
 
 asyncio.run(main())

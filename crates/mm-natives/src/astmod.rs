@@ -378,13 +378,13 @@ impl Build<'_> {
                 let o = self.stmts(o)?;
                 self.node("While", &[("test", t), ("body", b), ("orelse", o)], p)
             }
-            StmtKind::For(t, it, b, o, asy) => {
+            StmtKind::For(t, it, b, o) => {
                 let t = self.expr(t, Ctx::Store)?;
                 let it = self.expr(it, Ctx::Load)?;
                 let b = self.stmts(b)?;
                 let o = self.stmts(o)?;
                 self.node(
-                    if *asy { "AsyncFor" } else { "For" },
+                    "For",
                     &[
                         ("target", t),
                         ("iter", it),
@@ -426,7 +426,6 @@ impl Build<'_> {
                 handlers,
                 orelse,
                 finalbody,
-                star,
             } => {
                 let b = self.stmts(body)?;
                 let mut hs = Vec::with_capacity(handlers.len());
@@ -449,7 +448,7 @@ impl Build<'_> {
                 let o = self.stmts(orelse)?;
                 let f = self.stmts(finalbody)?;
                 self.node(
-                    if *star { "TryStar" } else { "Try" },
+                    "Try",
                     &[
                         ("body", b),
                         ("handlers", hs),
@@ -628,7 +627,7 @@ impl Build<'_> {
             let t = self.expr(&g.target, Ctx::Store)?;
             let it = self.expr(&g.iter, Ctx::Load)?;
             let ifs = self.exprs(&g.ifs, Ctx::Load)?;
-            let asy = Value::int(i64::from(g.is_async)).unwrap_or(Value::NONE);
+            let asy = Value::int(0).unwrap_or(Value::NONE);
             v.push(self.node(
                 "comprehension",
                 &[("target", t), ("iter", it), ("ifs", ifs), ("is_async", asy)],

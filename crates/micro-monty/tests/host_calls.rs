@@ -1603,23 +1603,20 @@ asyncio.run(main())
 }
 
 #[test]
-fn semaphore_batches_and_wait_for_wait_on_host_futures_across_restores() {
+fn semaphore_batches_wait_on_host_futures_across_restores() {
     let out = Arc::new(Mutex::new(String::new()));
     let (engine, mut s) = session(&out);
     s.define(&HostModule::untyped("", &["fetch"]))
         .expect("defined");
-    // Two calls at a time; a wait_for deadline counts virtual time only, so
-    // it waits for host results however long the host takes.
+    // Two calls at a time through a Semaphore, snapshotted and restored on
+    // every batch.
     let src = "\
 import asyncio
 sem = asyncio.Semaphore(2)
 async def one(x):
     async with sem:
-        return await asyncio.wait_for(fetch(x), timeout=1)
-r = []
-for c in asyncio.as_completed([one(i) for i in range(5)]):
-    r.append(await c)
-r
+        return await fetch(x)
+await asyncio.gather(*[one(i) for i in range(5)])
 ";
     let mut p = start(&engine, &mut s, src);
     let mut batches = Vec::new();
@@ -1646,7 +1643,7 @@ r
     let Progress::Complete(Some(c)) = p else {
         panic!("{p:?}")
     };
-    assert_eq!(c.repr, "[10, 0, 30, 20, 40]");
+    assert_eq!(c.repr, "[0, 10, 20, 30, 40]");
 }
 
 fn restored(engine: &Engine, s: &mut Session, out: &Arc<Mutex<String>>) -> Session {
@@ -1775,166 +1772,66 @@ print(asyncio.run(main()))
 }
 
 #[test]
-fn host_calls_under_lock_queue_taskgroup_and_wait_survive_restores_and_abandon_on_cancel() {
+fn host_calls_under_lock_and_event_survive_restores_and_abandon_on_cancel() {
     let out = Arc::new(Mutex::new(String::new()));
     let (engine, mut s) = session(&out);
     s.define(&HostModule::untyped("", &["fetch"]))
         .expect("defined");
     // Every wait goes through a snapshot: a task holds the lock over a host
-    // call while a sibling waits for the lock and a producer waits on a
-    // full queue; a failing sibling tears the TaskGroup down, which
-    // abandons the held call; then asyncio.wait returns on the first
-    // answer and the loser is cancelled.
+    // call while a sibling waits for the lock and another waits on an Event;
+    // cancelling the holder abandons its call and wakes the sibling.
     let src = "\
 import asyncio
 lock = asyncio.Lock()
-q = asyncio.Queue(1)
+ev = asyncio.Event()
 async def locked(i):
     async with lock:
         return await fetch(i)
-async def failing():
-    raise ValueError(await fetch(99))
-async def call(i):
-    return await fetch(i)
+async def waiter():
+    await ev.wait()
+    return await fetch(3)
 async def main():
-    await q.put('x')
-    async def producer():
-        await q.put('y')
-        return 'put'
-    p = asyncio.create_task(producer())
+    t1 = asyncio.create_task(locked(1))
+    t2 = asyncio.create_task(locked(2))
+    w = asyncio.create_task(waiter())
+    await asyncio.sleep(0)
+    t1.cancel()
     try:
-        async with asyncio.TaskGroup() as tg:
-            tg.create_task(locked(1))
-            tg.create_task(locked(2))
-            tg.create_task(failing())
-    except ExceptionGroup as eg:
-        print('eg', eg.exceptions)
-    print(lock.locked(), q.get_nowait(), await p, q.get_nowait())
-    done, pending = await asyncio.wait(
-        [asyncio.create_task(call(3)), asyncio.create_task(call(4))],
-        return_when=asyncio.FIRST_COMPLETED)
-    for t in pending:
-        t.cancel()
-    print(len(done), len(pending), [t.result() for t in done])
+        await t1
+    except asyncio.CancelledError:
+        print('t1 cancelled')
+    ev.set()
+    print(await asyncio.gather(t2, w), lock.locked())
 asyncio.run(main())
 ";
     let statuses = |s: &Session| s.call_log().iter().map(|r| r.status).collect::<Vec<_>>();
     let mut calls = Vec::new();
     let p = start(&engine, &mut s, src);
     let p = futures_until_wait(&mut s, p, &mut calls);
-    assert_eq!(calls, [(1, 1), (2, 99)]);
+    assert_eq!(calls, [(1, 1), (2, 2), (3, 3)]);
     assert!(
-        matches!(&p, Progress::Waiting { calls } if calls == &[1, 2]),
-        "{p:?}"
-    );
-    let mut s = restored(&engine, &mut s, &out);
-    let p = s
-        .resume(Resume::Batch(vec![(2, Ok(HostValue::Str("bad".into())))]))
-        .expect("resumes");
-    calls.clear();
-    let p = futures_until_wait(&mut s, p, &mut calls);
-    assert_eq!(calls, [(3, 3), (4, 4)]);
-    assert!(
-        matches!(&p, Progress::Waiting { calls } if calls == &[3, 4]),
+        matches!(&p, Progress::Waiting { calls } if calls == &[2, 3]),
         "{p:?}"
     );
     assert_eq!(
         statuses(&s),
         [
             CallStatus::Abandoned,
-            CallStatus::Returned,
             CallStatus::Pending,
-            CallStatus::Pending
+            CallStatus::Pending,
         ]
     );
     let mut s = restored(&engine, &mut s, &out);
     let p = s
-        .resume(Resume::Batch(vec![(4, Ok(HostValue::Int(40)))]))
+        .resume(Resume::Batch(vec![
+            (2, Ok(HostValue::Int(20))),
+            (3, Ok(HostValue::Int(30))),
+        ]))
         .expect("resumes");
     assert!(matches!(p, Progress::Complete(_)), "{p:?}");
     assert_eq!(
         out.lock().expect("lock").as_str(),
-        "eg (ValueError('bad'),)\nFalse x put y\n1 1 [40]\n"
-    );
-    assert_eq!(
-        statuses(&s),
-        [
-            CallStatus::Abandoned,
-            CallStatus::Returned,
-            CallStatus::Abandoned,
-            CallStatus::Returned
-        ]
-    );
-}
-
-#[test]
-fn host_calls_in_runner_barrier_and_except_star_survive_restores() {
-    let out = Arc::new(Mutex::new(String::new()));
-    let (engine, mut s) = session(&out);
-    s.define(&HostModule::untyped("", &["fetch"]))
-        .expect("defined");
-    // Each wait goes through a snapshot: two Runner.run() calls, the first
-    // with parties waiting at a Barrier and a task cancelled over its host
-    // call, the second awaiting a host call inside an except* handler.
-    let src = "\
-import asyncio
-b = asyncio.Barrier(2)
-async def party(i):
-    r = await fetch(i)
-    print('party', i, b.n_waiting)
-    await b.wait()
-    return r
-async def bg():
-    try:
-        await fetch(3)
-    finally:
-        print('bg cancelled')
-async def main1():
-    t = asyncio.create_task(bg())
-    r = await asyncio.gather(party(1), party(2))
-    t.cancel()
-    await asyncio.sleep(0)
-    return r
-async def main2():
-    try:
-        try:
-            raise ExceptionGroup('g', [ValueError(1), KeyError(2)])
-        except* ValueError:
-            print('v', await fetch(4))
-    except* KeyError as e:
-        print('k', repr(e))
-with asyncio.Runner() as r:
-    print(r.run(main1()))
-    r.run(main2())
-";
-    let statuses = |s: &Session| s.call_log().iter().map(|r| r.status).collect::<Vec<_>>();
-    let mut calls = Vec::new();
-    let p = start(&engine, &mut s, src);
-    let p = futures_until_wait(&mut s, p, &mut calls);
-    assert_eq!(calls, [(1, 3), (2, 1), (3, 2)]);
-    assert!(
-        matches!(&p, Progress::Waiting { calls } if calls == &[1, 2, 3]),
-        "{p:?}"
-    );
-    let mut s = restored(&engine, &mut s, &out);
-    let p = s
-        .resume(Resume::Batch(vec![(3, Ok(HostValue::Str("b".into())))]))
-        .expect("resumes");
-    let p = futures_until_wait(&mut s, p, &mut calls);
-    assert!(
-        matches!(&p, Progress::Waiting { calls } if calls == &[1, 2]),
-        "{p:?}"
-    );
-    let mut s = restored(&engine, &mut s, &out);
-    let p = s
-        .resume(Resume::Batch(vec![(2, Ok(HostValue::Str("a".into())))]))
-        .expect("resumes");
-    calls.clear();
-    let p = futures_until_wait(&mut s, p, &mut calls);
-    assert_eq!(calls, [(4, 4)]);
-    assert!(
-        matches!(&p, Progress::Waiting { calls } if calls == &[4]),
-        "{p:?}"
+        "t1 cancelled\n[20, 30] False\n"
     );
     assert_eq!(
         statuses(&s),
@@ -1942,17 +1839,7 @@ with asyncio.Runner() as r:
             CallStatus::Abandoned,
             CallStatus::Returned,
             CallStatus::Returned,
-            CallStatus::Pending
         ]
-    );
-    let mut s = restored(&engine, &mut s, &out);
-    let p = s
-        .resume(Resume::Batch(vec![(4, Ok(HostValue::Str("d".into())))]))
-        .expect("resumes");
-    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-    assert_eq!(
-        out.lock().expect("lock").as_str(),
-        "party 2 0\nparty 1 1\nbg cancelled\n['a', 'b']\nv d\nk ExceptionGroup('g', [KeyError(2)])\n"
     );
 }
 

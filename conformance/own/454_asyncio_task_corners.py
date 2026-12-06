@@ -1,4 +1,4 @@
-# Task names, many failed tasks, and cancelling wait_for and as_completed.
+# Task names, many failed tasks, and cancelling a sleeping task.
 import asyncio
 async def boom(i):
     raise ValueError(i)
@@ -14,7 +14,7 @@ async def main():
     for t in ts:
         t.exception()
     async def waiter():
-        await asyncio.wait_for(asyncio.sleep(10), 5)
+        await asyncio.sleep(10)
     w = asyncio.create_task(waiter())
     await asyncio.sleep(0)
     w.cancel()
@@ -22,14 +22,4 @@ async def main():
         await w
     except asyncio.CancelledError:
         print('cancelled')
-    async def ac():
-        for f in asyncio.as_completed([asyncio.sleep(10)]):
-            await f
-    w = asyncio.create_task(ac())
-    await asyncio.sleep(0)
-    w.cancel()
-    try:
-        await w
-    except asyncio.CancelledError:
-        print('cancelled2')
 asyncio.run(main())

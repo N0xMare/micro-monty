@@ -33,8 +33,6 @@ class C:
     __ne__ = P(lambda self, o: 'ne')
     __gt__ = P(lambda self, o: 'gt')
     __missing__ = 1
-    __aiter__ = P(lambda self: self)
-    __anext__ = P(lambda self: asyncio.sleep(0, 'an'))
     __length_hint__ = P(lambda self: 3)
     __copy__ = P(lambda self: 'cp')
     __deepcopy__ = P(lambda self, memo: 'dcp')
@@ -75,9 +73,6 @@ t('floor', lambda: math.floor(c))
 t('ceil', lambda: math.ceil(c))
 t('ne', lambda: c != 1)
 t('gt', lambda: c > 1)
-async def f():
-    async for x in c: return x
-t('async for', lambda: asyncio.run(f()))
 t('hint', lambda: operator.length_hint(c))
 t('copy', lambda: copy.copy(c))
 t('deepcopy', lambda: copy.deepcopy(c))

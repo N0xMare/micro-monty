@@ -1226,8 +1226,6 @@ impl Vm {
                         | ty::CLASS
                         | ty::METHOD
                         | ty::GEN
-                        | ty::AGEN
-                        | ty::AGENOP
                         | ty::PROPERTY
                         | ty::STATICMETHOD
                         | ty::CLASSMETHOD
@@ -1389,14 +1387,9 @@ impl Vm {
                 let receiver = self.vslot(v, 0);
                 self.push_repr_work(work, Work::Val(receiver, depth + 1))?;
             }
-            ty::GEN | ty::AGEN => {
+            ty::GEN => {
                 let text = self.gen_repr(v);
                 sink.writer(&self.heap).push_str(&text);
-            }
-            ty::AGENOP => {
-                let t = self.type_of(v).name();
-                sink.writer(&self.heap)
-                    .push_addr("<", t, " object at ", Vm::addr(v));
             }
             ty::STATICMETHOD | ty::CLASSMETHOD => {
                 let k = if kind == ty::STATICMETHOD {

@@ -182,11 +182,7 @@ opcodes! {
     FOR_PREP = 102, "rbj", "`range(R[r+1..r+1+b])` with `R[r]` the builtin `range` and int arguments: `R[r..r+3]` = start, stop, step; jump (a safepoint, as the call it replaces). Otherwise falls through to the generic call (`MOV`s shifting the arguments up to `R[r+2..]`, then `CALL r b`).";
     FOR_RANGE = 103, "rj", "With an int in `R[r+1]`: `acc = R[r]`, `R[r] += R[r+2]` while before the stop, else jump. Otherwise `FOR_ITER r`.";
     FOR_RANGE_STAR = 104, "rj", "`FOR_RANGE` then the `STAR` that follows.";
-    GET_AITER = 105, "", "`acc = aiter(acc)` for `async for`.";
-    ANEXT = 106, "r", "`acc = R[r].__anext__()` (an awaitable) for `async for`.";
-    END_ASYNC_FOR = 107, "", "An `async for` handler: falls through when `acc` is a `StopAsyncIteration`, else re-raises it.";
     CHECK = 109, "", "A safepoint check that charges nothing: parks if fuel, the deadline, a request or a collection is due. The compiler puts one where straight-line code has run `CHECK_EVERY` instructions since the last safepoint (C4).";
-    EXC_STAR = 108, "rb", "`except*` over the state list `R[r]` (`[orig, rest, raised...]`): b = 0: `acc` = the part of the rest matching the type in `acc`, or None (the prelude's `_star_match`); b = 1: `acc` = what the statement re-raises, or None (`_star_prep`).";
 }
 
 /// Fused opcodes: `(first, second, fused)`.
@@ -658,6 +654,9 @@ impl Code {
     /// for the operation that reads it.
     #[must_use]
     pub fn verify(&self) -> bool {
+        if self.is_generator && self.is_coroutine {
+            return false;
+        }
         let bc = &self.bytecode;
         let n = self.nregs as usize;
         let Some(starts) = self.instr_starts() else {
@@ -725,10 +724,8 @@ impl Code {
                 | op::PUSH_EXC
                 | op::POP_EXC
                 | op::CHECK_EXC
-                | op::EXC_STAR
                 | op::WITH_ENTER
                 | op::WITH_EXIT
-                | op::ANEXT
                 | op::YIELD_FROM => reg(a(0)),
                 op::MOV | op::DICT_INSERT | op::SET_ITEM => reg(a(0)) && reg(a(1)),
                 op::BINOP | op::INPLACE => reg(a(1)),

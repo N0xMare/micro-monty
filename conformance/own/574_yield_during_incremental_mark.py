@@ -8,7 +8,6 @@
 # holds them, a MemoryError retry whose charge depends on the GC mode and
 # on snapshots, as on 0.0.2 (`RETRY_CHARGE`).
 
-import asyncio
 import gc
 
 
@@ -64,25 +63,11 @@ def yielded_again():
         yield n
         yield 0
 
-    async def agen():
-        yield 0
-        n = len(load(3, 50_000_000))
-        yield n
-        yield 0
-
-    async def drive():
-        ag = agen()
-        await anext(ag)
-        gc.collect()
-        b = await anext(ag)
-        print('ok', b, len(load(3, 50_000_000)))
-
     g = gen()
     next(g)
     gc.collect()
     a = next(g)
     print('ok', a, len(load(3, 50_000_000)))
-    asyncio.run(drive())
 
 
 delegating()

@@ -1,9 +1,8 @@
 # contextvars: Token, Context.run and copy_context; each task runs in a
-# copy of its creator's context, or the one passed to create_task(context=)
-# (TaskGroup too); call_soon copies the context; asyncio.run runs in a copy.
-# SystemExit.code; KeyboardInterrupt and SystemExit raised in a task leave
-# asyncio.run (cancelling main first), and a loop callback's SystemExit
-# too; a future whose exception nobody retrieved is reported.
+# copy of its creator's context, or the one passed to create_task(context=);
+# asyncio.run runs in a copy. SystemExit.code; KeyboardInterrupt and
+# SystemExit raised in a task leave asyncio.run (cancelling main first);
+# a future whose exception nobody retrieved is reported.
 import contextvars, asyncio
 v = contextvars.ContextVar('v', default=0)
 w = contextvars.ContextVar('w')
@@ -38,13 +37,6 @@ async def main():
     c = contextvars.copy_context()
     t = asyncio.create_task(child(7), context=c)
     print(await t, c[v], v.get())
-    loop = asyncio.get_running_loop()
-    loop.call_soon(lambda: print('cb sees', v.get()))
-    v.set(101)
-    await asyncio.sleep(0)
-    async with asyncio.TaskGroup() as tg:
-        tt = tg.create_task(child(8), context=c)
-    print(tt.result(), c[v])
 asyncio.run(main())
 print('after run', v.get())
 import asyncio
@@ -58,7 +50,7 @@ async def main1():
     try:
         await asyncio.sleep(1)
     except asyncio.CancelledError:
-        print('main1 cancelled', asyncio.current_task().cancelling())
+        print('main1 cancelled')
         raise
     print('main end')
 async def main2():
@@ -70,16 +62,7 @@ async def main2():
     except asyncio.CancelledError as e:
         print('main2 cancelled', repr(e))
     print('main2 end')
-async def other():
-    try:
-        await asyncio.sleep(5)
-    finally:
-        print('other cleanup')
-async def main3():
-    asyncio.create_task(other())
-    asyncio.get_running_loop().call_soon(lambda: (_ for _ in ()).throw(SystemExit(7)))
-    await asyncio.sleep(1)
-for m in (main1, main2, main3):
+for m in (main1, main2):
     try:
         asyncio.run(m())
     except BaseException as e:
@@ -89,7 +72,7 @@ print(SystemExit().code, SystemExit(1, 2).code, SystemExit('x').code)
 e = SystemExit(5); e.code = 9; print(e.code, e.args)
 async def fail(): raise ValueError('lost')
 async def main4():
-    f = asyncio.get_running_loop().create_future()
+    f = asyncio.Future()
     f.set_exception(KeyError('kf'))
     t2 = asyncio.create_task(fail())
     await asyncio.sleep(0.01)

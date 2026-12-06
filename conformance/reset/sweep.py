@@ -28,10 +28,6 @@ def _gen():
     yield 1
 
 
-async def _agen():
-    yield 1
-
-
 async def _coro():
     return 1
 
@@ -50,11 +46,11 @@ def _cell():
 
 TYPES = [
     lambda: ArithmeticError, lambda: AssertionError, lambda: AttributeError, lambda: BaseException,
-    lambda: BaseExceptionGroup, lambda: BlockingIOError, lambda: BrokenPipeError, lambda:
+    lambda: BlockingIOError, lambda: BrokenPipeError, lambda:
     BufferError, lambda: BytesWarning, lambda: ChildProcessError, lambda: ConnectionAbortedError,
     lambda: ConnectionError, lambda: ConnectionRefusedError, lambda: ConnectionResetError, lambda:
     DeprecationWarning, lambda: EOFError, lambda: EncodingWarning, lambda: EnvironmentError, lambda:
-    Exception, lambda: ExceptionGroup, lambda: FileExistsError, lambda: FileNotFoundError, lambda:
+    Exception, lambda: FileExistsError, lambda: FileNotFoundError, lambda:
     FloatingPointError, lambda: FutureWarning, lambda: GeneratorExit, lambda: IOError, lambda:
     ImportError, lambda: ImportWarning, lambda: IndentationError, lambda: IndexError, lambda:
     InterruptedError, lambda: IsADirectoryError, lambda: KeyError, lambda: KeyboardInterrupt,
@@ -62,18 +58,18 @@ TYPES = [
     lambda: NotADirectoryError, lambda: NotImplementedError, lambda: OSError, lambda: OverflowError,
     lambda: PendingDeprecationWarning, lambda: PermissionError, lambda: ProcessLookupError, lambda:
     PythonFinalizationError, lambda: RecursionError, lambda: ReferenceError, lambda:
-    ResourceWarning, lambda: RuntimeError, lambda: RuntimeWarning, lambda: StopAsyncIteration,
+    ResourceWarning, lambda: RuntimeError, lambda: RuntimeWarning,
     lambda: StopIteration, lambda: SyntaxError, lambda: SyntaxWarning, lambda: SystemError, lambda:
     SystemExit, lambda: TabError, lambda: TimeoutError, lambda: TypeError, lambda:
     UnboundLocalError, lambda: UnicodeDecodeError, lambda: UnicodeEncodeError, lambda: UnicodeError,
     lambda: UnicodeTranslateError, lambda: UnicodeWarning, lambda: UserWarning, lambda: ValueError,
     lambda: Warning, lambda: ZeroDivisionError, lambda: _IncompleteInputError, lambda: __loader__,
-    lambda: bool, lambda: bytearray, lambda: bytes, lambda: classmethod, lambda: complex, lambda:
+    lambda: bool, lambda: bytearray, lambda: bytes, lambda: classmethod, lambda:
     dict, lambda: enumerate, lambda: filter, lambda: float, lambda: frozenset, lambda: int, lambda:
     list, lambda: map, lambda: memoryview, lambda: object, lambda: property, lambda: range, lambda:
     reversed, lambda: set, lambda: slice, lambda: staticmethod, lambda: str, lambda: super, lambda:
     tuple, lambda: type, lambda: zip,
-    lambda: type(len), lambda: type(_gen), lambda: type(sys), lambda: type(_gen()), lambda: type(_agen()),
+    lambda: type(len), lambda: type(_gen), lambda: type(sys), lambda: type(_gen()),
     lambda: type(_coro()), lambda: type(iter([])), lambda: type(iter(())), lambda: type(iter({})),
     lambda: type(iter(range(1))), lambda: type({}.keys()), lambda: type({}.values()), lambda:
     type({}.items()), lambda: type(None), lambda: type(NotImplemented), lambda: type(Ellipsis), lambda:
@@ -88,19 +84,10 @@ TYPES = [
 PRELUDE = [
     ('json.JSONDecodeError', lambda: json.JSONDecodeError), ('json.JSONDecoder', lambda: json.JSONDecoder),
     ('json.JSONEncoder', lambda: json.JSONEncoder), ('asyncio.Semaphore', lambda: asyncio.Semaphore),
-    ('asyncio.BoundedSemaphore', lambda: asyncio.BoundedSemaphore), ('asyncio.Lock', lambda: asyncio.Lock),
-    ('asyncio.Event', lambda: asyncio.Event), ('asyncio.Condition', lambda: asyncio.Condition),
-    ('asyncio.Barrier', lambda: asyncio.Barrier), ('asyncio.BrokenBarrierError', lambda: asyncio.BrokenBarrierError),
-    ('asyncio.Runner', lambda: asyncio.Runner), ('as_completed', lambda: type(asyncio.as_completed([]))),
-    ('asyncio.QueueEmpty', lambda: asyncio.QueueEmpty), ('asyncio.QueueFull', lambda: asyncio.QueueFull),
-    ('asyncio.QueueShutDown', lambda: asyncio.QueueShutDown), ('asyncio.Queue', lambda: asyncio.Queue),
-    ('asyncio.PriorityQueue', lambda: asyncio.PriorityQueue), ('asyncio.LifoQueue', lambda: asyncio.LifoQueue),
-    ('asyncio.Handle', lambda: asyncio.Handle), ('asyncio.TimerHandle', lambda: asyncio.TimerHandle),
-    ('event loop', lambda: type(asyncio.new_event_loop())), ('asyncio.TaskGroup', lambda: asyncio.TaskGroup),
-    ('asyncio.Timeout', lambda: asyncio.Timeout), ('struct sequence', lambda: type(sys.version_info)),
+    ('asyncio.Lock', lambda: asyncio.Lock), ('asyncio.Event', lambda: asyncio.Event),
+    ('struct sequence', lambda: type(sys.version_info)),
     ('types.GenericAlias', lambda: types.GenericAlias), ('types.UnionType', lambda: types.UnionType),
     ('globals view', lambda: type(globals())), ('coroutine wrapper', lambda: type(_coro().__await__())),
-    ('BaseExceptionGroup', lambda: BaseExceptionGroup), ('ExceptionGroup', lambda: ExceptionGroup),
 ]
 
 # Instance methods not called: they run the loop for good with nothing to
@@ -122,7 +109,7 @@ TARGETS = [
     ('asyncio.Lock', lambda: asyncio.Lock), ('MemoryError', lambda: MemoryError), ('int', lambda: int),
     ('object', lambda: object), ('len', lambda: len), ('list.append', lambda: list.append),
     ('record class', lambda: type(CONFR)), ('json.JSONEncoder', lambda: json.JSONEncoder),
-    ('asyncio.Queue', lambda: asyncio.Queue), ('types.GenericAlias', lambda: types.GenericAlias),
+    ('asyncio.Semaphore', lambda: asyncio.Semaphore), ('types.GenericAlias', lambda: types.GenericAlias),
 ]
 
 
@@ -210,9 +197,8 @@ def check():
         for T in _made(name, make):
             print(name, _try(lambda: sorted(T.__dict__)), _try(lambda: T.__name__), _try(lambda: T.__mro__))
     for f in (lambda: json.JSONEncoder().encode({'a': [1]}), lambda: json.JSONDecoder().decode('{"a": 1}'),
-              lambda: json.dumps({'a': {1}}), lambda: asyncio.Queue().maxsize, lambda: repr(list[int]),
-              lambda: sorted(dir(types.GenericAlias(list, int))), lambda: readr(), lambda: obj().gor(),
-              lambda: sorted(dir(asyncio.new_event_loop())), lambda: asyncio.get_event_loop()):
+              lambda: json.dumps({'a': {1}}), lambda: asyncio.Semaphore().locked(), lambda: repr(list[int]),
+              lambda: sorted(dir(types.GenericAlias(list, int))), lambda: readr(), lambda: obj().gor()):
         print(_try(f))
     for f in (lambda: read(), lambda: h(), lambda: tool(1), lambda: fs.read(), lambda: fs.raw(2),
               lambda: obj().go(), lambda: repr(obj()), lambda: Entry('q').path, lambda: Entry('q').go(3),

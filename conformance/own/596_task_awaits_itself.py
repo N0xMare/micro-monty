@@ -23,11 +23,11 @@ async def after_cancel(tag):
     try:
         await asyncio.sleep(1000)
     except asyncio.CancelledError:
-        print(tag, 'cancelled', asyncio.current_task().cancelling())
+        print(tag, 'cancelled')
     try:
         await ts[tag]
     except RuntimeError as e:
-        print(tag, str(e)[:50].split(' name=')[0])
+        print(tag, str(e)[:28])
     return tag
 
 

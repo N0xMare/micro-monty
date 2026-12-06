@@ -100,7 +100,7 @@ fn nothing_a_cell_changes_in_the_stdlib_outlives_a_reset() {
     for (src, error) in [
         ("import asyncio\nasyncio.Future.leak = 1", "AttributeError"),
         ("import asyncio\nasyncio.Lock.leak = 1", "TypeError"),
-        ("import asyncio\ndel asyncio.Queue.put", "TypeError"),
+        ("import asyncio\ndel asyncio.Semaphore.acquire", "TypeError"),
         (
             "import json\nsetattr(json.dumps, 'leak', 1)",
             "AttributeError",
@@ -2274,29 +2274,17 @@ fn a_coroutine_or_host_future_used_as_a_value_gets_an_await_hint() {
         c.report("async def one():\n    return 1\nlen(await one())"),
         "TypeError: object of type 'int' has no len()"
     );
-    // An async generator is not awaited but iterated: no hint.
-    assert_eq!(
-        c.report("async def agen():\n    yield 1\nlen(agen())"),
-        "TypeError: object of type 'async_generator' has no len()"
-    );
     // A type wanted, not given, is no sign of a missing `await`.
     assert_eq!(
         c.report("import asyncio\nasyncio.ensure_future(1)"),
         "TypeError: An asyncio.Future, a coroutine or an awaitable is required"
-    );
-    // Nor is a list of futures wanted and a coroutine given.
-    assert_eq!(
-        c.report(
-            "import asyncio\nasync def main():\n    await asyncio.wait(get())\nasyncio.run(main())"
-        ),
-        "TypeError: expect a list of futures, not coroutine"
     );
     // A typo of a future's own method reads as a missing `await`, the one
     // documented false positive of an attribute.
     assert_eq!(
         c.report(
             "import asyncio\nasync def main():\n    \
-             asyncio.get_running_loop().create_future().set_resul(1)\nasyncio.run(main())"
+             asyncio.Future().set_resul(1)\nasyncio.run(main())"
         ),
         format!("AttributeError: 'Future' object has no attribute 'set_resul'{hint}")
     );
@@ -2354,12 +2342,8 @@ fn unsupported_imports_keep_cpython_text_and_add_a_replaceable_hint() {
         ),
         (
             "import asyncio\nasyncio.eager_task_factory",
-            "micro-monty's asyncio has ALL_COMPLETED, Barrier, BoundedSemaphore, BrokenBarrierError, Condition, Event, EventLoop, FIRST_COMPLETED, \
-             FIRST_EXCEPTION, Future, Handle, LifoQueue, Lock, PriorityQueue, Queue, QueueEmpty, \
-             QueueFull, QueueShutDown, Runner, Semaphore, TaskGroup, Timeout, TimerHandle, all_tasks, \
-             as_completed, create_task, current_task, ensure_future, gather, get_event_loop, \
-             get_running_loop, isfuture, new_event_loop, run, set_event_loop, shield, sleep, timeout, timeout_at, \
-             wait and wait_for; pass coroutines to asyncio.gather",
+            "micro-monty's asyncio has Event, Future, Lock, Semaphore, all_tasks, \
+             create_task, current_task, ensure_future, gather, isfuture, run and sleep; pass coroutines to asyncio.gather",
         ),
         // asyncio's streams and threads point at the host.
         (
@@ -2590,12 +2574,8 @@ fn the_environment_summary_comes_from_the_build() {
     }
     assert!(
         env.contains(
-            "asyncio: ALL_COMPLETED, Barrier, BoundedSemaphore, BrokenBarrierError, Condition, Event, EventLoop, FIRST_COMPLETED, \
-             FIRST_EXCEPTION, Future, Handle, LifoQueue, Lock, PriorityQueue, Queue, QueueEmpty, \
-             QueueFull, QueueShutDown, Runner, Semaphore, TaskGroup, Timeout, TimerHandle, all_tasks, \
-             as_completed, create_task, current_task, ensure_future, gather, get_event_loop, \
-             get_running_loop, isfuture, new_event_loop, run, set_event_loop, shield, sleep, timeout, timeout_at, \
-             wait and wait_for."
+            "asyncio: Event, Future, Lock, Semaphore, all_tasks, \
+             create_task, current_task, ensure_future, gather, isfuture, run and sleep."
         ),
         "{env}"
     );
@@ -2855,59 +2835,16 @@ for i in range(200_000):
 }
 
 #[test]
-fn as_completed_over_many_awaitables_fits_a_small_budget() {
-    // Each step of `as_completed` waits on every awaitable left; settled
-    // waits must not pile up on the others.
-    let engine = Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(8 << 20)));
-    let mut s = Session::new(&engine).expect("session");
-    let src = "\
-import asyncio
-async def f(i):
-    await asyncio.sleep(i * 0.001)
-    return i
-async def main():
-    n = 0
-    async for t in asyncio.as_completed([f(i) for i in range(1000)]):
-        n += await t
-    return n
-asyncio.run(main())
-";
-    let code = engine.compile(src, "cell.py").expect("code");
-    let p = s.start(&code);
-    let Progress::Complete(Some(v)) = p else {
-        panic!("{p:?}")
-    };
-    assert_eq!(v.repr, "499500");
-}
-
-#[test]
-fn the_schedulers_timers_end_cancelled_with_their_loop() {
-    // `call_later`'s timer is a task of the scheduler's own, which
-    // `asyncio.run`'s shutdown does not wait for: it ends cancelled with
-    // the loop, its coroutine closed, as CPython's closing loop drops the
-    // handle (which itself stays uncancelled).
-    let mut c = Cells::new();
-    let src = "import asyncio\nh = None\nasync def main():\n    global h\n\
-               \x20   h = asyncio.get_running_loop().call_later(100, print, 'never')\n\
-               \x20   await asyncio.sleep(0)\nasyncio.run(main())\n\
-               (h._task.done(), h._task.cancelled(), h.cancelled())";
-    assert_eq!(c.value(src), "(True, True, False)");
-    let again = "async def f():\n    return await asyncio.sleep(0, 'again')\nasyncio.run(f())";
-    assert_eq!(c.value(again), "'again'");
-    assert_eq!(c.take_out(), "");
-}
-
-#[test]
 fn create_task_outside_a_loop_says_what_to_do() {
     // CPython's text first, so a match on it holds, then the hint; the
-    // same through `ensure_future` and `shield` of a coroutine.
+    // same through `ensure_future` of a coroutine.
     let mut c = Cells::new();
     let src = "import asyncio\nasync def f():\n    return 1\nout = []\n\
-               for make in (asyncio.create_task, asyncio.ensure_future, asyncio.shield):\n    \
+               for make in (asyncio.create_task, asyncio.ensure_future):\n    \
                co = f()\n    try:\n        make(co)\n    except RuntimeError as e:\n        \
                out.append(str(e))\n    co.close()\nout";
     let text = "no running event loop; await in this cell, or create the task inside asyncio.run()";
-    assert_eq!(c.value(src), format!("['{text}', '{text}', '{text}']"));
+    assert_eq!(c.value(src), format!("['{text}', '{text}']"));
 }
 
 #[test]
@@ -2943,7 +2880,7 @@ fn cached_imports(engine: &Engine) -> (String, String, Vec<u8>, String) {
                      print(json.dumps({'a': [1, 2]}), re.sub(r'\\d', '#', 'a1b2'),\n\
                            collections.Counter('abca').most_common(1),\n\
                            datetime.date(2026, 1, 2).isoformat(), statistics.mean([1, 2, 4]),\n\
-                           random.random(), asyncio.run(asyncio.wait_for(asyncio.sleep(0, 'ok'), 1)))",
+                           random.random(), asyncio.run(asyncio.sleep(0, 'ok')))",
                     "imports.py",
                 )
                 .expect("compiles");
@@ -3018,10 +2955,7 @@ fn prelude_chunks_from_the_cache_are_charged_as_unpacked() {
     let run = |engine: &Engine| {
         let mut session = Session::new(engine).map_err(|e| e.traceback)?;
         let code = engine
-            .compile(
-                "import asyncio\nx = asyncio.run(asyncio.wait_for(asyncio.sleep(0), 1))",
-                "a.py",
-            )
+            .compile("import asyncio\nx = asyncio.run(asyncio.sleep(0))", "a.py")
             .expect("compiles");
         let progress = format!("{:?}", session.start(&code));
         Ok::<_, String>((progress, session.snapshot().ok()))
@@ -3064,7 +2998,7 @@ fn prelude_code_in_images_restores_the_same_from_every_cache_state() {
     let code = Engine::new(EngineConfig::default())
         .compile(
             "import json, asyncio\nx = json.loads(json.dumps({'a': [1, 2]}))\n\
-             y = asyncio.run(asyncio.wait_for(asyncio.sleep(0), 1))",
+             y = asyncio.run(asyncio.sleep(0))",
             "p.py",
         )
         .expect("compiles");
@@ -3584,74 +3518,4 @@ fn a_setup_marked_done_is_not_counted_toward_code_reclamation() {
     setup(&mut c);
     c.session.setup_done();
     assert_eq!(cells(&mut c, 3), 0);
-}
-
-/// An async generator a cell leaves unfinished is never closed by an
-/// `asyncio.run` of a later cell, whichever way the first cell left it
-/// listed: a loop it left open, a `Runner` it did not close, or a generator
-/// first stepped while the run's end closed another. Its `finally` printed
-/// inside the second cell, across `Session::reset()` too.
-#[test]
-fn no_later_cell_closes_an_async_generator_an_earlier_cell_left() {
-    const GEN: &str = "\
-import asyncio
-async def gen(tag):
-    try:
-        yield 1
-        yield 2
-    finally:
-        print('finally of', tag)
-async def main(tag):
-    async for x in gen(tag):
-        break
-";
-    let ways = [
-        (
-            "an open loop",
-            "loop = asyncio.new_event_loop()\nloop.run_until_complete(main('open'))\n",
-            "",
-        ),
-        (
-            "a runner not closed",
-            "r = asyncio.Runner()\nr.run(main('runner'))\n",
-            "",
-        ),
-        (
-            "first stepped at the shutdown",
-            "\
-async def outer():
-    try:
-        yield 1
-    finally:
-        async for x in gen('late'):
-            break
-        print('finally of outer')
-async def main2():
-    async for x in outer():
-        break
-asyncio.run(main2())
-",
-            "finally of outer\nfinally of late\n",
-        ),
-    ];
-    let later = "\
-import asyncio
-async def other():
-    print('other runs')
-asyncio.run(other())
-";
-    for (way, first, printed) in ways {
-        for reset in [false, true] {
-            let mut c = Cells::new();
-            let p = c.start(&format!("{GEN}{first}"));
-            assert!(matches!(p, Progress::Complete(_)), "{way}: {p:?}");
-            assert_eq!(c.take_out(), printed, "{way}");
-            if reset {
-                c.session.reset().expect("reset");
-            }
-            let p = c.start(later);
-            assert!(matches!(p, Progress::Complete(_)), "{way}: {p:?}");
-            assert_eq!(c.take_out(), "other runs\n", "{way}, reset {reset}");
-        }
-    }
 }

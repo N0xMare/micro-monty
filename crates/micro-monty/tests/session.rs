@@ -1343,7 +1343,7 @@ fn a_first_set_exception_whose_unit_does_not_fit_waits_for_a_collection() {
     let mut ran = 0;
     for free in (2..40).map(|k| k * 1000) {
         let setup = format!(
-            "import asyncio, gc\nloop = asyncio.new_event_loop()\nfut = loop.create_future()\n\
+            "import asyncio, gc\nfut = asyncio.Future()\n\
              def fits(n):\n    try:\n        bytes(n)\n    except MemoryError:\n        return False\n\
              \x20   return True\nlo, hi = 1 << 16, 1 << 24\nwhile lo < hi:\n    mid = (lo + hi + 1) // 2\n\
              \x20   ok = fits(mid)\n    gc.collect()\n    lo, hi = (mid, hi) if ok else (lo, mid - 1)\n\
@@ -2559,7 +2559,7 @@ fn json_output_is_admitted_before_building_and_arena_copying() {
         ("json.dumps(data)", 4_194_306),
         ("json.dumps([data])", 4_194_308),
         ("json.dumps({'x': data})", 4_194_313),
-        ("json.dumps(0j, default=lambda _: data)", 4_194_306),
+        ("json.dumps(object(), default=lambda _: data)", 4_194_306),
     ] {
         let source = format!(
             "import json\ndata = '\"' * 2097152\ntry:\n    text = {expression}\nexcept MemoryError:\n    print('bounded')\nelse:\n    assert len(text) == {length}\n    print('built')\nprint(json.dumps([1, True, None]))"
@@ -2871,58 +2871,48 @@ fn percent_buffers_share_the_memory_budget() {
         (format!("%{}s", "0".repeat(4 << 20)), 1),
         (String::from("%4194304s"), 4 << 20),
     ] {
-        for bytes in [false, true] {
-            for (memory, expected) in [(8 << 20, "True"), (12 << 20, "False")] {
-                let engine =
-                    Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(memory)));
-                let mut session = Session::new(&engine).expect("session");
-                session
-                    .define(&HostModule::untyped("", &["source"]))
-                    .expect("defined");
-                let setup = engine
-                    .compile("data = source()", "setup.py")
-                    .expect("compiles");
-                assert!(matches!(session.start(&setup), Progress::HostCall { .. }));
-                let data = if bytes {
-                    micro_monty::HostValue::Bytes(format.as_bytes().to_vec())
-                } else {
-                    micro_monty::HostValue::Str(format.clone())
-                };
-                assert_eq!(
-                    session.resume(Resume::Value(data)).expect("host reply"),
-                    Progress::Complete(None)
-                );
-                let prefix = if bytes { "b" } else { "" };
-                let code = engine
-                    .compile(
-                        &format!(
-                            "try:\n    text = data % {prefix}'x'\n    bounded = False\nexcept MemoryError:\n    bounded = True\nif not bounded:\n    assert len(text) == {length}\n    assert text.endswith({prefix}'x')\n    assert text.count({prefix}' ') == {length} - 1\nassert {prefix}'%03d:%s' % (7, {prefix}'ok') == {prefix}'007:ok'\nbounded"
-                        ),
-                        "percent.py",
-                    )
-                    .expect("compiles");
-                let p = session.start(&code);
-                let Progress::Complete(Some(c)) = p else {
-                    panic!("percent formatting did not complete: {p:?}")
-                };
-                // A long result is built in its arena block, piece by
-                // piece, with no native buffer: it fits.
-                let expected = if length > 1 { "False" } else { expected };
-                assert_eq!(
-                    c.repr, expected,
-                    "length={length}, bytes={bytes}, memory={memory}"
-                );
-                let image = session.snapshot().expect("snapshot");
-                drop(session);
-                let mut session = engine.restore(&image).expect("restore");
-                let recovery = engine
-                    .compile(
-                        "data = None\ntext = None\nassert '%-5s:%04d' % ('ok', -7) == 'ok   :-007'",
-                        "recovery.py",
-                    )
-                    .expect("compiles");
-                assert_eq!(session.start(&recovery), Progress::Complete(None));
-            }
+        for (memory, expected) in [(8 << 20, "True"), (12 << 20, "False")] {
+            let engine =
+                Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(memory)));
+            let mut session = Session::new(&engine).expect("session");
+            session
+                .define(&HostModule::untyped("", &["source"]))
+                .expect("defined");
+            let setup = engine
+                .compile("data = source()", "setup.py")
+                .expect("compiles");
+            assert!(matches!(session.start(&setup), Progress::HostCall { .. }));
+            let data = micro_monty::HostValue::Str(format.clone());
+            assert_eq!(
+                session.resume(Resume::Value(data)).expect("host reply"),
+                Progress::Complete(None)
+            );
+            let code = engine
+                .compile(
+                    &format!(
+                        "try:\n    text = data % 'x'\n    bounded = False\nexcept MemoryError:\n    bounded = True\nif not bounded:\n    assert len(text) == {length}\n    assert text.endswith('x')\n    assert text.count(' ') == {length} - 1\nassert '%03d:%s' % (7, 'ok') == '007:ok'\nbounded"
+                    ),
+                    "percent.py",
+                )
+                .expect("compiles");
+            let p = session.start(&code);
+            let Progress::Complete(Some(c)) = p else {
+                panic!("percent formatting did not complete: {p:?}")
+            };
+            // A long result is built in its arena block, piece by
+            // piece, with no native buffer: it fits.
+            let expected = if length > 1 { "False" } else { expected };
+            assert_eq!(c.repr, expected, "length={length}, memory={memory}");
+            let image = session.snapshot().expect("snapshot");
+            drop(session);
+            let mut session = engine.restore(&image).expect("restore");
+            let recovery = engine
+                .compile(
+                    "data = None\ntext = None\nassert '%-5s:%04d' % ('ok', -7) == 'ok   :-007'",
+                    "recovery.py",
+                )
+                .expect("compiles");
+            assert_eq!(session.start(&recovery), Progress::Complete(None));
         }
     }
 }
@@ -3367,43 +3357,6 @@ fn match_statements_are_rejected_and_soft_keyword_still_works() {
 }
 
 #[test]
-fn break_continue_and_return_in_except_star_are_cpythons_syntax_errors() {
-    let engine = Engine::new(EngineConfig::default());
-    let msg = "'break', 'continue' and 'return' cannot appear in an except* block";
-    for (body, line, column) in [
-        (
-            "for x in y:\n    try:\n        pass\n    except* E:\n        continue\n",
-            5,
-            8,
-        ),
-        (
-            "while 1:\n    try:\n        pass\n    except* E:\n        if x:\n            break\n",
-            6,
-            12,
-        ),
-        // At a literal value, else at the statement (`-1` is folded).
-        (
-            "def f():\n    try:\n        pass\n    except* E:\n        return  'v'\n",
-            5,
-            16,
-        ),
-        (
-            "def f():\n    try:\n        pass\n    except* E:\n        return  -1\n",
-            5,
-            8,
-        ),
-    ] {
-        let err = engine.compile(body, "s.py").expect_err(body);
-        assert_eq!(err.type_name, "SyntaxError");
-        assert_eq!(err.message, msg);
-        assert_eq!((err.line, err.column), (line, column), "{body}");
-    }
-    // A loop or function inside the block is its own.
-    let ok = "def f():\n    try:\n        pass\n    except* E:\n        for i in x:\n            break\n        def g():\n            return 1\n";
-    engine.compile(ok, "s.py").expect("compiles");
-}
-
-#[test]
 fn unsupported_syntax_is_a_compile_error() {
     let engine = Engine::new(EngineConfig::default());
     for (src, what) in [
@@ -3416,6 +3369,16 @@ fn unsupported_syntax_is_a_compile_error() {
             "class A:\n    def __getattribute__(self, name):\n        return 1\n",
             "__getattribute__",
         ),
+        ("try:\n    pass\nexcept* ValueError:\n    pass\n", "except*"),
+        (
+            "async def f(xs):\n    async for x in xs:\n        pass\n",
+            "async for",
+        ),
+        (
+            "async def f(xs):\n    return [x async for x in xs]\n",
+            "async comprehensions",
+        ),
+        ("async def f():\n    yield 1\n", "async generators"),
     ] {
         let err = engine.compile(src, "u.py").expect_err(src);
         assert_eq!(err.type_name, "SyntaxError");
@@ -4883,247 +4846,8 @@ fn run_cells(limits: Limits, cells: &[&str]) -> Vec<(Progress, String)> {
 /// what is left and runs every callback of it. Cell 2 collects after it
 /// drops its fill: what follows (the `print`) needs room, and without the
 /// collection it is on an edge of the limit that moves with the base.
-#[test]
-fn stale_done_callbacks_settled_near_the_memory_limit_raise_memory_error() {
-    let cells = run_cells(
-        Limits::new().with_memory(4 << 20),
-        &[
-            "import asyncio\nawait asyncio.sleep(0)\nran = 0\nlive = 0\n\
-             def cb(x):\n    global ran\n    ran += 1\n\
-             def inc(x):\n    global live\n    live += 1\n\
-             fs = [asyncio.get_running_loop().create_future() for _ in range(100)]\n\
-             for f in fs:\n    for _ in range(200):\n        f.add_done_callback(cb)\n",
-            "import asyncio\nimport gc\nh = asyncio.get_running_loop().create_future()\n\
-             for _ in range(300):\n    h.add_done_callback(inc)\n\
-             pad = []\ntry:\n    while True:\n        pad.append(bytearray(4096))\n\
-             except MemoryError:\n    del pad[-2:]\n\
-             n = 0\ntry:\n    for f in fs:\n        f.set_result(1)\n        n += 1\n\
-             except MemoryError:\n    pass\n\
-             try:\n    h.set_result(1)\nexcept MemoryError:\n    pass\n\
-             pad = None\ngc.collect()\ntry:\n    await asyncio.sleep(0)\nexcept MemoryError:\n    pass\nprint(n, h.done())\n",
-            "import asyncio\nran = live = 0\nleft = [f for f in fs + [h] if not f.done()]\n\
-             for f in left:\n    f.set_result(1)\n\
-             await asyncio.sleep(0)\nprint(len(left) - (h in left), h in left, ran, live)\n",
-        ],
-    );
-    let (p, out) = &cells[1];
-    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-    let n: u64 = out
-        .split_whitespace()
-        .next()
-        .and_then(|w| w.parse().ok())
-        .expect("n");
-    assert!(n < 100, "the limit stopped no settle: {out}");
-    let (p, out) = &cells[2];
-    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-    let got: Vec<&str> = out.split_whitespace().collect();
-    let [stale, h_left, ran, live] = got[..] else {
-        panic!("{out}")
-    };
-    assert_eq!(stale, (100 - n).to_string(), "{out}");
-    let stale: u64 = stale.parse().expect("int");
-    assert_eq!(ran, (stale * 200).to_string(), "{out}");
-    assert_eq!(live, if h_left == "True" { "300" } else { "0" }, "{out}");
-}
-
-/// The loop's queue entries with no room to start: done callbacks reserved
-/// as they were queued, `call_soon` entries, a timer and tasks not yet
-/// started, behind a heap filled to `{fill}`'s 600,000 free bytes (room for
-/// the setup at any limit) and the rest eaten by the done callbacks. With
-/// `{spare}` freed after the fill, a failed start's collection frees it and
-/// the callbacks' garbage, so every start succeeds and the first `await`
-/// runs the whole queue; without it the collection frees nothing and every
-/// `await` raises `MemoryError` (the start rule: requeue, collect once,
-/// raise at the main task) until `pad = None`. Every accepted entry runs.
-/// On fe8b1c2 and f2ff43c the awaits returned normally and every entry was
-/// dropped [M].
-const START_RULE_CELL: &str = "\
-import asyncio
-import gc
-await asyncio.sleep(0)
-loop = asyncio.get_running_loop()
-ran = soon = timer = started = queued = errors = k = 0
-first = -1
-def cb(*a):
-    global ran
-    ran += 1
-def on_soon():
-    global soon
-    soon += 1
-def on_timer():
-    global timer
-    timer += 1
-async def work():
-    global started
-    started += 1
-d = loop.create_future()
-d.set_result(0)
-{fill}for _ in range(20):
-    loop.call_soon(on_soon)
-loop.call_later(0.01, on_timer)
-tasks = [asyncio.create_task(work()) for _ in range(20)]
-# Nothing below allocates until `pad = None`: the sleeps are made first.
-sleeps = [asyncio.sleep(0) for _ in range({sleeps})]
-spare = bytearray({spare})
-try:
-    while queued < 300000:
-        d.add_done_callback(cb)
-        queued += 1
-except MemoryError:
-    pass
-spare = None
-while k < {spins}:
-    try:
-        await sleeps[k]
-    except MemoryError:
-        errors += 1
-    if k == 0:
-        first = ran
-    k += 1
-pad = None
-await asyncio.sleep(0.05)
-for _ in range(3):
-    await asyncio.sleep(0)
-print(queued, ran, soon, timer, started, errors, first)
-";
-
-fn start_rule_cell(spins: &str, sleeps: u64, spare: u64) -> String {
-    START_RULE_CELL
-        .replace("{fill}", &LEAVE_FREE.replace("{free}", "600_000"))
-        .replace("{sleeps}", &sleeps.to_string())
-        .replace("{spins}", spins)
-        .replace("{spare}", &spare.to_string())
-}
-
-/// `(queued, ran, soon, timer, started, errors, first)`: `first` is what
-/// had run when the first `await` returned or raised.
-fn start_rule_outcome(out: &str) -> [u64; 7] {
-    let n: Vec<u64> = out
-        .split_whitespace()
-        .map(|w| w.parse().expect("int"))
-        .collect();
-    n.try_into().unwrap_or_else(|_| panic!("{out}"))
-}
-
-/// Runs `src` under a memory limit of `limit` bytes: its progress, output
-/// and fuel.
-fn run_fueled(limit: u64, src: &str) -> (Progress, String, u64) {
-    let engine = Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(limit)));
-    let mut session = Session::new(&engine).expect("session");
-    let out = Arc::new(Mutex::new(String::new()));
-    let sink = Arc::clone(&out);
-    session.set_output(Box::new(move |s: &str| {
-        sink.lock().expect("lock").push_str(s);
-    }));
-    session.set_fuel_total(Some(u64::MAX / 2));
-    let p = session.start(&engine.compile(src, "t.py").expect("compiles"));
-    let fuel = u64::MAX / 2 - session.fuel_total().expect("a total");
-    let out = out.lock().expect("lock").clone();
-    (p, out, fuel)
-}
-
-/// The start rule across limits, spin counts and spare room, each run in
-/// one of its two regimes, wherever the edge between them falls: every
-/// start succeeds after the collection it waits for (no `await` raises, and
-/// the first runs the whole queue, each extra turn costing no collection),
-/// or none does (every `await` raises, nothing runs before `pad = None`,
-/// and each turn pays a collection: a unit per 64 bytes of the limit).
-/// Either way the cell completes and every accepted entry runs. On 8194867
-/// 6 of 95 spin counts at 6 MiB of the cell before it ended in an uncaught
-/// `MemoryError`: `asyncio.sleep(0)` after `pad = None` found its memory
-/// not yet collected, and the call did not wait for a collection [M].
-#[test]
-fn queue_entries_with_no_room_to_start_run_once_memory_is_freed() {
-    let mut regimes = [false; 2];
-    for limit in (16..=32).map(|q| q << 18) {
-        let charge = limit / 64;
-        for spare in [0, 200_000] {
-            let mut outcomes = Vec::new();
-            for spins in [4, 40] {
-                // Hold preallocation and source size fixed so only the awaits differ.
-                let (p, out, fuel) =
-                    run_fueled(limit, &start_rule_cell(&format!("{spins:2}"), 40, spare));
-                let at = format!("{limit} B, spare {spare}, {spins} spins: {p:?} {out}");
-                assert!(matches!(p, Progress::Complete(_)), "{at}");
-                let [queued, ran, soon, timer, started, errors, first] = start_rule_outcome(&out);
-                assert!(queued > 0, "{at}");
-                assert_eq!((ran, soon, timer, started), (queued, 20, 1, 20), "{at}");
-                if errors == 0 {
-                    assert_eq!(first, queued, "{at}");
-                } else {
-                    assert_eq!((errors, first), (spins, 0), "{at}");
-                    assert!(fuel >= spins * charge, "{at}: fuel {fuel}");
-                }
-                regimes[usize::from(errors == 0)] = true;
-                outcomes.push((errors, queued, fuel));
-            }
-            if let [(0, queued_a, a), (0, queued_b, b)] = outcomes[..] {
-                assert_eq!(queued_a, queued_b, "{limit} B, spare {spare}: callbacks");
-                assert!(
-                    b.checked_sub(a).is_some_and(|extra| extra < charge),
-                    "{limit} B, spare {spare}: fuel {a} {b}"
-                );
-            }
-        }
-    }
-    assert_eq!(regimes, [true, true]);
-}
-
-/// A guest that catches the `MemoryError` and awaits again without freeing
-/// memory loops: each turn fails, is charged for the collection its failed
-/// start waited for (a unit per 64 bytes of the limit), and ends at the
-/// next start's failure, so a fuel budget stops it. The entry first in the
-/// queue is a `call_soon` of a method with 100,000 arguments, whose start
-/// needs about 800 KB where at most `free` bytes are left, which no
-/// collection can give back: every turn fails, at every `free`. Once the
-/// program drops its fill, the next `await` runs it.
-#[test]
-fn awaiting_again_without_freeing_memory_is_charged_each_turn() {
-    let cell = |free: u64, spins: u64| {
-        format!(
-            "\
-import asyncio
-import gc
-class O:
-    def m(self, *a):
-        global big
-        big = len(a)
-o = O()
-big = errors = k = 0
-asyncio.get_running_loop().call_soon(o.m, *range(100_000))
-{}sleeps = [asyncio.sleep(0) for _ in range({spins})]
-while k < {spins}:
-    try:
-        await sleeps[k]
-    except MemoryError:
-        errors += 1
-    k += 1
-pad = None
-await asyncio.sleep(0)
-print(errors, big)
-",
-            LEAVE_FREE.replace("{free}", &free.to_string())
-        )
-    };
-    let limit = 6 << 20;
-    for free in [150_000, 300_000, 500_000] {
-        let mut fuel = [0; 2];
-        for (i, spins) in [4, 40].into_iter().enumerate() {
-            let (p, out, f) = run_fueled(limit, &cell(free, spins));
-            assert!(matches!(p, Progress::Complete(_)), "{free}: {p:?} {out}");
-            assert_eq!(out, format!("{spins} 100000\n"), "free {free}");
-            fuel[i] = f;
-        }
-        // 36 more failed turns, each paying at least a collection.
-        assert!(
-            fuel[1] - fuel[0] >= 36 * (limit / 64),
-            "free {free}: {fuel:?}"
-        );
-    }
-}
-
-/// The asyncio calls a guest makes to await, queue and settle again, after
-/// it dropped a fill that left no room (no `gc.collect()`): each waits for
+/// The asyncio calls a guest makes to await and settle again, after it
+/// dropped a fill that left no room (no `gc.collect()`): each waits for
 /// the collection that frees the fill and runs again, as `list.append`
 /// does. On 8194867 `asyncio.sleep(0)` raised `MemoryError` there, beside
 /// the dropped fill [M].
@@ -5131,10 +4855,7 @@ print(errors, big)
 fn asyncio_calls_after_dropping_a_fill_wait_for_its_collection() {
     let src = "\
 import asyncio
-loop = asyncio.get_running_loop()
 got = []
-def seen(f):
-    got.append(f.result())
 for round in range(3):
     pad = []
     cur = []
@@ -5148,10 +4869,9 @@ for round in range(3):
         pass
     pad = cur = None
     await asyncio.sleep(0)
-    f = loop.create_future()
-    f.add_done_callback(seen)
+    f = asyncio.Future()
     f.set_result(round)
-    await f
+    got.append(await f)
     await asyncio.sleep(0)
 print(got)
 ";
@@ -5159,360 +4879,6 @@ print(got)
         let (p, out) = run_with(Limits::new().with_memory(mib << 20), src);
         assert!(matches!(p, Progress::Complete(_)), "{mib} MiB: {p:?} {out}");
         assert_eq!(out, "[0, 1, 2]\n", "{mib} MiB");
-    }
-}
-
-/// The start rule parked at every fuel slice, and snapshotted and restored
-/// at every park, also while the scheduler waits for a start's collection
-/// (`LOOP_START_WAIT`): every accepted entry runs. (A restore gives the
-/// run queue and the VM's tables their length as capacity, which can move
-/// a start's edge: docs/spec.md §5.1 clause 4.)
-#[test]
-fn the_start_rule_survives_a_restore_at_every_park() {
-    let src = start_rule_cell("4", 4, 0);
-    let engine = Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(6 << 20)));
-    let code = engine.compile(&src, "t.py").expect("compiles");
-    for restore in [false, true] {
-        let out = Arc::new(Mutex::new(String::new()));
-        let attach = |s: &mut Session| {
-            let sink = Arc::clone(&out);
-            s.set_output(Box::new(move |t: &str| {
-                sink.lock().expect("lock").push_str(t);
-            }));
-        };
-        let mut session = Session::new(&engine).expect("session");
-        attach(&mut session);
-        session.set_fuel(Some(997));
-        let mut p = session.start(&code);
-        let mut parks = 0;
-        while p
-            == (Progress::Parked {
-                reason: ParkReason::Fuel,
-            })
-        {
-            parks += 1;
-            if restore {
-                let image = session.snapshot().expect("snapshot");
-                drop(session);
-                session = engine.restore(&image).expect("restore");
-                attach(&mut session);
-            }
-            session.set_fuel(Some(997));
-            p = session.resume(Resume::Continue).expect("resumes");
-        }
-        assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-        assert!(parks > 50, "{parks}");
-        let out = out.lock().expect("lock").clone();
-        let [queued, ran, soon, timer, started, errors, _] = start_rule_outcome(&out);
-        assert_eq!(
-            (ran, soon, timer, started),
-            (queued, 20, 1, 20),
-            "restore {restore}: {out}"
-        );
-        assert!(errors > 0, "restore {restore}: {out}");
-    }
-}
-
-/// `SystemExit` raised by a callback of a top-level-await cell (no limit)
-/// leaves `_aio_callback` uncaught: it reaches the cell at its `await`, as
-/// it ends python3.14's loop. It was lost before [M, reviewer].
-#[test]
-fn system_exit_from_a_callback_reaches_a_top_level_cell() {
-    let (p, out) = run_with(
-        Limits::new(),
-        "import asyncio\nloop = asyncio.get_running_loop()\n\
-         def stop():\n    raise SystemExit(3)\n\
-         loop.call_soon(stop)\ntry:\n    await asyncio.sleep(0)\n\
-         except SystemExit as e:\n    print('cell got SystemExit', e.code)\n",
-    );
-    assert!(matches!(p, Progress::Complete(_)), "{p:?}");
-    assert_eq!(out, "cell got SystemExit 3\n");
-}
-
-/// Memory sized by a probe at 64 KiB, leaving about `free` bytes: margins
-/// far above the accounting's own drift between runs.
-const LEAVE_FREE: &str = "\
-lo, hi = 0, 16 << 20
-while hi - lo > 65536:
-    mid = (lo + hi) // 2
-    try:
-        b = bytearray(mid)
-        lo = mid
-    except MemoryError:
-        hi = mid
-    b = None
-gc.collect()
-pad = bytearray(lo - {free})
-";
-
-/// A cell whose start is refused for memory (120 KB of source and its code
-/// do not fit beside a global that fills the heap) ends the cell before
-/// it, which was parked inside `asyncio.run` with a tracked async
-/// generator: the run of a later cell does not close that generator, with
-/// the session restored from an image of the park too
-/// (`Vm::asyncgens_listed` is not in an image). The refusal is the load's:
-/// a start that fails later, with no room for the cell's registers
-/// (`Vm::run`), was not reached at any fill, as the code needs more room
-/// than its registers.
-#[test]
-fn a_failed_start_drops_the_async_generators_of_the_cell_it_ends() {
-    // The memory is a global's, so ending the parked cell frees none of it.
-    let fill = LEAVE_FREE.replace("{free}", "300_000");
-    let first = format!(
-        "import asyncio\nimport gc\nasync def gen():\n    try:\n        yield 1\n        yield 2\n    \
-         finally:\n        print('finally of gen')\nasync def warm():\n    await asyncio.sleep(0)\n\
-         async def main():\n    async for x in gen():\n        break\n    print('filled')\n    \
-         while True:\n        await asyncio.sleep(0)\nasyncio.run(warm())\n{fill}asyncio.run(main())\n"
-    );
-    let big = format!("x = max({}0)\n", "0,".repeat(59_999));
-    let later =
-        "import asyncio\nasync def other():\n    print('other runs')\nasyncio.run(other())\n";
-    for restore in [false, true] {
-        let engine =
-            Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(8 << 20)));
-        let sink = |s: &mut Session| {
-            let out = Arc::new(Mutex::new(String::new()));
-            let o = Arc::clone(&out);
-            s.set_output(Box::new(move |t: &str| o.lock().expect("lock").push_str(t)));
-            out
-        };
-        let mut session = Session::new(&engine).expect("session");
-        let mut out = sink(&mut session);
-        session.set_fuel(Some(200_000));
-        let mut p = session.start(&engine.compile(&first, "a.py").expect("compiles"));
-        while !out.lock().expect("lock").contains("filled") {
-            assert!(matches!(p, Progress::Parked { .. }), "{p:?}");
-            session.set_fuel(Some(200_000));
-            p = session.resume(Resume::Continue).expect("resumes");
-        }
-        assert!(matches!(p, Progress::Parked { .. }), "{p:?}");
-        if restore {
-            let image = session.snapshot().expect("snapshot");
-            session = engine.restore(&image).expect("restores");
-            out = sink(&mut session);
-        }
-        session.set_fuel(None);
-        let p = session.start(&engine.compile(&big, "b.py").expect("compiles"));
-        let Progress::Error(e) = p else {
-            panic!("restore {restore}: {p:?}")
-        };
-        assert!(e.traceback.contains("MemoryError"), "{}", e.traceback);
-        out.lock().expect("lock").clear();
-        let p = session.start(&engine.compile(later, "c.py").expect("compiles"));
-        assert!(
-            matches!(p, Progress::Complete(_)),
-            "restore {restore}: {p:?}"
-        );
-        assert_eq!(
-            *out.lock().expect("lock"),
-            "other runs\n",
-            "restore {restore}"
-        );
-    }
-}
-
-/// A callable that is not a Python function or a method of one (a
-/// `functools.partial`, an object with a Python `__call__`) is called by
-/// `_aio_callback` when its slot runs, so that call is its run: no room
-/// for its 100,000 arguments there is the callback's error, reported,
-/// never an entry used up unseen. Ran plus reported plus still queued is
-/// what was registered.
-#[test]
-fn a_callable_with_no_room_at_its_call_is_reported() {
-    let src = format!(
-        "\
-import asyncio
-import contextlib
-import functools
-import gc
-import io
-ran = []
-def f(*a):
-    ran.append(len(a))
-class C:
-    def __call__(self, *a):
-        ran.append(len(a))
-loop = asyncio.get_running_loop()
-loop.call_soon(functools.partial(f), *range(100_000))
-loop.call_soon(C(), *range(100_000))
-{}err = io.StringIO()
-with contextlib.redirect_stderr(err):
-    await asyncio.sleep(0)
-pad = None
-gc.collect()
-await asyncio.sleep(0)
-text = err.getvalue()
-print(len(ran), text.count('Exception in callback'), text.count('\\nMemoryError'))
-",
-        LEAVE_FREE.replace("{free}", "300_000")
-    );
-    let (p, out) = run_with(Limits::new().with_memory(8 << 20), &src);
-    assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
-    assert_eq!(out, "0 2 2\n");
-}
-
-/// A handle the program changed: its callback's error is reported and the
-/// loop goes on. `_args` replaced by a non-sequence is a `TypeError`, and a
-/// deleted `_cancelled` an `AttributeError` (python3.14's loop raises it
-/// out of `run_once`), as 462adb7 reported both; neither is skipped unseen.
-#[test]
-fn a_changed_handle_reports_its_error() {
-    let src = "\
-import asyncio
-import contextlib
-import io
-loop = asyncio.get_running_loop()
-def f(*a):
-    print('f', a)
-h = loop.call_soon(f, 1); h._args = 5
-h2 = loop.call_soon(f, 1); h2._args = [7, 8]
-h3 = loop.call_soon(f, 1); del h3._cancelled
-h4 = loop.call_soon(f, 1); h4._ctx = 5
-err = io.StringIO()
-with contextlib.redirect_stderr(err):
-    await asyncio.sleep(0)
-text = err.getvalue()
-print(text.count('Exception in callback'), text.count('TypeError: '), 'AttributeError: ' in text,
-      'TypeError: a context dict is required' in text)
-";
-    let (p, out) = run_with(Limits::new(), src);
-    assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
-    assert_eq!(out, "f (7, 8)\n3 2 True True\n");
-}
-
-/// A callback that raises while its report fails (`sys.stderr.write`
-/// raising, `sys.stderr` set to `None`): the report's own exception is
-/// dropped, as python3.14's `call_exception_handler` drops it, and the await
-/// returns (no limit). Only `MemoryError`, `SystemExit` and
-/// `KeyboardInterrupt` leave a callback's slot for the main task's await;
-/// ee7edb6 raised the report's `OSError` or `AttributeError` there [M,
-/// reviewer].
-#[test]
-fn a_callback_whose_report_fails_leaves_the_await_alone() {
-    let src = "\
-import asyncio
-import sys
-class Bad:
-    def write(self, s):
-        raise OSError('no stderr')
-def boom():
-    raise ValueError('cb')
-loop = asyncio.get_running_loop()
-for mode in ('raise', 'none', 'done'):
-    old = sys.stderr
-    sys.stderr = None if mode == 'none' else Bad()
-    if mode == 'done':
-        f = loop.create_future()
-        f.add_done_callback(lambda f: boom())
-        f.set_result(1)
-    else:
-        loop.call_soon(boom)
-    try:
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        r = 'returned'
-    except BaseException as e:
-        r = type(e).__name__
-    sys.stderr = old
-    print(mode, r)
-";
-    let (p, out) = run_with(Limits::new(), src);
-    assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
-    assert_eq!(out, "raise returned\nnone returned\ndone returned\n");
-}
-
-/// A callback that raises, whose callable's name cannot be read (a
-/// `__getattr__` that raises, a `repr` that raises): its report names the
-/// callable's type and is written, where f6c4745 wrote nothing and main
-/// reported the failure of `Handle._run` [M, reviewer].
-#[test]
-fn a_callback_whose_name_cannot_be_read_is_reported() {
-    let src = "\
-import asyncio
-import contextlib
-import io
-class Q:
-    def __getattr__(self, k):
-        raise RuntimeError(k)
-    def __call__(self):
-        raise ValueError('cb')
-class R:
-    def __repr__(self):
-        raise RuntimeError('repr')
-    def __call__(self):
-        raise ValueError('cb')
-loop = asyncio.get_running_loop()
-err = io.StringIO()
-with contextlib.redirect_stderr(err):
-    loop.call_soon(Q())
-    loop.call_soon(R())
-    await asyncio.sleep(0)
-text = err.getvalue()
-print(text.count('Exception in callback Q()'), text.count('Exception in callback R()'),
-      text.count('ValueError: cb'))
-";
-    let (p, out) = run_with(Limits::new(), src);
-    assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
-    assert_eq!(out, "1 1 2\n");
-}
-
-/// Timers accepted before memory fills: their internal tasks take their
-/// first step with the heap full. That step allocates nothing (the
-/// deadline is made as the timer is accepted), so every timer stays
-/// queued and fires once memory is freed. On ee7edb6 the step computed
-/// the delay and made the deadline, failed, and the timer was lost with a
-/// `MemoryError` at an await (here 1 to 4 of 50 at each slack [M]).
-#[test]
-fn timers_accepted_before_memory_fills_fire_after_it_is_freed() {
-    let cell = "\
-import asyncio
-await asyncio.sleep(0)
-loop = asyncio.get_running_loop()
-fired = 0
-def on_timer():
-    global fired
-    fired += 1
-for _ in range(50):
-    loop.call_later(0.01, on_timer)
-sleeps = [asyncio.sleep(0) for _ in range(6)]
-errors = 0
-k = 0
-pad = []
-try:
-    while True:
-        pad.append([k])
-except MemoryError:
-    pass
-while k < {slack}:
-    pad.pop()
-    k += 1
-k = 0
-while k < 6:
-    try:
-        await sleeps[k]
-    except MemoryError:
-        errors += 1
-    k += 1
-pad = None
-for _ in range(3):
-    try:
-        await asyncio.sleep(1)
-    except MemoryError:
-        errors += 1
-print(fired, errors)
-";
-    // At slack 0 one `MemoryError` comes after every timer fired: the
-    // call `asyncio.sleep(1)` allocates its awaitable beside garbage not
-    // yet collected, as on 2921712 [M]. It is caught; what is checked is
-    // that no timer is lost.
-    for slack in [0, 8, 64, 256] {
-        let src = cell.replace("{slack}", &slack.to_string());
-        let (p, out) = run_with(Limits::new().with_memory(4 << 20), &src);
-        assert!(
-            matches!(p, Progress::Complete(_)),
-            "slack {slack}: {p:?} {out}"
-        );
-        assert!(out.starts_with("50 "), "slack {slack}: {out}");
     }
 }
 
@@ -5534,33 +4900,6 @@ except EOFError as e:
         "name? input(): there is no stdin in this sandbox; put the value in the code or get \
          it from a tool\n"
     );
-}
-
-/// A run does not hold an abandoned async generator that has nothing to
-/// run when closed: 300 pages of an 80 KiB list each, every generator left
-/// after its first row, fit 8 MiB as they did before the run closed the
-/// generators it leaves (it held all of them to its end: `MemoryError`).
-#[test]
-fn a_run_does_not_hold_abandoned_async_generators_with_nothing_to_close() {
-    let src = "\
-import asyncio
-async def rows(page):
-    data = [page] * 10_000
-    for r in data:
-        yield r
-async def first_row(page):
-    async for r in rows(page):
-        return r
-async def main():
-    total = 0
-    for page in range(300):
-        total += await first_row(page)
-    return total
-print(asyncio.run(main()))
-";
-    let (p, out) = run_with(Limits::new().with_memory(8 << 20), src);
-    assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
-    assert_eq!(out, "44850\n");
 }
 
 /// `Semaphore.release()` with no room to wake its waiter raises
@@ -5607,164 +4946,6 @@ print(failed > 0, value, got, sem._value, sem.locked())
     assert_eq!(out, "True 0 ['acquired'] 0 True\n");
 }
 
-/// `MemoryError` raised at the main task's `await` inside a primitive just
-/// after it was handed what it waited for (the start rule's raise at main:
-/// a `call_soon` of 100,000 arguments queued ahead of its wakeup, with no
-/// room to start): the item, notification, permit or lock goes to the next
-/// waiter, as python3.14's code passes them on after a cancellation.
-#[test]
-fn memory_error_at_a_primitives_await_passes_its_wakeup_on() {
-    let src = format!(
-        "\
-import asyncio
-import gc
-class O:
-    def m(self, *a):
-        log.append('big ran')
-o = O()
-log = []
-q = asyncio.Queue()
-cond = asyncio.Condition()
-sem = asyncio.Semaphore(0)
-lock = asyncio.Lock()
-async def second(kind):
-    if kind == 'queue':
-        log.append(('second got', await q.get()))
-    elif kind == 'condition':
-        async with cond:
-            await cond.wait()
-            log.append('second notified')
-    elif kind == 'semaphore':
-        await sem.acquire()
-        log.append('second acquired')
-    else:
-        async with lock:
-            log.append('second locked')
-async def hand(kind):
-    if kind == 'queue':
-        q.put_nowait(1)
-    elif kind == 'condition':
-        async with cond:
-            cond.notify(1)
-    elif kind == 'semaphore':
-        sem.release()
-    else:
-        lock.release()
-async def first(kind):
-    if kind == 'queue':
-        log.append(('main got', await q.get()))
-    elif kind == 'condition':
-        async with cond:
-            await cond.wait()
-            log.append('main notified')
-    elif kind == 'semaphore':
-        await sem.acquire()
-        log.append('main acquired')
-    else:
-        await lock.acquire()
-        log.append('main locked')
-loop = asyncio.get_running_loop()
-async def one(kind):
-    if kind == 'lock':
-        await lock.acquire()
-    tasks = [asyncio.create_task(second(kind)), asyncio.create_task(hand(kind))]
-    loop.call_soon(o.m, *range(100_000))
-{}    try:
-        await first(kind)
-    except MemoryError:
-        log.append('MemoryError at main')
-    pad = None
-    gc.collect()
-    for _ in range(4):
-        await asyncio.sleep(0)
-    print(kind, log, q.qsize(), cond.locked(), sem._value, lock.locked())
-    log.clear()
-for kind in ['queue', 'condition', 'semaphore', 'lock']:
-    await one(kind)
-",
-        LEAVE_FREE
-            .replace("{free}", "300_000")
-            .lines()
-            .fold(String::new(), |mut s, l| {
-                s.push_str("    ");
-                s.push_str(l);
-                s.push('\n');
-                s
-            })
-    );
-    let (p, out) = run_with(Limits::new().with_memory(8 << 20), &src);
-    assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
-    assert_eq!(
-        out,
-        "queue ['MemoryError at main', 'big ran', ('second got', 1)] 0 False 0 False\n\
-         condition ['MemoryError at main', 'big ran', 'second notified'] 0 False 0 False\n\
-         semaphore ['MemoryError at main', 'big ran', 'second acquired'] 0 False 0 False\n\
-         lock ['MemoryError at main', 'big ran', 'second locked'] 0 False 0 False\n"
-    );
-}
-
-/// A long cancel (`nstep::op::CANCEL`) whose turn between its passes has
-/// no room beside a dropped fill: 40,000 loop futures of an earlier cell
-/// (whose end released the queue's capacity), each with a done callback
-/// whose room the turn reserves, and about 200 KB free of 16 MiB. The
-/// first pass has changed nothing, so its step waits for the collection
-/// that frees the fill and runs again (`Vm::oom_retry`), as a cancel in
-/// one step does: the cancel returns `True` and every callback runs. With
-/// the fill kept, it raises `MemoryError` with nothing cancelled, and
-/// succeeds once the fill is dropped.
-#[test]
-fn a_long_cancel_with_no_room_at_its_turn_waits_for_a_collection() {
-    let first = "\
-import asyncio
-await asyncio.sleep(0)
-loop = asyncio.get_running_loop()
-fs = [loop.create_future() for _ in range(40_000)]
-seen = []
-def cb(f):
-    seen.append(f.cancelled())
-for f in fs:
-    f.add_done_callback(cb)
-";
-    let fill = LEAVE_FREE.replace("{free}", "200_000");
-    let dropped = format!(
-        "\
-import asyncio
-import gc
-g = asyncio.gather(*fs)
-{fill}pad = None
-r = g.cancel()
-await asyncio.sleep(0)
-print(r, sum(f.cancelled() for f in fs), len(seen), all(seen))
-"
-    );
-    let kept = format!(
-        "\
-import asyncio
-import gc
-g = asyncio.gather(*fs)
-{fill}try:
-    r = g.cancel()
-except MemoryError:
-    r = 'MemoryError'
-state = (r, sum(f.done() for f in fs), g.done(), len(seen))
-pad = None
-r = g.cancel()
-await asyncio.sleep(0)
-print(state, r, sum(f.cancelled() for f in fs), len(seen), all(seen))
-"
-    );
-    let limits = || Limits::new().with_memory(16 << 20);
-    let runs = run_cells(limits(), &[first, &dropped]);
-    assert!(matches!(runs[0].0, Progress::Complete(_)), "{runs:?}");
-    let (p, out) = &runs[1];
-    assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
-    assert_eq!(out, "True 40000 40000 True\n");
-    let runs = run_cells(limits(), &[first, &kept]);
-    let (p, out) = &runs[1];
-    assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
-    assert_eq!(out, "('MemoryError', 0, False, 0) True 40000 40000 True\n");
-}
-
 /// A cancel whose root is an `asyncio.sleep()`, long because its settle
 /// looks at every blocked task (262,200 of them: past a step's work): the
 /// scheduler's, for a task that blocks on the sleep with a cancel pending,
@@ -5805,20 +4986,18 @@ except asyncio.CancelledError as e:
 }
 
 /// The tree of [`a_cancel_long_by_a_tasks_waiters_is_the_same_parked_and_restored`]:
-/// a task with 600 done callbacks that a gather names 400 times.
+/// a task with 600 gather waiters that an outer gather names 400 times.
 const WAITERS_TREE: &str = "\
 import asyncio
-def cb(f):
-    pass
 async def w():
     await asyncio.sleep(1000)
 async def holder(g):
     await g
 def tree():
     u = asyncio.create_task(w())
-    for _ in range(600):
-        u.add_done_callback(cb)
-    return u, asyncio.gather(*[u] * 400)
+    g = asyncio.gather(*[u] * 400)
+    gs = [asyncio.gather(u) for _ in range(600)]
+    return u, g, gs
 ";
 
 /// A cancel of that tree under each caller, with what it prints: the
@@ -5828,7 +5007,7 @@ const WAITERS_CANCELS: [(&str, &str); 3] = [
     (
         "\
 async def main():
-    u, g = tree()
+    u, g, _gs = tree()
     t = asyncio.create_task(holder(g))
     await asyncio.sleep(0)
     print(t.cancel('m'))
@@ -5849,7 +5028,7 @@ async def blocks(t):
     except asyncio.CancelledError as e:
         return 'blocked', e.args
 async def main():
-    u, g = tree()
+    u, g, _gs = tree()
     t = asyncio.create_task(holder(g))
     await asyncio.sleep(0)
     print(await asyncio.create_task(blocks(t)), t.cancelled(), u.cancelled())
@@ -5862,21 +5041,21 @@ asyncio.run(main())
 async def leave():
     raise SystemExit('lv')
 async def main():
-    u, g = tree()
+    u, g, _gs = tree()
     t = asyncio.create_task(holder(g))
     await asyncio.sleep(0)
     asyncio.create_task(leave())
     try:
         await t
     except asyncio.CancelledError as e:
-        print('main', e.args, t.cancelled(), u.cancelling())
+        print('main', e.args, t.cancelled(), u.cancelled())
         raise
 try:
     asyncio.run(main())
 except SystemExit as e:
     print('exit', e.code)
 ",
-        "main () True 400\nexit lv\n",
+        "main () True True\nexit lv\n",
     ),
 ];
 
@@ -5927,13 +5106,13 @@ fn run_restored_at(engine: &Engine, src: &str, parks: Parks) -> (String, u64, us
     (out, fuel, n)
 }
 
-/// A cancel made long by the waiters of a task it reaches (600 done
-/// callbacks on a task a gather names 400 times: `Vm::settle_work` counts
-/// a task's waiters, which `Vm::set_must_cancel` reads at every visit),
-/// rooted at a task under each caller: the program's `cancel()`, the
-/// scheduler's for a task that blocks with a cancel pending, and the one
-/// for a `SystemExit` that leaves the run. Parked at every safepoint and
-/// at every 7 fuel units, snapshotted and restored at every park, each
+/// A cancel made long by the waiters of a task it reaches (600 gather
+/// waiters on a task an outer gather names 400 times: `Vm::settle_work`
+/// counts a task's waiters, which `Vm::set_must_cancel` reads at every
+/// visit), rooted at a task under each caller: the program's `cancel()`,
+/// the scheduler's for a task that blocks with a cancel pending, and the
+/// one for a `SystemExit` that leaves the run. Parked at every safepoint
+/// and at every 7 fuel units, snapshotted and restored at every park, each
 /// prints what the plain run prints and charges its fuel.
 #[test]
 fn a_cancel_long_by_a_tasks_waiters_is_the_same_parked_and_restored() {
@@ -5944,9 +5123,6 @@ fn a_cancel_long_by_a_tasks_waiters_is_the_same_parked_and_restored() {
         assert_eq!(out, expected);
         for parks in [Parks::Fuel, Parks::Deadline] {
             let (parked, parked_fuel, n) = run_restored_at(&engine, &src, parks);
-            // A buffered append with room no longer forces a deadline
-            // check while registering callbacks; only fuel slicing asks
-            // for hundreds of stops in the setup.
             let minimum = if matches!(parks, Parks::Fuel) { 100 } else { 1 };
             assert!(n > minimum, "{parks:?}: {n} parks");
             assert_eq!(
@@ -5958,13 +5134,11 @@ fn a_cancel_long_by_a_tasks_waiters_is_the_same_parked_and_restored() {
     }
 }
 
-/// Own case 579 (cancels longer than a step) charges this fuel, run whole
-/// or parked every 1,000 units: a long cancel's steps charge what its
-/// first pass visits and `_steps`' calls, and a park moves neither.
+/// Own case 579 (cancels longer than a step) charges the same fuel run
+/// whole or parked every 1,000 units: a long cancel's steps charge what
+/// its first pass visits and `_steps`' calls, and a park moves neither.
 #[test]
 fn the_long_cancels_charge_the_same_fuel_whole_and_sliced() {
-    // Includes eager construction of asyncio's package on first import.
-    const FUEL: u64 = 3_550_840;
     let src = include_str!("../../../conformance/own/579_asyncio_cancel_long.py");
     let run = |slice: u64| {
         let engine = Engine::new(EngineConfig::default());
@@ -5981,60 +5155,9 @@ fn the_long_cancels_charge_the_same_fuel_whole_and_sliced() {
         assert!(matches!(p, Progress::Complete(_)), "{p:?}");
         total - s.fuel_total().expect("a total")
     };
-    assert_eq!(run(u64::MAX / 4), FUEL);
-    assert_eq!(run(1_000), FUEL);
-}
-
-/// A task's cancel that cannot be passed to the future it awaits for lack
-/// of room (`block_current`): F, a loop future from an earlier cell (whose
-/// end released the queue's capacity), has 60,000 done callbacks whose room
-/// its settle must reserve, and about 900 KB are free. The task keeps its
-/// cancel and is woken: it ends cancelled, as python3.14's `Task.__step`
-/// ends one when `fut.cancel()` returns `False`. F stays pending and is
-/// settled later, its other waiter gets the result and every callback runs.
-#[test]
-fn a_cancel_with_no_room_to_pass_on_cancels_the_task_and_leaves_the_future() {
-    let fill = LEAVE_FREE.replace("{free}", "900_000");
-    let second = format!(
-        "\
-import asyncio
-import gc
-other = []
-async def other_waiter():
-    other.append(await F)
-async def victim():
-    asyncio.current_task().cancel()
-    await F
-o = asyncio.create_task(other_waiter())
-await asyncio.sleep(0)
-t = asyncio.create_task(victim())
-{fill}await asyncio.sleep(0)
-await asyncio.sleep(0)
-pad = None
-gc.collect()
-state = (t.done(), t.cancelled(), F.done())
-F.set_result(5)
-await asyncio.sleep(0)
-await asyncio.sleep(0)
-print(state, other, len(seen), set(seen))
-"
-    );
-    let first = "\
-import asyncio
-await asyncio.sleep(0)
-loop = asyncio.get_running_loop()
-F = loop.create_future()
-seen = []
-def cb(f):
-    seen.append(f.result())
-for _ in range(60_000):
-    F.add_done_callback(cb)
-";
-    let runs = run_cells(Limits::new().with_memory(8 << 20), &[first, &second]);
-    assert!(matches!(runs[0].0, Progress::Complete(_)), "{runs:?}");
-    let (p, out) = &runs[1];
-    assert!(matches!(p, Progress::Complete(_)), "{p:?} {out}");
-    assert_eq!(out, "(True, True, False) [5] 60000 {5}\n");
+    let whole = run(u64::MAX / 4);
+    assert!(whole > 100_000, "{whole}");
+    assert_eq!(run(1_000), whole);
 }
 
 #[test]

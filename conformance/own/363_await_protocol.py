@@ -230,25 +230,14 @@ class Ready:
         yield
         return self.v
 
-class Counter:
-    def __init__(self, n):
-        self.i, self.n = 0, n
-    def __aiter__(self):
-        return self
-    def __anext__(self):
-        self.i += 1
-        if self.i > self.n:
-            raise StopAsyncIteration
-        return Ready(self.i * 10)
-
 class Ctx:
     def __aenter__(self):
         return Ready('entered')
     def __aexit__(self, *exc):
         return Ready(False)
 
-async def agen_user():
-    out = [x async for x in Counter(3)]
+async def cm_user():
+    out = []
     async with Ctx() as v:
         out.append(v)
     return out
@@ -260,7 +249,7 @@ async def task(name, n):
     return name, total
 
 async def main():
-    r = await asyncio.gather(task('a', 3), task('b', 5), agen_user())
+    r = await asyncio.gather(task('a', 3), task('b', 5), cm_user())
     return r
 print(asyncio.run(main()))
-print(run_async(agen_user()))
+print(run_async(cm_user()))

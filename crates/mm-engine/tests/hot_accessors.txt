@@ -24,7 +24,6 @@ aio.rs::spawn_named
 aio.rs::start_coro_frame
 aio.rs::start_run
 aio.rs::task_index
-aio.rs::track_asyncgen
 aio.rs::tracked
 aio.rs::unawaited
 aio.rs::vslot_raw_of
@@ -106,7 +105,6 @@ exc.rs::add_tb
 exc.rs::attach_context
 exc.rs::new_exception
 exc.rs::set_name_hint
-generator.rs::agen_await
 generator.rs::gen_enter
 generator.rs::gen_over
 generator.rs::gen_raw

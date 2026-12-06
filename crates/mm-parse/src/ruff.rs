@@ -355,13 +355,17 @@ impl Lower<'_> {
                 self.body(&w.body)?,
                 self.body(&w.orelse)?,
             ),
-            ra::Stmt::For(f) => StmtKind::For(
-                self.expr(&f.target)?,
-                self.expr(&f.iter)?,
-                self.body(&f.body)?,
-                self.body(&f.orelse)?,
-                f.is_async,
-            ),
+            ra::Stmt::For(f) => {
+                if f.is_async {
+                    return Err(unsupported("async for", pos));
+                }
+                StmtKind::For(
+                    self.expr(&f.target)?,
+                    self.expr(&f.iter)?,
+                    self.body(&f.body)?,
+                    self.body(&f.orelse)?,
+                )
+            }
             ra::Stmt::Break(_) => StmtKind::Break,
             ra::Stmt::Continue(_) => StmtKind::Continue,
             ra::Stmt::Pass(_) => StmtKind::Pass,
@@ -430,6 +434,9 @@ impl Lower<'_> {
                 StmtKind::Raise(exc, cause)
             }
             ra::Stmt::Try(t) => {
+                if t.is_star {
+                    return Err(unsupported("except*", pos));
+                }
                 let body = self.body(&t.body)?;
                 let mut handlers = Vec::new();
                 for h in &t.handlers {
@@ -458,7 +465,6 @@ impl Lower<'_> {
                     handlers,
                     orelse: self.body(&t.orelse)?,
                     finalbody: self.body(&t.finalbody)?,
-                    star: t.is_star,
                 }
             }
             ra::Stmt::Assert(a) => {
@@ -631,11 +637,13 @@ impl Lower<'_> {
     fn comps(&mut self, gens: &[ra::Comprehension]) -> R<Vec<Comprehension>> {
         let mut out = Vec::new();
         for g in gens {
+            if g.is_async {
+                return Err(unsupported("async comprehensions", self.pos(g)));
+            }
             out.push(Comprehension {
                 target: self.expr(&g.target)?,
                 iter: self.expr(&g.iter)?,
                 ifs: self.exprs(&g.ifs)?,
-                is_async: g.is_async,
             });
         }
         Ok(out)

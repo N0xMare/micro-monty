@@ -332,7 +332,7 @@ fn import_time_imports(body: &[Stmt], out: &mut Vec<String>) {
                 }
                 import_time_imports(b, out);
             }
-            StmtKind::While(_, a, b) | StmtKind::For(_, _, a, b, _) => {
+            StmtKind::While(_, a, b) | StmtKind::For(_, _, a, b) => {
                 import_time_imports(a, out);
                 import_time_imports(b, out);
             }
@@ -413,7 +413,7 @@ fn strip_nested(body: &mut [Stmt]) {
         match &mut s.kind {
             StmtKind::FunctionDef(f) => strip_docs(&mut f.body),
             StmtKind::ClassDef(c) => strip_docs(&mut c.body),
-            StmtKind::If(_, a, b) | StmtKind::While(_, a, b) | StmtKind::For(_, _, a, b, _) => {
+            StmtKind::If(_, a, b) | StmtKind::While(_, a, b) | StmtKind::For(_, _, a, b) => {
                 strip_nested(a);
                 strip_nested(b);
             }

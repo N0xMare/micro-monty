@@ -27,16 +27,10 @@ pub(crate) mod check {
     pub const ITER: u8 = 7;
     /// `__index__` for `float()`: an int, converted.
     pub const INDEX_FLOAT: u8 = 8;
-    /// `async for`'s `__anext__()`: an awaitable.
-    pub const ANEXT: u8 = 9;
     /// `async with`'s `__aenter__()`: an awaitable.
     pub const AENTER: u8 = 10;
     /// `async with`'s `__aexit__()`: an awaitable.
     pub const AEXIT: u8 = 11;
-    /// `async for`'s `__aiter__()`: an async iterator.
-    pub const AITER_FOR: u8 = 12;
-    /// `aiter()`'s `__aiter__()`: an async iterator.
-    pub const AITER: u8 = 13;
     /// `await`'s `__await__()`: an iterator, which becomes a delegation.
     pub const AWAIT: u8 = 14;
 }
@@ -113,11 +107,6 @@ pub enum Cont {
     AwaitStep(Value),
     /// `generator.close()`.
     Close,
-    /// Awaiting an async generator's `asend()`/`athrow()`: a yield is the
-    /// result, a return raises `StopAsyncIteration`.
-    ASend,
-    /// Awaiting an async generator's `aclose()`.
-    AClose,
     /// A `iter(callable, sentinel)` step; `exit` is `u32::MAX` for `next()`.
     CallIter { it: Value, exit: u32 },
     /// The `==` of a `CallIter` step's value `v` and the sentinel ran in
@@ -379,11 +368,11 @@ impl Vm {
             (_, Raise) => self.finish_exc(cont)?,
             // A generator that returns on `GeneratorExit` gives `close()`
             // its return value (3.13+).
-            (Cont::None | Cont::ASend, Val(v)) | (Cont::Close, Stop(v)) => Next::Acc(v),
+            (Cont::None, Val(v)) | (Cont::Close, Stop(v)) => Next::Acc(v),
             (Cont::None | Cont::GenSend, Stop(v)) | (Cont::CoroSend, Val(v) | Stop(v)) => {
                 return Err(self.raise_stop(v));
             }
-            (Cont::Discard, Val(_) | Stop(_)) | (Cont::AClose, Stop(_)) => Next::Acc(Value::NONE),
+            (Cont::Discard, Val(_) | Stop(_)) => Next::Acc(Value::NONE),
             (Cont::NewInit { cls, args, kw }, Val(v) | Stop(v)) => {
                 if self.instance_of(v, cls)
                     && let Some(init) = self.user_method(v, Dn::Init)
@@ -567,14 +556,6 @@ impl Vm {
             (Cont::Close, Val(_)) => {
                 return Err(self.err(T::RuntimeError, "generator ignored GeneratorExit"));
             }
-            (Cont::ASend, Stop(_)) => {
-                let e = self.new_exception(T::StopAsyncIteration, &[])?;
-                self.exec.exc = e;
-                return Err(Raised);
-            }
-            (Cont::AClose, Val(_)) => {
-                return Err(self.err(T::RuntimeError, "async generator ignored GeneratorExit"));
-            }
             (Cont::CallIter { it, exit }, Val(v) | Stop(v)) => {
                 let sentinel = self.vslot_hot(it, 1);
                 let mut left = crate::dict::WALK;
@@ -654,9 +635,6 @@ impl Vm {
             Cont::Close if self.exc_is(T::GeneratorExit) || self.exc_is(stop()) => {
                 Next::Acc(Value::NONE)
             }
-            Cont::AClose if self.exc_is(T::GeneratorExit) || self.exc_is(T::StopAsyncIteration) => {
-                Next::Acc(Value::NONE)
-            }
             Cont::CallIter { it, exit } if self.exc_is(stop()) => self.calliter_stop(it, exit)?,
             Cont::AttrDefault(d) if self.exc_is(T::AttributeError) => Next::Acc(d),
             Cont::HasAttr if self.exc_is(T::AttributeError) => Next::Acc(Value::FALSE),
@@ -723,8 +701,7 @@ impl Vm {
             check::HASH => self.int_of(v).is_some(),
             // int subclasses give the int they extend (CPython warns).
             check::INDEX | check::INT | check::INDEX_FLOAT => Vm::is_intlike(self.unbx_hot(v)),
-            check::ANEXT | check::AENTER | check::AEXIT => Vm::is_awaitable(v) || self.has_await(v),
-            check::AITER_FOR | check::AITER => self.is_async_iterator(v),
+            check::AENTER | check::AEXIT => Vm::is_awaitable(v) || self.has_await(v),
             _ => self.is_iterator(v),
         };
         if ok {
@@ -754,15 +731,10 @@ impl Vm {
             check::HASH => String::from("__hash__ method should return an integer"),
             check::INDEX | check::INDEX_FLOAT => format!("__index__ returned non-int (type {tn})"),
             check::INT => format!("__int__ returned non-int (type {tn})"),
-            check::ANEXT => format!("'async for' received an invalid object from __anext__: {tn}"),
             check::AENTER | check::AEXIT => format!(
                 "'async with' received an object from __a{}__ that does not implement __await__: {tn}",
                 if k == check::AENTER { "enter" } else { "exit" }
             ),
-            check::AITER_FOR => format!(
-                "'async for' received an object from __aiter__ that does not implement __anext__: {tn}"
-            ),
-            check::AITER => format!("aiter() returned not an async iterator of type '{tn}'"),
             _ => format!("iter() returned non-iterator of type '{tn}'"),
         };
         Err(self.err(T::TypeError, &msg))
@@ -772,7 +744,7 @@ impl Vm {
     pub(crate) fn is_awaitable(v: Value) -> bool {
         matches!(
             v.obj_kind().map(u16::from),
-            Some(ty::CORO | ty::TASK | ty::FUTURE | ty::GATHER | ty::SLEEP | ty::AGENOP)
+            Some(ty::CORO | ty::TASK | ty::FUTURE | ty::GATHER | ty::SLEEP)
         )
     }
 
@@ -783,11 +755,6 @@ impl Vm {
         };
         let cls = self.class_of(v);
         self.class_lookup(cls, key).is_some()
-    }
-
-    /// Does `v` support `anext()`?
-    pub(crate) fn is_async_iterator(&mut self, v: Value) -> bool {
-        v.is_obj_kind(ty::AGEN as u8) || self.user_method(v, Dn::Anext).is_some()
     }
 
     /// Does `v` support `next()`?

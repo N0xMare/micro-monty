@@ -436,8 +436,7 @@ pub(crate) fn mm_code_kind(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         let ci = vm.vslot_raw_of(f, crate::vm::fn_slot::CODE);
         if let Some(c) = usize::try_from(ci).ok().and_then(|i| vm.code.codes.get(i)) {
             kind = match (c.code.is_generator, c.code.is_coroutine) {
-                (true, true) => 4,
-                (true, false) => 2,
+                (true, _) => 2,
                 (false, true) => 3,
                 (false, false) => 1,
             };
@@ -579,64 +578,6 @@ pub(crate) fn mm_raise_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(e)
 }
 
-/// `_mm.exc_same_meta(a, b)`: CPython's `is_same_exception_metadata` for
-/// `except*`: the same cause and context, and the same traceback (entries
-/// here, as tracebacks are per-exception lists). CPython also compares a
-/// `notes` slot that `add_note` never sets, so notes do not count.
-#[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn mm_exc_same_meta(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    use crate::vm::exc_slot;
-    let (x, y) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
-    if !x.is_obj_kind(ty::EXC as u8) || !y.is_obj_kind(ty::EXC as u8) {
-        return Ok(Value::FALSE);
-    }
-    let tb = |vm: &Vm, e: Value| {
-        let t = vm.vslot(e, exc_slot::TRACEBACK);
-        if t.is_obj_kind(ty::LIST as u8) {
-            vm.list_items(t)
-        } else {
-            Vec::new()
-        }
-    };
-    let same = vm.vslot(x, exc_slot::CAUSE) == vm.vslot(y, exc_slot::CAUSE)
-        && vm.vslot(x, exc_slot::CONTEXT) == vm.vslot(y, exc_slot::CONTEXT)
-        && tb(vm, x) == tb(vm, y);
-    Ok(Value::from_bool(same))
-}
-
-/// `_mm.exc_tb_here(e)`: `e`'s traceback becomes the innermost user
-/// frame alone, at the instruction running there (CPython's
-/// `_PyTraceBack_FromFrame` for the group `except*` wraps a naked
-/// exception in).
-#[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn mm_exc_tb_here(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let e = vm.arg_o(&a, 0);
-    let frames = crate::interp::walk_frames(
-        &vm.exec.stack,
-        &vm.exec.specials,
-        &vm.code.codes,
-        vm.exec.frame_base,
-        vm.exec.depth,
-    )
-    .unwrap_or_default();
-    vm.burn(frames.len() as u64);
-    let found = frames.iter().find(|f| {
-        vm.code
-            .codes
-            .get(f.code as usize)
-            .is_some_and(|c| c.gslot != GSLOT_PRELUDE)
-    });
-    if let (Some(f), Some(r)) = (found.copied(), e.as_obj())
-        && e.is_obj_kind(ty::EXC as u8)
-    {
-        vm.set_slot(r, crate::vm::exc_slot::TRACEBACK, Value::NONE);
-        vm.add_tb(e, f.code, f.call_pc);
-    }
-    Ok(Value::NONE)
-}
-
 /// `_mm.make_class(name, bases, ns, kwargs, cell, meta, mro)`: the class
 /// `_class_big` checked the bases of and merged the MRO of.
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -695,16 +636,6 @@ mod tests {
         );
         for x in [lst, tup] {
             assert_eq!(try_call(&mut vm, aio_set, &[x, five]), Err(set.clone()));
-            let first = vm
-                .first_of(&[x])
-                .map_err(|Raised| vm.exception_parts(vm.exec.exc));
-            assert_eq!(
-                first,
-                Err((
-                    String::from("TypeError"),
-                    String::from("a task or future is required")
-                ))
-            );
         }
         assert_eq!(vm.list_items(lst), [one, two]);
         assert_eq!(vm.tuple_items(tup), [one, two]);

@@ -727,7 +727,7 @@ impl Vm {
         while let Some((r, h)) = self.heap.next_object(&mut cursor) {
             match h.type_id() {
                 ty::FUNC => visit(self, r, fn_slot::CODE, Reference::Code),
-                ty::GEN | ty::AGEN => visit(self, r, g::CODE, Reference::Code),
+                ty::GEN => visit(self, r, g::CODE, Reference::Code),
                 ty::INST => visit(self, r, inst::SHAPE, Reference::Shape),
                 ty::EXC => {
                     let tb = self.slot(r, exc_slot::TRACEBACK);

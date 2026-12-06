@@ -282,8 +282,6 @@ pub struct Comprehension {
     pub iter: Expr,
     /// The `if` filters.
     pub ifs: Vec<Expr>,
-    /// `async for`.
-    pub is_async: bool,
 }
 
 /// A part of an f-string.
@@ -472,8 +470,8 @@ pub enum StmtKind {
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     /// `while test: body else: orelse`.
     While(Expr, Vec<Stmt>, Vec<Stmt>),
-    /// `[async] for target in iter: body else: orelse`.
-    For(Expr, Expr, Vec<Stmt>, Vec<Stmt>, bool),
+    /// `for target in iter: body else: orelse`.
+    For(Expr, Expr, Vec<Stmt>, Vec<Stmt>),
     /// `break`.
     Break,
     /// `continue`.
@@ -502,8 +500,6 @@ pub enum StmtKind {
         orelse: Vec<Stmt>,
         /// `finally` body.
         finalbody: Vec<Stmt>,
-        /// `except*` handlers (exception groups).
-        star: bool,
     },
     /// `assert test[, msg]`.
     Assert(Expr, Option<Expr>),

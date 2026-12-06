@@ -28,45 +28,16 @@ pub mod module_slot {
 
 /// The `asyncio` names written in the prelude (docs/spec.md §8.5).
 #[cfg(feature = "asyncio")]
-pub(crate) const ASYNCIO_PRELUDE: [&str; 38] = [
-    "ALL_COMPLETED",
-    "Barrier",
-    "BoundedSemaphore",
-    "BrokenBarrierError",
-    "Condition",
+pub(crate) const ASYNCIO_PRELUDE: [&str; 9] = [
     "Event",
-    "EventLoop",
-    "FIRST_COMPLETED",
-    "FIRST_EXCEPTION",
     "Future",
-    "Handle",
-    "LifoQueue",
     "Lock",
-    "PriorityQueue",
-    "Queue",
-    "QueueEmpty",
-    "QueueFull",
-    "QueueShutDown",
-    "Runner",
     "Semaphore",
-    "TaskGroup",
-    "Timeout",
-    "TimerHandle",
     "all_tasks",
-    "as_completed",
     "current_task",
     "ensure_future",
-    "get_event_loop",
-    "get_running_loop",
     "isfuture",
-    "new_event_loop",
     "run",
-    "set_event_loop",
-    "shield",
-    "timeout",
-    "timeout_at",
-    "wait",
-    "wait_for",
 ];
 
 /// Whether `import name` finds an engine module ([`BUNDLED`], or a

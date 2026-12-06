@@ -236,7 +236,6 @@ t('KeyError real', lambda c: (lambda e: (e.args, str(e)))(c(catch(lambda: {}['mi
 t('StopIteration', lambda c: (lambda e: (e.args, e.value))(c(StopIteration(3))))
 t('StopIteration none', lambda c: (lambda e: (e.args, e.value))(c(StopIteration())))
 t('StopIteration real', lambda c: (lambda e: (e.args, e.value))(c(catch(lambda: next(generator())))))
-t('StopAsyncIteration', lambda c: c(StopAsyncIteration(3)).args)
 t('SystemExit', lambda c: (lambda e: (e.args, e.code))(c(SystemExit(4))))
 t('SystemExit none', lambda c: (lambda e: (e.args, e.code))(c(SystemExit())))
 t('SystemExit two', lambda c: (lambda e: (e.args, e.code))(c(SystemExit(4, 'x'))))
@@ -249,9 +248,6 @@ t('OSError subclass', lambda c: os_fields(c(OE(5, 'io', 'file'))))
 t('FileNotFoundError', lambda c: os_fields(c(FileNotFoundError(2, 'nf', 'file'))))
 t('SyntaxError', lambda c: (lambda s: (s.args, s.msg, s.filename, s.lineno, s.offset, s.text, str(s)))(
     c(SyntaxError('s', ('f', 1, 2, 't')))))
-t('ExceptionGroup', lambda c: (lambda g: (g.args, g.message, g.exceptions))(
-    c(ExceptionGroup('g', [ValueError(1), AttributeError('m', name='n')]))))
-t('ExceptionGroup member name', lambda c: c(ExceptionGroup('g', [AttributeError('m', name='n')])).exceptions[0].name)
 
 
 # A codec's error copies to an equal one.

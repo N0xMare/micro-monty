@@ -2164,18 +2164,12 @@ fn a_cell_cancelled_inside_a_retrys_wait_leaves_no_wait_to_the_next_cell() {
 
 #[test]
 fn a_park_leaves_the_resumed_slice_the_room_of_an_unparked_run() {
-    // The heap is filled to the wall (4 KiB blocks, then done callbacks
-    // at a 24-byte grain), so whether the last `print` fits is decided by
-    // a few bytes. The stop a park reports is charged while the host holds
-    // it; it was kept through the resumed slice, so the parked run raised
-    // `MemoryError` at `print` where the unparked run completed.
+    // The heap is filled to the wall (4 KiB blocks, then small objects),
+    // so whether the last `print` fits is decided by a few bytes. The stop
+    // a park reports is charged while the host holds it; it was kept
+    // through the resumed slice, so the parked run raised `MemoryError` at
+    // `print` where the unparked run completed.
     let src = "\
-import asyncio
-await asyncio.sleep(0)
-d = asyncio.get_running_loop().create_future()
-d.set_result(0)
-def cb(f):
-    pass
 pad = []
 try:
     while True:
@@ -2183,13 +2177,14 @@ try:
 except MemoryError:
     del pad[-2:]
 n = 0
+small = []
 try:
     while True:
-        d.add_done_callback(cb)
+        small.append((n,))
         n += 1
 except MemoryError:
     pass
-del d, pad
+del small, pad
 print(n)
 ";
     let run = |src: &str, name: &str, limit: u64, slice: Option<u64>| {
@@ -2269,16 +2264,15 @@ fn a_long_cancel_parks_for_a_deadline_between_its_steps() {
     // steps (about 13 a pass), where one step walked it all.
     let engine = Engine::new(EngineConfig::default());
     let setup = "import asyncio\nawait asyncio.sleep(0)\n\
-                 loop = asyncio.get_running_loop()\n\
-                 fs = [loop.create_future() for _ in range(200_000)]\n\
+                 fs = [asyncio.Future() for _ in range(200_000)]\n\
                  G = asyncio.gather(*fs)\n\
                  async def w():\n    me.cancel('w')\n    await G\n";
     let cases = [
         ("print(G.cancel('m'), G.cancel())\n", "True False\n"),
         (
             "me = asyncio.create_task(w())\nawait asyncio.sleep(0)\n\
-             print(me.cancelling(), fs[0].cancelled(), fs[-1].cancelled())\n",
-            "1 True True\n",
+             print(me.cancelled(), fs[0].cancelled(), fs[-1].cancelled())\n",
+            "False True True\n",
         ),
     ];
     for (src, printed) in cases {

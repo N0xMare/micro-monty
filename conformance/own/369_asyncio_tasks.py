@@ -1,7 +1,5 @@
 # asyncio.create_task, Task done/result/exception/cancel/cancelled, cancellation
-# raising at the await (except/finally run), InvalidStateError, wait_for (timeout,
-# None, 0, a task), as_completed (iterator, async iterator, timeout) and
-# Semaphore/BoundedSemaphore.
+# raising at the await (except/finally run), InvalidStateError and Semaphore.
 import asyncio
 
 S = 0.05  # CPython sleeps in real time; mm's time is virtual
@@ -63,38 +61,6 @@ async def main():
     except ValueError as e:
         print('t4 failed', e, repr(t4.exception()))
     print(t4.cancel())
-    # wait_for
-    print(await asyncio.wait_for(work('e', 1), timeout=2 * S))
-    try:
-        await asyncio.wait_for(work('f', 3), timeout=1 * S)
-    except TimeoutError as e:
-        print('timeout', type(e).__name__, type(e.__cause__).__name__)
-    print(await asyncio.wait_for(work('g', 1), None))
-    try:
-        await asyncio.wait_for(work('h', 1), 0)
-    except TimeoutError:
-        print('timeout 0')
-    t5 = asyncio.create_task(work('i', 0))
-    await asyncio.sleep(0.5 * S)
-    print(await asyncio.wait_for(t5, 0))
-    # as_completed
-    coros = [work('x', 3)]
-    for c in asyncio.as_completed(coros):
-        print('as_completed', await c)
-    ts = [asyncio.create_task(work(n, d)) for n, d in [('p', 2), ('q', 1), ('r', 1.5)]]
-    async for t in asyncio.as_completed(ts):
-        print('async as_completed', t.result())
-    slow = asyncio.create_task(work('slow', 4))
-    try:
-        for c in asyncio.as_completed([work('s', 1), slow], timeout=2 * S):
-            print('got', await c)
-    except TimeoutError:
-        print('as_completed timeout')
-    print(await slow)
-    try:
-        asyncio.as_completed(slow)
-    except TypeError as e:
-        print(e)
     try:
         asyncio.create_task(5)
     except TypeError as e:
@@ -111,12 +77,6 @@ async def main():
     print(await asyncio.gather(*(limited(i) for i in range(5))))
     print(order)
     print(sem.locked(), repr(sem).split(' object')[0], repr(sem).split(' [')[1])
-    b = asyncio.BoundedSemaphore(1)
-    await b.acquire(); b.release()
-    try:
-        b.release()
-    except ValueError as e:
-        print(e)
     try:
         asyncio.Semaphore(-1)
     except ValueError as e:

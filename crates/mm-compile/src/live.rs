@@ -157,9 +157,7 @@ fn uses(bc: &[u32], pc: usize) -> Uses {
         | op::SET_ATTR
         | op::POP_EXC
         | op::CHECK_EXC
-        | op::EXC_STAR
         | op::WITH_EXIT
-        | op::ANEXT
         | op::YIELD_FROM
         | op::FOR_ITER
         | op::SEND

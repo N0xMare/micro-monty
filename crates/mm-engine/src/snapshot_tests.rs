@@ -2128,8 +2128,7 @@ import asyncio
 async def wait(a):
     await a
 async def main():
-    f = asyncio.get_running_loop().create_future()
-    f.add_done_callback(print)
+    f = asyncio.Future()
     inner = asyncio.gather(*[f] * 20_000)
     t = asyncio.create_task(wait(inner))
     await asyncio.sleep(0)
@@ -2143,8 +2142,7 @@ async def body(g):
     asyncio.current_task().cancel()
     await g
 async def main():
-    f = asyncio.get_running_loop().create_future()
-    f.add_done_callback(print)
+    f = asyncio.Future()
     g = asyncio.gather(*[f] * 20_000, asyncio.gather(*[f] * 20_000))
     try:
         await asyncio.create_task(body(g))
@@ -2157,8 +2155,7 @@ import asyncio
 async def leave():
     raise SystemExit
 async def main():
-    f = asyncio.get_running_loop().create_future()
-    f.add_done_callback(print)
+    f = asyncio.Future()
     asyncio.create_task(leave())
     try:
         await asyncio.gather(*[f] * 20_000, asyncio.gather(*[f] * 20_000))
@@ -2183,7 +2180,7 @@ fn cancel_state(vm: &Vm) -> Option<mm_core::Ref> {
     vm.sched
         .cancelling
         .as_obj()
-        .or_else(|| step_state(vm, crate::nstep::op::CANCEL).filter(|&r| raw(vm, r, 4 + 5) == 0))
+        .or_else(|| step_state(vm, crate::nstep::op::CANCEL).filter(|&r| raw(vm, r, 4 + 4) == 0))
 }
 
 /// Images of `src` parked inside its long cancel: after a step of its
@@ -2194,7 +2191,7 @@ fn cancel_state(vm: &Vm) -> Option<mm_core::Ref> {
 fn cancel_images(src: &str) -> [Vec<u8>; 3] {
     let at = |vm: &Vm, act: u64, deep: bool| {
         cancel_state(vm)
-            .is_some_and(|r| raw(vm, r, 4 + 1) == act && (raw(vm, r, 4 + 4) > 1) == deep)
+            .is_some_and(|r| raw(vm, r, 4 + 1) == act && (raw(vm, r, 4 + 3) > 1) == deep)
     };
     let image = |vm: &mut Vm| {
         let mut image = Vec::new();
@@ -2267,7 +2264,7 @@ fn a_cancel_parked_in_either_pass_restores_and_ends() {
 fn a_forged_cancel_state_raises() {
     type Forge = fn(&mut Vm, mm_core::Ref);
     // Value slots: root, msg, frames, owner; raw words: op, act,
-    // callbacks, deepest, frames held, kind. A frame: node, next, took.
+    // deepest, frames held, kind. A frame: node, next, took.
     fn frames(vm: &Vm, r: mm_core::Ref) -> mm_core::Ref {
         vm.heap.get(r, 2).expect("slot").as_obj().expect("frames")
     }
@@ -2286,16 +2283,16 @@ fn a_forged_cancel_state_raises() {
             vm.heap.set_raw(r, 4 + 1, 2).expect("word");
         }),
         ("no frame", |vm, r| {
-            vm.heap.set_raw(r, 4 + 4, 0).expect("word");
+            vm.heap.set_raw(r, 4 + 3, 0).expect("word");
         }),
         ("more frames than the buffer holds", |vm, r| {
-            vm.heap.set_raw(r, 4 + 4, 1 << 40).expect("word");
-        }),
-        ("a count past any heap", |vm, r| {
             vm.heap.set_raw(r, 4 + 3, 1 << 40).expect("word");
         }),
+        ("a count past any heap", |vm, r| {
+            vm.heap.set_raw(r, 4 + 2, 1 << 40).expect("word");
+        }),
         ("a kind that is none", |vm, r| {
-            vm.heap.set_raw(r, 4 + 5, 3).expect("word");
+            vm.heap.set_raw(r, 4 + 4, 3).expect("word");
         }),
         ("the bottom frame is not the root's", |vm, r| {
             let (root, f) = (vm.heap.get(r, 0).expect("slot"), frames(vm, r));
@@ -2321,7 +2318,7 @@ fn a_forged_cancel_state_raises() {
     let kinds: [[(&str, Forge); 2]; 3] = [
         [
             ("a call's cancel as the scheduler's", |vm, r| {
-                vm.heap.set_raw(r, 4 + 5, 2).expect("word");
+                vm.heap.set_raw(r, 4 + 4, 2).expect("word");
             }),
             ("a call's cancel with an owner", |vm, r| {
                 let root = vm.heap.get(r, 0).expect("slot");
@@ -2330,7 +2327,7 @@ fn a_forged_cancel_state_raises() {
         ],
         [
             ("an awaiting task's cancel as a call's", |vm, r| {
-                vm.heap.set_raw(r, 4 + 5, 0).expect("word");
+                vm.heap.set_raw(r, 4 + 4, 0).expect("word");
             }),
             ("an awaiting task's cancel with no task", |vm, r| {
                 vm.heap.set(r, 3, Value::NONE).expect("slot");
@@ -2338,10 +2335,10 @@ fn a_forged_cancel_state_raises() {
         ],
         [
             ("an escape's cancel as a call's", |vm, r| {
-                vm.heap.set_raw(r, 4 + 5, 0).expect("word");
+                vm.heap.set_raw(r, 4 + 4, 0).expect("word");
             }),
             ("an escape's cancel as an awaiting task's", |vm, r| {
-                vm.heap.set_raw(r, 4 + 5, 1).expect("word");
+                vm.heap.set_raw(r, 4 + 4, 1).expect("word");
             }),
         ],
     ];
@@ -2383,7 +2380,7 @@ fn a_forged_cancel_state_raises() {
         // the second frame as the deepest one's node, a pending gather of
         // the same tree with children of its own, is another walk's.
         let deep = |vm: &Vm| {
-            cancel_state(vm).is_some_and(|r| raw(vm, r, 4 + 1) == 0 && raw(vm, r, 4 + 4) >= 3)
+            cancel_state(vm).is_some_and(|r| raw(vm, r, 4 + 1) == 0 && raw(vm, r, 4 + 3) >= 3)
         };
         let vm = session(src, deep);
         assert!(deep(&vm), "never parked three frames deep: {src}");
@@ -2391,7 +2388,7 @@ fn a_forged_cancel_state_raises() {
         vm.write_snapshot(&mut image).expect("at a safepoint");
         let raised = forged_cancel(&image, |vm, r| {
             let f = vm.heap.get(r, 2).expect("slot").as_obj().expect("frames");
-            let n = u32::try_from(raw(vm, r, 4 + 4)).expect("frames held");
+            let n = u32::try_from(raw(vm, r, 4 + 3)).expect("frames held");
             let deepest = vm.heap.get(f, 3 * (n - 1)).expect("slot");
             vm.heap.set(f, 3, deepest).expect("slot");
         });
@@ -2413,103 +2410,16 @@ fn a_forged_cancel_state_raises() {
         // The second pass goes no deeper than the first did (it checked
         // the depth, and the state's room is its count).
         let raised = forged_cancel(&images[1], |vm, r| {
-            vm.heap.set_raw(r, 4 + 3, 1).expect("word");
-        });
-        assert_eq!(raised.map(|e| e.0).as_deref(), Some("SystemError"), "{src}");
-        // The second pass queues callbacks into the room the first
-        // counted: a state that counted fewer is refused before a settle
-        // queues past the run queue's room.
-        let raised = forged_cancel(&images[1], |vm, r| {
-            vm.heap.set_raw(r, 4 + 2, 0).expect("word");
+            vm.heap.set_raw(r, 4 + 2, 1).expect("word");
         });
         assert_eq!(raised.map(|e| e.0).as_deref(), Some("SystemError"), "{src}");
     }
-}
-
-/// A count of callbacks past `u32`, in either pass, is not a forged
-/// state's: a first pass reaches it (a loop future with 20,000 done
-/// callbacks, named 250,000 times by a gather: `MemoryError` on 17a2daf
-/// after 25 s, too long to run here [M]), and the reservation at its turn
-/// refuses it with `MemoryError`, nothing cancelled. A second pass's
-/// state that counts more than its tree queues is refused the same way.
-/// Read back as a `u32`, the count made the next step `SystemError`
-/// [M, reviewer, 16040b7].
-#[cfg(feature = "asyncio")]
-#[test]
-fn a_callback_count_past_any_room_raises_memory_error() {
-    let images = cancel_images(CANCELS[0]);
-    for image in &images[..2] {
-        for x in [u64::MAX, 1 << 40] {
-            let raised = forged_cancel(image, |vm, r| {
-                vm.heap.set_raw(r, 4 + 2, x).expect("word");
-            });
-            assert_eq!(raised.map(|e| e.0).as_deref(), Some("MemoryError"), "{x}");
-        }
-    }
-}
-
-/// The second pass queues its callbacks into room its steps reserve
-/// again: an image whose run queue has none to spare (forged; a restore
-/// gives a queue the room it had) gets it at the first step, before a
-/// settle queues anything, and the cancel ends as it would have.
-#[cfg(feature = "asyncio")]
-#[test]
-fn a_restored_second_pass_reserves_the_room_it_counted() {
-    let images = cancel_images(CANCELS[0]);
-    let mut vm = restore_image(&images[1]);
-    vm.sched.ready.shrink_to_fit();
-    let mut vm = restore(&mut vm).expect("restores");
-    let left = |vm: &Vm| {
-        let state = cancel_state(vm).expect("a cancel in progress");
-        usize::try_from(raw(vm, state, 4 + 2)).expect("a count")
-    };
-    assert!(vm.queue_spare() < left(&vm), "the queue kept its room");
-    vm.park_flag()
-        .store(true, core::sync::atomic::Ordering::SeqCst);
-    vm.set_fuel(Some(1 << 20));
-    let exit = vm.resume();
-    assert!(matches!(exit, Exit::Parked(_)), "{exit:?}");
-    assert!(left(&vm) > 0, "nothing left to queue");
-    assert!(vm.queue_spare() >= left(&vm));
-    assert_eq!(restore_and_finish(&mut vm), None);
-}
-
-/// The first pass counts a loop future's done callbacks only: not the
-/// tasks that await it nor the gathers that listen to it, which share its
-/// waiters and queue nothing. Three tasks, one callback and a gather that
-/// names it 20,000 times: one callback a visit.
-#[cfg(feature = "asyncio")]
-#[test]
-fn a_first_pass_counts_done_callbacks_not_tasks_or_gathers() {
-    let src = "\
-import asyncio
-async def wait(a):
-    try:
-        await a
-    except asyncio.CancelledError:
-        pass
-async def main():
-    f = asyncio.get_running_loop().create_future()
-    f.add_done_callback(print)
-    ts = [asyncio.create_task(wait(f)) for _ in range(3)]
-    await asyncio.sleep(0)
-    g = asyncio.gather(*[f] * 20_000)
-    g.cancel('m')
-asyncio.run(main())
-";
-    let at_turn = |vm: &Vm| {
-        cancel_state(vm).is_some_and(|r| raw(vm, r, 4 + 1) == 1 && raw(vm, r, 4 + 4) <= 1)
-    };
-    let vm = session(src, at_turn);
-    assert!(at_turn(&vm), "never parked at the turn");
-    let state = cancel_state(&vm).expect("a cancel in progress");
-    assert_eq!(raw(&vm, state, 4 + 2), 20_000);
 }
 
 #[cfg(feature = "asyncio")]
 #[test]
 fn refuses_waiter_length_past_capacity() {
-    let src = "import asyncio\nawait asyncio.sleep(0)\nf = asyncio.get_running_loop().create_future()\nf.add_done_callback(print)\nf.add_done_callback(print)\n";
+    let src = "import asyncio\nawait asyncio.sleep(0)\nf = asyncio.Future()\ng1 = asyncio.gather(f)\ng2 = asyncio.gather(f)\n";
     refuses(
         src,
         |_| false,
@@ -2524,7 +2434,7 @@ fn refuses_waiter_length_past_capacity() {
                     buf = w.as_obj();
                 }
             });
-            let b = buf.expect("registered callbacks");
+            let b = buf.expect("registered waiters");
             let slots = vm.heap.header(b).expect("buffer").nvals();
             vm.set_slot(b, 0, Value::int(i64::from(slots)).expect("small int"));
         },
@@ -2537,8 +2447,7 @@ fn refuses_waiter_length_past_capacity() {
 const GATHERS: &str = "\
 import asyncio
 async def main():
-    loop = asyncio.get_running_loop()
-    fs = [loop.create_future() for _ in range(6)]
+    fs = [asyncio.Future() for _ in range(6)]
     gs = [asyncio.gather(f) for f in fs]
     fs[1].set_result(1)
     fs[4].set_result(4)
@@ -2645,7 +2554,7 @@ fn a_gather_its_run_left_pending_keeps_no_place() {
     let src = "\
 import asyncio
 async def main():
-    f = asyncio.get_running_loop().create_future()
+    f = asyncio.Future()
     return asyncio.gather(f, f)
 g = asyncio.run(main())
 n = 0
@@ -2670,8 +2579,7 @@ fn a_long_cancel_charges_the_same_with_holes_among_the_gathers() {
     let src = "\
 import asyncio
 async def main():
-    loop = asyncio.get_running_loop()
-    fs = [loop.create_future() for _ in range(4000)]
+    fs = [asyncio.Future() for _ in range(4000)]
     gs = [asyncio.gather(f) for f in fs]
     G = asyncio.gather(*gs)
     for f in fs[:3000]:
@@ -2793,7 +2701,7 @@ fn a_forged_cancel_word_never_panics() {
                 Value::UNDEFINED.to_bits(),
                 Value::int(20_000).expect("small").to_bits(),
             ];
-            for i in 0..10 {
+            for i in 0..9 {
                 for x in words {
                     forged_cancel(&image, |vm, r| {
                         let set = match Value::from_bits(x) {
@@ -2867,8 +2775,7 @@ async def child(n):
         await asyncio.sleep(0)
     return n
 async def main():
-    loop = asyncio.get_running_loop()
-    other = loop.create_future()
+    other = asyncio.Future()
     other.set_exception(KeyError('other'))
     other.exception()
     tb = asyncio.create_task(child(3))
@@ -3430,14 +3337,13 @@ def f(x):
     return g
 def gen(): yield 1
 async def coro(): return 1
-async def agen(): yield 1
 a = [1, 2]
 t = (1, b'ab', bytearray(b'cd'), 1 << 80, range(1, 5, 2), slice(1, 3, 1))
 d = {f'k{i}': i for i in range(20)}
 v = (d.keys(), enumerate(a), zip(a, a), reversed(a), iter(a), iter(lambda: 0, 1))
 s = {1, 2, 3}
 c = C()
-m = (c.m, f(1), gen(), coro(), agen(), sys.stdout)
+m = (c.m, f(1), gen(), coro(), sys.stdout)
 try:
     1 / 0
 except ZeroDivisionError as e:

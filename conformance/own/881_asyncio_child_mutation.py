@@ -6,16 +6,16 @@ from asyncio.locks import Lock
 assert Lock is not asyncio.Lock
 asyncio.locks.Event = 'child'
 assert asyncio.Event is not asyncio.locks.Event
-del asyncio.locks.Condition
-assert 'Condition' not in dir(asyncio.locks)
-assert 'Condition' not in vars(asyncio.locks)
-assert asyncio.Condition.__name__ == 'Condition'
-asyncio.locks.Condition = asyncio.Condition
+del asyncio.locks.Semaphore
+assert 'Semaphore' not in dir(asyncio.locks)
+assert 'Semaphore' not in vars(asyncio.locks)
+assert asyncio.Semaphore.__name__ == 'Semaphore'
+asyncio.locks.Semaphore = asyncio.Semaphore
 
 asyncio.locks.extra = 2
 from asyncio.locks import *
 assert 'extra' not in globals()
-assert Event == 'child' and Condition is asyncio.Condition
+assert Event == 'child' and Semaphore is asyncio.Semaphore
 
 import importlib
 import asyncio.locks as original

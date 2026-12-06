@@ -866,52 +866,6 @@ impl Vm {
         Ok((bound, r))
     }
 
-    /// `GET_AITER`: `aiter(it)` for `async for`.
-    #[cold]
-    pub(crate) fn op_get_aiter(&mut self, it: Value) -> Result<Value, Raised> {
-        self.aiter_of(it, true)
-    }
-
-    /// `aiter(it)`; `for_loop` picks `async for`'s messages.
-    pub(crate) fn aiter_of(&mut self, it: Value, for_loop: bool) -> Result<Value, Raised> {
-        if it.is_obj_kind(ty::AGEN as u8) {
-            return Ok(it);
-        }
-        let Some(m) = self.user_method(it, Dn::Aiter) else {
-            let tn = String::from(self.type_name(it));
-            let msg = if for_loop {
-                format!("'async for' requires an object with __aiter__ method, got {tn}")
-            } else {
-                format!("'{tn}' object is not an async iterable")
-            };
-            return Err(self.err(T::TypeError, &msg));
-        };
-        let k = if for_loop {
-            check::AITER_FOR
-        } else {
-            check::AITER
-        };
-        let n = self.call_dunder(m, it, &[], Cont::Check(k))?;
-        self.next_request(n)
-    }
-
-    /// `ANEXT`: the awaitable `it.__anext__()` for `async for`.
-    #[cold]
-    pub(crate) fn op_anext(&mut self, it: Value) -> Result<Value, Raised> {
-        if it.is_obj_kind(ty::AGEN as u8) {
-            return self.new_agen_op(it, crate::generator::ag::SEND, Value::NONE);
-        }
-        let Some(m) = self.user_method(it, Dn::Anext) else {
-            let msg = format!(
-                "'async for' requires an iterator with __anext__ method, got {}",
-                self.type_name(it)
-            );
-            return Err(self.err(T::TypeError, &msg));
-        };
-        let n = self.call_dunder(m, it, &[], Cont::Check(check::ANEXT))?;
-        self.next_request(n)
-    }
-
     /// `WITH_EXIT`: calls `exit` (a request); with an exception, the
     /// continuation re-raises it unless the result is true.
     #[cold]

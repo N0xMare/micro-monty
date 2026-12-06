@@ -30,8 +30,7 @@ def show(title):
 
 
 async def main():
-    loop = asyncio.get_running_loop()
-    fs = [loop.create_future() for _ in range(48)]
+    fs = [asyncio.Future() for _ in range(48)]
     ws = []
     first = []
     for i, f in enumerate(fs):
@@ -57,7 +56,7 @@ async def main():
     show('most woke:')
     # More tasks block behind what is left, due with the first ones.
     later = [asyncio.create_task(sleeper(f'c{i}', 0.5)) for i in range(9)]
-    extra = [loop.create_future() for _ in range(5)]
+    extra = [asyncio.Future() for _ in range(5)]
     held = [asyncio.create_task(waiter(f'x{i}', f)) for i, f in enumerate(extra)]
     await asyncio.sleep(0)
     later[4].cancel()

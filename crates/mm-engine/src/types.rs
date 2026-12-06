@@ -93,18 +93,12 @@ pub mod ty {
     /// A traceback object: value slot 0 the exception whose traceback
     /// list it reads; raw slot 1 its entry's index there (see `exc.rs`).
     pub const TRACEBACK: u16 = 54;
-    /// An async generator: the generator layout (see `generator::g`).
-    pub const AGEN: u16 = 55;
-    /// The awaitable `asend()`/`athrow()`/`aclose()` returns: the async
-    /// generator, the value sent or the exception thrown; raw slots the
-    /// mode and whether it was awaited (see `generator::ag`).
-    pub const AGENOP: u16 = 56;
     /// `bytearray`: value slot 0 the `ByteRef` of its capacity block; raw
     /// slot 1 the length (see `bytearray.rs`).
-    pub const BYTEARRAY: u16 = 57;
+    pub const BYTEARRAY: u16 = 55;
     /// `re.Match`: the pattern, the subject; raw words its spans (see
     /// `re::mt`).
-    pub const MATCH: u16 = 58;
+    pub const MATCH: u16 = 56;
 }
 
 /// Compact encoding for [`ObjSchema::vals`]: `0..=249` means exact count.
@@ -156,9 +150,9 @@ const fn s(vals: u8, raw: u8, extra: ExtraCheck) -> ObjSchema {
     ObjSchema { vals, raw, extra }
 }
 
-/// Complete schema table for all 43 word-space engine tags (`16..=58`),
+/// Complete schema table for all 41 word-space engine tags (`16..=56`),
 /// indexed by `type_id - mm_core::types::FIRST_ENGINE`.
-pub(crate) const SCHEMAS: [ObjSchema; 43] = {
+pub(crate) const SCHEMAS: [ObjSchema; 41] = {
     use ExtraCheck as E;
     const fn entry(expected_ty: u16, idx: usize, schema: ObjSchema) -> ObjSchema {
         assert!(expected_ty == mm_core::types::FIRST_ENGINE + idx as u16);
@@ -204,10 +198,8 @@ pub(crate) const SCHEMAS: [ObjSchema; 43] = {
         entry(ty::BYTES, 36, s(1, 0, E::Bytes)),
         entry(ty::NSTATE, 37, s(vs::NSTATE, rw::ANY, E::None)),
         entry(ty::TRACEBACK, 38, s(1, 1, E::None)),
-        entry(ty::AGEN, 39, s(4, 3, E::None)),
-        entry(ty::AGENOP, 40, s(2, 2, E::None)),
-        entry(ty::BYTEARRAY, 41, s(1, 1, E::ByteArray)),
-        entry(ty::MATCH, 42, s(2, rw::MATCH, E::None)),
+        entry(ty::BYTEARRAY, 39, s(1, 1, E::ByteArray)),
+        entry(ty::MATCH, 40, s(2, rw::MATCH, E::None)),
     ];
     assert!(table.len() == (ty::MATCH - mm_core::types::FIRST_ENGINE + 1) as usize);
     table
@@ -357,9 +349,6 @@ types! {
     super_ = "super", object;
     callable_iterator = "callable_iterator", object;
     traceback = "traceback", object;
-    async_generator = "async_generator", object;
-    async_generator_asend = "async_generator_asend", object;
-    async_generator_athrow = "async_generator_athrow", object;
     Match = "Match", object;
     BaseException = "BaseException", object;
     SystemExit = "SystemExit", BaseException;
@@ -389,7 +378,6 @@ types! {
     RuntimeError = "RuntimeError", Exception;
     NotImplementedError = "NotImplementedError", RuntimeError;
     RecursionError = "RecursionError", RuntimeError;
-    StopAsyncIteration = "StopAsyncIteration", Exception;
     StopIteration = "StopIteration", Exception;
     SyntaxError = "SyntaxError", Exception;
     SystemError = "SystemError", Exception;

@@ -31,8 +31,6 @@ def f(a, /, b: int = 1, *args, c, d=2, **kw) -> str:
 async def g():
     async with ctx() as c:
         await c
-    async for i in aiter():
-        yield i
 
 
 class C(Base, metaclass=Meta):

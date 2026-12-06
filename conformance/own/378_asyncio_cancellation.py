@@ -1,9 +1,9 @@
 # asyncio cancellation as CPython 3.14 does it: cancel() reaches what a task
 # awaits (another task, a gather's children, a future, an __await__
 # iterator); cancel() on the running task and on a task that never ran;
-# cancelling()/uncancel(); messages and their retrieval; gather with and
-# without return_exceptions; wait_for, as_completed and Semaphore under
-# cancellation; and asyncio.run cancelling the tasks left when main ends.
+# messages and their retrieval; gather with and without return_exceptions;
+# Semaphore under cancellation; and asyncio.run cancelling the tasks left
+# when main ends.
 import asyncio
 
 log = print
@@ -36,7 +36,7 @@ async def task_chain():
     inner = asyncio.create_task(sleeper('inner'))
     outer = asyncio.create_task(awaiter(inner))
     await asyncio.sleep(0)
-    log('cancel', outer.cancel('stop'), outer.cancelling(), inner.cancelling())
+    log('cancel', outer.cancel('stop'))
     r = await asyncio.gather(outer, return_exceptions=True)
     log(r, outer.cancelled(), inner.cancelled())
     for t in (inner, outer):
@@ -50,7 +50,7 @@ async def task_chain():
     outer = asyncio.create_task(awaiter(inner))
     await asyncio.sleep(0)
     log('cancel', outer.cancel('m'))
-    log(await outer, outer.cancelled(), outer.cancelling(), inner.cancelled())
+    log(await outer, outer.cancelled(), inner.cancelled())
     log('-- chain of three')
     a = asyncio.create_task(sleeper('a'))
     b = asyncio.create_task(awaiter(a))
@@ -58,7 +58,6 @@ async def task_chain():
     await asyncio.sleep(0)
     c.cancel()
     log(await asyncio.gather(a, b, c, return_exceptions=True))
-    log([t.cancelling() for t in (a, b, c)])
 
 
 async def gathering():
@@ -141,13 +140,12 @@ async def self_cancel():
 
     async def body(msg):
         t = me[-1]
-        log('cancel', t.cancel(msg), t.cancelling(), t.cancelled(), t.done())
-        log('cancel again', t.cancel(msg), t.cancelling())
+        log('cancel', t.cancel(msg), t.cancelled(), t.done())
+        log('cancel again', t.cancel(msg))
         try:
             await asyncio.sleep(0)
         except asyncio.CancelledError as e:
             log('got', repr(e))
-            log('uncancel', t.uncancel(), t.uncancel(), t.uncancel())
         return 'went on'
     for msg in (None, 'own'):
         me.append(asyncio.create_task(body(msg)))
@@ -164,15 +162,6 @@ async def self_cancel():
             me[-1].result()
         except asyncio.CancelledError as e:
             log('result', repr(e))
-    log('-- uncancel drops a pending cancel')
-
-    async def keeps():
-        me[-1].cancel()
-        me[-1].uncancel()
-        await asyncio.sleep(0)
-        return 'kept'
-    me.append(asyncio.create_task(keeps()))
-    log(await me[-1])
 
 
 async def never():
@@ -182,8 +171,8 @@ async def never():
 async def unstarted():
     log('-- a task that never ran')
     t = asyncio.create_task(never())
-    log(t.cancel('first'), t.done(), t.cancelled(), t.cancelling())
-    log(t.cancel(), t.cancelling())
+    log(t.cancel('first'), t.done(), t.cancelled())
+    log(t.cancel())
     await asyncio.sleep(0)
     log(t.done(), t.cancelled())
     for _ in range(2):
@@ -202,64 +191,6 @@ async def unstarted():
     except asyncio.CancelledError as e:
         log('exception', repr(e))
     log(t.cancel())
-
-
-async def timeouts():
-    log('-- wait_for cancels the task it waits on')
-    inner = asyncio.create_task(sleeper('wf'))
-    try:
-        await asyncio.wait_for(inner, 0.01)
-    except TimeoutError as e:
-        log('timeout', repr(e), repr(e.__cause__), inner.cancelled())
-    log('-- the awaitable catches the timeout')
-    log(await asyncio.wait_for(sleeper('wf2', catch=True), 0.01))
-    log('-- an outer cancel during wait_for stays a cancel')
-    me = []
-
-    async def runner():
-        try:
-            await asyncio.wait_for(sleeper('wf3'), LONG)
-        except TimeoutError:
-            log('timeout (wrong)')
-        except asyncio.CancelledError as e:
-            log('runner got', repr(e), me[0].cancelling())
-            raise
-    me.append(asyncio.create_task(runner()))
-    await asyncio.sleep(0)
-    me[0].cancel('outer')
-    log(await asyncio.gather(me[0], return_exceptions=True))
-    log('-- wait_for(timeout=0)')
-    t = asyncio.create_task(sleeper('wf0'))
-    await asyncio.sleep(0)
-    try:
-        await asyncio.wait_for(t, 0)
-    except TimeoutError as e:
-        log('timeout0', repr(e.__cause__), t.cancelled())
-
-
-async def quick():
-    await asyncio.sleep(0)
-    return 'quick'
-
-
-async def completed():
-    log('-- as_completed: the consumer is cancelled, not the awaitables')
-    slow = asyncio.create_task(sleeper('ac slow'))
-
-    async def consume():
-        try:
-            for f in asyncio.as_completed([slow, quick()]):
-                log('got', await f)
-        except asyncio.CancelledError as e:
-            log('consumer got', repr(e))
-            raise
-    t = asyncio.create_task(consume())
-    for _ in range(4):
-        await asyncio.sleep(0)
-    t.cancel('AC')
-    log(await asyncio.gather(t, return_exceptions=True), slow.done())
-    slow.cancel()
-    log(await asyncio.gather(slow, return_exceptions=True))
 
 
 async def locks():
@@ -316,8 +247,6 @@ async def main():
     await iterators()
     await self_cancel()
     await unstarted()
-    await timeouts()
-    await completed()
     await locks()
     return 'main result'
 
@@ -381,4 +310,4 @@ except ValueError as e:
     log('caught', e)
 asyncio.run(no_start())
 asyncio.run(keeps_handle())
-log(handles[0].done(), handles[0].cancelled(), handles[0].cancelling())
+log(handles[0].done(), handles[0].cancelled())

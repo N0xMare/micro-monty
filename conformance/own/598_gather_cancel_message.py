@@ -11,10 +11,9 @@ async def swallow(f):
     except asyncio.CancelledError:
         return 'swallowed'
 async def last_child():
-    loop = asyncio.get_running_loop()
     for kinds in ('c', 's', 'cs', 'sc'):
         for rex in (True, False):
-            fs = [loop.create_future() for _ in kinds]
+            fs = [asyncio.Future() for _ in kinds]
             ts = [asyncio.create_task((child if k == 'c' else swallow)(f)) for k, f in zip(kinds, fs)]
             g = asyncio.gather(*ts, return_exceptions=rex)
             await asyncio.sleep(0)
@@ -42,11 +41,10 @@ async def sw(f):
     except asyncio.CancelledError:
         return 'sw'
 async def main():
-    loop = asyncio.get_running_loop()
     for n, mk in enumerate([child2, sw]):
         for when in ('before', 'after'):
             for rex in (False, True):
-                f = loop.create_future()
+                f = asyncio.Future()
                 t = asyncio.create_task(mk(f))
                 g = asyncio.gather(t, return_exceptions=rex)
                 if when == 'after':
@@ -56,8 +54,8 @@ async def main():
                     print(mk.__name__, when, rex, 'ok', await g)
                 except asyncio.CancelledError as e:
                     print(mk.__name__, when, rex, e.args, g.cancelled(), t.cancelled())
-    # awaited from another task, and through wait_for and shield
-    f = loop.create_future()
+    # awaited from another task
+    f = asyncio.Future()
     g = asyncio.gather(f)
     async def waiter():
         try:
@@ -68,7 +66,7 @@ async def main():
     await asyncio.sleep(0)
     g.cancel('m2')
     print(await w)
-    g = asyncio.gather(loop.create_future())
+    g = asyncio.gather(asyncio.Future())
     g.cancel('m3')
     await asyncio.sleep(0)
     await asyncio.sleep(0)

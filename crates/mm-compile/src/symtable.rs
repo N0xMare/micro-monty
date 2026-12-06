@@ -408,7 +408,7 @@ impl Builder {
                 self.body(body)?;
                 self.body(orelse)?;
             }
-            StmtKind::For(target, iter, body, orelse, _) => {
+            StmtKind::For(target, iter, body, orelse) => {
                 self.expr(iter)?;
                 self.target(target)?;
                 self.body(body)?;
@@ -703,9 +703,6 @@ impl Builder {
         for (k, g) in gens.iter().enumerate() {
             if k > 0 {
                 self.comp_iter(&g.iter)?;
-            }
-            if g.is_async {
-                self.async_here();
             }
             self.target(&g.target)?;
             for c in &g.ifs {

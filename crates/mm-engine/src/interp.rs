@@ -1200,10 +1200,8 @@ impl Vm {
             ]);
             t.values(&self.sched.unretrieved);
             for r in &self.sched.ready {
-                match *r {
-                    Ready::Handle(g) => t.value(g),
-                    Ready::Gather(f, a) | Ready::Call(f, a) => t.values(&[f, a]),
-                    Ready::Task(_) => {}
+                if let Ready::Gather(f, a) = *r {
+                    t.values(&[f, a]);
                 }
             }
             for &(_, f) in &self.sched.futures {
@@ -5904,27 +5902,6 @@ impl Vm {
                     Awaited::RequestRetry => landed!(self.land(st, pc, pc, Cont::None)),
                 }
             }
-            op::GET_AITER => {
-                op_result!(self.op_get_aiter(acc), 1, Cont::None, ("_unreachable", &[]));
-            }
-            op::ANEXT => {
-                let it = reg!(opd!(0));
-                op_result!(self.op_anext(it), 1, Cont::None, ("_unreachable", &[]));
-            }
-            op::EXC_STAR => {
-                let state = reg!(opd!(0));
-                let call = if opd!(1) == 0 {
-                    ("_star_match", alloc::vec![state, acc])
-                } else {
-                    ("_star_prep", alloc::vec![state])
-                };
-                op_result!(
-                    self.prelude_request(call.0, call.1, Cont::None),
-                    3,
-                    Cont::None,
-                    ("", &[])
-                );
-            }
             // A safepoint in straight-line code (C4): after long native
             // work `Vm::burn` left `ticks` at most 1. Charges no tick.
             op::CHECK => {
@@ -5935,14 +5912,6 @@ impl Vm {
                         return Ok(Rare::Exit(Flow::Park(r)));
                     }
                 }
-            }
-            op::END_ASYNC_FOR => {
-                if !self.instance_of(acc, self.type_obj(T::StopAsyncIteration)) {
-                    self.exec.exc = acc;
-                    fail!(true);
-                }
-                acc = Value::NONE;
-                pc += ilen!();
             }
             op::IMPORT_NAME => {
                 let name = code.names[opd!(0)];

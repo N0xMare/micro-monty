@@ -86,18 +86,6 @@ except KeyError as e:
     print(TracebackException.from_exception(e, compact=True).__context__)
     show(te.format())
 
-# Exception groups: exceptions, show_group, max_group_width/depth.
-try:
-    raise ExceptionGroup('eg', [ValueError(1), TypeError('two'),
-                                ExceptionGroup('in', [KeyError(3)])])
-except ExceptionGroup as e:
-    te = TracebackException.from_exception(e)
-    print([str(x) for x in te.exceptions])
-    show(te.format())
-    show(te.format_exception_only(show_group=True))
-    show(TracebackException.from_exception(e, max_group_width=1).format())
-    show(TracebackException.from_exception(e, max_group_depth=1).format())
-
 # Notes, and a custom __str__.
 e = ValueError('noted')
 e.add_note('first')

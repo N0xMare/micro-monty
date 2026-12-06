@@ -36,26 +36,8 @@ struct Child {
 const CHILDREN: &[Child] = &[
     #[cfg(feature = "asyncio")]
     Child {
-        name: "asyncio.events",
-        exports: &[
-            "Handle",
-            "TimerHandle",
-            "get_event_loop",
-            "get_running_loop",
-            "new_event_loop",
-            "set_event_loop",
-            "_set_event_loop_policy",
-        ],
-    },
-    #[cfg(feature = "asyncio")]
-    Child {
         name: "asyncio.exceptions",
-        exports: &[
-            "BrokenBarrierError",
-            "CancelledError",
-            "InvalidStateError",
-            "TimeoutError",
-        ],
+        exports: &["CancelledError", "InvalidStateError", "TimeoutError"],
     },
     #[cfg(feature = "asyncio")]
     Child {
@@ -65,36 +47,12 @@ const CHILDREN: &[Child] = &[
     #[cfg(feature = "asyncio")]
     Child {
         name: "asyncio.locks",
-        exports: &[
-            "Lock",
-            "Event",
-            "Condition",
-            "Semaphore",
-            "BoundedSemaphore",
-            "Barrier",
-        ],
-    },
-    #[cfg(feature = "asyncio")]
-    Child {
-        name: "asyncio.queues",
-        exports: &[
-            "Queue",
-            "PriorityQueue",
-            "LifoQueue",
-            "QueueFull",
-            "QueueEmpty",
-            "QueueShutDown",
-        ],
+        exports: &["Lock", "Event", "Semaphore"],
     },
     #[cfg(feature = "asyncio")]
     Child {
         name: "asyncio.runners",
-        exports: &["Runner", "run"],
-    },
-    #[cfg(feature = "asyncio")]
-    Child {
-        name: "asyncio.taskgroups",
-        exports: &["TaskGroup"],
+        exports: &["run"],
     },
     #[cfg(feature = "asyncio")]
     Child {
@@ -102,24 +60,12 @@ const CHILDREN: &[Child] = &[
         exports: &[
             "Task",
             "create_task",
-            "FIRST_COMPLETED",
-            "FIRST_EXCEPTION",
-            "ALL_COMPLETED",
-            "wait",
-            "wait_for",
-            "as_completed",
             "sleep",
             "gather",
-            "shield",
             "ensure_future",
             "current_task",
             "all_tasks",
         ],
-    },
-    #[cfg(feature = "asyncio")]
-    Child {
-        name: "asyncio.timeouts",
-        exports: &["Timeout", "timeout", "timeout_at"],
     },
     #[cfg(feature = "json")]
     Child {

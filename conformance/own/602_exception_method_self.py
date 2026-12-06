@@ -63,8 +63,7 @@ class Mine(Exception):
     pass
 
 
-g = ExceptionGroup('g', [Mine('m')])
-for x in (Mine('m'), g, MemoryError(), StopIteration(3)):
+for x in (Mine('m'), MemoryError(), StopIteration(3)):
     BaseException.add_note(x, 'n')
     print(type(x).__name__, x.__notes__, BaseException.with_traceback(x, None) is x)
 

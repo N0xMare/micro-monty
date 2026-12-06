@@ -1,12 +1,6 @@
-# asyncio corners from a review: sleeps as tasks, as_completed over many
-# awaitables, cancelling many tasks, create_task without a running loop,
+# asyncio corners from a review: sleeps as tasks, cancelling many tasks,
 # and scheduled tasks are not "never awaited".
 import asyncio
-
-
-async def f(i):
-    await asyncio.sleep(i * 0.001)
-    return i
 
 
 async def nothing():
@@ -14,29 +8,8 @@ async def nothing():
 
 
 async def sleeps():
-    # A sleep is a coroutine: a task, as_completed and wait_for take it.
+    # A sleep is a coroutine: a task takes it.
     print(await asyncio.create_task(asyncio.sleep(0.01, 'v')))
-    async for t in asyncio.as_completed([asyncio.sleep(0.02, 'a'), asyncio.sleep(0.01, 'b')]):
-        print(await t)
-    for t in asyncio.as_completed([asyncio.sleep(0.01, 'c')]):
-        print(await t)
-    try:
-        await asyncio.wait_for(asyncio.sleep(0.01, 'w'), 0)
-    except TimeoutError:
-        print('timeout')
-    print(await asyncio.wait_for(asyncio.sleep(0.01, 'x'), 1))
-
-
-async def many():
-    # Each step of as_completed waits on every remaining awaitable.
-    n = 0
-    order = []
-    async for t in asyncio.as_completed([f(i) for i in range(300)]):
-        i = await t
-        n += i
-        if len(order) < 5:
-            order.append(i)
-    print(n, order)
 
 
 async def cancel_many():
@@ -56,7 +29,6 @@ async def scheduled():
 
 
 asyncio.run(sleeps())
-asyncio.run(many())
 asyncio.run(cancel_many())
 print(asyncio.run(scheduled()))
 

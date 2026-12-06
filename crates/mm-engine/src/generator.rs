@@ -80,20 +80,6 @@ pub(crate) mod g {
     pub const DONE: u64 = 3;
 }
 
-/// Slots of the awaitable an async generator's `asend()`, `athrow()` and
-/// `aclose()` return.
-pub(crate) mod ag {
-    pub const AGEN: u32 = 0;
-    /// The value sent or the exception thrown.
-    pub const ARG: u32 = 1;
-    pub const MODE: u32 = 2;
-    /// Nonzero once awaited.
-    pub const USED: u32 = 3;
-    pub const SEND: u64 = 0;
-    pub const THROW: u64 = 1;
-    pub const CLOSE: u64 = 2;
-}
-
 /// What resuming or throwing into a generator did.
 pub(crate) enum Resumed {
     /// The generator's frame was pushed; continue in it.
@@ -127,20 +113,9 @@ impl Vm {
             let v = self.exec.stack[top + i];
             self.set_slot_hot(buf, u32::try_from(i).unwrap_or(0), v);
         }
-        // An `async def` with `yield` makes an async generator.
-        let kind = if self
-            .code
-            .codes
-            .get(cidx as usize)
-            .is_some_and(|c| c.code.is_coroutine)
-        {
-            ty::AGEN
-        } else {
-            ty::GEN
-        };
         let r = {
             let res = self.heap.alloc_init(
-                kind,
+                ty::GEN,
                 0,
                 &[
                     func,
@@ -152,7 +127,7 @@ impl Vm {
             );
             self.hx_hot(res)
         }?;
-        let gn = Value::from_ref(r, kind as u8);
+        let gn = Value::from_ref(r, ty::GEN as u8);
         // Room was reserved before the allocation.
         self.gc.gens.push(gn);
         Ok(gn)
@@ -168,10 +143,9 @@ impl Vm {
         }
     }
 
-    /// Is `v` a generator or an async generator (whose frames run the
-    /// same way)?
+    /// Is `v` a generator?
     pub(crate) fn is_gen(v: Value) -> bool {
-        matches!(v.obj_kind().map(u16::from), Some(ty::GEN | ty::AGEN))
+        v.is_obj_kind(ty::GEN as u8)
     }
 
     /// The generator's state.
@@ -798,8 +772,6 @@ impl Vm {
         let msg = match (kind, t) {
             (Some(ty::GEN), T::StopIteration) => "generator raised StopIteration",
             (Some(ty::CORO), T::StopIteration) => "coroutine raised StopIteration",
-            (Some(ty::AGEN), T::StopIteration) => "async generator raised StopIteration",
-            (Some(ty::AGEN), T::StopAsyncIteration) => "async generator raised StopAsyncIteration",
             _ => "",
         };
         if !msg.is_empty() {
@@ -819,95 +791,6 @@ impl Vm {
         let f = self.vslot(gn, g::FUNC);
         let q = self.str_ref(self.vslot(f, fn_slot::QUALNAME));
         let addr = 0x7f00_0000_0000 + (u64::from(gn.as_obj().map_or(0, mm_core::Ref::raw)) << 3);
-        let what = if gn.is_obj_kind(ty::AGEN as u8) {
-            "async_generator"
-        } else {
-            "generator"
-        };
-        format!("<{what} object {q} at 0x{addr:x}>")
-    }
-
-    /// A new `asend()`/`athrow()`/`aclose()` awaitable of async generator
-    /// `agen`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn new_agen_op(
-        &mut self,
-        agen: Value,
-        mode: u64,
-        arg: Value,
-    ) -> Result<Value, Raised> {
-        let r = {
-            let res = self
-                .heap
-                .alloc_init(ty::AGENOP, 0, &[agen, arg], &[mode, 0]);
-            self.hx(res)
-        }?;
-        Ok(Value::from_ref(r, ty::AGENOP as u8))
-    }
-
-    /// Awaiting `asend()`/`athrow()`/`aclose()` awaitable `op`: its value
-    /// now, or `None` with a request that resumes (or throws into) the
-    /// async generator, whose yield or return [`Cont::ASend`] or
-    /// [`Cont::AClose`] then turns into the result.
-    pub(crate) fn agen_await(&mut self, op: Value) -> Result<Option<Value>, Raised> {
-        let (agen, arg) = (self.vslot_hot(op, ag::AGEN), self.vslot_hot(op, ag::ARG));
-        let (mode, used) = match op.as_obj() {
-            Some(r) => (self.raw_hot(r, ag::MODE), self.raw_hot(r, ag::USED)),
-            None => (ag::SEND, 1),
-        };
-        if used != 0 {
-            let msg = if mode == ag::SEND {
-                "cannot reuse already awaited __anext__()/asend()"
-            } else {
-                "cannot reuse already awaited aclose()/athrow()"
-            };
-            return Err(self.err(T::RuntimeError, msg));
-        }
-        if let Some(r) = op.as_obj() {
-            self.set_raw_hot(r, ag::USED, 1);
-        }
-        let state = self.gen_state(agen);
-        if state == g::RUNNING {
-            let msg = match mode {
-                ag::SEND => "anext(): asynchronous generator is already running",
-                ag::THROW => "athrow(): asynchronous generator is already running",
-                _ => "aclose(): asynchronous generator is already running",
-            };
-            return Err(self.err(T::RuntimeError, msg));
-        }
-        self.exec.request = Some(if mode == ag::SEND {
-            if state == g::CREATED && arg != Value::NONE {
-                return Err(self.err(
-                    T::TypeError,
-                    "can't send non-None value to a just-started async generator",
-                ));
-            }
-            #[cfg(feature = "asyncio")]
-            if state == g::CREATED && self.sched.loop_flags & crate::vm::LOOP_IN_RUN != 0 {
-                self.track_asyncgen(agen)?;
-            }
-            crate::vm::Request::Call {
-                func: agen,
-                args: crate::cont::Args::of(&[arg]),
-                kw: Value::NONE,
-                cont: Cont::ASend,
-                outer: Cont::None,
-            }
-        } else {
-            if state == g::DONE {
-                return Ok(Some(Value::NONE));
-            }
-            let (exc, cont) = if mode == ag::CLOSE {
-                (self.new_exception(T::GeneratorExit, &[])?, Cont::AClose)
-            } else {
-                (arg, Cont::ASend)
-            };
-            crate::vm::Request::Throw {
-                gn: agen,
-                exc,
-                cont,
-            }
-        });
-        Ok(None)
+        format!("<generator object {q} at 0x{addr:x}>")
     }
 }

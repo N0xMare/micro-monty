@@ -134,8 +134,6 @@ dunders! {
     Add = "__add__",
     Aenter = "__aenter__",
     Aexit = "__aexit__",
-    Aiter = "__aiter__",
-    Anext = "__anext__",
     And = "__and__",
     Bool = "__bool__",
     Bytes = "__bytes__",
@@ -2046,17 +2044,12 @@ impl Vm {
                     return Err(self.err(T::AttributeError, &msg));
                 }
             },
-            ty::GEN | ty::AGEN => {
+            ty::GEN => {
                 let f = self.vslot_hot(obj, crate::generator::g::FUNC);
-                let running = if kind == ty::GEN {
-                    "gi_running"
-                } else {
-                    "ag_running"
-                };
                 match n.as_str() {
                     "__name__" => self.vslot_hot(f, fn_slot::NAME),
                     "__qualname__" => self.vslot_hot(f, fn_slot::QUALNAME),
-                    m if m == running => {
+                    "gi_running" => {
                         Value::from_bool(self.gen_state(obj) == crate::generator::g::RUNNING)
                     }
                     _ => return Ok(None),

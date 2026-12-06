@@ -20,15 +20,15 @@ DEPTH = 6
 ROOTS = [
     ('ArithmeticError', lambda: ArithmeticError), ('AssertionError', lambda: AssertionError),
     ('AttributeError', lambda: AttributeError), ('BaseException', lambda: BaseException),
-    ('BaseExceptionGroup', lambda: BaseExceptionGroup), ('BlockingIOError', lambda: BlockingIOError),
+    ('BlockingIOError', lambda: BlockingIOError),
     ('BrokenPipeError', lambda: BrokenPipeError), ('BufferError', lambda: BufferError), ('BytesWarning',
     lambda: BytesWarning), ('ChildProcessError', lambda: ChildProcessError), ('ConnectionAbortedError',
     lambda: ConnectionAbortedError), ('ConnectionError', lambda: ConnectionError),
     ('ConnectionRefusedError', lambda: ConnectionRefusedError), ('ConnectionResetError', lambda:
     ConnectionResetError), ('DeprecationWarning', lambda: DeprecationWarning), ('EOFError', lambda:
     EOFError), ('Ellipsis', lambda: Ellipsis), ('EncodingWarning', lambda: EncodingWarning),
-    ('EnvironmentError', lambda: EnvironmentError), ('Exception', lambda: Exception), ('ExceptionGroup',
-    lambda: ExceptionGroup), ('False', lambda: False), ('FileExistsError', lambda: FileExistsError),
+    ('EnvironmentError', lambda: EnvironmentError), ('Exception', lambda: Exception),
+    ('False', lambda: False), ('FileExistsError', lambda: FileExistsError),
     ('FileNotFoundError', lambda: FileNotFoundError), ('FloatingPointError', lambda:
     FloatingPointError), ('FutureWarning', lambda: FutureWarning), ('GeneratorExit', lambda:
     GeneratorExit), ('IOError', lambda: IOError), ('ImportError', lambda: ImportError),
@@ -44,8 +44,8 @@ ROOTS = [
     PermissionError), ('ProcessLookupError', lambda: ProcessLookupError), ('PythonFinalizationError',
     lambda: PythonFinalizationError), ('RecursionError', lambda: RecursionError), ('ReferenceError',
     lambda: ReferenceError), ('ResourceWarning', lambda: ResourceWarning), ('RuntimeError', lambda:
-    RuntimeError), ('RuntimeWarning', lambda: RuntimeWarning), ('StopAsyncIteration', lambda:
-    StopAsyncIteration), ('StopIteration', lambda: StopIteration), ('SyntaxError', lambda: SyntaxError),
+    RuntimeError), ('RuntimeWarning', lambda: RuntimeWarning),
+    ('StopIteration', lambda: StopIteration), ('SyntaxError', lambda: SyntaxError),
     ('SyntaxWarning', lambda: SyntaxWarning), ('SystemError', lambda: SystemError), ('SystemExit',
     lambda: SystemExit), ('TabError', lambda: TabError), ('TimeoutError', lambda: TimeoutError),
     ('True', lambda: True), ('TypeError', lambda: TypeError), ('UnboundLocalError', lambda:
@@ -54,7 +54,7 @@ ROOTS = [
     lambda: UnicodeTranslateError), ('UnicodeWarning', lambda: UnicodeWarning), ('UserWarning', lambda:
     UserWarning), ('ValueError', lambda: ValueError), ('Warning', lambda: Warning),
     ('ZeroDivisionError', lambda: ZeroDivisionError), ('__import__', lambda: __import__), ('abs',
-    lambda: abs), ('aiter', lambda: aiter), ('all', lambda: all), ('anext', lambda: anext), ('any',
+    lambda: abs), ('all', lambda: all), ('any',
     lambda: any), ('ascii', lambda: ascii), ('bin', lambda: bin), ('bool', lambda: bool), ('breakpoint',
     lambda: breakpoint), ('bytearray', lambda: bytearray), ('bytes', lambda: bytes), ('callable',
     lambda: callable), ('chr', lambda: chr), ('classmethod', lambda: classmethod), ('compile', lambda:
@@ -82,8 +82,8 @@ ROOTS = [
 
 MODULES = (
     '_markupbase', '_mm', 'abc', 'annotationlib', 'argparse', 'array', 'ast', 'asyncio',
-    'asyncio.events', 'asyncio.futures', 'asyncio.locks', 'asyncio.queues', 'asyncio.runners',
-    'asyncio.taskgroups', 'asyncio.tasks', 'asyncio.timeouts', 'atexit', 'base64', 'bdb', 'binascii',
+    'asyncio.exceptions', 'asyncio.futures', 'asyncio.locks', 'asyncio.runners',
+    'asyncio.tasks', 'atexit', 'base64', 'bdb', 'binascii',
     'bisect', 'builtins', 'bz2', 'cProfile', 'calendar', 'cmath', 'cmd', 'code', 'codecs', 'codeop',
     'collections', 'collections.abc', 'colorsys', 'compileall', 'compression', 'concurrent',
     'configparser', 'contextlib', 'contextvars', 'copy', 'copyreg', 'csv', 'ctypes', 'curses',

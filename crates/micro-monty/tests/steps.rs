@@ -3130,35 +3130,8 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     // completed while most of its tasks failed registration (MemoryError).
     (
         Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()\nf = loop.create_future()\nasync def w():\n    await f",
+        "import asyncio\nawait asyncio.sleep(0)\nf = asyncio.Future()\nasync def w():\n    await f",
         "ts = [asyncio.create_task(w()) for _ in range(40_000)]\nawait asyncio.sleep(0)\nf.set_result(1)\nawait asyncio.sleep(0)\nassert all(t.result() is None for t in ts)",
-        1,
-    ),
-    // Loop callbacks with no call or loop in their body: the scheduler
-    // starts each one, and the start is a safepoint, as `_aio_callback`'s
-    // `CALL_EX` was. Entered without one, 300,000 done callbacks were one
-    // step of 203 ms, and 300,000 `call_soon` callbacks one of 240 ms
-    // [M, reviewer, af35804].
-    (
-        Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()\nran = 0\ndef cb(x):\n    global ran\n    ran += 1\nfs = [loop.create_future() for _ in range(6000)]\nfor f in fs:\n    for _ in range(50):\n        f.add_done_callback(cb)",
-        "for f in fs:\n    f.set_result(1)\nawait asyncio.sleep(0)",
-        1,
-    ),
-    (
-        Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()\nran = 0\ndef cb():\n    global ran\n    ran += 1",
-        "for _ in range(300_000):\n    loop.call_soon(cb)\nawait asyncio.sleep(0)",
-        1,
-    ),
-    // Cancelled handles: the scheduler skips each one at a safepoint of its
-    // own. Skipped with none, 1,000,000 were one step of 63-66 ms
-    // [M, reviewer, shipped ee7edb6]; the row's worst step is now the
-    // loop that builds the queue, and a skip is about 0.05 ms.
-    (
-        Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()\ndef cb():\n    pass",
-        "for _ in range(1_000_000):\n    loop.call_soon(cb).cancel()\nawait asyncio.sleep(0)",
         1,
     ),
     // A cancel walks its tree in steps of bounded work
@@ -3166,7 +3139,7 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     // futures took 87 to 187 ms [M, shipped, 4a3b195].
     (
         Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()\nfs = [loop.create_future() for _ in range(1_200_000)]\nG = asyncio.gather(*fs)",
+        "import asyncio\nawait asyncio.sleep(0)\nfs = [asyncio.Future() for _ in range(1_200_000)]\nG = asyncio.gather(*fs)",
         "G.cancel()",
         1,
     ),
@@ -3184,8 +3157,8 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     ),
     (
         Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()\nasync def w(f):\n    await f",
-        "ts = [asyncio.create_task(w(loop.create_future())) for _ in range(40_000)]\nawait asyncio.sleep(0)\nG = asyncio.gather(*ts[::-1])\nG.cancel()",
+        "import asyncio\nawait asyncio.sleep(0)\nasync def w(f):\n    await f",
+        "ts = [asyncio.create_task(w(asyncio.Future())) for _ in range(40_000)]\nawait asyncio.sleep(0)\nG = asyncio.gather(*ts[::-1])\nG.cancel()",
         1,
     ),
     // Each gather that listens to a settled future is looked up among the
@@ -3195,8 +3168,8 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     // are bounded, their sum (0.7 s) is not shorter.
     (
         Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()",
-        "G = asyncio.gather(*[asyncio.gather(loop.create_future()) for _ in range(60_000)])\nG.cancel()",
+        "import asyncio\nawait asyncio.sleep(0)",
+        "G = asyncio.gather(*[asyncio.gather(asyncio.Future()) for _ in range(60_000)])\nG.cancel()",
         1,
     ),
     // A visit reads the waiters of the future it reaches, every time it
@@ -3205,19 +3178,8 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     // 4,000 times, all in one step (0.35 s) were a visit a unit.
     (
         Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()\nf = loop.create_future()\nbad = loop.create_future()\nbad.set_exception(ValueError())\nG = asyncio.gather(*[f] * 4_000)\ngs = [asyncio.gather(f, bad) for _ in range(10_000)]\nawait asyncio.sleep(0)\nn = sum(g.done() for g in gs)",
+        "import asyncio\nawait asyncio.sleep(0)\nf = asyncio.Future()\nbad = asyncio.Future()\nbad.set_exception(ValueError())\nG = asyncio.gather(*[f] * 4_000)\ngs = [asyncio.gather(f, bad) for _ in range(10_000)]\nawait asyncio.sleep(0)\nn = sum(g.done() for g in gs)",
         "G.cancel()",
-        1,
-    ),
-    // A task that must raise the cancel itself hands the message to the
-    // gathers that wait on it, one read of its waiters at every visit
-    // (`Vm::set_must_cancel`): a task with 20,000 done callbacks under a
-    // gather that names it 20,000 times was one step 787 to 836 ms past
-    // the deadline with a task's visit a unit [M, shipped].
-    (
-        Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nasync def w():\n    await asyncio.sleep(1000)\ndef cb(f):\n    pass",
-        "t = asyncio.create_task(w())\nfor _ in range(20_000):\n    t.add_done_callback(cb)\nG = asyncio.gather(*[t] * 20_000)\nG.cancel('m')\nawait asyncio.sleep(0)",
         1,
     ),
     // The scheduler's own cancel, for a task that blocks with a cancel
@@ -3225,31 +3187,8 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     // 1.2M futures it was one step of 91 to 104 ms [M, shipped, 4a3b195].
     (
         Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()\nfs = [loop.create_future() for _ in range(1_200_000)]\nG = asyncio.gather(*fs)\nasync def w():\n    me.cancel()\n    await G",
+        "import asyncio\nawait asyncio.sleep(0)\nfs = [asyncio.Future() for _ in range(1_200_000)]\nG = asyncio.gather(*fs)\nasync def w():\n    me.cancel()\n    await G",
         "me = asyncio.create_task(w())\nawait asyncio.sleep(0)",
-        1,
-    ),
-    // The async generators `asyncio.run` closes when it ends, 256 at a
-    // time. Closed by one `gather`, 200,000 abandoned ones were one step 61
-    // to 98 ms past the deadline (the gather starting their tasks), and
-    // 400,000 ended the run with `MemoryError` [M, reviewer and here,
-    // release builds].
-    (
-        Row::Bounded,
-        "import asyncio\nasync def gen():\n    try:\n        yield 1\n        yield 2\n    finally:\n        pass\nasync def main():\n    for _ in range(200_000):\n        async for x in gen():\n            break",
-        "asyncio.run(main())",
-        1,
-    ),
-    // The same with 1,600,000: the two native walks of the tracked list
-    // (`track_asyncgen`'s prune each time its length reaches a power of
-    // two, `take_asyncgens` at the run's end) visit every tracked
-    // generator in one step: 52 to 67 ms past the deadline in 4 of 4 runs,
-    // and 50 to 51 ms at 800,000 in 2 of 4 [M, shipped codegen], so the
-    // row is `Open` (CHANGELOG, Known issues).
-    (
-        Row::Open,
-        "import asyncio\nasync def gen():\n    try:\n        yield 1\n        yield 2\n    finally:\n        pass\nasync def main():\n    for _ in range(1_600_000):\n        async for x in gen():\n            break",
-        "asyncio.run(main())",
         1,
     ),
     // The scheduler's own steps over its blocked tasks and tracked
@@ -3268,14 +3207,14 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     ),
     (
         Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()",
-        "f = loop.create_future()\ngs = [asyncio.gather(f) for _ in range(30_000)]\nf.set_result(1)\nawait asyncio.sleep(0)",
+        "import asyncio\nawait asyncio.sleep(0)",
+        "f = asyncio.Future()\ngs = [asyncio.gather(f) for _ in range(30_000)]\nf.set_result(1)\nawait asyncio.sleep(0)",
         1,
     ),
     (
         Row::Bounded,
-        "import asyncio\nawait asyncio.sleep(0)\nloop = asyncio.get_running_loop()",
-        "G = asyncio.gather(*[loop.create_future() for _ in range(40_000)])\ntry:\n    await G\nexcept RuntimeError:\n    pass",
+        "import asyncio\nawait asyncio.sleep(0)",
+        "G = asyncio.gather(*[asyncio.Future() for _ in range(40_000)])\ntry:\n    await G\nexcept RuntimeError:\n    pass",
         1,
     ),
     // One item of a guest-sized tuple, read without copying the tuple: an

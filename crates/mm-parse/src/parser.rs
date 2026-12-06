@@ -1239,7 +1239,15 @@ impl<'s, 'a> Parser<'s, 'a> {
         let body = self.block("'for' statement", line)?;
         let orelse = self.else_block()?;
         let pos = self.span(start);
-        let kind = StmtKind::For(target, iter, body, orelse, is_async);
+        if is_async {
+            let m = self.unsupported("async for", pos, MARK);
+            out.push(Stmt {
+                kind: StmtKind::Expr(m),
+                pos,
+            });
+            return Ok(());
+        }
+        let kind = StmtKind::For(target, iter, body, orelse);
         out.push(Stmt { kind, pos });
         Ok(())
     }
@@ -1345,12 +1353,19 @@ impl<'s, 'a> Parser<'s, 'a> {
             return Err(self.err_at("expected 'except' or 'finally' block", s, e));
         }
         let pos = self.span(start);
+        if star == Some(true) {
+            let m = self.unsupported("except*", pos, MARK);
+            out.push(Stmt {
+                kind: StmtKind::Expr(m),
+                pos,
+            });
+            return Ok(());
+        }
         let kind = StmtKind::Try {
             body,
             handlers,
             orelse,
             finalbody,
-            star: star == Some(true),
         };
         out.push(Stmt { kind, pos });
         Ok(())
@@ -2779,21 +2794,20 @@ impl<'s, 'a> Parser<'s, 'a> {
     fn comprehensions(&mut self) -> R<Vec<Comprehension>> {
         let mut gens = Vec::new();
         while matches!(self.cur(), T::For | T::Async) {
+            let cs = self.start();
             let is_async = self.eat(T::Async);
             self.expect(T::For)?;
-            let target = self.target_list()?;
+            let mut target = self.target_list()?;
             self.expect(T::In)?;
             let iter = self.disjunction()?;
             let mut ifs = Vec::new();
             while self.eat(T::If) {
                 ifs.push(self.disjunction()?);
             }
-            gens.push(Comprehension {
-                target,
-                iter,
-                ifs,
-                is_async,
-            });
+            if is_async {
+                target = self.unsupported("async comprehensions", self.span(cs), MARK);
+            }
+            gens.push(Comprehension { target, iter, ifs });
         }
         Ok(gens)
     }

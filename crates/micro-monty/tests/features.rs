@@ -46,11 +46,6 @@ def finish(c):
         c.send(None)
     except StopIteration as e:
         return e.value
-async def agen():
-    yield 1
-    yield 2
-async def collect():
-    return [v async for v in agen()]
 class CM:
     async def __aenter__(self):
         return 'in'
@@ -63,11 +58,11 @@ c = double(5)
 c.close()
 f = fetch(4)
 r = repr(f)
-[finish(double(4)), finish(collect()), finish(inside()), await f, await double(await fetch(3)), r]
+[finish(double(4)), finish(inside()), await f, await double(await fetch(3)), r]
 ";
     assert_eq!(
         run_to_end(&engine, &mut s, src),
-        "[8, [1, 2], 'in', 40, 60, '<Future pending>']"
+        "[8, 'in', 40, 60, '<Future pending>']"
     );
 }
 

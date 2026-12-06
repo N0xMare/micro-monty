@@ -69,10 +69,8 @@ print(re.search('é', 'café'), re.search('€x', 'a€x'), re.findall('ü', 'ü
 print('-- gen_repr')
 def g():
     yield 1
-async def ag():
-    yield 1
 r = repr(g())
-print(r.startswith('<generator object g at 0x'), repr(ag()).startswith('<async_generator object ag at 0x'))
+print(r.startswith('<generator object g at 0x'))
 def outer():
     def inner():
         yield
@@ -113,13 +111,3 @@ show(repr({}.keys()))
 show(repr(zip()))
 show(repr(enumerate([])))
 show(repr(reversed([])))
-
-print('-- aio_deadlock')
-import asyncio
-async def main():
-    f = asyncio.get_running_loop().create_future()
-    try:
-        await asyncio.wait_for(f, 0.01)
-    except TimeoutError:
-        print('timeout')
-asyncio.run(main())

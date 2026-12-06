@@ -269,7 +269,7 @@ pub(crate) const STEPS: [StepSpec; 23] = [
     step("str_pct", 5, 6),
     step("fold", 3, 7),
     step("dv_in", 2, 3),
-    step("cancel", 4, 6),
+    step("cancel", 4, 5),
     step("strptime", 3, 2),
 ];
 

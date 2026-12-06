@@ -156,7 +156,7 @@ fn finally_warnings(
                 }
                 finally_warnings(e, in_fin, loop_in_fin, d, out);
             }
-            StmtKind::While(_, b, e) | StmtKind::For(_, _, b, e, _) => {
+            StmtKind::While(_, b, e) | StmtKind::For(_, _, b, e) => {
                 finally_warnings(b, in_fin, in_fin, d, out);
                 finally_warnings(e, in_fin, loop_in_fin, d, out);
             }
@@ -198,8 +198,6 @@ enum FBlock<'a> {
         old: u8,
         handlers: usize,
         name: Option<&'a str>,
-        /// An `except*` handler: no `break`, `continue` or `return` leaves it.
-        star: bool,
     },
     With {
         exit: u8,
@@ -209,10 +207,9 @@ enum FBlock<'a> {
     },
 }
 
-/// A comprehension clause's loop: head and exit labels, the clause, for
-/// `async for` its `StopAsyncIteration` handler, and the register of an
-/// inner clause's iterator.
-type CompLoop<'a> = (Label, Label, &'a Comprehension, Option<Label>, Option<u8>);
+/// A comprehension clause's loop: head and exit labels, the clause, and the
+/// register of an inner clause's iterator.
+type CompLoop<'a> = (Label, Label, &'a Comprehension, Option<u8>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
@@ -1159,17 +1156,9 @@ impl<'a> Compiler<'a> {
                 self.bind(brk);
                 Ok(())
             }
-            StmtKind::For(target, iter, body, orelse, is_async) => {
+            StmtKind::For(target, iter, body, orelse) => {
                 let (top, els, brk) = (self.label(), self.label(), self.label());
-                let mut end_async = None;
-                if *is_async {
-                    self.async_ok("'async for' outside async function", s.pos)?;
-                    self.expr(iter)?;
-                    self.at(iter);
-                    self.emit(op::GET_AITER);
-                    let it = self.spill()?;
-                    end_async = Some(self.anext_step(it, top, s.pos));
-                } else if let Some((f, args)) = range_call(iter) {
+                if let Some((f, args)) = range_call(iter) {
                     // `for _ in range(...)`: counters in registers when
                     // `range` is the builtin and the arguments are ints,
                     // otherwise the generic call and iterator below. The
@@ -1229,10 +1218,6 @@ impl<'a> Compiler<'a> {
                 self.u().bound.truncate(saved);
                 self.at(iter);
                 self.jump(op::JUMP_LOOP, top);
-                if let Some(h) = end_async {
-                    self.bind(h);
-                    self.emit(op::END_ASYNC_FOR);
-                }
                 self.bind(els);
                 self.block(orelse)?;
                 self.bind(brk);
@@ -1253,7 +1238,6 @@ impl<'a> Compiler<'a> {
                     };
                     return Err(CompileError::syntax(msg.to_string(), s.pos));
                 };
-                self.star_exit(i + 1, s.pos)?;
                 self.at_pos(s.pos);
                 self.unwind(i + 1, s.pos)?;
                 if let FBlock::Loop { brk, cont } = self.ur().fblocks[i] {
@@ -1274,22 +1258,6 @@ impl<'a> Compiler<'a> {
                         s.pos,
                     ));
                 }
-                if value.is_some() && self.ur().code.is_coroutine && self.ur().code.is_generator {
-                    return Err(CompileError::syntax(
-                        "'return' with value in async generator".to_string(),
-                        s.pos,
-                    ));
-                }
-                // CPython reports it at a literal value (whose load is the
-                // only instruction), else at the statement; a negative
-                // number is a folded `-x`, not a literal.
-                let at = match value.as_ref().map(|v| (v, &v.kind)) {
-                    Some((_, ExprKind::Const(Const::Int(i)))) if *i < 0 => s.pos,
-                    Some((_, ExprKind::Const(Const::Float(f)))) if f.is_sign_negative() => s.pos,
-                    Some((v, ExprKind::Const(_))) => v.pos,
-                    _ => s.pos,
-                };
-                self.star_exit(0, at)?;
                 if let Some(v) = value {
                     self.expr(v)?;
                 } else {
@@ -1370,10 +1338,9 @@ impl<'a> Compiler<'a> {
                 handlers,
                 orelse,
                 finalbody,
-                star,
             } => {
                 self.u().block_depth += 1;
-                self.try_stmt(body, handlers, orelse, finalbody, *star)?;
+                self.try_stmt(body, handlers, orelse, finalbody)?;
                 self.u().block_depth -= 1;
                 Ok(())
             }
@@ -1533,22 +1500,6 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    /// `break`, `continue` and `return` may not leave an `except*` handler
-    /// (the fblocks above `keep`).
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn star_exit(&self, keep: usize, pos: Pos) -> R<()> {
-        if self.ur().fblocks[keep..]
-            .iter()
-            .any(|b| matches!(b, FBlock::Handler { star: true, .. }))
-        {
-            return Err(CompileError::syntax(
-                "'break', 'continue' and 'return' cannot appear in an except* block".to_string(),
-                pos,
-            ));
-        }
-        Ok(())
-    }
-
     #[cfg_attr(mm_shipped, optimize(size))]
     fn try_stmt(
         &mut self,
@@ -1556,10 +1507,9 @@ impl<'a> Compiler<'a> {
         handlers: &'a [Handler],
         orelse: &'a [Stmt],
         finalbody: &'a [Stmt],
-        star: bool,
     ) -> R<()> {
         if finalbody.is_empty() {
-            return self.try_except(body, handlers, orelse, star);
+            return self.try_except(body, handlers, orelse);
         }
         let fin = self.label();
         let end = self.label();
@@ -1572,7 +1522,7 @@ impl<'a> Compiler<'a> {
         if handlers.is_empty() {
             self.block(body)?;
         } else {
-            self.try_except(body, handlers, orelse, star)?;
+            self.try_except(body, handlers, orelse)?;
         }
         self.u().fblocks.pop();
         self.pop_handler();
@@ -1591,7 +1541,6 @@ impl<'a> Compiler<'a> {
             old,
             handlers: depth,
             name: None,
-            star: false,
         });
         self.block(finalbody)?;
         self.u().fblocks.pop();
@@ -1613,11 +1562,7 @@ impl<'a> Compiler<'a> {
         body: &'a [Stmt],
         handlers: &'a [Handler],
         orelse: &'a [Stmt],
-        star: bool,
     ) -> R<()> {
-        if star {
-            return self.try_star(body, handlers, orelse);
-        }
         let h = self.label();
         let end = self.label();
         let depth = self.ur().handlers.len();
@@ -1669,7 +1614,6 @@ impl<'a> Compiler<'a> {
                 old,
                 handlers: depth,
                 name: hd.name.as_deref(),
-                star: false,
             });
             self.block(&hd.body)?;
             self.u().fblocks.pop();
@@ -1701,115 +1645,6 @@ impl<'a> Compiler<'a> {
         self.emit(op::RERAISE);
         self.pop_handler();
         self.bind(cleanup);
-        self.emit_r(op::POP_EXC, old);
-        self.emit(op::RERAISE);
-        self.release(m);
-        self.bind(end);
-        Ok(())
-    }
-
-    /// `try ... except*` as CPython 3.14 compiles it: a state list
-    /// `[orig, rest, raised...]`; each clause takes the matching part of
-    /// the rest (`EXC_STAR` 0, the prelude's `_star_match`) and runs with
-    /// it as the handled exception, collecting what it raises; at the end
-    /// `EXC_STAR` 1 (`_star_prep`) gives what to re-raise, as is.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn try_star(&mut self, body: &'a [Stmt], handlers: &'a [Handler], orelse: &'a [Stmt]) -> R<()> {
-        let h = self.label();
-        let end = self.label();
-        let depth = self.ur().handlers.len();
-        self.push_handler(h);
-        self.block(body)?;
-        self.pop_handler();
-        self.block(orelse)?;
-        self.jump(op::JUMP, end);
-
-        self.bind(h);
-        let m = self.mark();
-        let old = self.slots(3)?;
-        let (state, spare) = (old + 1, old + 2);
-        let cleanup = self.label();
-        if let Some(first) = handlers.first() {
-            self.at_pos(first.pos);
-        }
-        self.emit_r(op::PUSH_EXC, old);
-        self.emit_r(op::STAR, spare);
-        self.push_handler(cleanup);
-        // `[orig, rest]`, the rest being all of it at first.
-        self.emit_ru(op::BUILD_LIST, state, 0);
-        self.emit_r(op::STAR, state);
-        self.emit_r(op::LDAR, spare);
-        self.emit_r(op::LIST_APPEND, state);
-        self.emit_r(op::LIST_APPEND, state);
-        for hd in handlers {
-            let next = self.label();
-            // CPython attributes the match to the whole clause.
-            let mut span = hd.pos;
-            if let Some(last) = hd.body.last() {
-                span.end_line = last.pos.end_line;
-                span.end_col = last.pos.end_col;
-            }
-            if let Some(t) = &hd.typ {
-                self.expr(t)?;
-            }
-            self.at_pos(span);
-            self.emit_rb(op::EXC_STAR, state, 0);
-            // `None` is no match (a group may be falsy).
-            self.emit_r(op::STAR, spare);
-            self.emit(op::LDA_NONE);
-            self.emit_r(op::TEST_IS, spare);
-            self.jump(op::JUMP_IF_TRUE, next);
-            self.emit_r(op::LDAR, spare);
-            // The match is the handled exception from here on.
-            self.emit_r(op::PUSH_EXC, spare);
-            let unbind = self.label();
-            if let Some(n) = &hd.name {
-                self.store_name(n)?;
-            }
-            self.push_handler(unbind);
-            self.u().fblocks.push(FBlock::Handler {
-                old,
-                handlers: depth,
-                name: hd.name.as_deref(),
-                star: true,
-            });
-            self.block(&hd.body)?;
-            self.u().fblocks.pop();
-            self.pop_handler();
-            if let Some(n) = &hd.name {
-                self.emit(op::LDA_NONE);
-                self.store_name(n)?;
-                self.delete_name(n)?;
-            }
-            self.jump(op::JUMP, next);
-            // What the clause raises joins the state list.
-            self.bind(unbind);
-            if let Some(n) = &hd.name {
-                self.emit_r(op::STAR, spare);
-                self.emit(op::LDA_NONE);
-                self.store_name(n)?;
-                self.delete_name(n)?;
-                self.emit_r(op::LDAR, spare);
-            }
-            self.emit_r(op::LIST_APPEND, state);
-            self.bind(next);
-        }
-        self.emit_rb(op::EXC_STAR, state, 1);
-        let quiet = self.label();
-        self.emit_r(op::STAR, spare);
-        self.emit(op::LDA_NONE);
-        self.emit_r(op::TEST_IS, spare);
-        self.jump(op::JUMP_IF_TRUE, quiet);
-        self.emit_r(op::LDAR, spare);
-        self.emit(op::RERAISE);
-        self.bind(quiet);
-        self.pop_handler();
-        self.emit_r(op::POP_EXC, old);
-        self.jump(op::JUMP, end);
-        self.bind(cleanup);
-        // Its range begins before the store to the state list.
-        self.set(state, state);
-        self.unset(state);
         self.emit_r(op::POP_EXC, old);
         self.emit(op::RERAISE);
         self.release(m);
@@ -2434,7 +2269,7 @@ impl<'a> Compiler<'a> {
         let qual = self.qualname(name);
         self.begin_unit(scope, name, &qual, f.pos.line, false)?;
         self.u().code.is_coroutine = f.is_async;
-        self.u().code.is_generator = self.st.scopes[scope].generator;
+        self.u().code.is_generator = !f.is_async && self.st.scopes[scope].generator;
         if let Some(first) = f.body.first()
             && let StmtKind::Expr(e) = &first.kind
             && let ExprKind::Const(Const::Str(doc)) = &e.kind
@@ -2675,6 +2510,9 @@ impl<'a> Compiler<'a> {
                 self.store_name(n)
             }
             ExprKind::Yield(v) => {
+                if self.ur().code.is_coroutine {
+                    return Err(CompileError::unsupported("async generators", e.pos));
+                }
                 match v {
                     Some(v) => self.expr(v)?,
                     None => self.emit(op::LDA_NONE),
@@ -3303,11 +3141,7 @@ impl<'a> Compiler<'a> {
         let result = self.slots(1)?;
         self.expr(&first.iter)?;
         self.at(&first.iter);
-        self.emit(if first.is_async {
-            op::GET_AITER
-        } else {
-            op::GET_ITER
-        });
+        self.emit(op::GET_ITER);
         let it0 = self.spill()?;
         self.at(e);
         let build = match kind {
@@ -3317,7 +3151,7 @@ impl<'a> Compiler<'a> {
         };
         self.emit_ru(build, result, 0);
         self.emit_r(op::STAR, result);
-        self.comp_loops(scope, gens, it0, result, kind, e.pos)?;
+        self.comp_loops(scope, gens, it0, result, kind)?;
         self.emit_r(op::LDAR, result);
         Ok(())
     }
@@ -3332,7 +3166,6 @@ impl<'a> Compiler<'a> {
         it0: u8,
         result: u8,
         kind: CompKind<'a>,
-        pos: Pos,
     ) -> R<()> {
         let sc = &self.st.scopes[scope];
         let mut vars = Vec::new();
@@ -3359,7 +3192,7 @@ impl<'a> Compiler<'a> {
         self.u().block_depth += 1;
         let mut tops = Vec::new();
         for (k, g) in gens.iter().enumerate() {
-            tops.push(self.comp_head(k, g, it0, pos)?);
+            tops.push(self.comp_head(k, g, it0)?);
         }
         match kind {
             CompKind::List(elt) => {
@@ -3396,36 +3229,23 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    /// One `[async] for ... in ... if ...` clause of a comprehension, `k`
-    /// in order (the first one's iterator is ready in `it0`): the loop
-    /// head, the target and the filters.
+    /// One `for ... in ... if ...` clause of a comprehension, `k` in order
+    /// (the first one's iterator is ready in `it0`): the loop head, the
+    /// target and the filters.
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn comp_head(&mut self, k: usize, g: &'a Comprehension, it0: u8, pos: Pos) -> R<CompLoop<'a>> {
+    fn comp_head(&mut self, k: usize, g: &'a Comprehension, it0: u8) -> R<CompLoop<'a>> {
         let it = if k == 0 {
             it0
         } else {
             self.expr(&g.iter)?;
             self.at(&g.iter);
-            self.emit(if g.is_async {
-                op::GET_AITER
-            } else {
-                op::GET_ITER
-            });
+            self.emit(op::GET_ITER);
             self.spill()?
         };
         let (top, end) = (self.label(), self.label());
-        let handler = if g.is_async {
-            self.async_ok(
-                "asynchronous comprehension outside of an asynchronous function",
-                pos,
-            )?;
-            Some(self.anext_step(it, top, pos))
-        } else {
-            self.bind_top(top);
-            self.at(&g.iter);
-            self.jump_r(op::FOR_ITER, it, end);
-            None
-        };
+        self.bind_top(top);
+        self.at(&g.iter);
+        self.jump_r(op::FOR_ITER, it, end);
         self.store(&g.target)?;
         self.bind_targets(&g.target);
         for cond in &g.ifs {
@@ -3435,19 +3255,15 @@ impl<'a> Compiler<'a> {
             self.jump(op::JUMP_LOOP, top);
             self.bind(skip);
         }
-        Ok((top, end, g, handler, (k > 0).then_some(it)))
+        Ok((top, end, g, (k > 0).then_some(it)))
     }
 
     /// The loop ends of [`Self::comp_head`]'s clauses, innermost first.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn comp_tails(&mut self, tops: Vec<CompLoop<'a>>) {
-        for (top, end, g, handler, it) in tops.into_iter().rev() {
+        for (top, end, g, it) in tops.into_iter().rev() {
             self.at(&g.iter);
             self.jump(op::JUMP_LOOP, top);
-            if let Some(h) = handler {
-                self.bind(h);
-                self.emit(op::END_ASYNC_FOR);
-            }
             self.bind(end);
             // An inner clause's iterator is spent until the clause runs
             // again, which stores a new one.
@@ -3457,23 +3273,8 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// An `async for` step at loop head `top` over the async iterator in
-    /// `it`: `acc = await it.__anext__()`, under a handler (returned) that
-    /// ends the loop on `StopAsyncIteration`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn anext_step(&mut self, it: u8, top: Label, pos: Pos) -> Label {
-        let h = self.label();
-        self.bind_top(top);
-        self.push_handler(h);
-        self.at_pos(pos);
-        self.emit_r(op::ANEXT, it);
-        self.emit(op::AWAIT);
-        self.pop_handler();
-        h
-    }
-
-    /// `async for`, `async with` and async comprehensions need an async
-    /// function (or module code, as top-level `await` in cells).
+    /// `async with` needs an async function (or module code, as top-level
+    /// `await` in cells).
     #[cfg_attr(mm_shipped, optimize(size))]
     fn async_ok(&self, msg: &str, pos: Pos) -> R<()> {
         let u = self.ur();
@@ -3489,7 +3290,9 @@ impl<'a> Compiler<'a> {
         let Some(scope) = self.st.scope_of(symtable::expr_key(e)) else {
             return Err(too_many("this generator expression (no scope)"));
         };
-        let pos = e.pos;
+        if self.st.scopes[scope].coroutine {
+            return Err(CompileError::unsupported("async generators", e.pos));
+        }
         let Some(first) = gens.first() else {
             return Err(CompileError::syntax("empty generator".to_string(), e.pos));
         };
@@ -3505,12 +3308,11 @@ impl<'a> Compiler<'a> {
         };
         let it0 = self.ur().reg(scope, ".0").unwrap_or(0);
         self.u().code.is_generator = true;
-        self.u().code.is_coroutine = self.st.scopes[scope].coroutine;
         // The generator's own variables are its locals; run the loops directly.
         self.u().block_depth += 1;
         let mut tops = Vec::new();
         for (k, g) in gens.iter().enumerate() {
-            tops.push(self.comp_head(k, g, it0, pos)?);
+            tops.push(self.comp_head(k, g, it0)?);
         }
         self.expr(elt)?;
         self.at(elt);
@@ -3527,11 +3329,7 @@ impl<'a> Compiler<'a> {
         // The call site: iter(first.iter), then call the new function with it.
         self.expr(&first.iter)?;
         self.at(&first.iter);
-        self.emit(if first.is_async {
-            op::GET_AITER
-        } else {
-            op::GET_ITER
-        });
+        self.emit(op::GET_ITER);
         self.emit_r(op::STAR, base + 2);
         // As in `class_def`: the closure temp dies at MAKE_FUNCTION.
         let mf = self.mark();
