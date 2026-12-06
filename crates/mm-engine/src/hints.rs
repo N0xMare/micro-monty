@@ -75,6 +75,7 @@ impl HintGroup {
         HintGroup::OsHooks,
     ];
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn row(self) -> (&'static str, &'static str, &'static str) {
         let line = GROUPS_BLOB.split('\n').nth(self as usize).unwrap_or("");
         let (key, rest) = line.split_once('\0').unwrap_or(("", ""));

@@ -201,6 +201,7 @@ impl StdModule {
     /// them on first use), charged all the same, and takes a cached
     /// module either way; without it, a cached module without its
     /// instructions is decoded again, and offered in its place.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn decode(
         &self,
         i: usize,
@@ -243,6 +244,7 @@ impl StdModule {
         not(feature = "host-bundle"),
         expect(clippy::unnecessary_wraps, reason = "fallible with host-bundle")
     )]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn packed(
         &self,
         cache: Option<&dyn ModuleCache>,
@@ -1786,6 +1788,7 @@ impl Vm {
     /// in place of this one's so a kept VM never forms a reference cycle with
     /// the cache that stores it.
     #[must_use]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn fork_idle<const WITH_SOURCES: bool>(
         &self,
         module_cache: Option<Arc<dyn ModuleCache>>,
@@ -2711,6 +2714,7 @@ impl Vm {
     /// hooks sit outside the dispatch loop's arms, which stay unchanged.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn oom_retry_op(&mut self, a: Value, inplace: bool) {
         // A native handing the operation to its prelude twin (`slow`)
         // raised nothing: `exc` is stale.
@@ -2971,6 +2975,7 @@ impl Vm {
     /// the call for ever instead of raising.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn oom_retry_expansion(&mut self, st: &State, pc: usize) -> Raised {
         if st.ci != self.exec.tramp
             && !self.oom_retry_if(true, (u64::from(st.ci) << 32) | pc as u64)
@@ -4526,6 +4531,7 @@ impl Vm {
     /// items into the registers from `r`: the starred part is copied slot
     /// to slot, with no native copy of the items. False for anything else.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn unpack_ex_slots(
         &mut self,
         v: Value,

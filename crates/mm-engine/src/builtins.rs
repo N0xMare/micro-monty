@@ -22,6 +22,7 @@ pub type NativeFn = fn(&mut Vm, CallArgs) -> Result<Value, Raised>;
 pub const VAR: u8 = u8::MAX;
 
 /// Placeholder for a cold native implemented in `mm-natives`.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn cold_unlinked(vm: &mut Vm, _: CallArgs) -> Result<Value, Raised> {
     Err(vm.err(T::SystemError, "unlinked cold native"))
 }
@@ -2516,6 +2517,7 @@ impl Vm {
 
     /// `enumerate_vectorcall` validates shapes, not individual named slots.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn check_enumerate_keywords(
         &mut self,
         npos: u32,

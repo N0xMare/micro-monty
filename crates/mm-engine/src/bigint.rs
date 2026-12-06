@@ -599,6 +599,7 @@ impl Big {
     }
 
     /// `self + o`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn add(&self, o: &Big) -> Big {
         if self.neg == o.neg {
             return Big::from_mag(self.neg, mag_add(&self.mag, &o.mag));
@@ -623,6 +624,7 @@ impl Big {
 
     /// Truncating division: `(q, r)` with `self = q*o + r`, `r` taking
     /// `self`'s sign. `o` must be non-zero.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn divmod_trunc(&self, o: &Big) -> (Big, Big) {
         let (q, r) = mag_divmod(&self.mag, &o.mag);
         (
@@ -643,6 +645,7 @@ impl Big {
     }
 
     /// `self ** e`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn pow(&self, mut e: u64) -> Big {
         let mut acc = Big::from_i64(1);
         let mut base = self.clone();
@@ -680,6 +683,7 @@ impl Big {
     }
 
     /// The modular inverse of `self` modulo `m > 0`, if it exists.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn modinv(&self, m: &Big) -> Option<Big> {
         let (mut r0, mut r1) = (m.clone(), self.divmod_floor(m).1);
         let (mut t0, mut t1) = (Big::zero(), Big::from_i64(1));
@@ -766,6 +770,7 @@ impl Big {
         v
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn from_twos(mut v: Vec<u32>) -> Big {
         let neg = v.last().is_some_and(|x| x >> 31 == 1);
         if neg {
@@ -780,6 +785,7 @@ impl Big {
     }
 
     /// Bitwise `&`, `|` or `^` (`op` is `b'&'`, `b'|'`, `b'^'`).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn bitop(&self, o: &Big, op: u8) -> Big {
         let len = self.mag.len().max(o.mag.len()) + 1;
         let (a, b) = (self.twos(len), o.twos(len));
@@ -796,6 +802,7 @@ impl Big {
     }
 
     /// `~self`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn not(&self) -> Big {
         self.neg().sub(&Big::from_i64(1))
     }
@@ -947,6 +954,7 @@ impl Big {
 
     /// Two's-complement bytes, little-endian, exactly `len` long; `None` if
     /// the value does not fit (or is negative and `!signed`).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn to_bytes_le(&self, len: usize, signed: bool) -> Option<Vec<u8>> {
         if self.neg && !signed {
             return None;
@@ -969,6 +977,7 @@ impl Big {
     }
 
     /// From little-endian bytes, as two's complement if `signed`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn from_bytes_le(b: &[u8], signed: bool) -> Big {
         // Whole limbs as fixed-size reads, the tail apart: a slice copy
         // of a run-time length is a `memcpy` call per limb.
@@ -993,6 +1002,7 @@ impl Big {
     }
 
     /// Floor square root of a non-negative value (Newton's method).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn isqrt(&self) -> Big {
         if self.is_zero() {
             return Big::zero();

@@ -42,6 +42,7 @@ pub const WORK_MAX: u64 = 45_000_000;
 /// (82 ms for two 2^20-bit operands [M], 76 estimated).
 #[inline(never)]
 #[doc(hidden)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub fn mul_ns(la: u64, lb: u64) -> u64 {
     let (a, b) = (la.max(lb), la.min(lb));
     let steps = if b < 40 {
@@ -70,6 +71,7 @@ pub fn mul_ns(la: u64, lb: u64) -> u64 {
 /// [M], 60 estimated).
 #[inline(never)]
 #[doc(hidden)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub fn div_ns(la: u64, lb: u64) -> u64 {
     if lb <= 4 {
         return la.saturating_mul(4);
@@ -92,6 +94,7 @@ pub(crate) fn div_units(la: u64, lb: u64) -> u64 {
 /// then each step of two such values (134 ms for two 2^16-bit ones [M]).
 #[inline(never)]
 #[doc(hidden)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub fn gcd_ns(la: u64, lb: u64) -> u64 {
     let (x, y) = (la.max(lb), la.min(lb));
     if y == 0 {
@@ -104,6 +107,7 @@ pub fn gcd_ns(la: u64, lb: u64) -> u64 {
 /// its squarings and multiplications (47 ms for `3 ** 661562` [M], 59
 /// estimated).
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 fn pow_ns(abits: u64, mut e: u64) -> u64 {
     let (mut acc, mut base, mut ns) = (1u64, abits, 0u64);
     while e > 0 {
@@ -126,6 +130,7 @@ fn pow_ns(abits: u64, mut e: u64) -> u64 {
 /// and 4096-bit operands, exponent all ones: 30 and 151 ms [M], 27 and 173
 /// estimated).
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 fn modpow_ns(la: u64, ml: u64, e: &Big) -> u64 {
     let step = |x: u64, y: u64| mul_ns(x, y).saturating_add(div_ns(x + y, ml));
     let bits = e.bit_length();
@@ -154,6 +159,7 @@ fn modpow_ns(la: u64, ml: u64, e: &Big) -> u64 {
 /// estimated).
 #[inline(never)]
 #[doc(hidden)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub fn isqrt_ns(l: u64) -> u64 {
     let steps = u64::from(64 - (l * 32).leading_zeros()) + 2;
     steps.saturating_mul(div_ns(l, l / 2 + 1))
@@ -164,6 +170,7 @@ pub fn isqrt_ns(l: u64) -> u64 {
 /// (168 estimated) [M]. Smaller values cost more a limb squared, so the
 /// estimate holds the largest one allowed (about 41,000 digits) to 38 ms.
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 fn decimal_ns(l: u64) -> u64 {
     l.saturating_mul(l).saturating_mul(5) / 2
 }
@@ -172,6 +179,7 @@ fn decimal_ns(l: u64) -> u64 {
 /// it starts (`Vm::fuel_short`); cheaper ones overdraft, by at most this.
 const STOP_MIN: u64 = 1 << 16;
 
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn digits_error_text(limit: usize) -> String {
     format!(
         "Exceeds the limit ({limit} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"
@@ -304,6 +312,7 @@ impl Vm {
 
     /// The value of any int or bool as a `Big`.
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn big_of(&self, v: Value) -> Option<Big> {
         if let Some(i) = v.as_int() {
             return Some(Big::from_i64(i));
@@ -558,6 +567,7 @@ impl Vm {
     /// call of the step it starts ([`Vm::costly`]).
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn native_short(&mut self, n: &crate::builtins::Native, a: &CallArgs) -> bool {
         let arg = |vm: &Vm, i: u32| {
             if i < a.n {
@@ -679,6 +689,7 @@ impl Vm {
     }
 
     /// Parks before an operation costing `cost` (see [`Vm::fuel_short`]).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cost_short(&mut self, cost: u64) -> bool {
         let Some(fuel) = self.limits.fuel else {
             return false;
@@ -716,6 +727,7 @@ impl Vm {
 
     /// The fuel `big_binop`/`big_pow` charge for `a <op> b` (0 for other
     /// operands, and for results too large to build, which fail at once).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn op_cost(&self, op: BinOp, a: Value, b: Value) -> u64 {
         if !Vm::is_intlike(a) || !Vm::is_intlike(b) {
             return 0;
@@ -811,6 +823,7 @@ impl Vm {
     }
 
     /// `a <op> b` for ints of any size.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn big_binop(&mut self, op: BinOp, a: &Big, b: &Big) -> Result<Value, Raised> {
         let (la, lb) = (a.mag.len() as u64, b.mag.len() as u64);
         let r = match op {
@@ -896,6 +909,7 @@ impl Vm {
     /// `divmod(a, b)` for ints of any size, `b` nonzero: one division for
     /// both, charged as `//` and `%` are.
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn big_divmod(&mut self, a: &Big, b: &Big) -> Result<Value, Raised> {
         let (la, lb) = (a.mag.len() as u64, b.mag.len() as u64);
         self.big_work(BinOp::FloorDiv, la, lb)?;
@@ -908,6 +922,7 @@ impl Vm {
 
     /// The `big_pow` path for nonnegative powers that fit `i128`.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn int128_pow(&mut self, x: i128, y: i128) -> Option<Result<Value, Raised>> {
         if y < 0 {
             return None;
@@ -929,6 +944,7 @@ impl Vm {
         Some(self.new_int128(r))
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn big_pow(&mut self, a: &Big, b: &Big) -> Result<Value, Raised> {
         if b.neg {
             // As float `**`: both convert first, then the zero check.
@@ -954,6 +970,7 @@ impl Vm {
         self.new_big(&a.pow(e))
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn charge_big_pow(&mut self, abits: u64, e: u64) -> Result<(), Raised> {
         let bits = abits.saturating_mul(e);
         self.big_room(bits)?;
@@ -965,6 +982,7 @@ impl Vm {
 
     /// `pow(a, e, m)` for ints.
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn big_modpow(&mut self, a: &Big, e: &Big, m: &Big) -> Result<Value, Raised> {
         if m.is_zero() {
             return Err(self.err(T::ValueError, "pow() 3rd argument cannot be 0"));
@@ -1016,6 +1034,7 @@ impl Vm {
     }
 
     /// Correctly rounded `a / b` (`b != 0`).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn big_truediv(&mut self, a: &Big, b: &Big) -> Result<f64, Raised> {
         const EXACT: u64 = 53;
         if a.bit_length() <= EXACT && b.bit_length() <= EXACT {
@@ -1115,6 +1134,7 @@ impl Vm {
 
     /// Decimal text of `b`, with CPython's limit (4300 digits unless
     /// `sys.set_int_max_str_digits` changed it).
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn big_decimal(&mut self, b: &Big) -> Result<String, Raised> {
         let limit = self.str_digits_limit();
         // Bits above which the text surely has more digits than the limit
@@ -1183,6 +1203,7 @@ impl Vm {
     /// Exact comparison of int `a` with float `f`; `nan`, the infinities
     /// and an int past every finite float are decided without a copy.
     #[allow(clippy::option_option, reason = "not an int vs unordered")]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_cmp_float(&self, a: Value, f: f64) -> Option<Option<Ordering>> {
         if !f.is_finite() {
             if !Vm::is_intlike(a) {
@@ -1244,6 +1265,7 @@ fn mag_cmp_le(x: &[u8], y: &[u8]) -> (Ordering, usize) {
 }
 
 /// Exact comparison of an int with a float.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn big_cmp_float(b: &Big, f: f64) -> Option<Ordering> {
     if f.is_nan() {
         return None;
@@ -1275,6 +1297,7 @@ pub(crate) fn big_cmp_float(b: &Big, f: f64) -> Option<Ordering> {
 // Out of line: LLVM inlines it into each of its callers otherwise.
 #[inline(never)]
 #[doc(hidden)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub fn ldexp(x: f64, e: i64) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
@@ -1630,6 +1653,7 @@ impl Vm {
     /// to 200 chars (`%.200R`). A long str's repr is rendered from its
     /// first [`SHOWN`] bytes, the quotes found in all of it (`quotes`,
     /// [`SQ`] and [`DQ`]) choosing its quote.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_invalid(&mut self, v: Value, base: u64, quotes: u8) -> Raised {
         let mut shown = String::new();
         let (data, is_str) = self.number_text(v);
@@ -1665,6 +1689,7 @@ impl Vm {
 
     /// Searches a long invalid `int()` text for quotes from `*at`, a step's
     /// worth; whether it is done.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_quotes(&mut self, v: Value, sc: &mut IntScan, at: &mut usize) -> bool {
         let (text, _) = self.number_text(v);
         let end = text.len().min(at.saturating_add(QUOTE_STEP));
@@ -1681,6 +1706,7 @@ impl Vm {
         done
     }
 
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_digits_error(&mut self, limit: usize, n: u64) -> Raised {
         let msg = format!(
             "Exceeds the limit ({limit} digits) for integer string conversion: value has {n} digits; use sys.set_int_max_str_digits() to increase the limit"
@@ -1691,6 +1717,7 @@ impl Vm {
     /// `int(s, base)` for str or bytes-like `s` (base 0 or 2..=36): its
     /// first step, the rest in `_steps` (`nstep::op::NUM_TEXT`) when the
     /// text or its conversion is long.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn int_from_text(&mut self, v: Value, base: u32) -> Result<Value, Raised> {
         let mut sc = IntScan::new(base);
         let mut at = 0;
@@ -1708,6 +1735,7 @@ impl Vm {
     /// The text is read: its error, its value, or (long digits) the
     /// conversion's first step to come, in `state` (a new one if `NONE`);
     /// `at` where a search for quotes ([`QUOTES`]) goes on.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn int_scanned(
         &mut self,
         v: Value,

@@ -216,6 +216,7 @@ pub fn prelude_programs() -> Option<Vec<Program>> {
 /// unpacked without them is not offered to the cache but kept in
 /// `deferred` for the next unit. Without it, a cached program without its
 /// instructions is decoded again, and offered in its place.
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn unit_program(
     unit: [u16; 2],
     cache: Option<&dyn ModuleCache>,
@@ -309,6 +310,7 @@ fn unit(name: &str) -> Option<&'static [u16; 5]> {
 
 /// Compile-time unit index for a native module recipe.
 #[allow(clippy::cast_possible_truncation, reason = "checked unit table bound")]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) const fn unit_index(name: &str) -> Option<u16> {
     assert!(UNITS.len() <= u16::MAX as usize);
     let text = NAMES.as_bytes();
@@ -417,6 +419,7 @@ impl Vm {
 
     /// Builds the unit named `name` (interned, not yet bound) and binds it
     /// in the prelude globals; `None` if no unit has that name.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn prelude_unit(&mut self, name: Value) -> Result<Option<Value>, Raised> {
         let Some(&[_, chunk, at, len, kind]) = unit(self.str_ref_hot(name)) else {
             // The asyncio types (docs/spec.md §8.5) and lazy index natives.

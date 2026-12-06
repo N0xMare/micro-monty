@@ -1237,6 +1237,7 @@ impl Vm {
     /// unwinding can then queue callbacks without a fallible allocation.
     /// Restore uses exact capacities so a same-budget image still fits.
     #[cold]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn reserve_scheduler(
         &mut self,
         tasks: usize,
@@ -1297,6 +1298,7 @@ impl Vm {
 
     /// Ends the cell that completed or raised: reports what it never
     /// awaited, then drops its frames, tasks and futures.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn finish_cell(&mut self) {
         self.warn_unawaited();
         self.end_cell();
@@ -1554,6 +1556,7 @@ impl Vm {
     /// CPython's `RuntimeError` for task `h` awaiting itself, with the
     /// task's repr as micro-monty prints it (no `coro=`); a name longer
     /// than 200 bytes is cut, as the text is built outside the arena.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn await_self_error(&mut self, h: Value) -> Value {
         #[cfg(feature = "asyncio")]
         let name = self.task_name(h).map_or_else(
@@ -2780,6 +2783,7 @@ impl Vm {
     /// safepoint after each step with the trampoline's state (every task
     /// is suspended): `None` once it has ended, to go on scheduling, or a
     /// park. The safepoints run no tick, so they charge nothing.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_resume(&mut self) -> Option<Next> {
         use crate::nstep::Step;
         let state = self.sched.cancelling;
@@ -2898,6 +2902,7 @@ impl Vm {
     /// else runs between the passes or their steps, and the second pass's
     /// settles change no task's waiter and no pending gather's children, so
     /// both walk the same tree.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_walk(&mut self, w: &mut CancelWalk, budget: &mut u64) -> Result<Walked, Raised> {
         let limit = self.limits.recursion_limit as usize;
         while let Some(&f) = w.frames.last() {
@@ -2979,6 +2984,7 @@ impl Vm {
     /// What pending awaitable `c` passes a cancel to: a task what it waits
     /// on now (`_fut_waiter`: nothing while it runs or before it starts), a
     /// gather its children.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_below(&self, c: Value) -> Option<Value> {
         match c.obj_kind().map(u16::from) {
             Some(ty::TASK) => {
@@ -3043,6 +3049,7 @@ impl Vm {
     /// The second pass's act on `c` (`pending` as it was reached;
     /// `passes_on`: a task whose waiter is in the tree): whether it took
     /// the cancel.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_act(&mut self, c: Value, pending: bool, passes_on: bool, msg: Value) -> bool {
         match c.obj_kind().map(u16::from) {
             Some(ty::TASK) if pending => {
@@ -3107,6 +3114,7 @@ impl Vm {
     /// gather the frame under it visited last, its children read from it.
     /// `None` for anything a cancel did not write (a forged or stale
     /// image).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn cancel_load(&self, state: Value, sched: bool) -> Option<CancelWalk> {
         let ([root, msg, frames, owner], [_, act, deepest, n, kind]) =
             self.nstate_get::<4, 5>(crate::nstep::op::CANCEL, state)?;
@@ -3177,6 +3185,7 @@ impl Vm {
     }
 
     /// Task `h` raises `CancelledError(msg)` at its next step.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn set_must_cancel(&mut self, h: Value, msg: Value) {
         self.set_raw_of(h, aw::MUST_CANCEL, 1);
         if let Some(r) = h.as_obj() {

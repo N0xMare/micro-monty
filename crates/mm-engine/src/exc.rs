@@ -45,6 +45,7 @@ const CASE_COST: usize = 1;
 
 #[cold]
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 fn sub_cost(a: char, b: char) -> usize {
     if a == b {
         0
@@ -58,6 +59,7 @@ fn sub_cost(a: char, b: char) -> usize {
 /// CPython's `levenshtein_distance` (Python/suggestions.c).
 #[cold]
 #[inline(never)]
+#[cfg_attr(mm_shipped, optimize(size))]
 fn levenshtein(a: &str, b: &str, max_cost: usize) -> usize {
     if a == b {
         return 0;
@@ -111,6 +113,7 @@ fn levenshtein(a: &str, b: &str, max_cost: usize) -> usize {
 #[cold]
 #[inline(never)]
 #[doc(hidden)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub fn suggest<'a>(candidates: &[&'a str], wrong: &str) -> Option<&'a str> {
     if candidates.len() > MAX_CANDIDATES {
         return None;
@@ -143,6 +146,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn not_integer(&mut self, v: Value) -> Raised {
         let msg = format!(
             "'{}' object cannot be interpreted as an integer",
@@ -154,6 +158,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn no_len(&mut self, v: Value) -> Raised {
         let msg = format!("object of type '{}' has no len()", self.type_name(v));
         self.err(T::TypeError, &msg)
@@ -161,6 +166,7 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn not_iterable(&mut self, v: Value) -> Raised {
         let msg = format!("'{}' object is not iterable", self.type_name(v));
         self.err(T::TypeError, &msg)
@@ -168,6 +174,7 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn not_iterator(&mut self, v: Value) -> Raised {
         let msg = format!("'{}' object is not an iterator", self.type_name(v));
         self.err(T::TypeError, &msg)
@@ -253,6 +260,7 @@ impl Vm {
     /// `attach_context` is inlined into `Vm::unwind`.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn raise_no_memory(&mut self, ci: u32, pc: u32, refused: u64) -> bool {
         let room = refused != 0 && refused <= self.heap.memory_limit();
         self.guest_collection(crate::vm::GuestGc::Refused(room));
@@ -331,6 +339,7 @@ impl Vm {
 
     /// Sets a pre-rendered hint suffix string on the pending exception.
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn set_hint_suffix(&mut self, hint: &str) {
         let e = self.exec.exc;
         if e != self.exec.memory_error
@@ -347,6 +356,7 @@ impl Vm {
     /// suggestion is computed by [`Vm::hint_of`] only if the report is
     /// rendered, as CPython's traceback does, so a caught error costs
     /// nothing.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn set_hint_pending(
         &mut self,
         kind: i64,
@@ -403,6 +413,7 @@ impl Vm {
 
     /// An `ImportError`'s `name`, `path`, `name_from` or `msg` when its
     /// instance dict has none: `msg` is the one argument, the rest `None`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn import_attr(&self, e: Value, attr: &str) -> Value {
         let args = self.vslot(e, exc_slot::ARGS);
         if attr == "msg" && self.tuple_len(args) == 1 {
@@ -442,6 +453,7 @@ impl Vm {
     /// constructor reads them from `(msg, (filename, lineno, offset, text[,
     /// end_lineno, end_offset]))`; an assigned value comes first.
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn syntax_attr(&self, e: Value, attr: &str) -> Value {
         if let Some(k) = self.find_interned(attr)
             && let Some(v) = self.inst_get(e, k)
@@ -518,6 +530,7 @@ impl Vm {
     /// Whether `e` is a `UnicodeDecodeError` (`Some(true)`) or a
     /// `UnicodeEncodeError` (`Some(false)`), or a subclass of one.
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn unicode_decode(&self, e: Value) -> Option<bool> {
         match self.class_base_t(self.vslot(e, exc_slot::TYPE)) {
             T::UnicodeDecodeError => Some(true),
@@ -533,6 +546,7 @@ impl Vm {
     /// value can be set to.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn exc_str_plain(&self, e: Value) -> bool {
         // A builtin exception's type slot is its type object; a user
         // class's is not one.
@@ -560,6 +574,7 @@ impl Vm {
     /// `UNDEFINED` where none was set or it was deleted (CPython's `NULL`),
     /// an int for `start` and `end` (0 until set).
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn unicode_raw(&self, e: Value, i: usize) -> Value {
         let t = self.vslot(e, HINT);
         if t.is_obj_kind(ty::TUPLE as u8) {
@@ -573,6 +588,7 @@ impl Vm {
 
     /// Field `i` of [`UNICODE_ATTRS`] of a Unicode error, as read: `None`
     /// where none is set.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn unicode_field(&self, e: Value, i: usize) -> Value {
         match self.unicode_raw(e, i) {
             Value::UNDEFINED => Value::NONE,
@@ -656,6 +672,7 @@ impl Vm {
     /// or extends without a `__str__` of its own, else `None`: its `str()`
     /// may run Python code or be another exception's, which may lead back
     /// here, so the prelude's `_str` takes it.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn unicode_text(&self, e: Value, i: usize) -> Option<Value> {
         match self.unicode_raw(e, i) {
             Value::UNDEFINED => Some(Value::UNDEFINED),
@@ -767,6 +784,7 @@ impl Vm {
     }
 
     /// `encoding` or `reason` as [`Vm::unicode_text`] gave it, into `s`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn unicode_push(&mut self, s: &mut NativeText, v: Value) -> Result<(), Raised> {
         if v == Value::UNDEFINED {
             s.push(self, "<NULL>")

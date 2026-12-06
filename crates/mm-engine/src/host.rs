@@ -139,6 +139,7 @@ pub enum HostValue {
 impl HostValue {
     /// Owned buffers after cloning, whose capacities equal their lengths.
     /// Check depth before the derived Clone can recurse on the Rust stack.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn clone_bytes(&self, depth: u32, max_depth: &mut u32) -> Option<u64> {
         if matches!(
             self,
@@ -668,6 +669,7 @@ pub struct RegisteredHostModule {
 
 /// Exact owned bytes and max `HostValue` nesting depth of a cloned
 /// [`RegisteredHostModule`], matching `snapshot::read_host_module`.
+#[cfg_attr(mm_shipped, optimize(size))]
 fn sig_bytes(f: &HostSignature, max_depth: &mut u32) -> Option<u64> {
     let mut bytes =
         (f.name.len() + f.returns.len() + f.doc.len() + f.params.len() * size_of::<HostParam>())
@@ -681,6 +683,7 @@ fn sig_bytes(f: &HostSignature, max_depth: &mut u32) -> Option<u64> {
     Some(bytes)
 }
 
+#[cfg_attr(mm_shipped, optimize(size))]
 fn host_module_bytes(m: &HostModule) -> Option<(u64, u32)> {
     let mut max_depth = 0;
     let mut bytes = (size_of::<RegisteredHostModule>()
@@ -911,6 +914,7 @@ impl Vm {
     /// subclass with native `__new__` (`REC_NEW`) and field properties
     /// (`HOST_FIELD`), plus the three shared prelude helpers (`__repr__`,
     /// `__setattr__`, `__delattr__`).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn build_host_class(
         &mut self,
         module: &str,
@@ -978,6 +982,7 @@ impl Vm {
 
     /// Builds a host exception class (`HostModule::exceptions`) directly as a
     /// subclass of `e.base` with `tool = None` and `data = None`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn build_host_exception(&mut self, module: &str, e: &HostException) -> Result<Value, Raised> {
         let name = self.intern(&e.name)?;
         let ns = self.new_dict()?;
@@ -1435,6 +1440,7 @@ impl Vm {
     }
 
     /// Whether `v` is what alternative `a` of a binding's check accepts.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn host_check(&mut self, v: Value, a: Value) -> bool {
         let is = |t: T| self.instance_of(v, self.type_obj(t));
         match a.as_int() {
@@ -1457,12 +1463,14 @@ impl Vm {
     /// `Vm::call_value`, which inlines the binder, is as it was without the
     /// class lookup.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn host_class_check(&mut self, v: Value, a: Value) -> bool {
         self.host_class_of(a).is_none_or(|c| self.instance_of(v, c))
     }
 
     /// [`Vm::check_class`] through `host_classes`, which keeps the answer
     /// until the next define.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn host_class_of(&mut self, a: Value) -> Option<Value> {
         if let Some(&(_, c)) = self.host.host_classes.iter().find(|&&(k, _)| k == a) {
             return (c != Value::NONE).then_some(c);
@@ -1477,6 +1485,7 @@ impl Vm {
 
     /// The host class a check's alternative `a` names now: its key's, or
     /// the first of its keys' defined as a class.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn check_class(&self, a: Value) -> Option<Value> {
         // Interned keys: looked up by value, without hashing a copy.
         let defs =
@@ -1578,6 +1587,7 @@ impl Vm {
     /// `RecursionError` or `ValueError` (the byte budget); a lenient one
     /// puts an [`Unconverted`] in place, and containers stop at the first
     /// one that is not [`Unconverted::Opaque`].
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn host_value(
         &mut self,
         v: Value,
@@ -2561,6 +2571,7 @@ impl Vm {
 
     /// `__doc__` of host function or method `f`, read directly from its
     /// module definition without rendering a stub.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn hostfn_doc(&self, f: Value) -> Option<String> {
         let call = self.str_ref(self.vslot(f, hostfn_slot::CALL_NAME));
         let (m, attr) = self.host_owner(call)?;
@@ -2590,6 +2601,7 @@ impl Vm {
 /// `_mm.host_field(index, self)`: field property getter for a host class
 /// (`Vm::build_host_class`), bound to the field's index via `ty::BOUND`.
 /// Reads the backing tuple directly (matching `tuple.__getitem__(self, i)`).
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn host_field(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let idx = vm.arg_o(&a, 0);
     let obj = vm.arg_o(&a, 1);

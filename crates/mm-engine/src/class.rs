@@ -653,6 +653,7 @@ impl Vm {
     /// base's own method hides a later user class's. One pass over the MRO:
     /// a class dict's dunder keys, or a builtin type's native methods.
     /// Returns the number of MRO entries read.
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn compute_flags(&mut self, c: Value) -> u64 {
         let mut decided = 0u128;
         let mut flags = 0;
@@ -720,6 +721,7 @@ impl Vm {
     /// quadratic in a deep hierarchy). The base's flags must be current.
     /// Returns the number of MRO entries read.
     #[inline(never)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn refresh_flags(&mut self, c: Value) -> u64 {
         let bases = self.vslot(c, cls::BASES);
         let p = self.vslot(bases, 0);
@@ -835,6 +837,7 @@ impl Vm {
 
     /// The C3 linearization of a class with these bases (CPython's error
     /// for an inconsistent one).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn c3(&mut self, bases: &[Value]) -> Result<Option<Vec<Value>>, Raised> {
         if let [b] = bases {
             // One base: merging its MRO with `[b]` leaves the MRO as is.
@@ -920,6 +923,7 @@ impl Vm {
     /// `__init_subclass__` are the caller's (they run Python code).
     /// `UNDEFINED` when the C3 merge is too long for one native step (the
     /// bases checked): the caller hands it to the prelude's `_class_big`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn new_class(
         &mut self,
         name: Value,
@@ -953,6 +957,7 @@ impl Vm {
 
     /// CPython's error for a base that cannot be one (the duplicate check
     /// is the caller's).
+    #[cfg_attr(mm_shipped, optimize(size))]
     fn check_base(&mut self, b: Value) -> Result<(), Raised> {
         if !Vm::is_type(b) {
             let msg = format!(
@@ -999,6 +1004,7 @@ impl Vm {
     /// The class of checked `base_list` (not empty) and MRO `mro_rest`
     /// (without the class itself).
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn class_with_mro(
         &mut self,
         name: Value,
@@ -1176,6 +1182,7 @@ impl Vm {
     /// Does creating class `c` need Python code (`__set_name__` on a
     /// namespace value, a Python `__init_subclass__` in a base, or class
     /// keywords)?
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn class_needs_finish(&mut self, c: Value, kwargs: Value) -> Result<bool, Raised> {
         if kwargs != Value::NONE && self.dict_len(kwargs) > 0 {
             return Ok(true);
@@ -1229,6 +1236,7 @@ impl Vm {
     }
 
     /// [`Vm::build_class`] once the bases are resolved.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn build_resolved(
         &mut self,
         name: Value,
@@ -1308,6 +1316,7 @@ impl Vm {
     /// The rest of [`Vm::build_resolved`] once class `c` is made: its
     /// metaclass, `__class__` cell, `__set_name__` and `__init_subclass__`.
     #[doc(hidden)]
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub fn class_made(
         &mut self,
         c: Value,
@@ -2359,6 +2368,7 @@ impl Vm {
     }
 
     /// `object.__delattr__`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn generic_delattr(&mut self, obj: Value, name: Value) -> Result<(), Raised> {
         let c = self.class_of(obj);
         let d = self.class_lookup(c, name);
@@ -2574,6 +2584,7 @@ impl Vm {
     }
 
     /// `type(name, bases, dict)`.
+    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn type_new(
         &mut self,
         name: Value,
