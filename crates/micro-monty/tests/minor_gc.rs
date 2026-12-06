@@ -423,3 +423,23 @@ fn release_setup_done_minor_gc_bench() {
     assert!(worst_sealed < Duration::from_millis(50));
     assert!(s_sealed_plain.gc_minor_runs() > 0);
 }
+
+#[test]
+fn growing_heap_past_seal_threshold_does_not_fire_premature_major_gc() {
+    // Regression test for steps.rs row #117 (`ys = copy.deepcopy(xs)`): when
+    // auto-sealing runs below `min_live` and the heap then grows past
+    // `can_minor_gc()`, `should_collect` must not fire an 8 MiB premature
+    // major GC that pushes a near-limit deepcopy into `MemoryError`.
+    let engine = Engine::new(EngineConfig::default());
+    let mut s = Session::new(&engine).expect("session");
+    run_ok(
+        &mut s,
+        &engine,
+        "import copy\nold = [[i] for i in range(1_000_000)]\nxs = [[i, (i,)] for i in range(600_000)]",
+    );
+    run_ok(
+        &mut s,
+        &engine,
+        "ys = copy.deepcopy(xs)\nassert len(ys) == 600_000",
+    );
+}

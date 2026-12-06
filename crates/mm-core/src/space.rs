@@ -1569,6 +1569,12 @@ impl<S: Store> Space<S> {
                         s.used = live;
                         if (all_setup || live * 2 >= s.cap()) && seal_bit(&mut self.sealed, idx) {
                             sealed_now = true;
+                        } else {
+                            // Sealing declined after `walk_sealed` (fill fell
+                            // below 50% or bitmap growth OOM'd): list the free
+                            // holes so an unsealed segment never leaks them.
+                            let _ =
+                                walk(&mut self.lists, s, m, idx, is_bump, &mut Sweep::default());
                         }
                     } else {
                         s.used = walk(&mut self.lists, s, m, idx, is_bump, &mut out);

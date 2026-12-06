@@ -1272,13 +1272,15 @@ impl Heap {
         if since * 100 > base * u128::from(self.config.gc_ratio_percent) {
             return true;
         }
-        // When a large setup heap (>= `min_live / 2`) is sealed, collect young
-        // garbage every `min_live / 4` (8 MiB) so minor GC stays fast and
-        // avoids accumulating enough young bytes to force a major GC.
+        // When a large setup heap (>= `min_live / 2`) is sealed and eligible
+        // for minor GC, collect young garbage every `min_live / 4` (8 MiB) so
+        // minor GC stays fast without firing premature major collections when
+        // `can_minor_gc()` is false.
         if self.has_sealed()
             && self.inc.slice != 0
             && self.live_now() >= self.inc.min_live / 2
             && self.stats.allocated_since_gc >= self.inc.min_live / 4
+            && self.can_minor_gc()
         {
             return true;
         }
