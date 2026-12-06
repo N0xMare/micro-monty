@@ -874,3 +874,47 @@ fn template_fork_idle_matches_checked_restore() {
     s_cap.reset_to(&t_img).expect("reset_to from_image");
     assert_eq!(s_cap.start(&code), p_checked);
 }
+
+#[test]
+fn reset_to_cached_template_keeps_image_memory_limit_clamp() {
+    use micro_monty::Limits;
+
+    let saved_engine =
+        Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(8 << 20)));
+    let mut saved_session = Session::new(&saved_engine).expect("8 MiB session");
+    assert!(run_to_end(
+        &mut saved_session,
+        &saved_engine,
+        "x = 42",
+        "init.py"
+    ));
+    let img = saved_session.snapshot().expect("snapshot");
+
+    // Load the 8 MiB image as a template under a 64 MiB engine and `reset_to` a
+    // 64 MiB session: the native cached fork path must keep the 8 MiB clamp
+    // (matching `image::read`), never escalating to 64 MiB.
+    let big_engine =
+        Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(64 << 20)));
+    let template = SessionTemplate::from_image(&big_engine, img.clone()).expect("from_image");
+    let restored = big_engine.restore(&img).expect("checked restore");
+    assert_eq!(restored.limits().memory, 8 << 20);
+
+    let mut big_session = Session::new(&big_engine).expect("64 MiB session");
+    big_session.reset_to(&template).expect("reset_to");
+    assert_eq!(big_session.limits().memory, 8 << 20);
+
+    let alloc_12m = big_engine
+        .compile("big = 'a' * (12 << 20)\nlen(big)", "big.py")
+        .expect("compile");
+    assert!(
+        matches!(big_session.start(&alloc_12m), Progress::Error(ref err) if err.type_name == "MemoryError"),
+        "12 MiB allocation must hit the clamped 8 MiB limit"
+    );
+
+    // Tightening further via a 4 MiB session must clamp down to 4 MiB.
+    let tight_engine =
+        Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(4 << 20)));
+    let mut tight_session = Session::new(&tight_engine).expect("4 MiB session");
+    tight_session.reset_to(&template).expect("reset_to 4 MiB");
+    assert_eq!(tight_session.limits().memory, 4 << 20);
+}

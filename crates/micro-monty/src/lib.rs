@@ -21,7 +21,7 @@ pub use image::{SNAPSHOT_FORMAT, image_build_id};
 pub use render::{TextCut, head_tail};
 pub use state::{STATE_FORMAT, StateError, StateExport, StatePolicy};
 #[doc(hidden)]
-pub use wire::WireResumeErr;
+pub use wire::{ReserveErr, WireResumeErr};
 
 pub use mm_engine::{
     CallStatus, Entropy, HintGroup, HostArgs, HostError, HostErrorKind, HostValue, MAX_HOST_DEPTH,
@@ -835,6 +835,7 @@ impl std::error::Error for SnapshotError {}
 #[cfg(not(target_family = "wasm"))]
 struct TemplateVm {
     vm: Vm,
+    saved_memory_limit: u64,
     returns_last_expr: bool,
     want_value: bool,
     text_limit: usize,
@@ -904,6 +905,7 @@ impl SessionTemplate {
         if session.phase() != Phase::Idle {
             return Err(SnapshotError::Busy);
         }
+        session.clear_reserved();
         // After `setup_done` the heap is collected already: once is enough.
         // Guarded, as every engine step of a session is: a poisoned
         // session is not collected.
@@ -925,8 +927,10 @@ impl SessionTemplate {
                 // Detach the engine's module cache so `SessionTemplate`
                 // never forms a reference cycle with `ModuleCache`.
                 img.vm.set_module_cache(None);
+                let saved_memory_limit = img.vm.heap.memory_limit();
                 Arc::new(std::sync::Mutex::new(TemplateVm {
                     vm: img.vm,
+                    saved_memory_limit,
                     returns_last_expr: img.returns_last_expr,
                     want_value: img.want_value,
                     text_limit: img.text_limit,
@@ -971,8 +975,10 @@ impl SessionTemplate {
             })?;
             if img.stop.is_empty() {
                 img.vm.set_module_cache(None);
+                let saved_memory_limit = img.vm.heap.memory_limit();
                 Some(Arc::new(std::sync::Mutex::new(TemplateVm {
                     vm: img.vm,
+                    saved_memory_limit,
                     returns_last_expr: img.returns_last_expr,
                     want_value: img.want_value,
                     text_limit: img.text_limit,
@@ -2128,6 +2134,7 @@ impl Session {
         name: Option<&str>,
         file: Option<&str>,
     ) -> Result<(), PyException> {
+        self.clear_reserved();
         self.since = Since::More;
         self.vm
             .set_module_dunders(name, file)
@@ -2176,6 +2183,7 @@ impl Session {
     ///
     /// A `MemoryError` if the heap is full.
     pub fn set_hint(&mut self, group: HintGroup, text: Option<&str>) -> Result<(), PyException> {
+        self.clear_reserved();
         self.before_defines();
         self.vm.set_hint(group, text).map_err(|_| self.exception())
     }
@@ -2820,6 +2828,7 @@ impl Session {
     /// session is then unchanged: its stopped cell, globals, host
     /// definitions and function ids stay as they were.
     pub fn reset(&mut self) -> Result<(), PyException> {
+        self.clear_reserved();
         if self.since != Since::More && self.poisoned.is_none() {
             return Ok(());
         }
@@ -2918,17 +2927,19 @@ impl Session {
         }
         #[cfg(not(target_family = "wasm"))]
         let mut vm = if let Some(cached) = &template.cached
+            && limits.memory <= template.engine.config.limits.memory
             && limits.recursion_depth <= template.engine.config.limits.recursion_depth
             && let Some(forked) = contain(|| {
                 let tv = cached
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if tv.vm.heap.total_charged_bytes() > limits.memory {
+                let effective = tv.saved_memory_limit.min(limits.memory);
+                if tv.vm.heap.total_charged_bytes() > effective {
                     return Ok(None);
                 }
                 let mut vm = tv.vm.fork_idle::<true>(None);
                 drop(tv);
-                vm.heap.set_memory_limit(limits.memory);
+                vm.heap.set_memory_limit(effective);
                 vm.cap_recursion(limits.recursion_depth);
                 Ok(Some(vm))
             })
@@ -3213,17 +3224,23 @@ impl Session {
         }
     }
 
+    /// Charges `bytes` of kept stop state to the session's memory limit.
+    #[inline(never)]
+    pub(crate) fn charge_stop_bytes(&mut self, bytes: usize) {
+        self.stop_charge = self.vm.heap.reserve_scratch(bytes).ok();
+        if self.stop_charge.is_none() {
+            // Refused, the stop is kept uncharged: nothing is raised for it.
+            self.vm.heap.take_refused();
+        }
+    }
+
     /// Charges `self.stop` to the session's memory limit, trimming excess capacity
     /// past [`STOP_SLACK`].
     pub(crate) fn charge_stop(&mut self) {
         if self.stop.capacity() - self.stop.len() > STOP_SLACK {
             self.stop.shrink_to_fit();
         }
-        self.stop_charge = self.vm.heap.reserve_scratch(self.stop.len()).ok();
-        if self.stop_charge.is_none() {
-            // Refused, the stop is kept uncharged: nothing is raised for it.
-            self.vm.heap.take_refused();
-        }
+        self.charge_stop_bytes(self.stop.len());
     }
 
     /// Reports stop `p`, keeping a copy for [`Session::pending`], charged

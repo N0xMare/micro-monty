@@ -294,7 +294,7 @@ export class Runtime {
 			);
 		}
 		const buildId = new Instance({ module, buildId: new Uint8Array(32), key: "" }, this.config).buildId();
-		if (buildId.length !== 32) throw new MmError("abi", "mm_build_id is not 32 bytes");
+		if (buildId.length !== 32) throw new MmError("abi", "OP_BUILD_ID is not 32 bytes");
 		const key = hex(buildId);
 		this.guests = this.guests.filter((g) => g.key !== key);
 		this.guests.push({ module, buildId, key });
@@ -436,7 +436,7 @@ class Instance {
 	/** Live sessions by id. */
 	readonly sessions = new Map<number, Session>();
 	templates = 0;
-	/** The session `mm_session_new`/`mm_session_restore` is creating, before its id is known. */
+	/** The session `op.SESSION_NEW`/`op.SESSION_RESTORE` is creating, before its id is known. */
 	creating: Session | undefined;
 	/** Non-zero `parkSignal` value observed by `park_poll` during the current `start`/`resume`. */
 	parkSeenSig = 0;
@@ -562,28 +562,37 @@ class Instance {
 		}
 	}
 
+	/** Runs an export body while `this.busy` is already held; an exception unwound through Wasm ends the instance. */
+	private runExport<T>(f: () => T): T {
+		if (this.dead !== undefined) throw new MmError("trap", this.dead);
+		try {
+			return f();
+		} catch (e) {
+			this.dead = "an export threw";
+			this.sessions.clear();
+			this.changed?.(this);
+			try {
+				this.dead = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+			} catch {
+				// Even a thrown object without a usable string ends the instance.
+			}
+			throw new MmError("trap", this.dead);
+		}
+	}
+
 	/** Runs just an export; an exception unwound through Wasm ends the instance. */
 	call<T>(f: () => T): T {
-		return this.prepare(() => {
-			try {
-				return f();
-			} catch (e) {
-				this.dead = "an export threw";
-				this.sessions.clear();
-				this.changed?.(this);
-				try {
-					this.dead = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
-				} catch {
-					// Even a thrown object without a usable string ends the instance.
-				}
-				throw new MmError("trap", this.dead);
-			}
-		});
+		return this.prepare(() => this.runExport(f));
 	}
 
 	/** Dispatches one `mm_call(op, id, a, b) -> u64` export (raw unsigned `bigint`). */
 	opU64(opCode: number, id = 0, a = 0n, b = 0n): bigint {
 		return unsigned(this.call(() => this.f.mm_call(opCode as never, id as never, a as never, b as never) as bigint));
+	}
+
+	/** Dispatches `mm_call` from inside an active `prepare` block (e.g. `OP_RESERVE_*` during `putResume`). */
+	opU64WhileBusy(opCode: number, id = 0, a = 0n, b = 0n): bigint {
+		return unsigned(this.runExport(() => this.f.mm_call(opCode as never, id as never, a as never, b as never) as bigint));
 	}
 
 	/** Dispatches `mm_call` returning a `u32` status/event/phase code. */
@@ -643,8 +652,11 @@ class Instance {
 	}
 
 	buildId(): Uint8Array {
-		this.opU32(op.BUILD_ID);
-		return this.output().take(32).slice();
+		const code = this.opU32(op.BUILD_ID);
+		if (code !== status.OK) {
+			throw new MmError("abi", this.decode((r) => r.string()));
+		}
+		return this.decode((r) => r.take(32).slice());
 	}
 
 	/**
@@ -875,13 +887,14 @@ export class Session {
 	}
 
 	/** Reserves a large `string` or `Uint8Array` directly in guest linear memory, or returns `undefined` to inline. */
-	private tryReserveValue(v: string | Uint8Array): number | undefined {
+	private tryReserveValue(v: string | Uint8Array, onReserved: () => void): number | undefined {
 		if (typeof v === "string") {
 			if (v.length * 3 < RESERVE_THRESHOLD) return undefined;
 			const byteLen = utf8ByteLength(v);
 			if (byteLen < RESERVE_THRESHOLD) return undefined;
-			const res = this.opU64(op.RESERVE_STR, BigInt(byteLen));
+			const res = this.inst.opU64WhileBusy(op.RESERVE_STR, this.sid, BigInt(byteLen));
 			if (res === U64_MAX) return undefined;
+			onReserved();
 			const handle = Number(res >> 32n);
 			const ptr = Number(res & 0xffffffffn);
 			const m = this.inst.mem();
@@ -896,8 +909,9 @@ export class Session {
 		}
 		if (v.length < RESERVE_THRESHOLD) return undefined;
 		const byteLen = transferLength(v.length);
-		const res = this.opU64(op.RESERVE_BYTES, BigInt(byteLen));
+		const res = this.inst.opU64WhileBusy(op.RESERVE_BYTES, this.sid, BigInt(byteLen));
 		if (res === U64_MAX) return undefined;
+		onReserved();
 		const handle = Number(res >> 32n);
 		const ptr = Number(res & 0xffffffffn);
 		const m = this.inst.mem();
@@ -971,18 +985,19 @@ export class Session {
 			return this.runStep(() => this.opU32(op.RESUME));
 		}
 		this.checkAccess();
-		this.inst.checkReady();
 		let reservedAny = false;
 		const w = new Writer();
 		try {
-			putResume(w, resume, (v) => {
-				const h = this.tryReserveValue(v);
-				if (h !== undefined) reservedAny = true;
-				return h;
+			this.inst.prepare(() => {
+				putResume(w, resume, (v) =>
+					this.tryReserveValue(v, () => {
+						reservedAny = true;
+					}),
+				);
 			});
 			this.inst.write(w.bytes());
 		} catch (e) {
-			if (reservedAny && !this.isDead) {
+			if (reservedAny && !this.disposed && !this.isDead) {
 				try {
 					this.inst.opU32(op.RELEASE_RESERVED, this.sid);
 				} catch {

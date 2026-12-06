@@ -1163,12 +1163,14 @@ impl Instance {
     /// directly into guest memory. Returns `Ok(Some(handle))` on success,
     /// `Ok(None)` if the guest refused due to session limits (caller may fall
     /// back to inline encoding so Python catches `MemoryError`), or `Err` on
-    /// trap/ABI failure.
+    /// trap/ABI failure. Sets `*used_reserve = true` immediately upon a
+    /// non-`u64::MAX` guest reply so cleanup runs even if writing memory fails.
     fn try_reserve_write(
         &mut self,
         id: u32,
         bytes: &[u8],
         is_str: bool,
+        used_reserve: &mut bool,
     ) -> Result<Option<u32>, Error> {
         let Ok(len) = u32::try_from(bytes.len()) else {
             return Ok(None);
@@ -1182,6 +1184,7 @@ impl Instance {
         if packed == u64::MAX {
             return Ok(None);
         }
+        *used_reserve = true;
         let handle = (packed >> 32) as u32;
         let ptr = (packed & 0xffff_ffff) as usize;
         if !bytes.is_empty() {
@@ -1192,9 +1195,14 @@ impl Instance {
         Ok(Some(handle))
     }
 
-    /// Reserves a `str` or `bytes` block explicitly, decoding guest error payload
-    /// on failure.
-    fn reserve_write(&mut self, id: u32, bytes: &[u8], is_str: bool) -> Result<u32, Error> {
+    /// Reserves a `str` or `bytes` block explicitly, returning `(handle, ptr)`
+    /// or decoding the guest error payload on failure.
+    fn reserve_write_at(
+        &mut self,
+        id: u32,
+        bytes: &[u8],
+        is_str: bool,
+    ) -> Result<(u32, u32), Error> {
         let len = transfer_len(bytes.len(), 0)?;
         let op_code = if is_str {
             op::RESERVE_STR
@@ -1214,13 +1222,13 @@ impl Instance {
             return Err(err.unwrap_or_else(|e| abi(e.0)));
         }
         let handle = (packed >> 32) as u32;
-        let ptr = (packed & 0xffff_ffff) as usize;
+        let ptr = (packed & 0xffff_ffff) as u32;
         if !bytes.is_empty() {
             self.memory
-                .write(&mut self.store, ptr, bytes)
+                .write(&mut self.store, ptr as usize, bytes)
                 .map_err(abi)?;
         }
-        Ok(handle)
+        Ok((handle, ptr))
     }
 
     /// Encodes `v` into `out`, automatically using `OP_RESERVE_STR` /
@@ -1239,18 +1247,16 @@ impl Instance {
         }
         match v {
             HostValue::Str(s) if s.len() >= RESERVE_THRESHOLD => {
-                let Some(h) = self.try_reserve_write(id, s.as_bytes(), true)? else {
+                let Some(h) = self.try_reserve_write(id, s.as_bytes(), true, used_reserve)? else {
                     return Ok(false);
                 };
-                *used_reserve = true;
                 put_reserved_handle(out, h);
                 Ok(true)
             }
             HostValue::Bytes(b) if b.len() >= RESERVE_THRESHOLD => {
-                let Some(h) = self.try_reserve_write(id, b, false)? else {
+                let Some(h) = self.try_reserve_write(id, b, false, used_reserve)? else {
                     return Ok(false);
                 };
-                *used_reserve = true;
                 put_reserved_handle(out, h);
                 Ok(true)
             }
@@ -1318,12 +1324,12 @@ impl Instance {
         id: u32,
         resume: &Resume,
         out: &mut Vec<u8>,
+        used_reserve: &mut bool,
     ) -> Result<(), Error> {
-        let mut used_reserve = false;
         let ok = match resume {
             Resume::Value(v) => {
                 put_u8(out, 1);
-                self.encode_value_with_reserve(id, v, out, &mut used_reserve, 0)?
+                self.encode_value_with_reserve(id, v, out, used_reserve, 0)?
             }
             Resume::Batch(items) => {
                 put_u8(out, 4);
@@ -1334,7 +1340,7 @@ impl Instance {
                     match res {
                         Ok(v) => {
                             put_bool(out, false);
-                            if !self.encode_value_with_reserve(id, v, out, &mut used_reserve, 0)? {
+                            if !self.encode_value_with_reserve(id, v, out, used_reserve, 0)? {
                                 all_ok = false;
                                 break;
                             }
@@ -1350,7 +1356,7 @@ impl Instance {
                                         id,
                                         d,
                                         out,
-                                        &mut used_reserve,
+                                        used_reserve,
                                         0,
                                     )? {
                                         all_ok = false;
@@ -1371,8 +1377,9 @@ impl Instance {
             }
         };
         if !ok {
-            if used_reserve {
+            if *used_reserve {
                 let _ = self.op_u32(op::RELEASE_RESERVED, id, 0, 0);
+                *used_reserve = false;
             }
             out.clear();
             put_resume(out, resume);
@@ -1568,8 +1575,17 @@ impl Session {
     pub fn resume(&mut self, resume: &Resume) -> Result<Progress, Error> {
         self.with(|inst, id| {
             let mut input = Vec::new();
-            inst.encode_resume_with_reserve(id, resume, &mut input)?;
-            inst.write(&input)?;
+            let mut used_reserve = false;
+            let stage = (|| {
+                inst.encode_resume_with_reserve(id, resume, &mut input, &mut used_reserve)?;
+                inst.write(&input)
+            })();
+            if let Err(e) = stage {
+                if used_reserve && inst.dead.get().is_none() {
+                    let _ = inst.op_u32(op::RELEASE_RESERVED, id, 0, 0);
+                }
+                return Err(e);
+            }
             inst.parkable(op::RESUME, id)
         })
     }
@@ -1577,13 +1593,35 @@ impl Session {
     /// Reserves a `str` staging block in the guest heap and copies `raw_utf8`
     /// into it (`OP_RESERVE_STR`), returning its handle for [`value_tag::RESERVED_HANDLE`].
     pub fn reserve_str_raw(&mut self, raw_utf8: &[u8]) -> Result<u32, Error> {
-        self.with(|inst, id| inst.reserve_write(id, raw_utf8, true))
+        self.with(|inst, id| inst.reserve_write_at(id, raw_utf8, true).map(|(h, _)| h))
+    }
+
+    /// Testing: like [`Session::reserve_str_raw`], returning `(handle, guest_ptr)`.
+    #[doc(hidden)]
+    pub fn reserve_str_raw_with_ptr(&mut self, raw_utf8: &[u8]) -> Result<(u32, u32), Error> {
+        self.with(|inst, id| inst.reserve_write_at(id, raw_utf8, true))
+    }
+
+    /// Testing: writes `bytes` directly to guest linear memory at `ptr`.
+    #[doc(hidden)]
+    pub fn write_guest_memory(&mut self, ptr: u32, bytes: &[u8]) -> Result<(), Error> {
+        self.with(|inst, _| {
+            inst.memory
+                .write(&mut inst.store, ptr as usize, bytes)
+                .map_err(abi)
+        })
+    }
+
+    /// Testing: invokes `mm_call(op_code, self.id, a, b)` directly and returns the raw `u64`.
+    #[doc(hidden)]
+    pub fn raw_call(&mut self, op_code: u32, a: u64, b: u64) -> Result<u64, Error> {
+        self.with(|inst, id| inst.op(op_code, id, a, b))
     }
 
     /// Reserves a `bytes` staging block in the guest heap and copies `data`
     /// into it (`OP_RESERVE_BYTES`), returning its handle for [`value_tag::RESERVED_HANDLE`].
     pub fn reserve_bytes(&mut self, data: &[u8]) -> Result<u32, Error> {
-        self.with(|inst, id| inst.reserve_write(id, data, false))
+        self.with(|inst, id| inst.reserve_write_at(id, data, false).map(|(h, _)| h))
     }
 
     /// Releases all unconsumed reserved staging handles (`OP_RELEASE_RESERVED`).

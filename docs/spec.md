@@ -2427,8 +2427,8 @@ timer deadlines.
   between fuel slices (deployed Workers, where deadlines never fire)
   would then wait for every collection step in a slice. With
   `Session::set_gc_yield` (off by default; `drive_async` and `hosts/js`'s
-  sliced driver turn it on, the latter through the optional
-  `mm_set_gc_yield` export) a safepoint that ran a collection step ends
+  sliced driver turn it on, the latter through `mm_call(op::SET_GC_YIELD, ...)`)
+  a safepoint that ran a collection step ends
   the slice with a `Fuel` park and fuel left, so a slice holds at most one
   collection step. Fuel charged and results are the same with it on or off
   and on native or wasm32 [M].

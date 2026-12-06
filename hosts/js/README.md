@@ -1,6 +1,6 @@
 # @micro-monty/wasm (JavaScript host)
 
-A JavaScript/TypeScript host for the `mm-wasm` v5 guest (`crates/mm-wasm-guest`),
+A JavaScript/TypeScript host for the `mm-wasm` v6 guest (`crates/mm-wasm-guest`),
 for V8 runtimes: Node, Deno, Bun, browsers, and Cloudflare Workers and Durable
 Objects (`workerd`). It follows the reference wasmtime host
 (`crates/mm-wasm-host`) call for call, and its tests run that host's scenarios
@@ -17,7 +17,7 @@ runtime-agnostic custom guest loading via `./core` + `./guest.wasm`);
 
 | File | What |
 |---|---|
-| `src/abi.ts` | The `mm-wasm` v5 codec (`crates/mm-wasm-abi`): names, codes, `valueTag`, values, options record, modules, resumes, progress and errors. Decoders refuse unknown tags. |
+| `src/abi.ts` | The `mm-wasm` v6 codec (`crates/mm-wasm-abi`): names, codes, `valueTag`, values, options record, modules, resumes, progress and errors. Decoders refuse unknown tags. |
 | `src/host.ts` | `Runtime` (loaded builds, keyed by build id) and `Session` (one instance each, or K per instance as an opt-in), mirroring `mm_wasm_host`. |
 | `src/driver.ts` | The async code-mode loop: sync-by-default async JS tools (`x = tool(...)`), opt-in `{ fn, async: true }` / `async` futures for `asyncio.gather`, fuel slices with yields and a budget. |
 | `src/core.ts` | Runtime-agnostic barrel (`@micro-monty/wasm/core`) re-exporting `host.ts` and `driver.ts` (zero `node:*` or `.wasm` imports). |
@@ -132,11 +132,14 @@ default guest under Node (the bundle guest is the same within noise) [M]:
 
 The low-level API is the reference host's: `define`, `start`, `resume`
 (`{ kind: "value" | "error" | "future" | "batch" | "continue" }`), `cancel`,
-`reset`, `setupDone`, `snapshot`, `pending`, `phase`, fuel (`setFuel`, `fuelWanted`,
-`setFuelTotal`), `setDeadline`, `requestPark`, hints, text cut, time zones,
+`reset`, `setupDone`, `snapshot`, `exportState`, `importState`, `pending`,
+`phase`, fuel (`setFuel`, `fuelWanted`, `setFuelTotal`), `setDeadline`,
+`requestPark`, `directViews` (in `sessionOptions` for opt-in zero-copy outbound
+views alongside automatic inbound staging), hints, text cut, time zones,
 call log, stubs, host modules, module dunders and the rest. Errors are
 `MmError` with `kind` `trap` (the instance is gone: restore the last image),
-`compile`, `resume`, `py`, `define`, `snapshot`, `abi` or `unknown-build`.
+`compile`, `resume`, `py`, `define`, `snapshot`, `state`, `oom`, `abi` or
+`unknown-build`.
 Invalid JavaScript argument widths or types are rejected before entering Wasm.
 Number-valued fuel inputs must be safe integers. Fuel setters also accept
 unsigned `bigint` values in range except the reserved `u64::MAX`: pass `null`

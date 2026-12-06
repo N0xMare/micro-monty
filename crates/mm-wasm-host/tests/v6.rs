@@ -17,8 +17,13 @@
 
 use std::path::PathBuf;
 
-use micro_monty::{HostModule, HostValue, Limits, Progress, Resume, StateError, StatePolicy};
-use mm_wasm_abi::{ABI_VERSION, export, put_reserved_handle, put_u8, put_u32, value_tag};
+use micro_monty::{
+    HostArgs, HostModule, HostValue, Limits, Phase, Progress, Resume, ResumeError, StateError,
+    StatePolicy, Unconverted,
+};
+use mm_wasm_abi::{
+    ABI_VERSION, export, op, put_reserved_handle, put_u8, put_u32, put_u64, status, value_tag,
+};
 use mm_wasm_host::{Error, Runtime, RuntimeConfig, SessionOptions};
 
 fn guest() -> PathBuf {
@@ -371,4 +376,179 @@ assert 'unexportable' not in globals()
         s2.import_state(b"CORRUPT"),
         Err(Error::State(StateError::Corrupt { .. }))
     ));
+}
+
+#[test]
+fn direct_views_refreshes_pointers_after_lenient_opaque_grow_bump() {
+    let rt = Runtime::new(&guest(), RuntimeConfig::default()).unwrap();
+    let mut opts = SessionOptions::new()
+        .with_limits(Limits::new().with_memory(64 << 20))
+        .with_direct_views(true);
+    opts.host_args = HostArgs {
+        max_bytes: 16 << 20,
+        max_depth: 1000,
+        lenient: true,
+    };
+
+    let mut s = rt.session(&opts).unwrap();
+    s.define(&HostModule::untyped("", &["sink"])).unwrap();
+
+    // `s_view` and `b_view` are 8 KiB each (>= 4 KiB view threshold, < 128 KiB
+    // large-object threshold), so both live in the normal byte bump segment.
+    // Encoding the lenient opaque `re.Match` objects afterward allocates 80 KiB
+    // match slices into the same byte bump segment via `match_repr_parts`,
+    // forcing `Space::grow_bump` to reallocate and move `s_view`/`b_view`
+    // mid-encoding. `refresh_views` must patch every view pointer before output.
+    let src = r#"
+import re
+s_view = 'abcdefgh' * 1024
+b_view = bytes(range(256)) * 32
+subj = 'Z' * (80 * 1024)
+matches = [re.match(r'.*', subj) for _ in range(8)]
+sink(s_view, b_view, matches)
+"#;
+    let expected_str = "abcdefgh".repeat(1024);
+    let expected_bytes: Vec<u8> = (0u8..=255).cycle().take(256 * 32).collect();
+
+    let verify = |p: &Progress| match p {
+        Progress::HostCall { name, args, .. } => {
+            assert_eq!(name, "sink");
+            assert_eq!(args.len(), 3);
+            assert_eq!(args[0], HostValue::Str(expected_str.clone()));
+            assert_eq!(args[1], HostValue::Bytes(expected_bytes.clone()));
+            match &args[2] {
+                HostValue::List(items) => {
+                    assert_eq!(items.len(), 8);
+                    for item in items {
+                        assert!(
+                            matches!(
+                                item,
+                                HostValue::Unconverted(Unconverted::Opaque { type_name, repr })
+                                    if type_name == "Match" && repr.starts_with("<re.Match object;")
+                            ),
+                            "expected opaque re.Match, got {item:?}"
+                        );
+                    }
+                }
+                other => panic!("expected list of opaque matches, got {other:?}"),
+            }
+        }
+        other => panic!("expected HostCall, got {other:?}"),
+    };
+
+    let p = s.start(src, "grow_bump_view.py").unwrap();
+    verify(&p);
+    let pend = s.pending().unwrap().expect("pending stop");
+    verify(&pend);
+
+    let img = s.snapshot(None).unwrap();
+    let mut restored = rt.restore(&img, &opts).unwrap();
+    let rpend = restored.pending().unwrap().expect("restored pending");
+    verify(&rpend);
+    assert!(matches!(
+        restored.resume(&Resume::Value(HostValue::None)).unwrap(),
+        Progress::Complete(_)
+    ));
+}
+
+#[test]
+fn reserved_str_revalidates_after_failed_resume_and_linear_memory_mutation() {
+    let rt = Runtime::new(&guest(), RuntimeConfig::default()).unwrap();
+    let opts = SessionOptions::new().with_limits(Limits::new().with_memory(32 << 20));
+    let mut s = rt.session(&opts).unwrap();
+    s.define(&HostModule::untyped("", &["fetch"])).unwrap();
+
+    // Reserving while Idle must be rejected cleanly, while high-level resume still
+    // reports ResumeError::Unexpected.
+    assert!(matches!(
+        s.reserve_str_raw(&vec![b'a'; 8192]),
+        Err(Error::Abi(ref msg)) if msg.contains("phase")
+    ));
+    assert!(matches!(
+        s.resume(&Resume::Value(HostValue::Str("x".repeat(8192)))),
+        Err(Error::Resume(ResumeError::Unexpected {
+            phase: Phase::Idle
+        }))
+    ));
+
+    // Upper-32-bit truncation and invalid bool checks on `mm_call`.
+    let bad_u32 = status::BAD_REQUEST;
+    assert_eq!(
+        s.raw_call(op::RESET_TO, 1u64 << 32, 0).unwrap(),
+        u64::from(bad_u32)
+    );
+    assert_eq!(
+        s.raw_call(op::SET_TEXT_CUT, 1u64 << 32, 0).unwrap(),
+        u64::from(bad_u32)
+    );
+    for bool_op in [op::SET_INT_BITS_TEXT, op::SET_GC_STRESS, op::SET_GC_YIELD] {
+        assert_eq!(s.raw_call(bool_op, 2, 0).unwrap(), u64::from(bad_u32));
+        assert_eq!(
+            s.raw_call(bool_op, 1u64 << 32, 0).unwrap(),
+            u64::from(bad_u32)
+        );
+    }
+
+    // Reserving while Parked must also be rejected cleanly.
+    s.set_fuel(Some(10)).unwrap();
+    assert!(matches!(
+        s.start("for i in range(1000): pass", "park.py").unwrap(),
+        Progress::Parked { .. }
+    ));
+    assert!(matches!(
+        s.reserve_bytes(&vec![1u8; 8192]),
+        Err(Error::Abi(ref msg)) if msg.contains("phase")
+    ));
+    assert!(s.cancel().unwrap());
+    s.set_fuel(None).unwrap();
+
+    // Stop at HostCall and reserve a valid UTF-8 string.
+    assert!(matches!(
+        s.start("fetch('x')", "revalidate.py").unwrap(),
+        Progress::HostCall { .. }
+    ));
+    let valid_utf8 = vec![b'a'; 8192];
+    let (handle, ptr) = s.reserve_str_raw_with_ptr(&valid_utf8).unwrap();
+
+    // 1. Trigger a failed resume due to malformed wire AFTER handle validation
+    //    (list of 2 items: valid handle, then invalid value tag 0xff).
+    let mut bad_wire = Vec::new();
+    put_u8(&mut bad_wire, 1); // Resume::Value
+    put_u8(&mut bad_wire, value_tag::LIST);
+    put_u32(&mut bad_wire, 2);
+    put_reserved_handle(&mut bad_wire, handle);
+    put_u8(&mut bad_wire, 0xff);
+    assert!(matches!(s.resume_raw(&bad_wire), Err(Error::Abi(_))));
+
+    // 2. Trigger a failed resume due to wrong phase AFTER handle validation
+    //    (Resume::Batch containing the handle while stopped at Phase::HostCall).
+    let mut wrong_phase = Vec::new();
+    put_u8(&mut wrong_phase, 4); // Resume::Batch
+    put_u32(&mut wrong_phase, 1);
+    put_u64(&mut wrong_phase, 0);
+    put_u8(&mut wrong_phase, 0); // is_err = false
+    put_reserved_handle(&mut wrong_phase, handle);
+    assert!(matches!(
+        s.resume_raw(&wrong_phase),
+        Err(Error::Resume(ResumeError::Unexpected {
+            phase: Phase::HostCall
+        }))
+    ));
+
+    // 3. Mutate the reserved linear-memory bytes to invalid UTF-8 (0xff).
+    s.write_guest_memory(ptr, &[0xff; 64]).unwrap();
+
+    // 4. Retrying resume with the same handle MUST re-validate UTF-8 and reject it!
+    let mut retry_wire = Vec::new();
+    put_u8(&mut retry_wire, 1); // Resume::Value
+    put_reserved_handle(&mut retry_wire, handle);
+    assert!(
+        matches!(s.resume_raw(&retry_wire), Err(Error::Abi(_))),
+        "mutated invalid UTF-8 reserved string must be rejected on retry"
+    );
+
+    // Release and finish cleanly to confirm session health.
+    s.release_reserved().unwrap();
+    let done = s.resume(&Resume::Value(HostValue::Int(99))).unwrap();
+    assert!(matches!(done, Progress::Complete(Some(c)) if c.repr == "99"));
 }

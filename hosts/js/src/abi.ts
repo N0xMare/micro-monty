@@ -714,7 +714,7 @@ export interface HostArgs {
 }
 
 /**
- * What `mm_session_new` and `mm_session_restore` take (`mm_wasm_abi::SessionOptions`),
+ * What `op.SESSION_NEW` and `op.SESSION_RESTORE` take (`mm_wasm_abi::SessionOptions`),
  * as an options record ({@link putOptions}). A restored session takes the limits and
  * the host-side settings from it, and the text limit, `lastExprValue` and `hostArgs`
  * from the image.

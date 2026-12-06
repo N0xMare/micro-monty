@@ -2746,8 +2746,6 @@ pub struct ReservedBuf {
     pub byte_len: usize,
     /// Whether this buffer is intended for `str` or `bytes`.
     pub kind: ReservedKind,
-    /// Validated Unicode scalar count and ASCII flag (for `Str`).
-    pub validated: Option<(u64, bool)>,
 }
 
 /// Opaque wrapper around `Conversion` so `micro-monty::wire` reuses `mm-engine`'s
@@ -3036,33 +3034,39 @@ impl Vm {
         len: usize,
         is_str: bool,
     ) -> Result<(mm_core::ByteRef, u32), Raised> {
-        let b = {
-            let res = if is_str {
-                self.heap.reserve_str_block(len)
-            } else {
-                self.heap.alloc_bytes_zeroed(len)
-            };
-            self.hx(res)
-        }?;
-        let ptr = {
-            let res = self.heap.bytes_mut(b).map(|s| s.as_ptr() as usize as u32);
-            self.hx(res)
-        }?;
-        Ok((b, ptr))
+        let saved = self.exec.exc;
+        let res = if is_str {
+            self.heap.reserve_str_block(len)
+        } else {
+            self.heap.alloc_bytes_zeroed(len)
+        }
+        .and_then(|b| {
+            let ptr = self.heap.bytes_mut(b)?.as_ptr() as usize as u32;
+            Ok((b, ptr))
+        });
+        let Ok(pair) = res else {
+            self.exec.exc = saved;
+            self.heap.take_refused();
+            return Err(Raised);
+        };
+        Ok(pair)
     }
 
     /// Promotes a reserved `str` or `bytes` staging block into a Python value in place.
     #[doc(hidden)]
     #[inline(never)]
-    pub fn promote_reserved(&mut self, buf: &ReservedBuf) -> Result<Value, Raised> {
+    pub fn promote_reserved(
+        &mut self,
+        buf: &ReservedBuf,
+        validated: Option<(u64, bool)>,
+    ) -> Result<Value, Raised> {
         if buf.byte_len >= 64 {
             self.burn_result(buf.byte_len, true);
         }
         match buf.kind {
             ReservedKind::Str => {
-                let (chars, ascii) = buf
-                    .validated
-                    .ok_or_else(|| self.err(T::ValueError, "invalid wire value"))?;
+                let (chars, ascii) =
+                    validated.ok_or_else(|| self.err(T::ValueError, "invalid wire value"))?;
                 let res = self
                     .heap
                     .finalize_reserved_str_counted(buf.block, chars, ascii);

@@ -8,12 +8,12 @@
 //! A host checks [`ABI_VERSION`] and the export list ([`export::REQUIRED`])
 //! before it runs anything, and refuses a guest of another version.
 //! micro-monty is 0.0.x with no compatibility layers: a change to the
-//! interface (an import, a signature or meaning, an export, required or
-//! optional, an option tag, ignorable or strict, a code or an encoding)
+//! interface (an import, a signature or meaning, an export, an [`op`] code,
+//! an option tag, ignorable or strict, a status/event code or an encoding)
 //! bumps [`ABI_VERSION`], with `crates/mm-wasm-host` and `hosts/js` updated
-//! in the same change. The tag classes and optional exports below describe
-//! the record format and what a host may do without; they are not a way to
-//! add to the interface without a bump.
+//! in the same change. The tag classes and ops below describe the record
+//! format and dispatch surface; they are not a way to add to the interface
+//! without a bump.
 //!
 //! - Session options travel in a tagged record ([`put_options`],
 //!   [`option`]). A tag says whether a guest that does not know it may
@@ -158,8 +158,16 @@ pub mod op {
     /// `(op_kind) -> status`: arms engine panic hook when built with `test-hooks`, else `BAD_REQUEST`.
     pub const TEST_PANIC: u32 = 35;
     /// `(s, a=byte_len) -> ((handle << 32) | ptr)` or `u64::MAX` on error (`[status, payload]` in output).
+    /// Valid only while session `s` is stopped at `Phase::HostCall` or `Phase::Waiting`.
+    /// The returned `ptr` is valid only until the next guest call (which may grow linear
+    /// memory or reallocate heap bump segments), so hosts must write the bytes immediately
+    /// before reserving another handle or calling any other op.
     pub const RESERVE_STR: u32 = 36;
     /// `(s, a=byte_len) -> ((handle << 32) | ptr)` or `u64::MAX` on error (`[status, payload]` in output).
+    /// Valid only while session `s` is stopped at `Phase::HostCall` or `Phase::Waiting`.
+    /// The returned `ptr` is valid only until the next guest call (which may grow linear
+    /// memory or reallocate heap bump segments), so hosts must write the bytes immediately
+    /// before reserving another handle or calling any other op.
     pub const RESERVE_BYTES: u32 = 37;
     /// `(s) -> status`: drops unconsumed reserved staging handles on session `s`.
     pub const RELEASE_RESERVED: u32 = 38;
@@ -177,8 +185,8 @@ pub mod import {
     pub const NOW_NS: &str = "now_ns";
     /// `(s) -> u32`: non-zero when the host has requested session `s` to park.
     /// Polled at safepoints and mid-native step boundaries; the host keeps the
-    /// request pending until `mm_start` or `mm_resume` reports
-    /// `event::PARKED` (`ParkReason::Requested`).
+    /// request pending until `mm_call(op::START, ...)` or `mm_call(op::RESUME, ...)`
+    /// reports `event::PARKED` (`ParkReason::Requested`).
     pub const PARK_POLL: &str = "park_poll";
     /// `(s) -> f64`: seconds since the Unix epoch (`time.time()`).
     pub const WALL_CLOCK: &str = "wall_clock";
@@ -212,8 +220,8 @@ pub mod section {
     pub const STDLIB: &str = "mm.stdlib";
 }
 
-/// Events: what `mm_start` and `mm_resume` return; the output holds the
-/// payload.
+/// Events: what `mm_call(op::START, ...)` and `mm_call(op::RESUME, ...)`
+/// return; the output holds the payload.
 pub mod event {
     /// `Progress::Complete`.
     pub const COMPLETE: u32 = 0;
@@ -256,7 +264,7 @@ pub mod status {
     pub const OUT_OF_MEMORY: u32 = 8;
 }
 
-/// `mm_phase` codes, as [`put_resume_error`] encodes a phase too.
+/// `mm_call(op::PHASE, ...)` codes, as [`put_resume_error`] encodes a phase too.
 pub mod phase {
     /// `Phase::Idle`.
     pub const IDLE: u32 = 0;
@@ -296,7 +304,7 @@ pub fn phase_from_code(code: u32) -> Result<Phase, Bad> {
     })
 }
 
-/// `mm_set_text_cut` codes.
+/// `mm_call(op::SET_TEXT_CUT, ...)` codes.
 pub mod text_cut {
     /// `TextCut::Head`.
     pub const HEAD: u32 = 0;
@@ -902,10 +910,10 @@ fn get_opt_value(r: &mut Reader<'_>) -> Result<Option<HostValue>, Bad> {
 
 // --------------------------------------------------------------- sessions
 
-/// What `mm_session_new` and `mm_session_restore` take, as an options
-/// record ([`put_options`]). A restored session takes the limits and the
-/// host-side settings from it, and the rest (the text limit, the last
-/// expression's value, host-call conversion) from the image.
+/// What `mm_call(op::SESSION_NEW, ...)` and `mm_call(op::SESSION_RESTORE, ...)`
+/// take, as an options record ([`put_options`]). A restored session takes the
+/// limits and the host-side settings from it, and the rest (the text limit, the
+/// last expression's value, host-call conversion) from the image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(

@@ -8,8 +8,8 @@
 use std::cell::{OnceCell, RefCell};
 
 use micro_monty::{
-    Engine, EngineConfig, Session, SessionSettings, SessionTemplate, SnapshotError, StateError,
-    Stream, TextCut, WireResumeErr, ZoneSource,
+    Engine, EngineConfig, ReserveErr, Session, SessionSettings, SessionTemplate, SnapshotError,
+    StateError, Stream, WireResumeErr, ZoneSource,
 };
 
 use crate::{
@@ -43,10 +43,30 @@ pub struct HostImports {
 /// signals out-of-memory.
 static ZERO_SENTINEL: u8 = 0;
 
-/// Pre-encoded `put_str("MemoryError")` payload served without allocation when
-/// `mm_input` exhausts guest linear memory.
-static OOM_OUTPUT: [u8; 15] = [
-    11, 0, 0, 0, b'M', b'e', b'm', b'o', b'r', b'y', b'E', b'r', b'r', b'o', b'r',
+/// Pre-encoded `[status::OUT_OF_MEMORY, put_str("MemoryError")]` payload served
+/// without allocation when `mm_input` (`&OOM_OUTPUT[1..]`) or `op::RESERVE_*`
+/// (`&OOM_OUTPUT[..]`) exhausts guest memory.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "status::OUT_OF_MEMORY fits in u8"
+)]
+static OOM_OUTPUT: [u8; 16] = [
+    status::OUT_OF_MEMORY as u8,
+    11,
+    0,
+    0,
+    0,
+    b'M',
+    b'e',
+    b'm',
+    b'o',
+    b'r',
+    b'y',
+    b'E',
+    b'r',
+    b'r',
+    b'o',
+    b'r',
 ];
 
 /// Rainy-day OOM reserve released if `mm_input` fails to allocate.
@@ -58,12 +78,28 @@ const OOM_RESERVE_BYTES: usize = 4096;
 /// shrinks, and a kept image would add to every later peak.
 const KEEP: usize = 64 << 10;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StaticOom {
+    None,
+    /// `mm_input` OOM: `put_str("MemoryError")`.
+    Plain,
+    /// `op::RESERVE_*` OOM: `[status::OUT_OF_MEMORY, put_str("MemoryError")]`.
+    Reserve,
+}
+
 struct IoState {
     input: Vec<u8>,
     output: Vec<u8>,
     reserve: Vec<u8>,
-    reserve_primed: bool,
-    static_oom: bool,
+    static_oom: StaticOom,
+}
+
+#[inline(never)]
+fn try_zeroed(need: usize) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(need).ok()?;
+    buf.resize(need, 0);
+    Some(buf)
 }
 
 impl IoState {
@@ -72,17 +108,16 @@ impl IoState {
             input: Vec::new(),
             output: Vec::new(),
             reserve: Vec::new(),
-            reserve_primed: false,
-            static_oom: false,
+            static_oom: StaticOom::None,
         }
     }
 
+    #[inline(never)]
     fn prime_reserve(&mut self) {
-        if !self.reserve_primed {
-            self.reserve_primed = true;
-            if self.reserve.try_reserve_exact(OOM_RESERVE_BYTES).is_ok() {
-                self.reserve.resize(OOM_RESERVE_BYTES, 0);
-            }
+        if self.reserve.is_empty()
+            && let Some(buf) = try_zeroed(OOM_RESERVE_BYTES)
+        {
+            self.reserve = buf;
         }
     }
 }
@@ -104,10 +139,12 @@ fn address(p: *const u8) -> u32 {
     p as usize as u32
 }
 
-/// `buf`, emptied, keeping at most [`KEEP`] (or `want`) bytes of capacity.
+/// `buf`, emptied, keeping capacity only when `want <= cap <= KEEP.max(want)`.
+/// Drops buffers that are too large or too small before a new allocation.
 #[inline(never)]
 fn recycle(buf: &mut Vec<u8>, want: usize) {
-    if buf.capacity() > KEEP.max(want) {
+    let cap = buf.capacity();
+    if cap > KEEP.max(want) || want > cap {
         *buf = Vec::new();
     } else {
         buf.clear();
@@ -130,7 +167,7 @@ fn return_input(mut buf: Vec<u8>, clear: bool) {
 #[inline(never)]
 fn begin_output() -> Vec<u8> {
     IO.with_borrow_mut(|io| {
-        io.static_oom = false;
+        io.static_oom = StaticOom::None;
         recycle(&mut io.output, 0);
         core::mem::take(&mut io.output)
     })
@@ -139,9 +176,18 @@ fn begin_output() -> Vec<u8> {
 #[inline(never)]
 fn end_output(buf: Vec<u8>) {
     IO.with_borrow_mut(|io| {
-        io.static_oom = false;
+        io.static_oom = StaticOom::None;
         io.output = buf;
     });
+}
+
+#[inline(never)]
+fn set_reserve_oom() -> u64 {
+    IO.with_borrow_mut(|io| {
+        io.output = Vec::new();
+        io.static_oom = StaticOom::Reserve;
+    });
+    u64::MAX
 }
 
 /// Replaces the output buffer with what `f` writes (leaving `IO` unborrowed
@@ -211,14 +257,15 @@ fn with_engine<R>(host: &'static HostImports, f: impl FnOnce(&Engine) -> R) -> R
 /// Zone `key` from the host: asks with a 4 KiB buffer (most `TZif` files
 /// are smaller), then once more at the length the host reported.
 fn zone(host: &'static HostImports, id: u32, key: &str) -> Option<Vec<u8>> {
-    let mut buf = vec![0u8; 4096];
+    let mut buf = try_zeroed(4096)?;
     let ask = |buf: &mut Vec<u8>| {
         let n = (host.zone)(id, key, buf);
         usize::try_from(n).ok()
     };
     let n = ask(&mut buf)?;
     if n > buf.len() {
-        buf.resize(n, 0);
+        drop(buf);
+        buf = try_zeroed(n)?;
         if ask(&mut buf)? != n {
             return None;
         }
@@ -292,16 +339,19 @@ pub fn resize_input(len: u32) -> u32 {
             return address(&raw const ZERO_SENTINEL);
         }
         recycle(&mut io.input, want);
-        if io.input.try_reserve_exact(want).is_err() {
-            // Release rainy-day reserve and spare IO buffers so subsequent small
-            // calls (e.g. session cleanup or error reads) stay healthy.
-            io.reserve = Vec::new();
-            io.input = Vec::new();
-            io.output = Vec::new();
-            io.static_oom = true;
-            return 0;
+        if io.input.capacity() < want {
+            let Some(buf) = try_zeroed(want) else {
+                // Release rainy-day reserve and spare IO buffers so subsequent small
+                // calls (e.g. session cleanup or error reads) stay healthy.
+                io.reserve = Vec::new();
+                io.output = Vec::new();
+                io.static_oom = StaticOom::Plain;
+                return 0;
+            };
+            io.input = buf;
+        } else {
+            io.input.resize(want, 0);
         }
-        io.input.resize(want, 0);
         address(io.input.as_ptr())
     })
 }
@@ -311,10 +361,10 @@ pub fn resize_input(len: u32) -> u32 {
 #[must_use]
 pub fn output_span() -> u64 {
     IO.with_borrow(|io| {
-        let (ptr, len) = if io.static_oom {
-            (OOM_OUTPUT.as_ptr(), OOM_OUTPUT.len())
-        } else {
-            (io.output.as_ptr(), io.output.len())
+        let (ptr, len) = match io.static_oom {
+            StaticOom::Plain => (OOM_OUTPUT[1..].as_ptr(), OOM_OUTPUT.len() - 1),
+            StaticOom::Reserve => (OOM_OUTPUT.as_ptr(), OOM_OUTPUT.len()),
+            StaticOom::None => (io.output.as_ptr(), io.output.len()),
         };
         (u64::from(address(ptr)) << 32) | len as u64
     })
@@ -323,10 +373,6 @@ pub fn output_span() -> u64 {
 /// Unified ABI v6 operation dispatcher (`mm_call(op, id, a, b) -> u64`).
 #[inline(never)]
 #[must_use]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "u64 op arguments that hold u32 ids or flags are checked or truncated by op contract"
-)]
 pub fn call(host: &'static HostImports, op_code: u32, id: u32, a: u64, b: u64) -> u64 {
     match op_code {
         op::BUILD_ID => {
@@ -373,9 +419,9 @@ pub fn call(host: &'static HostImports, op_code: u32, id: u32, a: u64, b: u64) -
 
 /// Dispatches all 27 session-scoped status/event operations under one shared
 /// `SESSIONS` borrow.
+#[inline(never)]
 #[allow(
     clippy::too_many_lines,
-    clippy::cast_possible_truncation,
     reason = "single session-scoped op dispatcher sharing one SESSIONS borrow"
 )]
 fn session_op(
@@ -439,7 +485,11 @@ fn session_op(
         op::CANCEL => u32::from(session.cancel()),
         op::RESET => py_status(session.reset()),
         op::RESET_TO => TEMPLATES.with_borrow(|all| {
-            let Some(template) = all.get(a as usize).and_then(Option::as_ref) else {
+            let Some(template) = u32::try_from(a)
+                .ok()
+                .and_then(|tid| all.get(tid as usize))
+                .and_then(Option::as_ref)
+            else {
                 return bad("no such template");
             };
             match session.reset_to(template) {
@@ -495,7 +545,10 @@ fn session_op(
             py_status(session.set_hint(group, text.as_deref()))
         }
         op::SET_TEXT_CUT => {
-            let Ok(cut): Result<TextCut, _> = text_cut_from_code(a as u32) else {
+            let Some(cut) = u32::try_from(a)
+                .ok()
+                .and_then(|c| text_cut_from_code(c).ok())
+            else {
                 return bad("text cut");
             };
             session.set_text_cut(cut);
@@ -534,16 +587,16 @@ fn session_op(
             };
             py_status(session.set_module_dunders(name.as_deref(), file.as_deref()))
         }
-        op::SET_INT_BITS_TEXT => {
-            session.set_int_bits_text(a as u32 != 0);
-            status::OK
-        }
-        op::SET_GC_STRESS => {
-            session.set_gc_stress(a as u32 != 0);
-            status::OK
-        }
-        op::SET_GC_YIELD => {
-            session.set_gc_yield(a as u32 != 0);
+        op::SET_INT_BITS_TEXT | op::SET_GC_STRESS | op::SET_GC_YIELD => {
+            if a > 1 {
+                return bad("bool");
+            }
+            let on = a != 0;
+            match op_code {
+                op::SET_INT_BITS_TEXT => session.set_int_bits_text(on),
+                op::SET_GC_STRESS => session.set_gc_stress(on),
+                _ => session.set_gc_yield(on),
+            }
             status::OK
         }
         op::PENDING => output(|o| session.pending_to_wire(o)),
@@ -706,35 +759,37 @@ fn test_panic(op_kind: u32) -> u32 {
 /// Reserves a `str` or `bytes` block in session `s`'s heap. Returns
 /// `(handle << 32) | ptr` on success, or `u64::MAX` on error with
 /// `[status_u8, payload...]` written to `OUTPUT`.
+#[inline(never)]
 #[allow(
     clippy::cast_possible_truncation,
     reason = "status codes fit in u8; len checked <= u32::MAX"
 )]
 fn reserve_buf(s: u32, byte_len: u64, is_str: bool) -> u64 {
     let Ok(len32) = u32::try_from(byte_len) else {
-        output(|o| {
-            put_u8(o, status::OUT_OF_MEMORY as u8);
-            put_str(o, "MemoryError");
-        });
-        return u64::MAX;
+        return set_reserve_oom();
     };
     SESSIONS.with_borrow_mut(|all| {
-        let Some(session) = all.get_mut(s as usize).and_then(Option::as_deref_mut) else {
-            output(|o| {
-                put_u8(o, status::BAD_REQUEST as u8);
-                put_str(o, "no such session");
-            });
-            return u64::MAX;
-        };
-        match session.reserve_buf(len32 as usize, is_str) {
-            Ok((handle, ptr)) => (u64::from(handle) << 32) | u64::from(ptr),
-            Err(e) => {
-                output(|o| {
-                    put_u8(o, status::PY_ERROR as u8);
-                    put_exception(o, &e);
-                });
-                u64::MAX
+        let bad_msg = if let Some(session) = all.get_mut(s as usize).and_then(Option::as_deref_mut)
+        {
+            match session.reserve_buf(len32 as usize, is_str) {
+                Ok((handle, ptr)) => return (u64::from(handle) << 32) | u64::from(ptr),
+                Err(ReserveErr::OutOfMemory) => return set_reserve_oom(),
+                Err(ReserveErr::InvalidPhase) => "invalid phase",
+                Err(ReserveErr::Poisoned(e)) => {
+                    let mut o = begin_output();
+                    put_u8(&mut o, status::PY_ERROR as u8);
+                    put_exception(&mut o, &e);
+                    end_output(o);
+                    return u64::MAX;
+                }
             }
-        }
+        } else {
+            "no such session"
+        };
+        let mut o = begin_output();
+        put_u8(&mut o, status::BAD_REQUEST as u8);
+        put_str(&mut o, bad_msg);
+        end_output(o);
+        u64::MAX
     })
 }

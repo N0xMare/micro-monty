@@ -1,6 +1,6 @@
 # mm-wasm-abi
 
-Binary wire protocol (`mm-wasm` v5) shared by the `micro-monty` WebAssembly
+Binary wire protocol (`mm-wasm` v6) shared by the `micro-monty` WebAssembly
 guest (`crates/mm-wasm-guest`) and Wasm hosts (`mm-wasm-host`, `@micro-monty/wasm`).
 
 It defines the ABI version, export and import names, canonical `HostValue` wire

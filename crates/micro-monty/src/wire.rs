@@ -12,7 +12,8 @@ use mm_engine::{
 };
 
 use crate::{
-    Code, Progress, PyException, ResumeError, Session, Since, TextCut, cold_vm, image, test_hooks,
+    Code, Phase, Progress, PyException, ResumeError, Session, Since, TextCut, cold_vm, image,
+    test_hooks,
 };
 
 /// Maximum structural nesting accepted when validating an inbound wire value.
@@ -72,6 +73,17 @@ pub enum WireResumeErr {
     Bad(&'static str),
     /// Phase mismatch or unknown/duplicate/settled future call id.
     Resume(ResumeError),
+}
+
+/// Failure from [`Session::reserve_buf`].
+#[doc(hidden)]
+pub enum ReserveErr {
+    /// Session or guest memory limit rejected the reservation (zero-alloc path).
+    OutOfMemory,
+    /// Session is not stopped at `HostCall` or `Waiting`.
+    InvalidPhase,
+    /// Session is poisoned (`SystemError`).
+    Poisoned(PyException),
 }
 
 #[inline(never)]
@@ -181,7 +193,13 @@ fn r_count(r: &mut Reader<'_>, min: usize) -> Option<usize> {
     r.count(min)
 }
 
-type WireCheck<'a> = (&'a Vm, &'a mut [Option<ReservedBuf>], &'a mut [bool]);
+/// Maximum reserved inbound staging handles held per session at once
+/// (caps `WireState::reserved` to <= 12 KiB on wasm32 / 16 KiB on 64-bit).
+const MAX_RESERVED_HANDLES: usize = 1024;
+
+/// Per-call validation entry for one reserved handle: `0` = unseen, `1` = seen
+/// `Bytes`, `2 | (chars << 2) | ascii` = seen & validated `Str`.
+type WireCheck<'a> = (&'a Vm, &'a [Option<ReservedBuf>], &'a mut [u64]);
 
 fn r_opt_str<'a>(r: &mut Reader<'a>) -> Result<Option<&'a str>, ()> {
     if r.bool().ok_or(())? {
@@ -540,6 +558,22 @@ fn wire_call_inner(
     })
 }
 
+/// Updates every recorded `STR_VIEW`/`BYTES_VIEW` `(ptr, len)` slot in `wire`
+/// from the VM's current live byte pointers (handles any `Space::grow_bump`
+/// reallocation that occurred later during the same encoding pass).
+#[inline(never)]
+fn refresh_views(vm: &Vm, wire: &mut [u8], views: &[(usize, Value)]) {
+    for &(ptr_off, val) in views {
+        if let Some((ptr, len)) = vm.live_byte_ptr(val)
+            && let Some(slot) = wire.get_mut(ptr_off..ptr_off + 8)
+        {
+            let packed = u64::from(ptr) | (u64::from(len) << 32);
+            slot.copy_from_slice(&packed.to_le_bytes());
+        }
+    }
+}
+
+#[inline(never)]
 fn encode_complete_val(vm: &mut Vm, v: Value, direct_views: bool, out: &mut Vec<u8>) -> bool {
     let saved_exc = vm.wire_swap_exc(Value::NONE);
     let start_len = out.len();
@@ -547,7 +581,9 @@ fn encode_complete_val(vm: &mut Vm, v: Value, direct_views: bool, out: &mut Vec<
     let mut views = Vec::new();
     let ok = encode_val_to_wire(vm, v, "result", &mut conv, out, &mut views, direct_views).is_ok();
     let _ = vm.wire_swap_exc(saved_exc);
-    if !ok {
+    if ok {
+        refresh_views(vm, out, &views);
+    } else {
         out.truncate(start_len);
     }
     ok
@@ -589,16 +625,18 @@ fn scan_wire_value(r: &mut Reader<'_>, mut check: Option<WireCheck<'_>>) -> Opti
             }
             19 => {
                 let handle = r.u32()? as usize;
-                if let Some((vm, reserved, used)) = check.as_mut() {
-                    let slot = reserved.get_mut(handle)?.as_mut()?;
-                    let seen = used.get_mut(handle)?;
-                    if *seen {
+                if let Some((vm, reserved, validated)) = check.as_mut() {
+                    let slot = reserved.get(handle)?.as_ref()?;
+                    let entry = validated.get_mut(handle)?;
+                    if *entry != 0 {
                         return None;
                     }
-                    *seen = true;
-                    if slot.kind == ReservedKind::Str && slot.validated.is_none() {
-                        slot.validated = Some(vm.heap.validate_reserved_str(slot.block).ok()?);
-                    }
+                    *entry = if slot.kind == ReservedKind::Str {
+                        let (chars, ascii) = vm.heap.validate_reserved_str(slot.block).ok()?;
+                        2 | (chars << 2) | u64::from(ascii)
+                    } else {
+                        1
+                    };
                 }
             }
             _ => return None,
@@ -635,15 +673,18 @@ fn validate_wire_resume(
     vm: &Vm,
     tag: u8,
     payload: &[u8],
-    reserved: &mut [Option<ReservedBuf>],
-) -> Option<Vec<u64>> {
+    reserved: &[Option<ReservedBuf>],
+) -> Option<(Vec<u64>, Vec<u64>)> {
     let mut vr = Reader::new(payload);
-    let mut used = vec![false; reserved.len()];
+    let mut validated = Vec::with_capacity(reserved.len());
+    while validated.len() < reserved.len() {
+        validated.push(0);
+    }
     match tag {
-        0 | 3 => Some(Vec::new()),
+        0 | 3 => Some((Vec::new(), validated)),
         1 | 2 => {
-            scan_wire_item(&mut vr, tag == 2, Some((vm, reserved, &mut used)))?;
-            Some(Vec::new())
+            scan_wire_item(&mut vr, tag == 2, Some((vm, reserved, &mut validated)))?;
+            Some((Vec::new(), validated))
         }
         4 => {
             let n = r_count(&mut vr, 10)?;
@@ -651,13 +692,44 @@ fn validate_wire_resume(
             for _ in 0..n {
                 let call = r_u64(&mut vr)?;
                 let is_err = vr.bool()?;
-                scan_wire_item(&mut vr, is_err, Some((vm, reserved, &mut used)))?;
+                scan_wire_item(&mut vr, is_err, Some((vm, reserved, &mut validated)))?;
                 calls.push(call);
             }
-            Some(calls)
+            Some((calls, validated))
         }
         _ => None,
     }
+}
+
+#[inline(never)]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "MAX_OBJECT_BYTES / 8 fits in usize"
+)]
+fn try_val_vec(vm: &mut Vm, n: usize) -> Result<Vec<Value>, u8> {
+    let max_n = (vm.heap.memory_limit().min(mm_core::MAX_OBJECT_BYTES) / 8) as usize;
+    let mut out = Vec::new();
+    if n > max_n || out.try_reserve_exact(n).is_err() {
+        let _ = vm.wire_mem_err();
+        return Err(0);
+    }
+    Ok(out)
+}
+
+fn try_str_vec<'a>(vm: &mut Vm, n: usize) -> Result<Vec<&'a str>, u8> {
+    let mut out = Vec::new();
+    if out.try_reserve_exact(n).is_err() {
+        let _ = vm.wire_mem_err();
+        return Err(0);
+    }
+    Ok(out)
+}
+
+/// Per-call reserved handle table + local UTF-8 validation metadata passed
+/// through wire decoding as a single pointer.
+struct DecodeReserved<'a> {
+    slots: &'a mut [Option<ReservedBuf>],
+    validated: &'a [u64],
 }
 
 /// Decodes a pre-validated canonical wire value directly into `mm-core`
@@ -668,7 +740,7 @@ fn validate_wire_resume(
 fn decode_py_inner(
     vm: &mut Vm,
     r: &mut Reader<'_>,
-    reserved: &mut [Option<ReservedBuf>],
+    res: &mut DecodeReserved<'_>,
     depth: u32,
 ) -> Result<Value, u8> {
     if depth > MAX_HOST_DEPTH {
@@ -685,9 +757,9 @@ fn decode_py_inner(
         7 => cold_vm::new_bytes(vm, r_bytes(r).ok_or(1u8)?).map_err(|_| 0),
         tag @ (8 | 9) => {
             let n = r_count(r, 1).ok_or(1u8)?;
-            let mut items = Vec::new();
+            let mut items = try_val_vec(vm, n)?;
             for _ in 0..n {
-                items.push(decode_py_inner(vm, r, reserved, depth + 1)?);
+                items.push(decode_py_inner(vm, r, res, depth + 1)?);
             }
             if tag == 9 {
                 cold_vm::alloc_tuple(vm, &items)
@@ -701,7 +773,7 @@ fn decode_py_inner(
             let dict = cold_vm::new_dict(vm).map_err(|_| 0)?;
             for _ in 0..n {
                 let k = cold_vm::new_str(vm, r_str(r).ok_or(1u8)?).map_err(|_| 0)?;
-                let v = decode_py_inner(vm, r, reserved, depth + 1)?;
+                let v = decode_py_inner(vm, r, res, depth + 1)?;
                 cold_vm::dict_set(vm, dict, k, v).map_err(|_| 0)?;
             }
             Ok(dict)
@@ -709,11 +781,11 @@ fn decode_py_inner(
         tag @ (11 | 12) => {
             let name = r_str(r).ok_or(1u8)?;
             let n = r_count(r, 5).ok_or(1u8)?;
-            let mut names = Vec::new();
-            let mut vals = Vec::new();
+            let mut vals = try_val_vec(vm, n)?;
+            let mut names = try_str_vec(vm, n)?;
             for _ in 0..n {
                 names.push(r_str(r).ok_or(1u8)?);
-                vals.push(decode_py_inner(vm, r, reserved, depth + 1)?);
+                vals.push(decode_py_inner(vm, r, res, depth + 1)?);
             }
             vm.py_record_or_object(tag == 12, name, &names, &vals)
                 .map_err(|_| 0)
@@ -721,8 +793,14 @@ fn decode_py_inner(
         13..=16 => Err(3),
         19 => {
             let handle = r.u32().ok_or(1u8)? as usize;
-            let buf = reserved.get_mut(handle).and_then(Option::take).ok_or(1u8)?;
-            vm.promote_reserved(&buf).map_err(|_| 0)
+            let buf = res
+                .slots
+                .get_mut(handle)
+                .and_then(Option::take)
+                .ok_or(1u8)?;
+            let entry = res.validated.get(handle).copied().unwrap_or(0);
+            let meta = (entry >= 2).then_some((entry >> 2, (entry & 1) != 0));
+            vm.promote_reserved(&buf, meta).map_err(|_| 0)
         }
         _ => Err(1),
     }
@@ -732,9 +810,9 @@ fn decode_py_inner(
 fn decode_py_value(
     vm: &mut Vm,
     r: &mut Reader<'_>,
-    reserved: &mut [Option<ReservedBuf>],
+    res: &mut DecodeReserved<'_>,
 ) -> Result<Value, Raised> {
-    decode_py_inner(vm, r, reserved, 0).map_err(|code| match code {
+    decode_py_inner(vm, r, res, 0).map_err(|code| match code {
         0 => Raised,
         2 => vm.err(
             T::RecursionError,
@@ -753,18 +831,18 @@ fn decode_resume_item(
     vm: &mut Vm,
     is_err: bool,
     r: &mut Reader<'_>,
-    reserved: &mut [Option<ReservedBuf>],
+    res: &mut DecodeReserved<'_>,
     call: u64,
 ) -> Result<Value, Raised> {
     if !is_err {
-        return decode_py_value(vm, r, reserved);
+        return decode_py_value(vm, r, res);
     }
     let kind = r_str(r)
         .and_then(HostErrorKind::from_name)
         .ok_or_else(|| bad_wire(vm))?;
     let message = r_str(r).ok_or_else(|| bad_wire(vm))?;
     let data = if r.bool().ok_or_else(|| bad_wire(vm))? {
-        Some(decode_py_value(vm, r, reserved)?)
+        Some(decode_py_value(vm, r, res)?)
     } else {
         None
     };
@@ -825,9 +903,14 @@ impl Session {
     }
 
     /// Drops all unconsumed reserved staging handles.
+    #[inline(never)]
     pub(crate) fn clear_reserved(&mut self) {
         if let Some(w) = self.wire.as_mut() {
-            w.reserved.clear();
+            if w.reserved.capacity() > 64 {
+                w.reserved = Vec::new();
+            } else {
+                w.reserved.clear();
+            }
         }
     }
 
@@ -844,6 +927,7 @@ impl Session {
         let Some(pv) = self.wire.as_mut().and_then(|w| w.pending_views.take()) else {
             return;
         };
+        self.stop_charge = None;
         (pv.materialize)(&self.vm, &pv, &mut self.stop);
         self.charge_stop();
     }
@@ -865,30 +949,42 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns `PyException` (`MemoryError` if limits reject `len`, or
-    /// `SystemError` if the session is poisoned).
+    /// Returns [`ReserveErr::InvalidPhase`] if the session is not stopped at
+    /// `HostCall` or `Waiting`, [`ReserveErr::OutOfMemory`] if limits reject
+    /// `len` or handle capacity, or [`ReserveErr::Poisoned`] if the session is
+    /// poisoned.
     #[doc(hidden)]
     #[inline(never)]
-    pub fn reserve_buf(&mut self, len: usize, is_str: bool) -> Result<(u32, u32), PyException> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "cur < MAX_RESERVED_HANDLES fits in u32"
+    )]
+    pub fn reserve_buf(&mut self, len: usize, is_str: bool) -> Result<(u32, u32), ReserveErr> {
         let kind = if is_str {
             ReservedKind::Str
         } else {
             ReservedKind::Bytes
         };
         self.guarded(|s| {
-            let Ok((block, ptr)) = s.vm.reserve_buf(len, is_str) else {
-                return Err(s.exception());
-            };
+            if !matches!(s.phase(), Phase::HostCall | Phase::Waiting) {
+                return Err(ReserveErr::InvalidPhase);
+            }
             let w = s.wire.get_or_insert_with(WireState::new);
-            let handle = u32::try_from(w.reserved.len()).map_err(|_| crate::memory_error())?;
+            let cur = w.reserved.len();
+            if cur >= MAX_RESERVED_HANDLES {
+                return Err(ReserveErr::OutOfMemory);
+            }
+            let Ok((block, ptr)) = s.vm.reserve_buf(len, is_str) else {
+                return Err(ReserveErr::OutOfMemory);
+            };
             w.reserved.push(Some(ReservedBuf {
                 kind,
                 block,
                 byte_len: len,
-                validated: None,
             }));
-            Ok((handle, ptr))
-        })?
+            Ok((cur as u32, ptr))
+        })
+        .map_err(ReserveErr::Poisoned)?
     }
 
     /// Drops all unconsumed reserved staging handles (`OP_RELEASE_RESERVED`).
@@ -952,27 +1048,25 @@ impl Session {
         let mut r = Reader::new(input);
         let tag = r.u8().ok_or(WireResumeErr::Bad("resume tag"))?;
         let payload = *r.rest_mut();
-        let mut reserved = self
-            .wire
-            .as_mut()
-            .map_or_default(|w| core::mem::take(&mut w.reserved));
-        let Some(batch_calls) = validate_wire_resume(&self.vm, tag, payload, &mut reserved) else {
-            if let Some(w) = self.wire.as_mut() {
-                w.reserved = reserved;
-            }
+        let reserved_slice = self.wire.as_deref().map_or(&[][..], |w| &w.reserved);
+        let Some((batch_calls, validated)) =
+            validate_wire_resume(&self.vm, tag, payload, reserved_slice)
+        else {
             return Err(WireResumeErr::Bad("invalid wire resume"));
         };
         if let Some(e) = self.poisoned_exc() {
+            self.clear_reserved();
             put_exception(out, &e);
             return Ok(EV_ERROR);
         }
         if let Err(e) = self.check_resume_phase(tag, &batch_calls) {
-            if let Some(w) = self.wire.as_mut() {
-                w.reserved = reserved;
-            }
             return Err(WireResumeErr::Resume(e));
         }
 
+        let mut reserved = self
+            .wire
+            .as_mut()
+            .map_or_default(|w| core::mem::take(&mut w.reserved));
         let direct = self.direct_views();
         match self.guarded(|s| {
             s.drop_stop();
@@ -981,12 +1075,16 @@ impl Session {
             s.vm.set_host_call_hook(Some(wire_call_hook));
             let exit = s.metered(|vm| {
                 let mut dr = Reader::new(payload);
-                let ex = match tag {
+                let mut res = DecodeReserved {
+                    slots: &mut reserved,
+                    validated: &validated,
+                };
+                match tag {
                     0 => vm.resume(),
                     1 | 2 => {
                         let is_err = tag == 2;
                         vm.resume_with_py(is_err, &mut |vm, call| {
-                            decode_resume_item(vm, is_err, &mut dr, &mut reserved, call)
+                            decode_resume_item(vm, is_err, &mut dr, &mut res, call)
                         })
                     }
                     3 => vm.resume_future(),
@@ -1000,25 +1098,18 @@ impl Session {
                                 let _ = scan_wire_item(&mut dr, is_err, None);
                                 continue;
                             }
-                            let (ok, val) = match decode_resume_item(
-                                vm,
-                                is_err,
-                                &mut dr,
-                                &mut reserved,
-                                call,
-                            ) {
-                                Ok(v) => (!is_err, v),
-                                Err(Raised) => (false, vm.exception()),
-                            };
+                            let (ok, val) =
+                                match decode_resume_item(vm, is_err, &mut dr, &mut res, call) {
+                                    Ok(v) => (!is_err, v),
+                                    Err(Raised) => (false, vm.exception()),
+                                };
                             vm.settle_host_future_py(call, ok, val);
                         }
                         reserved.clear();
                         vm.run_next_after_batch()
                     }
                     _ => Exit::Error,
-                };
-                reserved.clear();
-                ex
+                }
             });
             let sink = s.vm.take_host_wire();
             test_hooks::point("resume");
@@ -1037,15 +1128,9 @@ impl Session {
     #[doc(hidden)]
     pub fn pending_to_wire(&self, out: &mut Vec<u8>) -> u32 {
         if let Some(pv) = self.wire.as_ref().and_then(|w| w.pending_views.as_ref()) {
+            let base = out.len();
             out.extend_from_slice(&pv.wire);
-            for &(ptr_off, val) in &pv.views {
-                if let Some((ptr, len)) = self.vm.live_byte_ptr(val)
-                    && let Some(slot) = out.get_mut(ptr_off..ptr_off + 8)
-                {
-                    slot[..4].copy_from_slice(&ptr.to_le_bytes());
-                    slot[4..8].copy_from_slice(&len.to_le_bytes());
-                }
-            }
+            refresh_views(&self.vm, &mut out[base..], &pv.views);
             return EV_HOST_CALL;
         }
         if let Some((&phase @ 1..=3, rest)) = self.stop.split_first() {
@@ -1083,6 +1168,19 @@ impl Session {
         self.wire.get_or_insert_with(WireState::new).sink = Some(sink);
     }
 
+    fn store_pending_views(&mut self, sink: &mut HostWire) {
+        let wire = core::mem::take(&mut sink.bytes);
+        let views = core::mem::take(&mut sink.views);
+        let charge = wire.len().saturating_add(size_of_val(views.as_slice()));
+        let pv = PendingViews {
+            wire,
+            views,
+            materialize: materialize_pending_views,
+        };
+        self.wire.get_or_insert_with(WireState::new).pending_views = Some(pv);
+        self.charge_stop_bytes(charge);
+    }
+
     #[inline(never)]
     fn finish_wire_exit(
         &mut self,
@@ -1096,6 +1194,7 @@ impl Session {
             let Some(mut sink) = sink else {
                 return self.emit_wire_err(out);
             };
+            refresh_views(&self.vm, &mut sink.bytes, &sink.views);
             out.extend_from_slice(&sink.bytes);
             if sink.views.is_empty() {
                 self.stop.clear();
@@ -1104,12 +1203,7 @@ impl Session {
                 self.stop.extend_from_slice(&sink.bytes);
                 self.charge_stop();
             } else {
-                let pv = PendingViews {
-                    wire: core::mem::take(&mut sink.bytes),
-                    views: core::mem::take(&mut sink.views),
-                    materialize: materialize_pending_views,
-                };
-                self.wire.get_or_insert_with(WireState::new).pending_views = Some(pv);
+                self.store_pending_views(&mut sink);
             }
             self.store_sink(sink);
             return EV_HOST_CALL;

@@ -801,7 +801,7 @@ fn a_park_request_between_calls_parks_the_next_call_instead_of_trapping() {
     std::thread::sleep(std::time::Duration::from_millis(250));
     assert_eq!(s.fuel_wanted().expect("no trap"), 0);
     // `f` is typed: its definition is generated code the guest runs with
-    // the request pending and the clock `mm_start` armed, and it must not
+    // the request pending and the clock `op::START` armed, and it must not
     // park there (the request is the next cell's).
     s.define(&HostModule {
         name: "t".into(),
@@ -1113,7 +1113,7 @@ fn the_precompiled_cache_follows_the_module_content_not_its_mtime() {
     );
 }
 
-/// `mm_setup_done` is `Session::setup_done`: after it, a setup's code does
+/// `op::SETUP_DONE` is `Session::setup_done`: after it, a setup's code does
 /// not count toward code reclamation, so the cell that follows the setup
 /// does not reclaim. Seen in the image, which neither side can count
 /// collections through: the setup dropped one of its compilation units

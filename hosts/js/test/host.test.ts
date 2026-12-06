@@ -1576,3 +1576,51 @@ assert 'unexportable' not in globals()
 		s2.dispose();
 	}
 });
+
+test("ABI v6: directViews refreshes pointers after lenient re.Match grow_bump and resume guards re-entrant dispose", () => {
+	const s = rt.session(
+		sessionOptions({
+			limits: { memory: 64 << 20, recursionDepth: 200, fuel: null },
+			hostArgs: { maxBytes: 16 << 20, maxDepth: 1000, lenient: true },
+			directViews: true,
+		}),
+	);
+	try {
+		s.define(untypedModule("", ["sink"]));
+		const p = s.start(`
+import re
+s_view = 'abcdefgh' * 1024
+b_view = bytes(range(256)) * 32
+subj = 'Z' * (80 * 1024)
+matches = [re.match(r'.*', subj) for _ in range(8)]
+sink(s_view, b_view, matches)
+`);
+		const expectedStr = "abcdefgh".repeat(1024);
+		const expectedBytes = new Uint8Array(256 * 32);
+		for (let i = 0; i < expectedBytes.length; i++) expectedBytes[i] = i & 0xff;
+		assert.equal(p.kind, "host-call");
+		assert.equal(p.args[0], expectedStr);
+		assert.deepEqual(p.args[1], expectedBytes);
+
+		// Re-entrant `s.dispose()` inside a hostile JS getter during `resume` after
+		// reserving a large string must be rejected, release reserved handles, and
+		// leave the session alive and usable.
+		const hostile: Record<string, unknown> = {
+			big: "x".repeat(8192),
+			get trap() {
+				s.dispose();
+				return 1;
+			},
+		};
+		assert.throws(
+			() => s.resume({ kind: "value", value: hostile as never }),
+			{ kind: "abi", message: "the instance is already running" },
+		);
+		assert.equal(s.isDead, false);
+		assert.equal(s.phase(), "host-call");
+		const done = s.resume({ kind: "value", value: 42 });
+		assert.ok(done.kind === "complete" && done.completion?.repr === "42", JSON.stringify(done));
+	} finally {
+		s.dispose();
+	}
+});

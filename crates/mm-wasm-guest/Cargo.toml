@@ -24,7 +24,7 @@ codemode-ptc = ["micro-monty/codemode-ptc"]
 # module's `mm.prelude` and `mm.stdlib` custom sections (appended by
 # `cargo xtask size`) and are read through `mm_host.bundle_read`.
 host-bundle = ["micro-monty/host-bundle", "mm-wasm-abi/host-bundle"]
-# `mm_test_panic`: arms `micro_monty::test_hooks::panic_next` (the isolation
+# `op::TEST_PANIC`: arms `micro_monty::test_hooks::panic_next` (the isolation
 # fault matrix). Not in shipped modules.
 test-hooks = ["micro-monty/test-hooks", "mm-wasm-abi/test-hooks"]
 # The opt-in stdlib modules (docs/user-guide.md, "Optional stdlib modules"). They
