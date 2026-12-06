@@ -1,22 +1,15 @@
-//! Exceptions: context chaining, tracebacks as `(code, pc)` pairs, "Did you
-//! mean" hints, and CPython 3.14's traceback text with `~~^~~` carets.
+//! Exceptions: context chaining, tracebacks as `(code, pc)` pairs, and
+//! pending hint data (rendered by `mm-natives::excmod`).
 
-use crate::hints::HintGroup;
-use crate::scratch::{NativeIds, NativeText, report_len};
-use crate::text::char_len;
+use crate::scratch::NativeText;
 use crate::types::{T, ty};
 use crate::vm::{Raised, Vm, exc_slot};
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec,
-    vec::Vec,
-};
+use alloc::{format, string::String, vec, vec::Vec};
 use core::fmt::Write;
 use mm_core::Value;
 
 /// The text appended to the report's last line: a str, or the data of a
-/// "Did you mean" computed when rendered ([`Vm::hint_of`]), or `None`.
+/// "Did you mean" computed when rendered, or `None`.
 /// The data is a `(kind, name, data, locals, note)` tuple: `name` is
 /// `NameError.name` and `AttributeError.name`; `data` the globals dict of
 /// the raising frame (NameError), `AttributeError.obj`, or the module an
@@ -24,27 +17,34 @@ use mm_core::Value;
 /// line; `note` a fixed micro-monty sentence shown instead of a suggestion.
 /// A `UnicodeDecodeError` or `UnicodeEncodeError`, which has no hint, keeps
 /// its five fields here instead ([`Vm::unicode_init`]).
-const HINT: u32 = 5;
-const PENDING_NAME: i64 = 0;
-const PENDING_ATTR: i64 = 1;
-
-/// Line byte ranges of each source a traceback shows ([`Vm::line_ranges`]).
-type LineCache = Vec<(u32, Vec<(usize, usize)>)>;
-const PENDING_MODULE: i64 = 2;
+#[doc(hidden)]
+pub const HINT: u32 = 5;
+/// Hint kind: `NameError`.
+#[doc(hidden)]
+pub const PENDING_NAME: i64 = 0;
+/// Hint kind: `AttributeError`.
+#[doc(hidden)]
+pub const PENDING_ATTR: i64 = 1;
+/// Hint kind: `from m import name` `ImportError`.
+#[doc(hidden)]
+pub const PENDING_MODULE: i64 = 2;
 /// The `locals` of a `NameError`'s hint data when the raising frame's
 /// `self` has the missing name: CPython suggests `self.name`.
-pub(crate) const SELF_HAS_NAME: &str = "\0self";
+#[doc(hidden)]
+pub const SELF_HAS_NAME: &str = "\0self";
 /// `ImportError`'s keyword arguments (and attributes besides `msg`).
 const IMPORT_ATTRS: [&str; 3] = ["name", "path", "name_from"];
 /// `UnicodeDecodeError`'s and `UnicodeEncodeError`'s attributes, in the
 /// order of the constructor's arguments.
 pub(crate) const UNICODE_ATTRS: [&str; 5] = ["encoding", "object", "start", "end", "reason"];
-const RECURSIVE_CUTOFF: usize = 3;
+
 const MAX_CANDIDATES: usize = 750;
 const MAX_STRING: usize = 40;
 const MOVE_COST: usize = 2;
 const CASE_COST: usize = 1;
 
+#[cold]
+#[inline(never)]
 fn sub_cost(a: char, b: char) -> usize {
     if a == b {
         0
@@ -56,12 +56,12 @@ fn sub_cost(a: char, b: char) -> usize {
 }
 
 /// CPython's `levenshtein_distance` (Python/suggestions.c).
+#[cold]
+#[inline(never)]
 fn levenshtein(a: &str, b: &str, max_cost: usize) -> usize {
     if a == b {
         return 0;
     }
-    // The common ends first, without copying: a name can be as long as
-    // the memory limit allows, and only a short middle is compared.
     let (na, nb) = (a.chars().count(), b.chars().count());
     let pre = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
     let post = a
@@ -108,23 +108,25 @@ fn levenshtein(a: &str, b: &str, max_cost: usize) -> usize {
 }
 
 /// The closest candidate to `wrong`, as CPython suggests it.
-pub(crate) fn suggest<'a>(candidates: &[&'a str], wrong: &str) -> Option<&'a str> {
+#[cold]
+#[inline(never)]
+#[doc(hidden)]
+pub fn suggest<'a>(candidates: &[&'a str], wrong: &str) -> Option<&'a str> {
     if candidates.len() > MAX_CANDIDATES {
         return None;
     }
-    let wlen = char_len(wrong);
+    let wlen = crate::text::char_len(wrong);
     if wlen > MAX_STRING {
         return None;
     }
-    // CPython's C `_suggestions` starts from "no limit" (traceback.py's
-    // pure-Python fallback starts from the name length).
     let mut best = usize::MAX;
     let mut out: Option<&str> = None;
     for &c in candidates {
         if c == wrong {
             continue;
         }
-        let max = ((char_len(c) + wlen + 3) * MOVE_COST / 6).min(best.saturating_sub(1));
+        let max =
+            ((crate::text::char_len(c) + wlen + 3) * MOVE_COST / 6).min(best.saturating_sub(1));
         let d = levenshtein(wrong, c, max);
         if d > max {
             continue;
@@ -135,54 +137,6 @@ pub(crate) fn suggest<'a>(candidates: &[&'a str], wrong: &str) -> Option<&'a str
         }
     }
     out
-}
-
-/// East Asian wide characters take two columns in a terminal.
-fn char_width(c: char) -> usize {
-    let n = c as u32;
-    let wide = matches!(n,
-        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
-        | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60
-        | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD);
-    if wide { 2 } else { 1 }
-}
-
-fn display_width(line: &str, offset: usize) -> usize {
-    if line.is_ascii() {
-        return offset;
-    }
-    line.chars().take(offset).map(char_width).sum()
-}
-
-/// `textwrap.dedent`.
-fn dedent(lines: &[String]) -> Vec<String> {
-    let mut margin: Option<String> = None;
-    for l in lines {
-        if l.trim().is_empty() {
-            continue;
-        }
-        let ws: String = l.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-        margin = Some(match margin {
-            None => ws,
-            Some(m) => m
-                .chars()
-                .zip(ws.chars())
-                .take_while(|(a, b)| a == b)
-                .map(|(a, _)| a)
-                .collect(),
-        });
-    }
-    let m = margin.unwrap_or_default();
-    lines
-        .iter()
-        .map(|l| {
-            if l.trim().is_empty() {
-                String::new()
-            } else {
-                l.strip_prefix(m.as_str()).unwrap_or(l).to_string()
-            }
-        })
-        .collect()
 }
 
 impl Vm {
@@ -199,7 +153,8 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn no_len(&mut self, v: Value) -> Raised {
+    #[doc(hidden)]
+    pub fn no_len(&mut self, v: Value) -> Raised {
         let msg = format!("object of type '{}' has no len()", self.type_name(v));
         self.err(T::TypeError, &msg)
     }
@@ -219,7 +174,8 @@ impl Vm {
     }
 
     /// The `T` of an exception instance.
-    pub(crate) fn exc_type(&self, e: Value) -> T {
+    #[doc(hidden)]
+    pub fn exc_type(&self, e: Value) -> T {
         self.type_of(e)
     }
 
@@ -373,7 +329,9 @@ impl Vm {
         self.heap.take_refused();
     }
 
-    pub(crate) fn set_hint_suffix(&mut self, hint: &str) {
+    /// Sets a pre-rendered hint suffix string on the pending exception.
+    #[doc(hidden)]
+    pub fn set_hint_suffix(&mut self, hint: &str) {
         let e = self.exec.exc;
         if e != self.exec.memory_error
             && let Ok(s) = self.new_str(hint)
@@ -483,7 +441,8 @@ impl Vm {
     /// `end_lineno`, `end_offset` or `print_file_and_line`, as CPython's
     /// constructor reads them from `(msg, (filename, lineno, offset, text[,
     /// end_lineno, end_offset]))`; an assigned value comes first.
-    pub(crate) fn syntax_attr(&self, e: Value, attr: &str) -> Value {
+    #[doc(hidden)]
+    pub fn syntax_attr(&self, e: Value, attr: &str) -> Value {
         if let Some(k) = self.find_interned(attr)
             && let Some(v) = self.inst_get(e, k)
         {
@@ -524,8 +483,9 @@ impl Vm {
 
     /// `str()` of a `SyntaxError` carrying a filename or line number:
     /// `msg (file, line N)` with the file's base name, as CPython's.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn syntax_str(&mut self, e: Value) -> Result<Option<String>, Raised> {
+    pub fn syntax_str(&mut self, e: Value) -> Result<Option<String>, Raised> {
         if !self.exc_type(e).is_subclass(T::SyntaxError) {
             return Ok(None);
         }
@@ -557,7 +517,8 @@ impl Vm {
 
     /// Whether `e` is a `UnicodeDecodeError` (`Some(true)`) or a
     /// `UnicodeEncodeError` (`Some(false)`), or a subclass of one.
-    pub(crate) fn unicode_decode(&self, e: Value) -> Option<bool> {
+    #[doc(hidden)]
+    pub fn unicode_decode(&self, e: Value) -> Option<bool> {
         match self.class_base_t(self.vslot(e, exc_slot::TYPE)) {
             T::UnicodeDecodeError => Some(true),
             T::UnicodeEncodeError => Some(false),
@@ -598,7 +559,8 @@ impl Vm {
     /// [`HINT`] slot, a tuple of the five that its constructor writes:
     /// `UNDEFINED` where none was set or it was deleted (CPython's `NULL`),
     /// an int for `start` and `end` (0 until set).
-    pub(crate) fn unicode_raw(&self, e: Value, i: usize) -> Value {
+    #[doc(hidden)]
+    pub fn unicode_raw(&self, e: Value, i: usize) -> Value {
         let t = self.vslot(e, HINT);
         if t.is_obj_kind(ty::TUPLE as u8) {
             self.vslot(t, i as u32)
@@ -732,12 +694,9 @@ impl Vm {
     /// middle alone, which the prelude's `_str` joins a step at a time with
     /// their `str()`, taken first as CPython takes them, before `object` is
     /// checked. `None` for other exceptions.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn unicode_str(
-        &mut self,
-        e: Value,
-        whole: bool,
-    ) -> Result<Option<NativeText>, Raised> {
+    pub fn unicode_str(&mut self, e: Value, whole: bool) -> Result<Option<NativeText>, Raised> {
         let Some(decode) = self.unicode_decode(e) else {
             return Ok(None);
         };
@@ -827,8 +786,9 @@ impl Vm {
     /// paths that reach it stay as they were for every other type.
     #[cold]
     #[inline(never)]
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn unicode_init(
+    pub fn unicode_init(
         &mut self,
         e: Value,
         decode: bool,
@@ -893,8 +853,9 @@ impl Vm {
 
     /// `NameError.name`, `AttributeError.name` and `AttributeError.obj`;
     /// `None` for other attributes and exceptions.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn exc_name_attr(&mut self, e: Value, attr: &str) -> Option<Value> {
+    pub fn exc_name_attr(&mut self, e: Value, attr: &str) -> Option<Value> {
         let kind = self.hint_kind(e)?;
         let i = match (attr, kind) {
             ("name", _) => 1,
@@ -1024,104 +985,14 @@ impl Vm {
         Ok(())
     }
 
-    /// The hint text of `exc`'s report, computed now and charged to fuel
-    /// (one unit per candidate name), as CPython's traceback computes it:
-    /// a `NameError`'s only with a traceback (`with_tb`), from the name and
-    /// the raising frame; an `AttributeError`'s from its `name` and `obj`;
-    /// an `ImportError`'s from the module.
-    pub(crate) fn hint_of(&mut self, exc: Value, with_tb: bool) -> Value {
-        let h = self.vslot(exc, HINT);
-        // A Unicode error's tuple there is its fields.
-        if !h.is_obj_kind(ty::TUPLE as u8) || self.unicode_decode(exc).is_some() {
-            return if Vm::is_str(h) { h } else { Value::NONE };
-        }
-        let p = self.tuple_items(h);
-        if p.len() != 5 {
-            return Value::NONE;
-        }
-        let (name, data, locals, note) = (p[1], p[2], p[3], p[4]);
-        if Vm::is_str(note) {
-            return note;
-        }
-        if !Vm::is_str(name) {
-            return Value::NONE;
-        }
-        let saved = self.exec.exc;
-        let text = match p[0].as_int() {
-            Some(PENDING_NAME) => {
-                // The suggestion needs the raising frame; the stdlib note
-                // does not.
-                let frame = (with_tb && data != Value::NONE).then_some((data, locals));
-                self.name_hint_text(name, frame)
-            }
-            Some(PENDING_ATTR) if data.is_obj_kind(ty::MODULE as u8) => {
-                self.module_attr_hint_text(data, name)
-            }
-            Some(PENDING_ATTR) => self.attr_hint_text(data, name),
-            Some(PENDING_MODULE) => self.module_attr_hint_text(data, name),
-            _ => None,
-        };
-        let v = match text.map(|t| self.new_str(&t)) {
-            Some(Ok(v)) => v,
-            // A hint that does not fit is left out: its refusal raised nothing.
-            Some(Err(Raised)) => {
-                self.heap.take_refused();
-                Value::NONE
-            }
-            None => Value::NONE,
-        };
-        self.exec.exc = saved;
-        v
-    }
-
     /// Records the hint data of a missing module attribute: an
     /// `AttributeError` (`import`: false) or `from m import name`'s
     /// `ImportError`; `note` replaces the suggestion.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn set_module_hint_pending(
-        &mut self,
-        m: Value,
-        name: Value,
-        import: bool,
-        note: Value,
-    ) {
+    pub fn set_module_hint_pending(&mut self, m: Value, name: Value, import: bool, note: Value) {
         let kind = if import { PENDING_MODULE } else { PENDING_ATTR };
         self.set_hint_pending(kind, name, m, Value::NONE, note);
-    }
-
-    /// The str names among `names` and the keys of `dicts` that a "Did you
-    /// mean" considers (underscored ones only for an underscored name,
-    /// `under`), or `None` past `MAX_CANDIDATES`. Counted in place before
-    /// any is kept, so at most `MAX_CANDIDATES` references are; charges fuel
-    /// by count. Runs only when a pending hint is rendered.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn hint_names(
-        &mut self,
-        names: &[Value],
-        dicts: &[Value],
-        under: bool,
-    ) -> Option<Vec<Value>> {
-        let mut out = Vec::new();
-        let (mut total, mut kept) = (0u64, 0usize);
-        let mut take = |n: Value| {
-            total += 1;
-            if Vm::is_str(n) && (under || !self.str_ref(n).starts_with('_')) {
-                kept += 1;
-                if kept <= MAX_CANDIDATES {
-                    out.push(n);
-                }
-            }
-        };
-        for &n in names {
-            take(n);
-        }
-        for &d in dicts {
-            for k in self.dict_keys_in_place(d) {
-                take(k);
-            }
-        }
-        self.burn(total / 8);
-        (kept <= MAX_CANDIDATES).then_some(out)
     }
 
     /// Records the "Did you mean" hint of an `AttributeError` on `obj.name`
@@ -1129,57 +1000,6 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn set_attr_hint(&mut self, obj: Value, name: Value) {
         self.set_hint_pending(PENDING_ATTR, name, obj, Value::NONE, Value::NONE);
-    }
-
-    /// An `AttributeError`'s suggestion; each candidate costs a fuel unit.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn attr_hint_text(&mut self, obj: Value, name: Value) -> Option<String> {
-        let under = self.str_ref(name).starts_with('_');
-        // User instances and classes: `dir()` is the instance's attributes
-        // and the namespaces along the MRO.
-        let class = if Vm::is_class(obj) {
-            Some(obj)
-        } else {
-            self.user_class(obj)
-        };
-        let Some(c) = class else {
-            let owner = self.method_owner(obj);
-            let mut cands: Vec<&str> = crate::builtins::method_names(owner);
-            crate::ops::heap_sort_by(&mut cands, |a, b| a < b);
-            cands.dedup();
-            if !under {
-                cands.retain(|c| !c.starts_with('_'));
-            }
-            let hint =
-                suggest(&cands, self.str_ref(name)).map(|s| format!(". Did you mean: '{s}'?"));
-            self.burn(cands.len() as u64);
-            return hint;
-        };
-        let (names, dict) = if Vm::is_class(obj) {
-            (Vec::new(), Value::NONE)
-        } else {
-            self.inst_attr_names(obj)
-        };
-        let mut dicts = vec![dict];
-        let mut builtin = Vec::new();
-        for k in self.mro_of(c) {
-            if Vm::is_class(k) {
-                dicts.push(self.vslot(k, crate::class::cls::DICT));
-            } else if let Some(t) = self.type_of_typeobj(k) {
-                builtin.extend(crate::builtins::method_names(t));
-            }
-        }
-        let kept = self.hint_names(&names, &dicts, under)?;
-        // `dir(obj)`, sorted (the first of equally near names wins); the
-        // names are read in place.
-        let mut cands: Vec<&str> = kept.iter().map(|&n| self.str_ref(n)).collect();
-        cands.extend(builtin);
-        crate::ops::heap_sort_by(&mut cands, |a, b| a < b);
-        cands.dedup();
-        let hint = suggest(&cands, self.str_ref(name)).map(|s| format!(". Did you mean: '{s}'?"));
-        let n = cands.len() as u64;
-        self.burn(n);
-        hint
     }
 
     /// Records the hint of a `NameError` for `name` (pending until
@@ -1210,107 +1030,6 @@ impl Vm {
         self.set_hint_pending(PENDING_NAME, name, self.code.globals, locals, note);
     }
 
-    /// A `NameError`'s hint: the suggestion from the raising frame's
-    /// `(globals, locals)`, when given, then the module note: "forget to
-    /// import" for a module this build imports, the redirect sentence for
-    /// one the sandbox leaves out (docs/user-guide.md, "Did you forget to
-    /// import").
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn name_hint_text(&mut self, name: Value, frame: Option<(Value, Value)>) -> Option<String> {
-        let mut hint = String::new();
-        let mut s = None;
-        if let Some((globals, locals)) = frame {
-            if Vm::is_str(locals) && self.str_ref(locals) == SELF_HAS_NAME {
-                let _ = write!(hint, ". Did you mean: 'self.{}'?", self.str_ref(name));
-                s = Some(());
-            } else {
-                // The frame's names, then the globals' and the builtins'
-                // keys, read in place (copied, a module's names could be as
-                // large as the memory limit allows), at most
-                // `MAX_CANDIDATES` kept: [`suggest`] considers no more.
-                // The prelude's builtins a name or key already gives are
-                // marked on that pass, so each key is read once: scanning
-                // the keys again for each of them cost a name hint 283K
-                // instructions, a short replayed session 13% [M].
-                fn add<'a>(cands: &mut Vec<&'a str>, n: &mut usize, has: &mut u32, c: &'a str) {
-                    *n += 1;
-                    if *n <= MAX_CANDIDATES {
-                        cands.push(c);
-                    }
-                    if let Some(i) = crate::prelude::AS_BUILTINS.iter().position(|&e| e == c) {
-                        *has |= 1 << i;
-                    }
-                }
-                let (mut cands, mut n, mut has) = (Vec::new(), 0, 0u32);
-                if Vm::is_str(locals) {
-                    for l in self.str_ref(locals).split('\n') {
-                        add(&mut cands, &mut n, &mut has, l);
-                    }
-                }
-                for d in [globals, self.code.builtins] {
-                    for k in self.dict_keys_in_place(d) {
-                        add(&mut cands, &mut n, &mut has, self.str_ref(k));
-                    }
-                }
-                for (i, e) in crate::prelude::AS_BUILTINS.into_iter().enumerate() {
-                    if has & (1 << i) == 0 {
-                        add(&mut cands, &mut n, &mut 0, e);
-                    }
-                }
-                for e in ["False", "None", "True"] {
-                    add(&mut cands, &mut n, &mut 0, e);
-                }
-                let c = if n <= MAX_CANDIDATES {
-                    suggest(&cands, self.str_ref(name))
-                } else {
-                    None
-                };
-                if let Some(c) = c {
-                    let _ = write!(hint, ". Did you mean: '{c}'?");
-                    s = Some(());
-                }
-                self.burn(n as u64);
-            }
-        }
-        // CPython hints any of `sys.stdlib_module_names`. Here only a module
-        // `import` finds in this build is named, so the hint never leads to
-        // a failing import; a module the sandbox leaves out gets the
-        // sentence its import would add, and any other name nothing.
-        let name = self.str_ref(name);
-        let importable =
-            crate::BUNDLED.contains(&name) || self.modules.stdlib.iter().any(|m| m.name == name);
-        if importable {
-            if s.is_some() {
-                let _ = write!(hint, " Or did you forget to import '{name}'?");
-            } else {
-                let _ = write!(hint, ". Did you forget to import '{name}'?");
-            }
-        } else if let Some((g, m)) = [
-            HintGroup::Network,
-            HintGroup::Processes,
-            HintGroup::Filesystem,
-        ]
-        .into_iter()
-        .find_map(|g| g.modules().iter().find(|&&m| m == name).map(|&m| (g, m)))
-        {
-            let text = self.hint_text(g, m);
-            if !text.is_empty() {
-                let _ = write!(hint, "{} {text}", if s.is_some() { "" } else { "." });
-            }
-        } else if s.is_none() {
-            let js = match name {
-                "null" | "undefined" => Some("'None'"),
-                "console" => Some("'print(...)'"),
-                "JSON" => Some("'import json'"),
-                _ => None,
-            };
-            if let Some(use_it) = js {
-                let _ = write!(hint, ". This is Python, not JavaScript; use {use_it}.");
-            }
-        }
-        (!hint.is_empty()).then_some(hint)
-    }
-
     /// `(type name, str(exc))`.
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn exception_parts(&mut self, exc: Value) -> (String, String) {
@@ -1329,171 +1048,10 @@ impl Vm {
         (name, msg)
     }
 
-    /// The report's last lines for `exc`, and whether its hint or notes
-    /// were cut: they take at most about `room` bytes, so in a host report
-    /// they stop where the host stops reading.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn final_line(&mut self, exc: Value, room: usize) -> (String, bool) {
-        let with_tb = !self.tb_entries(exc).is_empty();
-        let mut cut = false;
-        // The message renders no further than the line's room either.
-        let cap = self.render.report_cap;
-        self.render.report_cap = cap.min(room);
-        let mut line = if self.exc_type(exc).is_subclass(T::SyntaxError) {
-            let c = self.vslot(exc, exc_slot::TYPE);
-            let t = self.class_report_name(c);
-            self.syntax_lines(exc, &t)
-        } else {
-            let (t, msg) = self.exception_parts(exc);
-            let hint = self.hint_of(exc, with_tb);
-            let mut line = if msg.is_empty() {
-                t
-            } else {
-                format!("{t}: {msg}")
-            };
-            if Vm::is_str(hint) {
-                let h = self.str_ref(hint);
-                let n = report_len(room, line.len(), h);
-                cut = n < h.len();
-                line.push_str(&h[..n]);
-            } else if self.forgot_await(exc) {
-                line.push_str(crate::hints::AWAIT_HINT);
-            }
-            line
-        };
-        self.render.report_cap = cap;
-        line.push('\n');
-        // `add_note`'s notes, one line each (CPython's
-        // `format_exception_only`), read in place: a list can hold one
-        // long note many times.
-        if let Some(k) = self.find_interned("__notes__")
-            && let Some(notes) = self.inst_get(exc, k)
-        {
-            'notes: for &w in self.seq_words(notes) {
-                let n = Value::from_bits(w).unwrap_or(Value::UNDEFINED);
-                if !Vm::is_str(n) {
-                    continue;
-                }
-                for l in self.str_ref(n).split('\n') {
-                    let k = report_len(room, line.len(), l);
-                    if line.len() > room || k < l.len() {
-                        cut = true;
-                    }
-                    if line.len() > room {
-                        break 'notes;
-                    }
-                    line.push_str(&l[..k]);
-                    line.push('\n');
-                }
-            }
-        }
-        (line, cut)
-    }
-
-    /// A `SyntaxError`'s last lines as CPython's traceback prints them
-    /// (`_format_syntax_error`): `File "f", line N`, the text and its
-    /// carets, then `T: msg` (without the final newline).
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn syntax_lines(&mut self, exc: Value, t: &str) -> String {
-        let mut out = String::new();
-        let [file, line, offset, text, end_line, end_offset] = [
-            "filename",
-            "lineno",
-            "offset",
-            "text",
-            "end_lineno",
-            "end_offset",
-        ]
-        .map(|a| self.syntax_attr(exc, a));
-        let mut suffix = String::new();
-        if line != Value::NONE {
-            let f = if self.truthy(file) {
-                self.stringify(file).map_or_default(|s| s.text)
-            } else {
-                String::from("<string>")
-            };
-            let l = self.stringify(line).map_or_default(|s| s.text);
-            let _ = writeln!(out, "  File \"{f}\", line {l}");
-        } else if file != Value::NONE {
-            let f = self.stringify(file).map_or_default(|s| s.text);
-            suffix = format!(" ({f})");
-        }
-        let mut cut = false;
-        if Vm::is_str(text) {
-            // Char counts, without a char copy of a text that can be as
-            // long as the memory limit allows.
-            let full = self.str_ref(text);
-            let body = full.trim_end_matches('\n');
-            let ltext = body.trim_start_matches([' ', '\n', '\x0c']);
-            let rtext = body.chars().count();
-            let lstart = rtext - ltext.chars().count();
-            // In a host report, only what the host sees is copied.
-            let room = report_len(self.render.report_cap, out.len(), ltext);
-            cut = room < ltext.len();
-            let ltext = &ltext[..room];
-            if offset == Value::NONE {
-                let _ = writeln!(out, "    {ltext}");
-            } else if let Some(mut off) = offset.as_int() {
-                let len = full.chars().count() as i64;
-                let rlen = rtext as i64;
-                let mut end = if line == end_line {
-                    end_offset.as_int().filter(|&e| e != 0).unwrap_or(off)
-                } else {
-                    rlen + 1
-                };
-                if len > 0 && off > len {
-                    off = rlen + 1;
-                }
-                if len > 0 && end > len {
-                    end = rlen + 1;
-                }
-                if off >= end || end < 0 {
-                    end = off + 1;
-                }
-                let spaces = lstart as i64;
-                let (col, end_col) = (off - 1 - spaces, end - 1 - spaces);
-                let _ = writeln!(out, "    {ltext}");
-                if col >= 0 {
-                    let pad: String = ltext
-                        .chars()
-                        .take(usize::try_from(col).unwrap_or(0))
-                        .map(|c| if c.is_whitespace() { c } else { ' ' })
-                        .collect();
-                    let mut n = usize::try_from(end_col - col).unwrap_or(0);
-                    // An empty text leaves the guest's end offset unclamped:
-                    // carets that cannot fit are left out, as CPython's
-                    // fallback printer does.
-                    if self.heap.would_fit(n as u64) {
-                        // In a host report, only what the host sees.
-                        if n > self.render.report_cap {
-                            n = self.render.report_cap;
-                            cut = true;
-                        }
-                        out.push_str("    ");
-                        out.push_str(&pad);
-                        out.extend(core::iter::repeat_n('^', n));
-                        out.push('\n');
-                    } else {
-                        // Left out, raising nothing: the refusal dies.
-                        self.heap.take_refused();
-                    }
-                }
-            }
-        }
-        self.render.report_cut |= cut;
-        let msg = self.syntax_attr(exc, "msg");
-        let msg = if self.truthy(msg) {
-            self.stringify(msg).map_or_default(|s| s.text)
-        } else {
-            String::from("<no detail available>")
-        };
-        let _ = write!(out, "{t}: {msg}{suffix}");
-        out
-    }
-
     /// `exc`'s traceback entries `(code, pc)`, innermost first.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn tb_entries(&self, exc: Value) -> Vec<(u32, u32)> {
+    pub fn tb_entries(&self, exc: Value) -> Vec<(u32, u32)> {
         let tb = self.vslot(exc, exc_slot::TRACEBACK);
         if !tb.is_obj_kind(ty::LIST as u8) {
             return Vec::new();
@@ -1522,8 +1080,9 @@ impl Vm {
 
     /// `exc.__traceback__`: the outermost entry, or `None` before it is
     /// raised.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn traceback_of(&mut self, exc: Value) -> Result<Value, Raised> {
+    pub fn traceback_of(&mut self, exc: Value) -> Result<Value, Raised> {
         match self.tb_entries(exc).len() {
             0 => Ok(Value::NONE),
             n => self.new_traceback(exc, n - 1),
@@ -1531,8 +1090,9 @@ impl Vm {
     }
 
     /// The exception and entry index of traceback object `tb`.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn traceback_parts(&self, tb: Value) -> Option<(Value, usize)> {
+    pub fn traceback_parts(&self, tb: Value) -> Option<(Value, usize)> {
         let r = tb
             .as_obj()
             .filter(|_| tb.is_obj_kind(ty::TRACEBACK as u8))?;
@@ -1544,8 +1104,9 @@ impl Vm {
 
     /// `exc.__traceback__ = v`: `None` empties the traceback; a traceback
     /// object makes it the entries from that one inward.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn set_traceback(&mut self, exc: Value, v: Value) -> Result<(), Raised> {
+    pub fn set_traceback(&mut self, exc: Value, v: Value) -> Result<(), Raised> {
         let Some(r) = exc.as_obj() else { return Ok(()) };
         if v == Value::NONE {
             self.set_slot(r, exc_slot::TRACEBACK, Value::NONE);
@@ -1582,465 +1143,22 @@ impl Vm {
             "tb_next" if k > 0 && entry.is_some() => Some(self.new_traceback(exc, k - 1)?),
             "tb_next" => Some(Value::NONE),
             "tb_lineno" => {
-                let line = entry.map_or(0, |(ci, pc)| self.frame_key(ci, pc).1);
+                let line = entry.map_or(0, |(ci, pc)| {
+                    self.code
+                        .codes
+                        .get(ci as usize)
+                        .and_then(|c| c.code.position(pc))
+                        .map_or(0, |p| p.pos.line)
+                });
                 Some(self.new_int(i64::from(line))?)
             }
             _ => None,
         })
     }
 
-    /// `traceback._extract(tb, limit)`: `(filename, lineno, name, line,
-    /// text)` for each frame from `tb` inward that has source (bundled
-    /// frames never show), `text` its formatted entry; `limit` as
-    /// `traceback.extract_tb`'s.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn tb_extract(&mut self, tb: Value, limit: Value) -> Result<Value, Raised> {
-        let mut frames = Vec::new();
-        if let Some((exc, k)) = self.traceback_parts(tb) {
-            let entries = self.tb_entries(exc);
-            self.burn(entries.len() as u64);
-            let mut lines = LineCache::new();
-            for &(ci, pc) in entries.iter().take(k.saturating_add(1)).rev() {
-                let text = self.format_frame(ci, pc, &mut lines);
-                if text.is_empty() {
-                    continue;
-                }
-                let (file, line, name) = self.frame_key(ci, pc);
-                let src = self
-                    .source_line(ci, line, &mut lines)
-                    .map(|l| String::from(l.trim()));
-                frames.push((file, line, name, src, text));
-            }
-        }
-        if limit != Value::NONE {
-            let Some(n) = self.int_of_o(limit) else {
-                return Err(self.err(T::TypeError, "limit must be an integer or None"));
-            };
-            let count = usize::try_from(n.unsigned_abs()).unwrap_or(usize::MAX);
-            if n >= 0 {
-                frames.truncate(count);
-            } else {
-                frames.drain(..frames.len().saturating_sub(count));
-            }
-        }
-        let mut out = Vec::with_capacity(frames.len());
-        for (file, line, name, src, text) in frames {
-            let parts = [
-                self.new_str(&file)?,
-                self.new_int(i64::from(line))?,
-                self.new_str(&name)?,
-                match src {
-                    Some(s) => self.new_str(&s)?,
-                    None => Value::NONE,
-                },
-                self.new_str(&text)?,
-            ];
-            out.push(self.alloc_tuple(&parts)?);
-        }
-        self.new_list(&out)
-    }
-
     /// The full CPython 3.14 report of an uncaught exception, chained
-    /// causes and contexts included, exception groups drawn as
-    /// `TracebackException.format` draws them.
-    ///
-    /// In a host report ([`Vm::begin_report`]) with `keep_end`, for a host
-    /// that keeps both ends of a long report, the frames, notes and chained
-    /// exceptions stop at a quarter of the cap, `... [more omitted]` marks
-    /// where, and the text ends by half the cap with the last exception's
-    /// `ExcType: message` line, its hint and notes. An end that does not
-    /// fit either ends in ` ... [more omitted]`. Without `keep_end` the
-    /// text stops at the cap.
-    #[cfg_attr(mm_shipped, optimize(size))]
+    /// causes and contexts included.
     pub fn render_exception(&mut self, exc: Value, keep_end: bool) -> String {
-        let mut out = String::new();
-        self.render_into(exc, &mut out, keep_end);
-        // Text cut in the last exception is a stop as well.
-        self.report_stop(out.len(), false);
-        out
-    }
-
-    /// `exc`'s chain. `keep_end`: as [`Vm::render_exception`].
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn render_into(&mut self, exc: Value, out: &mut String, keep_end: bool) {
-        let emit = |out: &mut String, text: &str, limit: usize| {
-            for line in text.split_inclusive('\n') {
-                if out.len() > limit {
-                    return true;
-                }
-                let n = report_len(limit, out.len(), line);
-                out.push_str(&line[..n]);
-                if n < line.len() {
-                    return true;
-                }
-            }
-            false
-        };
-        let cap = self.render.report_cap;
-        let walk = if keep_end { cap / 4 } else { cap };
-        let mut chain: Vec<(Option<&str>, Value)> = Vec::new();
-        let mut seen = NativeIds::default();
-        let mut e = exc;
-        let _ = seen.insert(&mut self.heap, e);
-        while e.is_obj_kind(ty::EXC as u8) {
-            let cause = self.vslot(e, exc_slot::CAUSE);
-            let context = self.vslot(e, exc_slot::CONTEXT);
-            let suppress = e
-                .as_obj()
-                .is_some_and(|r| self.raw(r, exc_slot::FLAGS) & 1 != 0);
-            let (link, next) = if cause.is_obj_kind(ty::EXC as u8) {
-                (
-                    "\nThe above exception was the direct cause of the following exception:\n\n",
-                    cause,
-                )
-            } else if context.is_obj_kind(ty::EXC as u8) && !suppress {
-                (
-                    "\nDuring handling of the above exception, another exception occurred:\n\n",
-                    context,
-                )
-            } else {
-                ("", Value::NONE)
-            };
-            let ok = next.is_obj_kind(ty::EXC as u8)
-                && seen.insert(&mut self.heap, next).unwrap_or(false);
-            chain.push((if ok { Some(link) } else { None }, e));
-            if !ok {
-                break;
-            }
-            e = next;
-        }
-        for i in (0..chain.len()).rev() {
-            let (m, ex) = chain[i];
-            let last = keep_end && i == 0;
-            self.render.report_steps = self.render.report_steps.saturating_add(1);
-            if out.len() > walk || self.report_stop(0, self.render.report_steps > 64) {
-                self.render.report_cut = true;
-            }
-            if !self.render.report_cut {
-                if let Some(m) = m {
-                    self.render.report_cut |= emit(out, m, walk);
-                }
-                let tb = self.format_tb(ex, walk.saturating_sub(out.len()));
-                self.render.report_cut |= emit(out, &tb, walk);
-            }
-            if self.render.report_cut {
-                if !keep_end {
-                    return;
-                }
-                if !last {
-                    continue;
-                }
-                if !out.is_empty() && !out.ends_with('\n') {
-                    out.push('\n');
-                }
-                out.push_str("... [more omitted]\n");
-            }
-            let limit = if last { cap / 2 } else { walk };
-            let (line, cut) = self.final_line(ex, limit.saturating_sub(out.len()));
-            if emit(out, &line, limit) || cut {
-                self.render.report_cut = true;
-                if last {
-                    out.push_str(" ... [more omitted]");
-                }
-            }
-        }
-    }
-
-    /// `exc`'s traceback: in a host report, frames stop past `room` bytes
-    /// (each can show a source line), and the report is cut.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn format_tb(&mut self, exc: Value, room: usize) -> String {
-        let mut entries = self.tb_entries(exc);
-        if entries.is_empty() {
-            return String::new();
-        }
-        entries.reverse();
-        let mut out = String::from("Traceback (most recent call last):\n");
-        let mut last: Option<(u32, u32, String)> = None;
-        let mut count = 0usize;
-        let mut lines = LineCache::new();
-        for (ci, pc) in entries {
-            if out.len() > room {
-                self.render.report_cut = true;
-                return out;
-            }
-            let (file, line, name) = self.frame_key(ci, pc);
-            let key = (
-                self.code.codes.get(ci as usize).map_or(0, |c| c.source),
-                line,
-                name.clone(),
-            );
-            if last
-                .as_ref()
-                .is_none_or(|(s, l, n)| (*s, *l, n.as_str()) != (key.0, key.1, key.2.as_str()))
-            {
-                if count > RECURSIVE_CUTOFF {
-                    let c = count - RECURSIVE_CUTOFF;
-                    let _ = writeln!(
-                        out,
-                        "  [Previous line repeated {c} more time{}]",
-                        if c > 1 { "s" } else { "" }
-                    );
-                }
-                last = Some(key);
-                count = 0;
-            }
-            count += 1;
-            if count > RECURSIVE_CUTOFF {
-                continue;
-            }
-            let _ = file;
-            out.push_str(&self.format_frame(ci, pc, &mut lines));
-        }
-        if count > RECURSIVE_CUTOFF {
-            let c = count - RECURSIVE_CUTOFF;
-            let _ = writeln!(
-                out,
-                "  [Previous line repeated {c} more time{}]",
-                if c > 1 { "s" } else { "" }
-            );
-        }
-        out
-    }
-
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn frame_key(&self, ci: u32, pc: u32) -> (String, u32, String) {
-        let Some(c) = self.code.codes.get(ci as usize) else {
-            return (String::new(), 0, String::new());
-        };
-        let line = c.code.position(pc).map_or(0, |p| p.pos.line);
-        let file = self.source_of(ci).map_or_default(|s| s.name.clone());
-        (file, line, String::from(&*c.code.name))
-    }
-
-    /// One frame of a traceback: header, source lines and carets.
-    /// The byte ranges of the lines of code `ci`'s source, split once per
-    /// traceback and source (once per frame was O(frames × source)).
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn line_ranges<'c>(&self, ci: u32, cache: &'c mut LineCache) -> &'c [(usize, usize)] {
-        let Some(src) = self.code.codes.get(ci as usize).map(|c| c.source) else {
-            return &[];
-        };
-        let i = if let Some(i) = cache.iter().position(|(k, _)| *k == src) {
-            i
-        } else {
-            let text = self
-                .code
-                .sources
-                .get(src as usize)
-                .map_or("", |s| s.text.as_str());
-            let base = text.as_ptr() as usize;
-            let ranges = mm_compile::source_lines(text)
-                .map(|l| {
-                    (
-                        l.as_ptr() as usize - base,
-                        l.as_ptr() as usize - base + l.len(),
-                    )
-                })
-                .collect();
-            cache.push((src, ranges));
-            cache.len() - 1
-        };
-        &cache[i].1
-    }
-
-    /// 1-based line `line` of code `ci`'s source.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn source_line(&self, ci: u32, line: u32, cache: &mut LineCache) -> Option<&str> {
-        let &(a, b) = self
-            .line_ranges(ci, cache)
-            .get((line as usize).checked_sub(1)?)?;
-        self.source_of(ci)?.text.get(a..b)
-    }
-
-    #[allow(clippy::too_many_lines, reason = "a port of format_frame_summary")]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn format_frame(&self, ci: u32, pc: u32, lines: &mut LineCache) -> String {
-        let Some(c) = self.code.codes.get(ci as usize) else {
-            return String::new();
-        };
-        let Some(src) = self.source_of(ci) else {
-            return String::new();
-        };
-        let pe = c.code.position(pc).copied();
-        let line = pe.map_or(0, |p| p.pos.line);
-        let mut row = format!(
-            "  File \"{}\", line {}, in {}\n",
-            src.name, line, c.code.name
-        );
-        let Some(pe) = pe else { return row };
-        if line == 0 {
-            return row;
-        }
-        let p = pe.pos;
-        let nlines = self.line_ranges(ci, lines).len();
-        let end_line = p.end_line.max(p.line);
-        // A range longer than the source (restored code is not trusted)
-        // shows no source line.
-        if (end_line - p.line) as usize > nlines {
-            return row;
-        }
-        let mut orig: Vec<String> = Vec::new();
-        for l in p.line..=end_line {
-            let t = self.source_line(ci, l, lines).unwrap_or("");
-            orig.push(t.trim_end().to_string());
-        }
-        let ded = dedent(&orig);
-        if ded.iter().all(|l| l.trim().is_empty()) {
-            return row;
-        }
-        let first = &orig[0];
-        let all = &ded;
-        let dedent0 = char_len(first) - char_len(&all[0]);
-        let start = (p.col as usize).saturating_sub(dedent0);
-        let end_dedent = char_len(&orig[orig.len() - 1]) - char_len(&all[all.len() - 1]);
-        let end = (p.end_col as usize).saturating_sub(end_dedent);
-        let dp_start = display_width(&all[0], start);
-        let dp_end = display_width(&all[all.len() - 1], end);
-        let a = pe.anchor;
-        let has_anchor = a.kind != 0
-            && (p.line..=end_line).contains(&a.left_line)
-            && (p.line..=end_line).contains(&a.right_line);
-        let (al, ar, al_off, ar_off, primary, secondary) = if has_anchor {
-            let li = (a.left_line - p.line) as usize;
-            let ri = (a.right_line - p.line) as usize;
-            let dl = char_len(&orig[li]) - char_len(&all[li]);
-            let dr = char_len(&orig[ri]) - char_len(&all[ri]);
-            (
-                li,
-                ri,
-                display_width(&all[li], (a.left_col as usize).saturating_sub(dl)),
-                display_width(&all[ri], (a.right_col as usize).saturating_sub(dr)),
-                '~',
-                '^',
-            )
-        } else {
-            (0, 0, 0, 0, '^', '^')
-        };
-        let show = if pe.no_carets {
-            false
-        } else if has_anchor {
-            true
-        } else {
-            let before: String = all[0].chars().take(start).collect();
-            let after: String = all[all.len() - 1].chars().skip(end).collect();
-            !before.trim_start().is_empty() || !after.trim_end().is_empty()
-        };
-        let n = all.len();
-        let mut marks = vec![0, n - 1];
-        if has_anchor {
-            for k in [al, ar] {
-                marks.extend(k.saturating_sub(1)..=k + 1);
-            }
-        }
-        let sig: Vec<usize> = (0..n).filter(|k| marks.contains(k)).collect();
-        let mut result: Vec<String> = Vec::new();
-        let output_line = |k: usize, result: &mut Vec<String>| {
-            result.push(format!("{}\n", all[k]));
-            if !show {
-                return;
-            }
-            let num_spaces = char_len(&all[k]) - char_len(all[k].trim_start());
-            let num_carets = if k == n - 1 {
-                dp_end
-            } else {
-                display_width(&all[k], char_len(&all[k]))
-            };
-            let mut carets = String::with_capacity(num_carets);
-            for col in 0..num_carets {
-                if col < num_spaces || (k == 0 && col < dp_start) {
-                    carets.push(' ');
-                } else if has_anchor
-                    && (k > al || (k == al && col >= al_off))
-                    && (k < ar || (k == ar && col < ar_off))
-                {
-                    carets.push(secondary);
-                } else {
-                    carets.push(primary);
-                }
-            }
-            carets.push('\n');
-            result.push(carets);
-        };
-        for (i, &k) in sig.iter().enumerate() {
-            if i > 0 {
-                let diff = k - sig[i - 1];
-                if diff == 2 {
-                    output_line(k - 1, &mut result);
-                } else if diff > 2 {
-                    result.push(format!("...<{} lines>...\n", diff - 1));
-                }
-            }
-            output_line(k, &mut result);
-        }
-        // textwrap.indent(textwrap.dedent(...), '    ')
-        let lines: Vec<String> = result
-            .iter()
-            .map(|l| l.trim_end_matches('\n').to_string())
-            .collect();
-        for l in dedent(&lines) {
-            row.push_str("    ");
-            row.push_str(&l);
-            row.push('\n');
-        }
-        row
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used, clippy::panic, reason = "tests")]
-    use super::*;
-    use crate::vm::{Exit, StdModule, VmConfig};
-    use alloc::boxed::Box;
-
-    /// The last line of the report of `src`'s uncaught exception, run on a
-    /// VM whose stdlib is `stdlib`.
-    fn report(stdlib: &'static [StdModule], src: &str) -> String {
-        let compile = |src: &str| {
-            mm_compile::compile(
-                &mm_parse::parse(src).expect("parses"),
-                mm_compile::Options::default(),
-            )
-            .expect("compiles")
-        };
-        let mut vm = Vm::new(VmConfig {
-            stdlib,
-            ..VmConfig::default()
-        })
-        .expect("vm");
-        let entry = vm.load(&compile(src), "t.py", src).expect("loads");
-        let exit = vm.run(entry);
-        assert!(matches!(exit, Exit::Error), "{src}: {exit:?}");
-        let exc = vm.exception();
-        let text = vm.render_exception(exc, false);
-        String::from(text.lines().last().unwrap_or_default())
-    }
-
-    /// The hint names a module `import` finds in this session: one the
-    /// session's stdlib adds is named, the same name without it is not.
-    #[test]
-    fn a_name_error_names_a_module_only_where_it_imports() {
-        let program = mm_compile::compile(
-            &mm_parse::parse("x = 1\n").expect("parses"),
-            mm_compile::Options::default(),
-        )
-        .expect("compiles");
-        let stdlib: &'static [StdModule] = Box::leak(Box::new([StdModule {
-            name: "cmd",
-            code: Box::leak(mm_compile::pack::pack(&program.encode()).into_boxed_slice()),
-            packing: None,
-        }]));
-        assert_eq!(report(&[], "cmd"), "NameError: name 'cmd' is not defined");
-        assert_eq!(
-            report(stdlib, "cmd"),
-            "NameError: name 'cmd' is not defined. Did you forget to import 'cmd'?"
-        );
-        // `math` is the engine's own, in every build.
-        assert_eq!(
-            report(&[], "math"),
-            "NameError: name 'math' is not defined. Did you forget to import 'math'?"
-        );
-        assert_eq!(report(&[], "_mm"), "NameError: name '_mm' is not defined");
+        (self.modules.natives.hooks.render_exception)(self, exc, keep_end)
     }
 }

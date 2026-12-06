@@ -193,6 +193,42 @@ fn decompose(s: &str, compat: bool, out: &mut dyn FnMut(char)) {
     }
 }
 
+/// Stable canonical-combining-class sort of a non-starter run (CCC is 0..=255).
+/// Insertion sort for short runs, O(n) counting sort for long ones, keeping
+/// `alloc::slice` driftsort out of shipped binaries.
+fn sort_ccc(run: &mut [char]) {
+    if run.len() <= 32 {
+        for i in 1..run.len() {
+            let c = run[i];
+            let k = ccc_of(c as u32);
+            let mut j = i;
+            while j > 0 && ccc_of(run[j - 1] as u32) > k {
+                run[j] = run[j - 1];
+                j -= 1;
+            }
+            run[j] = c;
+        }
+        return;
+    }
+    let mut counts = [0usize; 256];
+    for &c in run.iter() {
+        counts[ccc_of(c as u32) as usize] += 1;
+    }
+    let mut off = 0;
+    for slot in &mut counts {
+        let n = *slot;
+        *slot = off;
+        off += n;
+    }
+    let mut tmp = alloc::vec!['\0'; run.len()];
+    for &c in run.iter() {
+        let k = ccc_of(c as u32) as usize;
+        tmp[counts[k]] = c;
+        counts[k] += 1;
+    }
+    run.copy_from_slice(&tmp);
+}
+
 /// `s` in normalization form `form` (`NFC`, `NFD`, `NFKC`, `NFKD`), whose
 /// full decomposition has `chars` chars.
 fn normalize_str(s: &str, compat: bool, compose: bool, chars: usize) -> String {
@@ -209,7 +245,7 @@ fn normalize_str(s: &str, compat: bool, compose: bool, chars: usize) -> String {
         while i < out.len() && ccc_of(out[i] as u32) != 0 {
             i += 1;
         }
-        out[start..i].sort_by_key(|&c| ccc_of(c as u32));
+        sort_ccc(&mut out[start..i]);
     }
     if !compose {
         return out.into_iter().collect();

@@ -40,253 +40,10 @@ fn is_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
-/// A codec name, normalised as CPython's lookup does.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Codec {
-    Utf8,
-    /// `utf-8-sig`: a BOM written on encode, skipped on decode.
-    Utf8Sig,
-    Ascii,
-    Latin1,
-    /// UTF-16: `be` for big-endian, `bom` for the bare name (a BOM written
-    /// on encode, read on decode).
-    Utf16 {
-        be: bool,
-        bom: bool,
-    },
-}
-
-impl Codec {
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn name(self) -> &'static str {
-        match self {
-            Codec::Utf8 | Codec::Utf8Sig => "utf-8",
-            Codec::Ascii => "ascii",
-            Codec::Latin1 => "latin-1",
-            Codec::Utf16 { be: false, .. } => "utf-16-le",
-            Codec::Utf16 { be: true, .. } => "utf-16-be",
-        }
-    }
-
-    /// The codec and BOM length a decode of `data` uses: the bare UTF-16
-    /// name reads a BOM of either order.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn with_bom(self, data: &[u8]) -> (Self, usize) {
-        match self {
-            Codec::Utf16 { bom: true, .. } if data.starts_with(&[0xFE, 0xFF]) => (
-                Codec::Utf16 {
-                    be: true,
-                    bom: true,
-                },
-                2,
-            ),
-            Codec::Utf16 { bom: true, .. } if data.starts_with(&[0xFF, 0xFE]) => (self, 2),
-            Codec::Utf8Sig => (Codec::Utf8, if data.starts_with(BOM_UTF8) { 3 } else { 0 }),
-            c => (c, 0),
-        }
-    }
-
-    /// Lengths of the next valid prefix and invalid run, with its error reason.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn decode_run(self, data: &[u8]) -> (usize, usize, &'static str) {
-        match self {
-            Self::Latin1 | Self::Utf16 { .. } => (data.len(), 0, ""),
-            Self::Ascii => match data.iter().position(|&b| b >= 0x80) {
-                None => (data.len(), 0, ""),
-                Some(k) => (k, 1, "ordinal not in range(128)"),
-            },
-            Self::Utf8 | Self::Utf8Sig => match core::str::from_utf8(data) {
-                Ok(_) => (data.len(), 0, ""),
-                Err(e) => {
-                    let at = e.valid_up_to();
-                    let (bad, reason) = match e.error_len() {
-                        Some(n) => (
-                            n,
-                            if matches!(data[at], 0x80..=0xC1 | 0xF5..=0xFF) {
-                                "invalid start byte"
-                            } else {
-                                "invalid continuation byte"
-                            },
-                        ),
-                        None => (data.len() - at, "unexpected end of data"),
-                    };
-                    (at, bad, reason)
-                }
-            },
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Errors {
-    Strict,
-    SurrogateEscape,
-    SurrogatePass,
-    Replace,
-    Ignore,
-    BackslashReplace,
-    XmlCharRefReplace,
-    NameReplace,
-    Unknown,
-}
-
-impl Errors {
-    // Resolve once, but reject an unknown name only if conversion needs it.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn named(name: &str) -> Self {
-        match name {
-            "strict" => Self::Strict,
-            "surrogateescape" => Self::SurrogateEscape,
-            "surrogatepass" => Self::SurrogatePass,
-            "replace" => Self::Replace,
-            "ignore" => Self::Ignore,
-            "backslashreplace" => Self::BackslashReplace,
-            "xmlcharrefreplace" => Self::XmlCharRefReplace,
-            "namereplace" => Self::NameReplace,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-/// `namereplace`'s `\N{NAME}`, or the `backslashreplace` escape of a
-/// character without a name.
-#[cfg(feature = "unicodedata")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn name_escape(vm: &Vm, ch: char) -> String {
-    (vm.modules.natives.hooks.ucd_name)(u32::from(ch))
-        .map_or_else(|| escaped_char(ch), |n| format!("\\N{{{n}}}"))
-}
-
-/// The shortest codec name the prelude normalizes (`_codec_long`), a char
-/// per safepoint: [`codec`] visits every char, a non-ASCII one after the
-/// first written byte through `is_alphanumeric`, so 60 MB of name was one
-/// step of 0.28 to 2.3 s [M]. Under 64 KiB its worst, `€`s, takes 1.4 to
-/// 1.8 ms [M].
-const LONG_NAME: usize = 1 << 16;
-
-/// The codec `name` names, after CPython's normalization (lower case, runs
-/// of punctuation other than `.` as one `_`, `encodings.aliases`).
-#[cfg_attr(mm_shipped, optimize(size))]
-fn codec(name: &str) -> Option<Codec> {
-    // The longest supported alias has 21 bytes; a longer normalized name
-    // names none, so normalization needs no input-sized buffer.
-    let mut buf = [0u8; 24];
-    let mut len = 0;
-    let mut punct = false;
-    for c in name.chars() {
-        if c.is_alphanumeric() || c == '.' {
-            if punct && len > 0 {
-                *buf.get_mut(len)? = b'_';
-                len += 1;
-            }
-            if c.is_ascii() {
-                *buf.get_mut(len)? = (c as u8).to_ascii_lowercase();
-                len += 1;
-            }
-            punct = false;
-        } else {
-            punct = true;
-        }
-    }
-    let n = &mut buf[..len];
-    if let Some(c) = codec_alias(n, false) {
-        return Some(c);
-    }
-    // The second try matches aliases only, not module names (`utf.8`).
-    for b in n.iter_mut() {
-        if *b == b'.' {
-            *b = b'_';
-        }
-    }
-    codec_alias(n, true)
-}
-
-/// Normalized names and aliases of each codec, in `CODECS` order, one
-/// space-separated group per codec (a table: a `match` costs code size).
-const ALIASES: &str = "utf_8 utf8 u8 utf cp65001 utf8_ucs2 utf8_ucs4|\
-ascii us_ascii 646 us ansi_x3.4_1968 ansi_x3.4_1986 ansi_x3_4_1968 cp367 csascii ibm367 \
-iso646_us iso_646.irv_1991 iso_ir_6|\
-latin_1 latin1 iso8859_1 8859 cp819 l1 latin csisolatin1 ibm819 iso8859 iso_8859_1 \
-iso_8859_1_1987 iso_ir_100|\
-utf_16 utf16 u16|utf_16_le utf_16le unicodelittleunmarked|utf_16_be utf_16be unicodebigunmarked|\
-utf_8_sig";
-
-const BOM_UTF8: &[u8] = b"\xef\xbb\xbf";
-
-const CODECS: [Codec; 7] = [
-    Codec::Utf8,
-    Codec::Ascii,
-    Codec::Latin1,
-    Codec::Utf16 {
-        be: false,
-        bom: true,
-    },
-    Codec::Utf16 {
-        be: false,
-        bom: false,
-    },
-    Codec::Utf16 {
-        be: true,
-        bom: false,
-    },
-    Codec::Utf8Sig,
-];
-
-/// The codec a normalized name or alias names; `aliases_only` skips each
-/// group's first entry, the module name.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn codec_alias(n: &[u8], aliases_only: bool) -> Option<Codec> {
-    ALIASES.split('|').zip(CODECS).find_map(|(group, c)| {
-        group
-            .split(' ')
-            .skip(usize::from(aliases_only))
-            .any(|a| a.as_bytes() == n)
-            .then_some(c)
-    })
-}
-
-/// The next step of a UTF-16 decode at `i`: `Ok((char, len))` or
-/// `Err((bad_len, reason))`.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn wide_step(data: &[u8], i: usize, c: Codec) -> Result<(char, usize), (usize, &'static str)> {
-    let rest = &data[i..];
-    match c {
-        Codec::Utf16 { be, .. } => {
-            let unit = |k: usize| {
-                let b = [rest[k], rest[k + 1]];
-                u32::from(if be {
-                    u16::from_be_bytes(b)
-                } else {
-                    u16::from_le_bytes(b)
-                })
-            };
-            if rest.len() < 2 {
-                return Err((rest.len(), "truncated data"));
-            }
-            let u = unit(0);
-            if !(0xD800..0xE000).contains(&u) {
-                return Ok((char::from_u32(u).unwrap_or('\u{fffd}'), 2));
-            }
-            if u >= 0xDC00 {
-                return Err((2, "illegal encoding"));
-            }
-            if rest.len() < 4 {
-                return Err((rest.len(), "unexpected end of data"));
-            }
-            let lo = unit(2);
-            if !(0xDC00..0xE000).contains(&lo) {
-                return Err((2, "illegal UTF-16 surrogate"));
-            }
-            let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
-            Ok((char::from_u32(cp).unwrap_or('\u{fffd}'), 4))
-        }
-        _ => Err((rest.len(), "")),
-    }
-}
-
 /// `'\xe9'`-style text for a code point in a `UnicodeEncodeError`.
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn escaped_char(c: char) -> String {
+pub fn escaped_char(c: char) -> String {
     let u = c as u32;
     if u <= 0xff {
         format!("\\x{u:02x}")
@@ -319,8 +76,9 @@ impl Vm {
     }
 
     /// [`Vm::build_kind`] with a result of `v`'s kind.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn build_like(
+    pub fn build_like(
         &mut self,
         v: Value,
         len: usize,
@@ -332,8 +90,9 @@ impl Vm {
     /// A new `bytes` (a `bytearray` when `ba`) of `len` bytes, `parts` in
     /// order, built in its arena block (one copy, at memory speed; no
     /// buffer the size of the result).
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn build_kind(
+    pub fn build_kind(
         &mut self,
         ba: bool,
         len: usize,
@@ -389,14 +148,16 @@ impl Vm {
     }
 
     /// A new `bytes` of `v`'s kind (a `bytearray` for a `bytearray`).
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn new_like(&mut self, v: Value, data: &[u8]) -> Result<Value, Raised> {
+    pub fn new_like(&mut self, v: Value, data: &[u8]) -> Result<Value, Raised> {
         self.new_kind(Vm::is_bytearray(v), data)
     }
 
     /// A new `bytes`, or a `bytearray` when `ba`.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn new_kind(&mut self, ba: bool, data: &[u8]) -> Result<Value, Raised> {
+    pub fn new_kind(&mut self, ba: bool, data: &[u8]) -> Result<Value, Raised> {
         if ba {
             self.new_bytearray(data)
         } else {
@@ -406,13 +167,9 @@ impl Vm {
 
     /// Copy a contiguous byte range of `v`'s kind, reusing an unchanged
     /// `bytes` (a `bytearray` is always copied).
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn bytes_slice(
-        &mut self,
-        v: Value,
-        start: usize,
-        end: usize,
-    ) -> Result<Value, Raised> {
+    pub fn bytes_slice(&mut self, v: Value, start: usize, end: usize) -> Result<Value, Raised> {
         if start == 0 && end == self.bytes_data(v).len() && Vm::is_bytes(v) {
             return Ok(v);
         }
@@ -593,157 +350,21 @@ impl Vm {
         Err(self.err(T::TypeError, &msg))
     }
 
-    /// Encodes a string value with `codec`; `errors` is the handler name.
-    /// The result is a `bytearray` when `ba`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn encode_str(
-        &mut self,
-        source: Value,
-        enc: Value,
-        errors: Value,
-        ba: bool,
-    ) -> Result<Value, Raised> {
-        let res = if ba { R_BYTEARRAY } else { R_BYTES };
-        if Self::is_str(enc) && self.str_bytes(enc).len() >= LONG_NAME {
-            return self.codec_long(enc, source, errors, Value::from_bool(ba));
-        }
-        let Some(c) = codec(if Self::is_str(enc) {
-            self.str_ref(enc)
-        } else {
-            "utf-8"
-        }) else {
-            return Err(self.codec_lookup_error(enc, true));
-        };
-        let limit: u64 = match c {
-            Codec::Utf8 => {
-                let n = self.str_bytes(source).len();
-                let j = self.job_fixed(job::REPEAT, source, 0, 0, res, n)?;
-                return self.job_run(j);
-            }
-            Codec::Utf8Sig => {
-                let n = self.str_bytes(source).len().saturating_add(3);
-                let parts = [Part::Lit(BOM_UTF8), Part::Copy(source, 0, n - 3)];
-                return self.build_kind(ba, n, &parts);
-            }
-            Codec::Ascii => 0x80,
-            Codec::Latin1 => 0x100,
-            Codec::Utf16 { .. } => 0x11_0000,
-        };
-        let n = self.str_bytes(source).len();
-        if n == 0 {
-            // Only a UTF-16 BOM, if any (UTF-8-sig was handled above).
-            let bom: &[u8] = if matches!(c, Codec::Utf16 { bom: true, .. }) {
-                &[0xFF, 0xFE]
-            } else {
-                &[]
-            };
-            return self.new_kind(ba, bom);
-        }
-        let mut j = Job::new(job::ENCODE, source, 0, n, res);
-        j.w[W_A] = codec_word(c);
-        j.w[W_A + 1] = self.errors_word(errors);
-        j.w[W_A + 2] = limit;
-        j.v[3] = errors;
-        self.job_run(j)
-    }
-
-    /// The handler `errors` names (`strict` when not a `str`), as a job word.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn errors_word(&self, errors: Value) -> u64 {
-        let e = Errors::named(if Self::is_str(errors) {
-            self.str_ref(errors)
-        } else {
-            "strict"
-        });
-        HANDLERS.iter().position(|&h| h == e).unwrap_or(8) as u64
-    }
-
     /// Decodes a bytes value with `codec`; `errors` is the handler name.
-    #[cfg_attr(mm_shipped, optimize(size))]
     pub(crate) fn decode_bytes(
         &mut self,
         source: Value,
         enc: Value,
         errors: Value,
     ) -> Result<Value, Raised> {
-        if Self::is_str(enc) && self.str_bytes(enc).len() >= LONG_NAME {
-            return self.codec_long(enc, source, errors, Value::NONE);
-        }
-        let Some(c) = codec(if Self::is_str(enc) {
-            self.str_ref(enc)
-        } else {
-            "utf-8"
-        }) else {
-            return Err(self.codec_lookup_error(enc, true));
-        };
-        let data = self.bytes_data(source);
-        let n = data.len();
-        let sig = c == Codec::Utf8Sig;
-        let (c, skip) = c.with_bom(data);
-        let mut j = Job::new(job::DECODE, source, skip, n, R_STR);
-        j.w[W_A] = codec_word(c);
-        j.w[W_A + 1] = self.errors_word(errors);
-        // utf-8-sig reports positions after its BOM, as CPython's.
-        j.w[W_A + 2] = if sig { skip as u64 } else { 0 };
-        j.v[3] = errors;
-        self.job_run(j)
+        (self.modules.natives.hooks.decode_bytes)(self, source, enc, errors)
     }
 
-    /// `source` encoded (`ba`: `None` to decode it) with the codec name
-    /// `name` of [`LONG_NAME`] bytes or more, by the prelude, which
-    /// normalizes it a char per safepoint (`_codec_long`).
-    fn codec_long(
-        &mut self,
-        name: Value,
-        source: Value,
-        errors: Value,
-        ba: Value,
-    ) -> Result<Value, Raised> {
-        let errors = if errors == Value::UNDEFINED {
-            Value::NONE
-        } else {
-            errors
-        };
-        let args = alloc::vec![name, source, errors, ba];
-        self.prelude_request("_codec_long", args, crate::cont::Cont::None)
-    }
-
-    /// Build a possibly large name-bearing error through the admitted string buffer.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn codec_lookup_error(&mut self, name: Value, encoding: bool) -> Raised {
-        let (prefix, suffix) = if encoding {
-            ("unknown encoding: ", "")
-        } else {
-            ("unknown error handler name '", "'")
-        };
-        let len = self
-            .str_bytes(name)
-            .len()
-            .saturating_add(prefix.len() + suffix.len());
-        match self.build_text(len, |vm, out| {
-            out.push_str(prefix);
-            vm.sbuf_push(out, name);
-            out.push_str(suffix);
-            Ok(())
-        }) {
-            Ok(message) => self.err_value(T::LookupError, message),
-            Err(raised) => raised,
-        }
-    }
-
-    /// A `str` argument named `name` of method `func`, or the default sentinel.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn codec_arg(&mut self, v: Value, func: &str, name: &str) -> Result<Value, Raised> {
-        if v == Value::UNDEFINED || Vm::is_str(v) {
-            return Ok(v);
-        }
-        let tn = if v == Value::NONE {
-            "None"
-        } else {
-            self.type_name(v)
-        };
-        let msg = format!("{func}() argument '{name}' must be str, not {tn}");
-        Err(self.err(T::TypeError, &msg))
+    /// Bridge to `strmeth::join_bytes` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_join_bytes(&mut self, sep: Value, items: Value) -> Result<Value, Raised> {
+        crate::strmeth::join_bytes(self, sep, items)
     }
 
     /// The bytes of a bytes-like argument (`bytes` or `bytearray`).
@@ -757,8 +378,9 @@ impl Vm {
         }
     }
 
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn need_bytes(&mut self, v: Value) -> Result<Value, Raised> {
+    pub fn need_bytes(&mut self, v: Value) -> Result<Value, Raised> {
         if Self::is_bytes_like(v) {
             return Ok(v);
         }
@@ -811,9 +433,7 @@ fn construct(vm: &mut Vm, a: &CallArgs, ba: bool) -> Result<Value, Raised> {
         if enc == Value::UNDEFINED {
             return Err(vm.err(T::TypeError, "string argument without an encoding"));
         }
-        let e = vm.codec_arg(enc, name, "encoding")?;
-        let r = vm.codec_arg(errs, name, "errors")?;
-        return vm.encode_str(src, e, r, ba);
+        return (vm.modules.natives.hooks.encode_str)(vm, src, enc, errs, ba, name);
     }
     if enc != Value::UNDEFINED {
         return Err(vm.err(T::TypeError, "encoding without a string argument"));
@@ -887,8 +507,9 @@ impl Vm {
     /// The values of `items`, each an int in `range(0, 256)`, admitted as
     /// scratch for as long as the `Vec` lives (the caller copies it into the
     /// arena at once).
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn ints_to_bytes(
+    pub fn ints_to_bytes(
         &mut self,
         items: &[Value],
         ba: bool,
@@ -1024,8 +645,9 @@ impl Vm {
 
 // ---------------------------------------------------------------- methods
 
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn this_value(vm: &mut Vm, a: &CallArgs, name: &str) -> Result<Value, Raised> {
+pub fn this_value(vm: &mut Vm, a: &CallArgs, name: &str) -> Result<Value, Raised> {
     let s = vm.arg_o(a, 0);
     if !Vm::is_bytes_like(s) {
         let msg = format!(
@@ -1039,8 +661,9 @@ fn this_value(vm: &mut Vm, a: &CallArgs, name: &str) -> Result<Value, Raised> {
 
 /// An optional argument CPython also takes as None (a separator, strip
 /// bytes, a search bound).
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn opt(v: Value) -> Option<Value> {
+pub fn opt(v: Value) -> Option<Value> {
     if v == Value::UNDEFINED || v == Value::NONE {
         None
     } else {
@@ -1050,7 +673,8 @@ fn opt(v: Value) -> Option<Value> {
 
 /// An optional argument CPython converts when given, None included
 /// (a count, a tab size, `hex`'s separator and group size).
-fn given(v: Value) -> Option<Value> {
+#[doc(hidden)]
+pub fn given(v: Value) -> Option<Value> {
     (v != Value::UNDEFINED).then_some(v)
 }
 
@@ -1119,8 +743,15 @@ fn needle(vm: &mut Vm, v: Value) -> Result<Value, Raised> {
 
 /// A `find`-family search (`mode`, a [`found`] word) or `count` of the
 /// needle in the window, a step at a time over long data.
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn search(vm: &mut Vm, a: &CallArgs, name: &str, mode: u64, rev: bool) -> Result<Value, Raised> {
+pub fn search(
+    vm: &mut Vm,
+    a: &CallArgs,
+    name: &str,
+    mode: u64,
+    rev: bool,
+) -> Result<Value, Raised> {
     let s = this_value(vm, a, name)?;
     let len = vm.bytes_data(s).len();
     // CPython converts the bounds before checking the needle (`count`
@@ -1213,21 +844,6 @@ pub(crate) fn find(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn rfind(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    search(vm, &a, "rfind", found::FIND, true)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn index(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    search(vm, &a, "index", found::INDEX, false)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn count(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    search(vm, &a, "count", found::COUNT, false)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
 fn affix(vm: &mut Vm, a: &CallArgs, name: &str, prefix: bool) -> Result<Value, Raised> {
     let s = this_value(vm, a, name)?;
     let pat = vm.arg_o(a, 1);
@@ -1307,8 +923,9 @@ fn maxsplit(vm: &mut Vm, v: Value) -> Result<i64, Raised> {
     }
 }
 
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn split_impl(vm: &mut Vm, a: &CallArgs, name: &str, rev: bool) -> Result<Value, Raised> {
+pub fn split_impl(vm: &mut Vm, a: &CallArgs, name: &str, rev: bool) -> Result<Value, Raised> {
     let source = this_value(vm, a, name)?;
     let max = maxsplit(vm, vm.arg_o(a, 2))?;
     let len = vm.bytes_data(source).len();
@@ -1331,291 +948,6 @@ fn split_impl(vm: &mut Vm, a: &CallArgs, name: &str, rev: bool) -> Result<Value,
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn split(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     split_impl(vm, &a, "split", false)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn rsplit(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    split_impl(vm, &a, "rsplit", true)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn join(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let sep = this_value(vm, &a, "join")?;
-    let it = vm.arg_o(&a, 1);
-    // A long list or tuple of bytes-likes is read in place and joined a
-    // step at a time, as a str join is.
-    if let Some(n) = vm.seq_items_len(it)
-        && (4 * n) as u64 >= crate::strmeth::BIG
-    {
-        let all = vm
-            .seq_words(it)
-            .iter()
-            .all(|&w| Value::from_bits(w).is_some_and(Vm::is_bytes_like));
-        vm.burn(n as u64 / 8);
-        if all {
-            return crate::strmeth::join_bytes(vm, sep, it);
-        }
-    }
-    let items = match vm.collect(it) {
-        Ok(items) => items,
-        Err(e) => {
-            if vm.exec.slow || vm.exc_type(vm.exec.exc) != T::TypeError {
-                return Err(e);
-            }
-            return Err(vm.err(T::TypeError, "can only join an iterable"));
-        }
-    };
-    let mut len = vm
-        .bytes_data(sep)
-        .len()
-        .saturating_mul(items.len().saturating_sub(1));
-    for (i, x) in items.iter().enumerate() {
-        if !Vm::is_bytes_like(*x) {
-            let msg = format!(
-                "sequence item {i}: expected a bytes-like object, {} found",
-                vm.type_name(*x)
-            );
-            return Err(vm.err(T::TypeError, &msg));
-        }
-        len = len.saturating_add(vm.bytes_data(*x).len());
-    }
-    if (len / 64 + 4 * items.len()) as u64 >= crate::strmeth::BIG {
-        let items = vm.alloc_tuple(&items)?;
-        return crate::strmeth::join_bytes(vm, sep, items);
-    }
-    // Built in place: the result's block, zeros, then each part copied in.
-    let result = vm.build_like(sep, len, &[])?;
-    let (Some(out), seps) = (vm.data_block(result), vm.data_block(sep)) else {
-        return Ok(result);
-    };
-    let sl = vm.bytes_data(sep).len();
-    let mut o = 0;
-    for (i, &x) in items.iter().enumerate() {
-        if i > 0 && sl > 0 {
-            if let Some(sb) = seps {
-                let res = vm.heap.copy_bytes(sb, 0, out, o, sl);
-                vm.hx(res)?;
-            }
-            o += sl;
-        }
-        let n = vm.bytes_data(x).len();
-        if let Some(xb) = vm.data_block(x)
-            && n > 0
-        {
-            let res = vm.heap.copy_bytes(xb, 0, out, o, n);
-            vm.hx(res)?;
-        }
-        o += n;
-    }
-    vm.burn(len as u64 / 64);
-    Ok(result)
-}
-
-fn byte_set(bytes: &[u8]) -> [u64; 4] {
-    let mut bits = [0u64; 4];
-    if bytes.len() <= 256 {
-        for &c in bytes {
-            bits[usize::from(c >> 6)] |= 1 << (c & 63);
-        }
-    } else {
-        // Repeated bytes would serialize read-modify-write operations
-        // on the same word. Mark membership before packing the bitset.
-        // Sixteen marks a round: a loop of one mark is bound by the front
-        // end, and ran 1.7 times as long when its 17 bytes crossed a
-        // 64-byte line; this body is bound by its stores wherever it lands.
-        let mut seen = [0u8; 256];
-        let (chunks, rest) = bytes.as_chunks::<16>();
-        for chunk in chunks {
-            for &c in chunk {
-                seen[usize::from(c)] = 1;
-            }
-        }
-        for &c in rest {
-            seen[usize::from(c)] = 1;
-        }
-        for (word, group) in bits.iter_mut().zip(seen.as_chunks::<64>().0) {
-            for (i, &byte) in group.iter().enumerate() {
-                *word |= u64::from(byte) << i;
-            }
-        }
-    }
-    bits
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn strip_impl(
-    vm: &mut Vm,
-    a: &CallArgs,
-    name: &str,
-    left: bool,
-    right: bool,
-) -> Result<Value, Raised> {
-    let source = this_value(vm, a, name)?;
-    let set = match opt(vm.arg_o(a, 1)) {
-        None => None,
-        Some(c) => Some(vm.need_bytes(c)?),
-    };
-    let set = set.map_or(&b" \t\n\r\x0b\x0c"[..], |v| vm.bytes_data(v));
-    let m = set.len();
-    let bits = byte_set(set);
-    vm.burn_bytes(m);
-    let n = vm.bytes_data(source).len();
-    let mut j = Job::new(job::STRIP, source, 0, n, 0);
-    j.w[W_A..W_A + 4].copy_from_slice(&bits);
-    j.w[W_C] = u64::from(left) | u64::from(right) << 1;
-    vm.job_run(j)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn strip(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    strip_impl(vm, &a, "strip", true, true)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn lstrip(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    strip_impl(vm, &a, "lstrip", true, false)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn rstrip(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    strip_impl(vm, &a, "rstrip", false, true)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn replace(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let source = this_value(vm, &a, "replace")?;
-    let old = vm.need_bytes(vm.arg_o(&a, 1))?;
-    let new = vm.need_bytes(vm.arg_o(&a, 2))?;
-    let count = match given(vm.arg_o(&a, 3)) {
-        None => -1,
-        Some(c) => vm.int_arg(c, "count")?,
-    };
-    let n = vm.bytes_data(source).len();
-    let res = if Vm::is_bytearray(source) {
-        R_BYTEARRAY
-    } else {
-        R_BYTES
-    };
-    let mut j = Job::new(job::REPLACE, source, 0, n, res);
-    j.v[1] = old;
-    j.v[3] = new;
-    j.w[W_A] = if count < 0 { u64::MAX } else { count as u64 };
-    seek_init(&mut j.w[W_S..], n);
-    vm.job_run(j)
-}
-
-#[inline(never)]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn map_bytes(vm: &mut Vm, a: &CallArgs, name: &str, how: u64) -> Result<Value, Raised> {
-    let s = this_value(vm, a, name)?;
-    let n = vm.bytes_data(s).len();
-    let res = if Vm::is_bytearray(s) {
-        R_BYTEARRAY
-    } else {
-        R_BYTES
-    };
-    let mut j = vm.job_fixed(job::MAP, s, 0, n, res, n)?;
-    j.w[W_A] = how;
-    vm.job_run(j)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn upper(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    map_bytes(vm, &a, "upper", 0)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn lower(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    map_bytes(vm, &a, "lower", 1)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn pred(vm: &mut Vm, a: &CallArgs, name: &str, p: u64) -> Result<Value, Raised> {
-    let s = this_value(vm, a, name)?;
-    let n = vm.bytes_data(s).len();
-    if n == 0 {
-        return Ok(Value::from_bool(p == pred::ASCII));
-    }
-    let mut j = Job::new(job::PRED, s, 0, n, 0);
-    j.w[W_A] = p;
-    vm.job_run(j)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn isascii(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isascii", pred::ASCII)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn isalpha(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isalpha", pred::ALPHA)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn isalnum(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isalnum", pred::ALNUM)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn isdigit(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    pred(vm, &a, "isdigit", pred::DIGIT)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn fill_arg(vm: &mut Vm, v: Value, name: &str) -> Result<u8, Raised> {
-    if v == Value::UNDEFINED {
-        return Ok(b' ');
-    }
-    match vm.bytes_like(v) {
-        Some(b) if b.len() == 1 => Ok(b[0]),
-        Some(b) => {
-            let msg = format!(
-                "{name}(): argument 2 must be a byte string of length 1, not a bytes object of length {}",
-                b.len()
-            );
-            Err(vm.err(T::TypeError, &msg))
-        }
-        None => {
-            let tn = if v == Value::NONE {
-                "None"
-            } else {
-                vm.type_name(v)
-            };
-            let msg = format!("{name}() argument 2 must be a byte string of length 1, not {tn}");
-            Err(vm.err(T::TypeError, &msg))
-        }
-    }
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn ljust(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let s = this_value(vm, &a, "ljust")?;
-    let w = vm.int_arg(vm.arg_o(&a, 1), "width")?;
-    let fill = fill_arg(vm, vm.arg_o(&a, 2), "ljust")?;
-    let w = usize::try_from(w.max(0)).unwrap_or(usize::MAX);
-    let len = vm.bytes_data(s).len();
-    if w <= len {
-        return vm.bytes_slice(s, 0, len);
-    }
-    if w > (1 << 30) || !vm.heap.would_fit(w as u64) {
-        return Err(vm.err(T::MemoryError, ""));
-    }
-    let parts = [Part::Copy(s, 0, len), Part::Fill(fill, w - len)];
-    vm.build_like(s, w, &parts)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn partition_impl(vm: &mut Vm, a: &CallArgs, name: &str, rev: bool) -> Result<Value, Raised> {
-    let source = this_value(vm, a, name)?;
-    let sep = vm.need_bytes(vm.arg_o(a, 1))?;
-    if vm.bytes_data(sep).is_empty() {
-        return Err(vm.err(T::ValueError, "empty separator"));
-    }
-    let len = vm.bytes_data(source).len();
-    let mut j = Job::new(job::FIND, source, 0, len, 0);
-    (j.w[W_A], j.w[W_A + 1], j.v[1]) = (found::PARTITION, u64::from(rev), sep);
-    seek_init(&mut j.w[W_S..], len);
-    vm.job_run(j)
 }
 
 impl Vm {
@@ -1656,168 +988,6 @@ impl Vm {
         };
         self.alloc_tuple(&parts)
     }
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn partition(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    partition_impl(vm, &a, "partition", false)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn rpartition(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    partition_impl(vm, &a, "rpartition", true)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn decode(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let s = this_value(vm, &a, "decode")?;
-    let enc = vm.codec_arg(vm.arg_o(&a, 1), "decode", "encoding")?;
-    let errs = vm.codec_arg(vm.arg_o(&a, 2), "decode", "errors")?;
-    vm.decode_bytes(s, enc, errs)
-}
-
-/// `str.encode(encoding, errors)`.
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn str_encode(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let s = vm.arg_o(&a, 0);
-    if !Vm::is_str(s) {
-        let msg = format!(
-            "descriptor 'encode' for 'str' objects doesn't apply to a '{}' object",
-            vm.type_name(s)
-        );
-        return Err(vm.err(T::TypeError, &msg));
-    }
-    let enc = vm.codec_arg(vm.arg_o(&a, 1), "encode", "encoding")?;
-    let errs = vm.codec_arg(vm.arg_o(&a, 2), "encode", "errors")?;
-    vm.encode_str(s, enc, errs, false)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn hex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let source = this_value(vm, &a, "hex")?;
-    let sep = vm.arg_o(&a, 1);
-    let per = vm.arg_o(&a, 2);
-    let sep: Option<char> = match given(sep) {
-        None => None,
-        Some(v) => {
-            let pair = if Vm::is_str(v) {
-                let mut chars = vm.str_ref(v).chars();
-                (chars.next(), chars.next())
-            } else if let Some(b) = vm.bytes_like(v) {
-                (
-                    b.first().copied().map(char::from),
-                    b.get(1).copied().map(char::from),
-                )
-            } else {
-                return Err(vm.no_len(v));
-            };
-            match pair {
-                (Some(c), None) if c.is_ascii() => Some(c),
-                (Some(_), None) => return Err(vm.err(T::ValueError, "sep must be ASCII.")),
-                _ => return Err(vm.err(T::ValueError, "sep must be length 1.")),
-            }
-        }
-    };
-    let per: i64 = match given(per) {
-        None => 1,
-        Some(v) => {
-            let v = vm.int_unbx(v);
-            if !Vm::is_intlike(v) {
-                return Err(vm.not_integer(v));
-            }
-            match vm.int_of_o(v).filter(|&i| i32::try_from(i).is_ok()) {
-                Some(i) => i,
-                None => {
-                    return Err(
-                        vm.err(T::OverflowError, "Python int too large to convert to C int")
-                    );
-                }
-            }
-        }
-    };
-    let group = usize::try_from(per.unsigned_abs())
-        .unwrap_or(usize::MAX)
-        .max(1);
-    let len = vm.bytes_data(source).len();
-    let separators = if sep.is_some() && per != 0 {
-        len.saturating_sub(1) / group
-    } else {
-        0
-    };
-    let bytes = len.saturating_mul(2).saturating_add(separators);
-    let mut j = vm.job_fixed(job::HEX, source, 0, len, R_STR, bytes)?;
-    j.w[W_A] = sep.map_or(0, |c| c as u64 + 1);
-    j.w[W_A + 1] = per as u64;
-    j.w[W_A + 2] = group as u64;
-    vm.job_run(j)
-}
-
-/// `bytes.fromhex(s)` (a class method: the receiver is the type).
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn fromhex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    // Called on an instance (`b''.fromhex`), the receiver is not a type.
-    let cls = vm.arg_o(&a, 0);
-    if Vm::is_type(cls) && cls != vm.type_obj(T::bytes) {
-        // A subclass: `cls(bytes.fromhex(s))` in the prelude.
-        return Err(vm.need_py());
-    }
-    let v = vm.arg_o(&a, 1);
-    if !Vm::is_str(v) && !Vm::is_bytes_like(v) {
-        let msg = format!(
-            "fromhex() argument must be str or bytes-like, not {}",
-            vm.type_name(v)
-        );
-        return Err(vm.err(T::TypeError, &msg));
-    }
-    let n = vm.job_data(v).len();
-    let recv = vm.arg_o(&a, 0);
-    let ba = Vm::is_bytearray(recv) || vm.type_of_typeobj(recv) == Some(T::bytearray);
-    let res = if ba { R_BYTEARRAY } else { R_BYTES };
-    // A pass counting the output (and finding any error), one writing it.
-    vm.job_run(Job::new(job::FROMHEX, v, 0, n, res))
-}
-
-/// `bytes.translate(table, /, delete=b'')` (and `bytearray`'s).
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn translate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let source = this_value(vm, &a, "translate")?;
-    let table = match vm.arg_o(&a, 1) {
-        Value::NONE => None,
-        t => Some(vm.need_bytes(t)?),
-    };
-    if table.is_some_and(|t| vm.bytes_data(t).len() != 256) {
-        return Err(vm.err(
-            T::ValueError,
-            "translation table must be 256 characters long",
-        ));
-    }
-    let delete = match vm.arg_o(&a, 2) {
-        Value::UNDEFINED => None,
-        d => Some(vm.need_bytes(d)?),
-    };
-    let n = vm.bytes_data(source).len();
-    let res = if Vm::is_bytearray(source) {
-        R_BYTEARRAY
-    } else {
-        R_BYTES
-    };
-    let gone = if let Some(d) = delete {
-        vm.burn_bytes(vm.bytes_data(d).len());
-        byte_set(vm.bytes_data(d))
-    } else {
-        [0; 4]
-    };
-    let mut j = if gone == [0; 4] {
-        if table.is_none() {
-            return vm.bytes_slice(source, 0, n);
-        }
-        vm.job_fixed(job::TRANSLATE, source, 0, n, res, n)?
-    } else {
-        Job::new(job::TRANSLATE, source, 0, n, res)
-    };
-    j.v[1] = table.unwrap_or(Value::NONE);
-    j.w[W_A..W_A + 4].copy_from_slice(&gone);
-    vm.job_run(j)
 }
 
 // ------------------------------------------------- chunked byte operations
@@ -1912,12 +1082,15 @@ pub const W_A: usize = 7;
 #[doc(hidden)]
 pub const W_C: usize = 11;
 /// A search's words ([`seek`]).
-pub(crate) const W_S: usize = 14;
+#[doc(hidden)]
+pub const W_S: usize = 14;
 
 #[doc(hidden)]
 pub const R_BYTES: u64 = 0;
-pub(crate) const R_BYTEARRAY: u64 = 1;
-pub(crate) const R_STR: u64 = 2;
+#[doc(hidden)]
+pub const R_BYTEARRAY: u64 = 1;
+#[doc(hidden)]
+pub const R_STR: u64 = 2;
 /// The new contents of bytearray value slot 3 (`*=`), which is the value.
 pub(crate) const R_INTO: u64 = 3;
 /// Written into bytearray value slot 3 from byte `W_O` on, which it has
@@ -1938,9 +1111,13 @@ fn small_byte(x: Value) -> Option<u8> {
 
 /// A piece of a result [`Vm::build_kind`] makes: bytes `a..e` of a
 /// bytes-like or `str` value, a run of one byte, or literal bytes.
-pub(crate) enum Part<'a> {
+#[doc(hidden)]
+pub enum Part<'a> {
+    /// Bytes `a..e` of a bytes-like or `str` value.
     Copy(Value, usize, usize),
+    /// A run of `n` copies of byte `c`.
     Fill(u8, usize),
+    /// Literal bytes.
     Lit(&'a [u8]),
 }
 
@@ -2008,8 +1185,9 @@ const S_P1: usize = 8;
 const S_SET: usize = 9;
 
 /// Starts a search in `n` bytes: the direct scan may compare `2 n`.
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn seek_init(s: &mut [u64], n: usize) {
+pub fn seek_init(s: &mut [u64], n: usize) {
     s.fill(0);
     if let Some(m) = s.get_mut(S_MEM) {
         *m = (n as u64).saturating_mul(2);
@@ -2060,7 +1238,8 @@ fn mismatch(a: &[u8], b: &[u8], rev: bool) -> Option<usize> {
 }
 
 /// What a [`seek`] came to.
-enum Hit {
+#[doc(hidden)]
+pub enum Hit {
     /// A match at this search-order position (the search goes on after
     /// it).
     At(usize),
@@ -2074,9 +1253,10 @@ enum Hit {
 /// the end when `rev`), doing at most `*work` bytes of work. A direct scan, as fast as `memchr` for most needles;
 /// once its comparisons pass twice the haystack, two-way
 /// (Crochemore-Perrin): linear, and no table the size of the needle.
+#[doc(hidden)]
 #[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn seek(hay: &[u8], nd: &[u8], rev: bool, s: &mut [u64], work: &mut usize) -> Hit {
+pub fn seek(hay: &[u8], nd: &[u8], rev: bool, s: &mut [u64], work: &mut usize) -> Hit {
     if s.len() < JOB_WORDS - W_S {
         return Hit::Gone;
     }
@@ -2235,17 +1415,21 @@ fn seek(hay: &[u8], nd: &[u8], rev: bool, s: &mut [u64], work: &mut usize) -> Hi
 /// a block of its final size through a stack buffer.
 #[doc(hidden)]
 pub struct Out {
-    blk: Option<ByteRef>,
+    /// Output byte block (None on counting pass).
+    pub blk: Option<ByteRef>,
     /// Bytes counted, or written to the block.
-    at: usize,
-    chars: usize,
+    pub at: usize,
+    /// UTF-8 chars written so far.
+    pub chars: usize,
     n: usize,
     buf: [u8; 1024],
 }
 
 impl Out {
+    /// Initializes an `Out` buffer from job `j`.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn of(j: &Job) -> Out {
+    pub fn of(j: &Job) -> Out {
         Out {
             blk: (j.w[W_PASS] != 0).then(|| j.v[2].as_byte_ref()).flatten(),
             at: j.at(W_O),
@@ -2255,9 +1439,11 @@ impl Out {
         }
     }
 
+    /// Appends slice `s` to the output buffer.
+    #[doc(hidden)]
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn put(&mut self, vm: &mut Vm, s: &[u8]) -> Result<(), Raised> {
+    pub fn put(&mut self, vm: &mut Vm, s: &[u8]) -> Result<(), Raised> {
         if self.blk.is_none() {
             self.at += s.len();
             return Ok(());
@@ -2277,6 +1463,7 @@ impl Out {
         Ok(())
     }
 
+    /// Appends one byte to the output buffer.
     #[inline]
     #[cfg_attr(mm_shipped, optimize(size))]
     #[doc(hidden)]
@@ -2289,16 +1476,20 @@ impl Out {
         self.put(vm, &[c])
     }
 
+    /// Appends one UTF-8 character to the output buffer.
+    #[doc(hidden)]
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn char(&mut self, vm: &mut Vm, ch: char) -> Result<(), Raised> {
+    pub fn char(&mut self, vm: &mut Vm, ch: char) -> Result<(), Raised> {
         let mut b = [0; 4];
         self.put(vm, ch.encode_utf8(&mut b).as_bytes())
     }
 
+    /// Flushes buffered bytes into the arena block.
+    #[doc(hidden)]
     #[inline(never)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn flush(&mut self, vm: &mut Vm) -> Result<(), Raised> {
+    pub fn flush(&mut self, vm: &mut Vm) -> Result<(), Raised> {
         let Some(b) = self.blk else { return Ok(()) };
         let data = &self.buf[..self.n];
         self.chars += data.iter().filter(|&&c| c & 0xC0 != 0x80).count();
@@ -2317,22 +1508,16 @@ impl Out {
         Ok(())
     }
 
+    /// Flushes and records output progress into `j`.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn save(&mut self, vm: &mut Vm, j: &mut Job) -> Result<(), Raised> {
+    pub fn save(&mut self, vm: &mut Vm, j: &mut Job) -> Result<(), Raised> {
         self.flush(vm)?;
         j.w[W_O] = self.at as u64;
         j.w[W_CH] = self.chars as u64;
         Ok(())
     }
 }
-
-/// Input bytes a window of a [`Vm::job_fill`] job reads, and how far past
-/// them it may look (a char or pair started before its end).
-const WIN: usize = 512;
-const LOOK: usize = 8;
-/// The input bytes a step of a [`Vm::job_fill`] job reads at most (about
-/// 5 ms of byte by byte work [M]).
-const FILL_STEP: usize = 1 << 18;
 
 impl Vm {
     /// Runs `j` for a step: its value if it finished, else a request to go
@@ -2412,7 +1597,8 @@ impl Vm {
     /// reaches zero: caps each inner slice at `1 << 14` units when a park
     /// poller is installed so `park_poll` is observed mid-step without moving
     /// unparked step boundaries or fuel.
-    fn job_sub_left(&self, start: u64) -> u64 {
+    #[doc(hidden)]
+    pub fn job_sub_left(&self, start: u64) -> u64 {
         let left = self.job_left(start);
         if self.has_park_poll() {
             left.min(1 << 14)
@@ -2427,26 +1613,16 @@ impl Vm {
     #[cfg_attr(mm_shipped, optimize(size))]
     fn job_go(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
         match j.kind {
-            job::CRC32..=job::PRED => self.job_scan(j, start),
             job::FIND => self.job_find(j, start),
             job::SPLIT => self.job_split(j, start),
-            job::REPLACE => self.job_replace(j, start),
             job::REPEAT => self.job_repeat(j, start),
             job::STRIDE => self.job_stride(j, start),
-            job::MAP..=job::ENCODE => self.job_fill(j, start),
             job::SET_STRIDE | job::DEL_STRIDE => self.ba_stride_step(j, start),
-            job::STRIP => self.job_strip(j, start),
-            #[cfg(feature = "hashlib")]
-            job::SQUEEZE => (self.modules.natives.hooks.hash_squeeze)(self, j, start),
             job::FAILED => Err(self.err(T::MemoryError, "")),
             job::INTS => self.job_ints(j, start),
             job::GROW => self.ba_grow_step(j, start),
-            job::PAD => self.job_pad(j, start),
-            job::DECODE_ERR => self.job_decode_err(j, start),
             job::AFFIX => self.job_affix(j, start),
-            #[cfg(feature = "struct")]
-            job::STRUCT => (self.modules.natives.hooks.struct_job)(self, j, start),
-            _ => Err(self.bad_step()),
+            _ => (self.modules.natives.hooks.bytes_job)(self, j, start),
         }
     }
 
@@ -2577,28 +1753,18 @@ impl Vm {
 }
 
 /// The `is*` predicates of a [`job::PRED`] job (`W_A`).
-pub(crate) mod pred {
+#[doc(hidden)]
+pub mod pred {
     pub const ASCII: u64 = 0;
     pub const ALPHA: u64 = 1;
     pub const ALNUM: u64 = 2;
     pub const DIGIT: u64 = 3;
 }
 
-/// Feeds `d` to predicate `p`: its value once `d` decides it.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn pred_feed(p: u64, d: &[u8]) -> Option<bool> {
-    let all = |f: fn(&u8) -> bool| (!d.iter().all(f)).then_some(false);
-    match p {
-        pred::ASCII => (!d.is_ascii()).then_some(false),
-        pred::ALPHA => all(u8::is_ascii_alphabetic),
-        pred::ALNUM => all(u8::is_ascii_alphanumeric),
-        _ => all(u8::is_ascii_digit),
-    }
-}
-
 /// What a [`job::FIND`] job gives (`W_A`); `W_A + 1` is set for a search
 /// from the end, `W_A + 2` holds an int needle (value slot 1 `None`).
-pub(crate) mod found {
+#[doc(hidden)]
+pub mod found {
     pub const FIND: u64 = 0;
     pub const INDEX: u64 = 1;
     pub const COUNT: u64 = 2;
@@ -2625,8 +1791,9 @@ enum Piece {
 }
 
 /// The longest run of `s[a..b]` in search order whose bytes pass `f`.
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn run_len(s: &[u8], a: usize, b: usize, rev: bool, f: impl Fn(u8) -> bool) -> usize {
+pub fn run_len(s: &[u8], a: usize, b: usize, rev: bool, f: impl Fn(u8) -> bool) -> usize {
     let h = span(s, a, b, rev);
     let r = if rev {
         h.iter().rev().position(|&c| !f(c))
@@ -2636,7 +1803,21 @@ fn run_len(s: &[u8], a: usize, b: usize, rev: bool, f: impl Fn(u8) -> bool) -> u
     r.unwrap_or(h.len())
 }
 
-/// How a window of a [`Vm::job_fill`] kind ended.
+/// Non-generic [`run_len`] over a 256-bit byte membership bitmap; kept in
+/// `mm-engine` (`opt-level = 3`) so large `bytes.strip` steps stay tight.
+#[doc(hidden)]
+pub fn run_len_set(s: &[u8], a: usize, b: usize, rev: bool, set: [u64; 4]) -> usize {
+    let h = span(s, a, b, rev);
+    let inset = |c: u8| set[usize::from(c >> 6)] >> (c & 63) & 1 != 0;
+    let r = if rev {
+        h.iter().rev().position(|&c| !inset(c))
+    } else {
+        h.iter().position(|&c| !inset(c))
+    };
+    r.unwrap_or(h.len())
+}
+
+/// How a window of a cold `job_fill` kind ended.
 #[doc(hidden)]
 pub enum Feed {
     /// The input it took (whole units, at least one).
@@ -2649,125 +1830,7 @@ pub enum Feed {
     Became,
 }
 
-/// Input bytes a [`Vm::job_fill`] kind reads per fuel unit.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn fill_rate(kind: u8) -> u64 {
-    match kind {
-        job::TRANSLATE => 1,
-        job::B64E | job::B64D | job::FROMHEX => 32,
-        _ => 64,
-    }
-}
-
-const DIGITS: &[u8; 16] = b"0123456789abcdef";
-
-/// A [`Codec`] as a job word, and back.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn codec_word(c: Codec) -> u64 {
-    let (k, be, bom) = match c {
-        Codec::Utf8 => (0, false, false),
-        Codec::Utf8Sig => (1, false, false),
-        Codec::Ascii => (2, false, false),
-        Codec::Latin1 => (3, false, false),
-        Codec::Utf16 { be, bom } => (4, be, bom),
-    };
-    k | u64::from(be) << 8 | u64::from(bom) << 9
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn word_codec(w: u64) -> Codec {
-    let (be, bom) = (w & 1 << 8 != 0, w & 1 << 9 != 0);
-    match w & 0xff {
-        1 => Codec::Utf8Sig,
-        2 => Codec::Ascii,
-        3 => Codec::Latin1,
-        4 => Codec::Utf16 { be, bom },
-        _ => Codec::Utf8,
-    }
-}
-
-const HANDLERS: [Errors; 9] = [
-    Errors::Strict,
-    Errors::SurrogateEscape,
-    Errors::SurrogatePass,
-    Errors::Replace,
-    Errors::Ignore,
-    Errors::BackslashReplace,
-    Errors::XmlCharRefReplace,
-    Errors::NameReplace,
-    Errors::Unknown,
-];
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn word_errors(w: u64) -> Errors {
-    HANDLERS
-        .get(usize::try_from(w).unwrap_or(usize::MAX))
-        .copied()
-        .unwrap_or(Errors::Unknown)
-}
-
 impl Vm {
-    /// Scans `src[i..end]` to one value ([`job::CRC32`] to [`job::PRED`]),
-    /// carrying it in `W_C`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_scan(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let rate: u64 = match j.kind {
-            job::HQX => 8,
-            job::HASH => 16,
-            job::CRC32 | job::ADLER => 32,
-            _ => 64,
-        };
-        #[cfg_attr(
-            not(feature = "binascii"),
-            allow(unused_mut, reason = "mutated under binascii")
-        )]
-        let mut acc = j.w[W_C];
-        let early = loop {
-            let (i, end) = (j.at(W_I), j.at(W_END));
-            if end > self.job_data(j.v[0]).len() {
-                return Err(self.bad_step());
-            }
-            let left = usize::try_from(self.job_sub_left(start) * rate).unwrap_or(usize::MAX);
-            let n = end.saturating_sub(i).min(left);
-            if n == 0 {
-                break None;
-            }
-            let d = self.job_data(j.v[0]).get(i..i + n).unwrap_or(&[]);
-            let r = match j.kind {
-                job::PRED => pred_feed(j.w[W_A], d),
-                #[cfg(feature = "binascii")]
-                k @ (job::CRC32 | job::HQX | job::ADLER) => {
-                    (self.modules.natives.hooks.crc_feed)(k, &mut acc, d);
-                    None
-                }
-                #[cfg(feature = "hashlib")]
-                job::HASH => {
-                    (self.modules.natives.hooks.hash_feed)(self, j.v[1], j.v[0], i, n)?;
-                    None
-                }
-                _ => return Err(self.bad_step()),
-            };
-            self.burn(n as u64 / rate);
-            j.w[W_I] = (i + n) as u64;
-            if r.is_some() {
-                break r;
-            }
-        };
-        j.w[W_C] = acc;
-        if early.is_none() && j.w[W_I] < j.w[W_END] {
-            return Ok(None);
-        }
-        Ok(Some(match j.kind {
-            job::HASH => Value::NONE,
-            job::PRED => Value::from_bool(early.unwrap_or(true)),
-            #[cfg(feature = "binascii")]
-            k @ (job::CRC32 | job::HQX | job::ADLER) => {
-                self.new_int((self.modules.natives.hooks.crc_end)(k, acc))?
-            }
-            _ => Value::NONE,
-        }))
-    }
-
     /// A [`job::FIND`] job: searches `src[i0..end]` for value slot 1.
     /// `src` may be a str ([`find_job`]): its UTF-8, a match of whose
     /// needle is a match of chars.
@@ -2949,8 +2012,9 @@ impl Vm {
 
     /// Copies up to `room` bytes of bytes-like `from[a..b]` into block `out`
     /// at `*o`: how many it copied, charged as byte work.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn copy_part(
+    pub fn copy_part(
         &mut self,
         from: Value,
         a: usize,
@@ -2976,151 +2040,10 @@ impl Vm {
     }
 
     /// Byte work left in this step.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn job_room(&self, start: u64) -> usize {
+    pub fn job_room(&self, start: u64) -> usize {
         usize::try_from(self.job_left(start) * 64).unwrap_or(usize::MAX)
-    }
-
-    /// A [`job::REPLACE`] job: value slot 1 (`old`) by slot 3 (`new`), at
-    /// most `W_A` times; a pass counting the matches, one copying.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_replace(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let (src, old, new) = (j.v[0], j.v[1], j.v[3]);
-        let n = self.bytes_data(src).len();
-        let m = self.bytes_data(old).len();
-        if j.w[W_PASS] == 0 {
-            if m == 0 {
-                j.w[W_C] = j.w[W_A].min(n as u64 + 1);
-            }
-            while j.w[W_C] < j.w[W_A] && m > 0 {
-                let mut work = self.job_room(start);
-                let before = work;
-                let r = seek(
-                    self.bytes_data(src),
-                    self.bytes_data(old),
-                    false,
-                    &mut j.w[W_S..],
-                    &mut work,
-                );
-                self.burn((before - work).div_ceil(64) as u64);
-                match r {
-                    Hit::More => return Ok(None),
-                    Hit::Gone => break,
-                    Hit::At(_) => j.w[W_C] += 1,
-                }
-            }
-            let k = j.at(W_C);
-            let nl = self.bytes_data(new).len();
-            let Some(len) = k
-                .checked_mul(nl)
-                .and_then(|x| (n - k.saturating_mul(m).min(n)).checked_add(x))
-            else {
-                return Err(self.err(T::MemoryError, ""));
-            };
-            let b = self.job_block(len)?;
-            j.v[2] = Value::from_byte_ref(b);
-            (j.w[W_PASS], j.w[W_A + 1], j.w[W_O]) = (1, k as u64, 0);
-            j.w[W_C..].fill(0);
-            seek_init(&mut j.w[W_S..], n);
-        }
-        let Some(out) = j.v[2].as_byte_ref() else {
-            return Err(self.bad_step());
-        };
-        let mut o = j.at(W_O);
-        let r = loop {
-            let room = self.job_room(start);
-            if room == 0 {
-                break None;
-            }
-            let i = j.at(W_I);
-            if j.w[W_C] >= j.w[W_A + 1] {
-                let c = self.copy_part(src, i, n, out, &mut o, room)?;
-                j.w[W_I] += c as u64;
-                if i + c >= n {
-                    break Some(());
-                }
-                continue;
-            }
-            if j.w[W_C + 1] == 0 {
-                let p = if m == 0 {
-                    j.at(W_C)
-                } else {
-                    let mut work = room;
-                    let r = seek(
-                        self.bytes_data(src),
-                        self.bytes_data(old),
-                        false,
-                        &mut j.w[W_S..],
-                        &mut work,
-                    );
-                    self.burn((room - work).div_ceil(64) as u64);
-                    match r {
-                        Hit::More => continue,
-                        Hit::Gone => return Err(self.bad_step()),
-                        Hit::At(p) => p,
-                    }
-                };
-                j.w[W_C + 1] = p as u64 + 1;
-            }
-            let p = j.at(W_C + 1) - 1;
-            if i < p {
-                let c = self.copy_part(src, i, p, out, &mut o, room)?;
-                j.w[W_I] += c as u64;
-                continue;
-            }
-            let (done, nl) = (j.at(W_C + 2), self.bytes_data(new).len());
-            if done < nl {
-                let c = self.copy_part(new, done, nl, out, &mut o, room)?;
-                j.w[W_C + 2] += c as u64;
-                continue;
-            }
-            self.burn(1);
-            j.w[W_I] = (p + m) as u64;
-            j.w[W_C] += 1;
-            (j.w[W_C + 1], j.w[W_C + 2]) = (0, 0);
-        };
-        j.w[W_O] = o as u64;
-        match r {
-            None => Ok(None),
-            Some(()) => self.job_wrap(j, out, 0).map(Some),
-        }
-    }
-
-    /// A [`job::STRIP`] job: `W_I..W_END` shrinks from the left while bit
-    /// 0 of `W_C` is set, then from the right while bit 1 is, by the bytes
-    /// in the set at `W_A`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_strip(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let set: [u64; 4] = [j.w[W_A], j.w[W_A + 1], j.w[W_A + 2], j.w[W_A + 3]];
-        let inset = |c: u8| set[usize::from(c >> 6)] >> (c & 63) & 1 != 0;
-        let n = self.bytes_data(j.v[0]).len();
-        loop {
-            let (st, en) = (j.at(W_I), j.at(W_END).min(n));
-            let side = j.w[W_C] & 3;
-            if side == 0 || st >= en {
-                return self.bytes_slice(j.v[0], st.min(en), en).map(Some);
-            }
-            let room = self.job_room(start);
-            if room == 0 {
-                return Ok(None);
-            }
-            let len = (en - st).min(room);
-            let d = self.bytes_data(j.v[0]);
-            let k = if side & 1 != 0 {
-                let k = run_len(d, st, st + len, false, inset);
-                j.w[W_I] = (st + k) as u64;
-                k
-            } else {
-                let k = run_len(d, n - en, n - en + len, true, inset);
-                j.w[W_END] = (en - k) as u64;
-                k
-            };
-            if k < len {
-                // This end is done.
-                j.w[W_C] &= if side & 1 != 0 { !1 } else { !2 };
-            }
-            self.burn((k + 1).min(len).div_ceil(64) as u64);
-        }
     }
 
     /// A [`job::INTS`] job: items `W_I..W_END` of a list, tuple or set
@@ -3251,37 +2174,6 @@ impl Vm {
         self.job_wrap(j, out, 0).map(Some)
     }
 
-    /// A [`job::PAD`] job: the output's bytes `W_O..W_A` set to byte
-    /// `W_A + 1`, as many a step as its room.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_pad(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let Some(out) = j.v[2].as_byte_ref() else {
-            return Err(self.bad_step());
-        };
-        let (end, c) = (j.at(W_A), j.w[W_A + 1] as u8);
-        let mut o = j.at(W_O);
-        while o < end {
-            let room = usize::try_from(self.job_sub_left(start) * 64).unwrap_or(usize::MAX);
-            if room == 0 {
-                j.w[W_O] = o as u64;
-                return Ok(None);
-            }
-            let n = (end - o).min(room);
-            let Some(d) = self
-                .heap
-                .bytes_mut(out)
-                .ok()
-                .and_then(|d| d.get_mut(o..o + n))
-            else {
-                return Err(self.bad_step());
-            };
-            d.fill(c);
-            self.burn(n.div_ceil(64) as u64);
-            o += n;
-        }
-        self.job_wrap(j, out, 0).map(Some)
-    }
-
     /// A [`job::STRIDE`] job: byte `start + k * step` (`W_A`, `W_A + 1`)
     /// of the source for each `k` of the block. A `struct` byte field
     /// uses stride one, zero-padding past the input; `W_A + 2` marks
@@ -3332,530 +2224,6 @@ impl Vm {
             self.alloc_tuple(&[v]).map(Some)
         } else {
             Ok(Some(v))
-        }
-    }
-
-    /// A window-by-window job ([`job::MAP`] to [`job::TABS`]): each window
-    /// of input, read into a stack buffer, becomes output (counted in pass
-    /// 0, written in pass 1).
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_fill(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let rate = fill_rate(j.kind);
-        let mut out = Out::of(j);
-        // Byte by byte work: at most `FILL_STEP` input bytes a step.
-        let mut first = j.at(W_I);
-        loop {
-            let (i, end) = (j.at(W_I), j.at(W_END));
-            if i >= end {
-                if let Some(v) = self.fill_end(j, &mut out)? {
-                    return Ok(Some(v));
-                }
-                if let Some(b) = out.blk {
-                    out.flush(self)?;
-                    return self.job_wrap(j, b, out.chars).map(Some);
-                }
-                let b = self.job_block(out.at)?;
-                j.v[2] = Value::from_byte_ref(b);
-                (j.w[W_PASS], j.w[W_I], j.w[W_O], j.w[W_CH]) = (1, j.w[W_I0], 0, 0);
-                j.w[W_C..W_S].fill(0);
-                out = Out::of(j);
-                first = j.at(W_I);
-                continue;
-            }
-            let left = self.job_left(start);
-            let cap = FILL_STEP.saturating_sub(i - first);
-            if left == 0 || cap == 0 {
-                out.save(self, j)?;
-                return Ok(None);
-            }
-            let k = (end - i)
-                .min(WIN)
-                .min(cap)
-                .min(usize::try_from(left * rate).unwrap_or(usize::MAX));
-            let mut inb = [0u8; WIN + LOOK];
-            let avail = {
-                let d = self.job_data(j.v[0]);
-                let Some(s) = d.get(i..end.min(i + k + LOOK)) else {
-                    return Err(self.bad_step());
-                };
-                inb[..s.len()].copy_from_slice(s);
-                s.len()
-            };
-            let last = i + avail >= end;
-            let used = match self.fill_feed(j, &inb[..avail], k, last, i, &mut out)? {
-                // Every kind takes at least one byte of a window.
-                Feed::Used(0) => return Err(self.bad_step()),
-                Feed::Used(u) => u,
-                Feed::Stop => end - i,
-                Feed::Msg(m) => return self.new_str(m).map(Some),
-                Feed::Became => return self.job_decode_err(j, start),
-            };
-            let i0 = j.at(W_I0);
-            let charge = (i + used - i0) as u64 / rate - (i - i0) as u64 / rate;
-            self.burn(charge);
-            j.w[W_I] = (i + used) as u64;
-        }
-    }
-
-    /// The end of a pass of a window-by-window job: a value to finish with
-    /// instead (a `binascii` error message), or `None`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn fill_end(&mut self, j: &mut Job, out: &mut Out) -> Result<Option<Value>, Raised> {
-        match j.kind {
-            job::B64E if j.w[W_A] != 0 => out.byte(self, b'\n')?,
-            job::B64D => {
-                let (quad, pads) = (j.w[W_C] & 0xff, j.w[W_C] >> 16);
-                if quad == 1 {
-                    let msg = format!(
-                        "Invalid base64-encoded string: number of data characters ({}) cannot be 1 more than a multiple of 4",
-                        out.at / 3 * 4 + 1
-                    );
-                    return self.new_str(&msg).map(Some);
-                }
-                if quad != 0 && quad + pads < 4 {
-                    return self.new_str("Incorrect padding").map(Some);
-                }
-            }
-            job::ENCODE if j.w[W_C + 1] != 0 => return Err(self.encode_err(j)),
-            _ => {}
-        }
-        Ok(None)
-    }
-
-    #[cold]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn fromhex_err(&mut self, odd: bool, at: usize) -> Raised {
-        if odd {
-            return self.err(
-                T::ValueError,
-                "fromhex() arg must contain an even number of hexadecimal digits",
-            );
-        }
-        let msg = format!("non-hexadecimal number found in fromhex() arg at position {at}");
-        self.err(T::ValueError, &msg)
-    }
-
-    /// The `UnicodeEncodeError` of an encode job that met chars it cannot
-    /// encode: from char `W_C + 1` (less one) to char `W_C` of its source.
-    #[cold]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn encode_err(&mut self, j: &Job) -> Raised {
-        let (i, end) = (j.at(W_C + 1).saturating_sub(1), j.at(W_C));
-        let reason = format!("ordinal not in range({})", j.w[W_A + 2]);
-        let c = word_codec(j.w[W_A]);
-        match self.new_str(&reason) {
-            Ok(reason) => self.codec_err(T::UnicodeEncodeError, c, j.v[0], i, end, reason),
-            Err(raised) => raised,
-        }
-    }
-
-    /// Raises codec `c`'s `UnicodeDecodeError` or `UnicodeEncodeError` `t`
-    /// with CPython's arguments `(encoding, object, start, end, reason)`,
-    /// which its attributes and `str()` are read from.
-    #[cold]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn codec_err(
-        &mut self,
-        t: T,
-        c: Codec,
-        object: Value,
-        start: usize,
-        end: usize,
-        reason: Value,
-    ) -> Raised {
-        let made: Result<Value, Raised> = (|| {
-            let args = [
-                self.new_str(c.name())?,
-                object,
-                self.new_int(start as i64)?,
-                self.new_int(end as i64)?,
-                reason,
-            ];
-            let e = self.new_exception(t, &args)?;
-            let a = self.vslot(e, crate::vm::exc_slot::ARGS);
-            self.unicode_init(e, t == T::UnicodeDecodeError, a)?;
-            Ok(e)
-        })();
-        // Else the allocation's own `MemoryError` is pending.
-        if let Ok(e) = made {
-            self.exec.exc = e;
-        }
-        Raised
-    }
-
-    /// A [`job::DECODE_ERR`] job: source bytes `W_I0..W_END` copied into
-    /// the block (value slot 2), as many a step as its room; then codec
-    /// `W_A`'s `UnicodeDecodeError` at `W_A + 1..W_A + 2` for the reason in
-    /// value slot 1, the block as its `object`. The block is allocated by
-    /// the job's first step; one that does not fit beside garbage waits for
-    /// a collection once (`Vm::oom_defer`, `W_C` saying it has, in the
-    /// image too) and is allocated again at a later step.
-    #[cold]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_decode_err(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let (skip, end) = (j.at(W_I0), j.at(W_END));
-        if j.v[2] == Value::NONE {
-            if self.oom_deferred() {
-                return Ok(None);
-            }
-            match self.job_block(end.saturating_sub(skip)) {
-                Ok(b) => j.v[2] = Value::from_byte_ref(b),
-                Err(e) if j.w[W_C] != 0 || !self.oom_defer() => return Err(e),
-                Err(_) => {
-                    j.w[W_C] = 1;
-                    return Ok(None);
-                }
-            }
-        }
-        let Some(out) = j.v[2].as_byte_ref() else {
-            return Err(self.bad_step());
-        };
-        let mut o = j.at(W_O);
-        while skip.saturating_add(o) < end {
-            let room = self.job_room(start);
-            if room == 0 {
-                j.w[W_O] = o as u64;
-                return Ok(None);
-            }
-            self.copy_part(j.v[0], skip + o, end, out, &mut o, room)?;
-        }
-        let object = self.job_wrap(j, out, 0)?;
-        let (t, c) = (T::UnicodeDecodeError, word_codec(j.w[W_A]));
-        Err(self.codec_err(t, c, object, j.at(W_A + 1), j.at(W_A + 2), j.v[1]))
-    }
-
-    /// One window of a window-by-window job: `inb` holds input `i..` (at
-    /// most `k` bytes to take and `LOOK` more to look at; `last` when it
-    /// reaches the end).
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn fill_feed(
-        &mut self,
-        j: &mut Job,
-        inb: &[u8],
-        k: usize,
-        last: bool,
-        i: usize,
-        out: &mut Out,
-    ) -> Result<Feed, Raised> {
-        let k = k.min(inb.len());
-        match j.kind {
-            job::MAP => {
-                let mut t = [0u8; WIN];
-                let t = &mut t[..k];
-                t.copy_from_slice(&inb[..k]);
-                if j.w[W_A] == 0 {
-                    t.make_ascii_uppercase();
-                } else {
-                    t.make_ascii_lowercase();
-                }
-                out.put(self, t)?;
-                Ok(Feed::Used(k))
-            }
-            job::TRANSLATE => {
-                let mut tab = [0u8; 256];
-                match self.bytes_data(j.v[1]) {
-                    t if t.len() == 256 => tab.copy_from_slice(t),
-                    _ => {
-                        for (x, b) in tab.iter_mut().enumerate() {
-                            *b = x as u8;
-                        }
-                    }
-                }
-                for &c in &inb[..k] {
-                    if j.w[W_A + usize::from(c >> 6)] & 1 << (c & 63) == 0 {
-                        out.byte(self, tab[usize::from(c)])?;
-                    }
-                }
-                Ok(Feed::Used(k))
-            }
-            job::HEX => {
-                let (sep, per, group) = (j.w[W_A], j.w[W_A + 1] as i64, j.at(W_A + 2).max(1));
-                let n = j.at(W_END) - j.at(W_I0);
-                for (t, &c) in inb[..k].iter().enumerate() {
-                    let at = i - j.at(W_I0) + t;
-                    if sep != 0 && at > 0 && per != 0 {
-                        let edge = if per > 0 {
-                            (n - at).is_multiple_of(group)
-                        } else {
-                            at.is_multiple_of(group)
-                        };
-                        if edge {
-                            out.byte(self, (sep - 1) as u8)?;
-                        }
-                    }
-                    out.byte(self, DIGITS[usize::from(c >> 4)])?;
-                    out.byte(self, DIGITS[usize::from(c & 15)])?;
-                }
-                Ok(Feed::Used(k))
-            }
-            #[cfg(feature = "binascii")]
-            job::B64E => {
-                let mut p = 0;
-                while p < k {
-                    let c = &inb[p..(p + 3).min(inb.len())];
-                    if c.len() < 3 && !last {
-                        break;
-                    }
-                    let w = (u32::from(c[0]) << 16)
-                        | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
-                        | u32::from(*c.get(2).unwrap_or(&0));
-                    let mut q = [b'='; 4];
-                    for (t, x) in q.iter_mut().enumerate().take(c.len() + 1) {
-                        *x = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-                            [((w >> (18 - 6 * t)) & 63) as usize];
-                    }
-                    out.put(self, &q)?;
-                    p += c.len();
-                }
-                Ok(Feed::Used(p))
-            }
-            #[cfg(feature = "binascii")]
-            job::B64D => {
-                let strict = j.w[W_A] != 0;
-                let mut st = j.w[W_C];
-                let r = (self.modules.natives.hooks.b64_feed)(
-                    self,
-                    &inb[..k],
-                    i == j.at(W_I0),
-                    strict,
-                    &mut st,
-                    out,
-                );
-                j.w[W_C] = st;
-                r.map(|r| r.unwrap_or(Feed::Used(k)))
-            }
-            job::UNHEX => {
-                let mut p = 0;
-                while p < k {
-                    let hex = |x: Option<&u8>| x.and_then(|&c| char::from(c).to_digit(16));
-                    let (Some(hi), Some(lo)) = (hex(inb.get(p)), hex(inb.get(p + 1))) else {
-                        return Ok(Feed::Msg("Non-hexadecimal digit found"));
-                    };
-                    out.byte(self, (hi * 16 + lo) as u8)?;
-                    p += 2;
-                }
-                Ok(Feed::Used(p))
-            }
-            job::FROMHEX => self.fromhex_feed(inb, k, last, i, out),
-            job::DECODE => self.decode_feed(j, inb, k, last, i, out),
-            job::ENCODE => self.encode_feed(j, inb, k, i, out),
-            _ => Err(self.bad_step()),
-        }
-    }
-
-    /// A window of `bytes.fromhex`. As CPython, a digit pair cut short by
-    /// the end is the odd-count error, anything else not a digit the
-    /// position error.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn fromhex_feed(
-        &mut self,
-        inb: &[u8],
-        k: usize,
-        last: bool,
-        i: usize,
-        out: &mut Out,
-    ) -> Result<Feed, Raised> {
-        let hexval = |c: u8| char::from(c).to_digit(16);
-        let mut p = 0;
-        while p < k {
-            let c = inb[p];
-            if c.is_ascii_whitespace() {
-                p += 1;
-                continue;
-            }
-            let Some(hi) = hexval(c) else {
-                return Err(self.fromhex_err(false, i + p));
-            };
-            let Some(&lo) = inb.get(p + 1) else {
-                if last {
-                    return Err(self.fromhex_err(true, 0));
-                }
-                break;
-            };
-            let Some(lo) = hexval(lo) else {
-                return Err(self.fromhex_err(false, i + p + 1));
-            };
-            out.byte(self, (hi * 16 + lo) as u8)?;
-            p += 2;
-        }
-        Ok(Feed::Used(p))
-    }
-
-    /// A window of `bytes.decode`: `W_A` the codec, `W_A + 1` the error
-    /// handler (its name in value slot 3), `W_A + 2` where positions in
-    /// messages count from.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn decode_feed(
-        &mut self,
-        j: &mut Job,
-        inb: &[u8],
-        k: usize,
-        last: bool,
-        i: usize,
-        out: &mut Out,
-    ) -> Result<Feed, Raised> {
-        let c = word_codec(j.w[W_A]);
-        let mut p = 0;
-        while p < k {
-            let (good, bad, reason) = match c {
-                Codec::Latin1 => {
-                    for &b in &inb[p..k] {
-                        out.char(self, char::from(b))?;
-                    }
-                    return Ok(Feed::Used(k));
-                }
-                Codec::Utf16 { .. } => match wide_step(inb, p, c) {
-                    Ok((ch, n)) => {
-                        out.char(self, ch)?;
-                        p += n;
-                        continue;
-                    }
-                    Err((n, reason)) => (0, n, reason),
-                },
-                _ => c.decode_run(&inb[p..]),
-            };
-            out.put(self, &inb[p..p + good])?;
-            p += good;
-            if bad == 0 || (!last && p + bad >= inb.len() && reason == "unexpected end of data") {
-                break;
-            }
-            self.decode_bad(j, &inb[p..p + bad], i + p, reason, out)?;
-            if j.kind == job::DECODE_ERR {
-                return Ok(Feed::Became);
-            }
-            p += bad;
-        }
-        Ok(Feed::Used(p))
-    }
-
-    /// What decode job `j`'s handler makes of `bad`, at input `at`. A
-    /// strict one raises, or makes `j` the [`job::DECODE_ERR`] job that
-    /// will.
-    #[cold]
-    #[inline(never)]
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn decode_bad(
-        &mut self,
-        j: &mut Job,
-        bad: &[u8],
-        at: usize,
-        reason: &str,
-        out: &mut Out,
-    ) -> Result<(), Raised> {
-        match word_errors(j.w[W_A + 1]) {
-            Errors::Strict | Errors::SurrogatePass => {
-                let (codec, src, skip) = (j.w[W_A], j.v[0], j.at(W_A + 2));
-                let (at, t) = (at.saturating_sub(skip), T::UnicodeDecodeError);
-                let end = at + bad.len();
-                let reason = self.new_str(reason)?;
-                // CPython's `object` is a `bytes` of what the codec read:
-                // the source itself when it is one, read whole.
-                if skip == 0 && Vm::is_bytes(src) {
-                    return Err(self.codec_err(t, word_codec(codec), src, at, end, reason));
-                }
-                // Else a copy, of a `bytearray` or of what follows
-                // utf-8-sig's BOM, which the job goes on to make.
-                let n = self.bytes_data(src).len();
-                *j = Job::new(job::DECODE_ERR, src, skip, n, R_BYTES);
-                (j.v[1], j.v[2]) = (reason, Value::NONE);
-                (j.w[W_A], j.w[W_A + 1], j.w[W_A + 2]) = (codec, at as u64, end as u64);
-                Ok(())
-            }
-            Errors::Replace => out.char(self, '\u{fffd}'),
-            Errors::Ignore => Ok(()),
-            Errors::BackslashReplace => {
-                for &b in bad {
-                    out.put(
-                        self,
-                        &[
-                            b'\\',
-                            b'x',
-                            DIGITS[usize::from(b >> 4)],
-                            DIGITS[usize::from(b & 15)],
-                        ],
-                    )?;
-                }
-                Ok(())
-            }
-            Errors::XmlCharRefReplace | Errors::NameReplace => Err(self.err(
-                T::TypeError,
-                "don't know how to handle UnicodeDecodeError in error callback",
-            )),
-            Errors::SurrogateEscape => Err(self.err(
-                T::NotImplementedError,
-                "micro-monty does not support lone surrogates (surrogateescape)",
-            )),
-            Errors::Unknown => Err(self.codec_lookup_error(j.v[3], false)),
-        }
-    }
-
-    /// A window of `str.encode`: `W_A` the codec, `W_A + 1` the error
-    /// handler (its name in value slot 3), `W_A + 2` the code point limit;
-    /// `W_C` counts chars, `W_C + 1` (plus one) is where a run of chars the
-    /// codec cannot encode started.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn encode_feed(
-        &mut self,
-        j: &mut Job,
-        inb: &[u8],
-        k: usize,
-        i: usize,
-        out: &mut Out,
-    ) -> Result<Feed, Raised> {
-        let c = word_codec(j.w[W_A]);
-        let limit = j.w[W_A + 2];
-        let mut cut = k;
-        while cut < inb.len() && inb[cut] & 0xC0 == 0x80 {
-            cut += 1;
-        }
-        let Ok(s) = core::str::from_utf8(&inb[..cut]) else {
-            return Err(self.bad_step());
-        };
-        let wide = matches!(c, Codec::Utf16 { .. });
-        if i == j.at(W_I0) && matches!(c, Codec::Utf16 { bom: true, .. }) {
-            self.encode_unit(c, 0xFEFF, out)?;
-        }
-        for ch in s.chars() {
-            let u = u64::from(ch as u32);
-            if j.w[W_C + 1] != 0 {
-                if u < limit {
-                    return Err(self.encode_err(j));
-                }
-            } else if wide {
-                let mut buf = [0u16; 2];
-                for unit in ch.encode_utf16(&mut buf) {
-                    self.encode_unit(c, *unit, out)?;
-                }
-            } else if u < limit {
-                out.byte(self, u as u8)?;
-            } else {
-                match word_errors(j.w[W_A + 1]) {
-                    Errors::Replace => out.byte(self, b'?')?,
-                    Errors::Ignore => {}
-                    Errors::BackslashReplace => out.put(self, escaped_char(ch).as_bytes())?,
-                    Errors::XmlCharRefReplace => {
-                        out.put(self, format!("&#{};", ch as u32).as_bytes())?;
-                    }
-                    #[cfg(feature = "unicodedata")]
-                    Errors::NameReplace => out.put(self, name_escape(self, ch).as_bytes())?,
-                    Errors::Strict | Errors::SurrogateEscape | Errors::SurrogatePass => {
-                        j.w[W_C + 1] = j.w[W_C] + 1;
-                    }
-                    _ => return Err(self.codec_lookup_error(j.v[3], false)),
-                }
-            }
-            j.w[W_C] += 1;
-        }
-        Ok(Feed::Used(cut))
-    }
-
-    /// One UTF-16 code unit of codec `c`.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn encode_unit(&mut self, c: Codec, u: u16, out: &mut Out) -> Result<(), Raised> {
-        if let Codec::Utf16 { be, .. } = c {
-            out.put(self, &if be { u.to_be_bytes() } else { u.to_le_bytes() })
-        } else {
-            Ok(())
         }
     }
 }

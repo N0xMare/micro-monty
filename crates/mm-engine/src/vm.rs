@@ -456,37 +456,22 @@ pub struct ColdHooks {
     /// `unicodedata::category_of(cp)` for `str.isalpha`/`isalnum`.
     #[cfg(feature = "unicodedata")]
     pub ucd_category: fn(u32) -> &'static str,
-    /// `unicodedata::name_of(cp)` for `bytes` `namereplace`.
-    #[cfg(feature = "unicodedata")]
-    pub ucd_name: fn(u32) -> Option<String>,
-    /// `binascii` CRC/Adler incremental feed.
-    #[cfg(feature = "binascii")]
-    pub crc_feed: fn(u8, &mut u64, &[u8]),
-    /// `binascii` CRC/Adler finalize.
-    #[cfg(feature = "binascii")]
-    pub crc_end: fn(u8, u64) -> i64,
-    /// `binascii` base64 decode incremental feed.
-    #[cfg(feature = "binascii")]
-    pub b64_feed: fn(
-        &mut Vm,
-        &[u8],
-        bool,
-        bool,
-        &mut u64,
-        &mut crate::bytes::Out,
-    ) -> Result<Option<crate::bytes::Feed>, Raised>,
-    /// `hashlib` incremental feed.
-    #[cfg(feature = "hashlib")]
-    pub hash_feed: fn(&mut Vm, Value, Value, usize, usize) -> Result<(), Raised>,
-    /// `hashlib` SHAKE squeeze job step.
-    #[cfg(feature = "hashlib")]
-    pub hash_squeeze: fn(&mut Vm, &mut crate::bytes::Job, u64) -> Result<Option<Value>, Raised>,
-    /// `struct` chunked pack/unpack job step.
-    #[cfg(feature = "struct")]
-    pub struct_job: fn(&mut Vm, &mut crate::bytes::Job, u64) -> Result<Option<Value>, Raised>,
+    /// Cold chunked byte jobs (`job::CRC32..=PRED`, `REPLACE`, `MAP..=ENCODE`,
+    /// `STRIP`, `SQUEEZE`, `PAD`, `DECODE_ERR`, `STRUCT`).
+    pub bytes_job: fn(&mut Vm, &mut crate::bytes::Job, u64) -> Result<Option<Value>, Raised>,
+    /// `bytes`/`bytearray`/`str.encode` codec encoder.
+    pub encode_str: fn(&mut Vm, Value, Value, Value, bool, &str) -> Result<Value, Raised>,
+    /// `str`/`bytes.decode` codec decoder.
+    pub decode_bytes: fn(&mut Vm, Value, Value, Value) -> Result<Value, Raised>,
     /// `struct` job snapshot validator.
     #[cfg(feature = "struct")]
     pub struct_job_ok: fn(&Vm, &[u64], &[u64]) -> bool,
+    /// Full exception report renderer (`Vm::render_exception`).
+    pub render_exception: fn(&mut Vm, Value, bool) -> String,
+    /// Redirect hint for a missing module (`Vm::import_hint`).
+    pub import_hint: fn(&mut Vm, &str),
+    /// Missing module attribute hint (`Vm::module_attr_hint`).
+    pub module_attr_hint: fn(&mut Vm, Value, Value, bool),
 }
 
 impl ColdHooks {
@@ -511,22 +496,21 @@ impl ColdHooks {
         norm_text_ok: |_, _, _| false,
         #[cfg(feature = "unicodedata")]
         ucd_category: |_| "Cn",
-        #[cfg(feature = "unicodedata")]
-        ucd_name: |_| None,
-        #[cfg(feature = "binascii")]
-        crc_feed: |_, _, _| {},
-        #[cfg(feature = "binascii")]
-        crc_end: |_, _| 0,
-        #[cfg(feature = "binascii")]
-        b64_feed: |vm, _, _, _, _, _| Err(vm.bad_step()),
-        #[cfg(feature = "hashlib")]
-        hash_feed: |vm, _, _, _, _| Err(vm.bad_step()),
-        #[cfg(feature = "hashlib")]
-        hash_squeeze: |vm, _, _| Err(vm.bad_step()),
-        #[cfg(feature = "struct")]
-        struct_job: |vm, _, _| Err(vm.bad_step()),
+        bytes_job: |vm, _, _| Err(vm.bad_step()),
+        encode_str: |vm, _, _, _, _, _| Err(vm.err(T::SystemError, "unlinked cold native")),
+        decode_bytes: |vm, _, _, _| Err(vm.err(T::SystemError, "unlinked cold native")),
         #[cfg(feature = "struct")]
         struct_job_ok: |_, _, _| false,
+        render_exception: |vm, exc, _| {
+            let (t, msg) = vm.exception_parts(exc);
+            if msg.is_empty() {
+                alloc::format!("{t}\n")
+            } else {
+                alloc::format!("{t}: {msg}\n")
+            }
+        },
+        import_hint: |_, _| {},
+        module_attr_hint: |_, _, _, _| {},
     };
 }
 
@@ -640,8 +624,11 @@ pub enum Stream {
 
 /// A source file, for tracebacks.
 #[derive(Clone)]
-pub(crate) struct Source {
+#[doc(hidden)]
+pub struct Source {
+    /// File name shown in tracebacks.
     pub name: String,
+    /// Full source text.
     pub text: String,
     /// The prelude unit its codes were built from: its chunk and record
     /// offset ([`Vm::prelude_unit`]); snapshots refer to the code by that.
@@ -656,17 +643,25 @@ pub(crate) struct Source {
 /// ([`Vm::load_bytecode`]); lives outside the arena in the code table,
 /// which uniquely owns it during between-cell compaction.
 #[derive(Clone)]
-pub(crate) struct CodeObj {
+#[doc(hidden)]
+pub struct CodeObj {
+    /// Compiled bytecode and metadata.
     pub code: Arc<Code>,
+    /// Materialised constant table.
     pub consts: Vec<Value>,
+    /// Materialised name table.
     pub names: Vec<Value>,
     /// The code's name and qualified name, interned when it is loaded:
     /// every function made from it takes them (`Vm::new_function`). A
     /// module body's, and the trampoline's, are `Value::NONE`.
     pub name: Value,
+    /// Interned qualified name.
     pub qualname: Value,
+    /// First inline-cache slot in `CodeState::ics`.
     pub ic_base: u32,
+    /// First code index of the enclosing module.
     pub module_base: u32,
+    /// Source index in `CodeState::sources`, or `u32::MAX`.
     pub source: u32,
     /// Engine code (the prelude, bundled modules, synthesized functions):
     /// its frames are hidden from tracebacks.
@@ -677,13 +672,16 @@ pub(crate) struct CodeObj {
     /// Between-cell compaction workspace, admitted with the code object.
     /// Not execution state and not serialized.
     pub reclaim_live: bool,
+    /// Compaction target code index.
     pub reclaim_index: u32,
 }
 
 /// The user's globals (see [`CodeObj::gslot`]).
 pub(crate) const GSLOT_USER: u32 = 0;
 /// The prelude's globals.
-pub(crate) const GSLOT_PRELUDE: u32 = 1;
+/// Globals slot of prelude code.
+#[doc(hidden)]
+pub const GSLOT_PRELUDE: u32 = 1;
 /// The first bundled module's globals.
 pub(crate) const GSLOT_STD: u32 = 2;
 
@@ -744,7 +742,13 @@ impl Interned {
 /// continuation, a coroutine or generator caller, another call length, a
 /// field that does not fit) is special: offset 0, its full [`Frame`] on
 /// [`Vm::specials`].
-pub(crate) const HDR: usize = 2;
+/// Slots below a called frame's registers: `[caller func, link]`.
+#[doc(hidden)]
+pub const HDR: usize = 2;
+
+/// Walk budget exported for `mm-natives` (`crate::dict::WALK`).
+#[doc(hidden)]
+pub const DICT_WALK: u32 = crate::dict::WALK;
 
 /// The most fuel a retry after `MemoryError` charges for its collection
 /// (`Vm::guest_collection`): 64 MiB of a limit's worth at a unit per 64
@@ -1022,8 +1026,9 @@ pub(crate) enum Request {
 
 /// Why guest code asks for a collection out of the heap's own trigger
 /// ([`Vm::guest_collection`]).
+#[doc(hidden)]
 #[derive(Clone, Copy)]
-pub(crate) enum GuestGc {
+pub enum GuestGc {
     /// A raise or a byte job that found no room: a full collection at the
     /// next safepoint if the refusal is one a collection may make room for
     /// (`Vm::room_may_help`), charged unless one is asked for already.
@@ -1567,7 +1572,8 @@ pub(crate) fn i64_text(i: i64, buf: &mut [u8; 20]) -> &str {
 }
 
 /// Exception slots.
-pub(crate) mod exc_slot {
+#[doc(hidden)]
+pub mod exc_slot {
     pub const TYPE: u32 = 0;
     pub const ARGS: u32 = 1;
     pub const CAUSE: u32 = 2;
@@ -1586,7 +1592,8 @@ pub(crate) mod exc_slot {
 }
 
 /// Function slots.
-pub(crate) mod fn_slot {
+#[doc(hidden)]
+pub mod fn_slot {
     pub const NAME: u32 = 0;
     pub const QUALNAME: u32 = 1;
     pub const DEFAULTS: u32 = 2;
@@ -2248,8 +2255,9 @@ impl Vm {
     }
 
     /// The globals code `c` runs in.
+    #[doc(hidden)]
     #[inline]
-    pub(crate) fn globals_of(&self, c: &CodeObj) -> Value {
+    pub fn globals_of(&self, c: &CodeObj) -> Value {
         match c.gslot {
             GSLOT_USER => self.code.globals,
             GSLOT_PRELUDE => self.code.prelude_globals,
@@ -2523,7 +2531,8 @@ impl Vm {
 
     /// Whether the collection [`Vm::collect_in_steps`] asked for is still
     /// running; if so, the next safepoint runs its next step.
-    pub(crate) fn gc_waiting(&mut self) -> bool {
+    #[doc(hidden)]
+    pub fn gc_waiting(&mut self) -> bool {
         if !self.gc_held() {
             self.gc.gc_wait = 0;
             return false;
@@ -2985,8 +2994,9 @@ impl Vm {
     /// a step at the limit collected for ever.
     #[cold]
     #[inline(never)]
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn oom_defer(&mut self) -> bool {
+    pub fn oom_defer(&mut self) -> bool {
         if self.exc_type(self.exec.exc) != T::MemoryError || !self.room_may_help() {
             return false;
         }
@@ -3014,8 +3024,9 @@ impl Vm {
     /// retry abandons that mark, so one collection ends the wait. Compared
     /// by count alone, the step deferred for ever with nothing left to
     /// collect [M, reviewer: 565M units, heap unchanged].
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn oom_deferred(&self) -> bool {
+    pub fn oom_deferred(&self) -> bool {
         self.gc.oom_defer_at > self.heap.stats().collections && self.gc_held()
     }
 
@@ -3040,8 +3051,9 @@ impl Vm {
     /// The engine's own collections (a cell's start at the wall, a cell's
     /// end, code reclamation, a compile refused for room, a snapshot's)
     /// call the heap directly and are not charged.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn guest_collection(&mut self, why: GuestGc) {
+    pub fn guest_collection(&mut self, why: GuestGc) {
         match why {
             GuestGc::Refused(false) => {}
             GuestGc::Refused(true) => {
@@ -3325,7 +3337,8 @@ impl Vm {
     /// While a report renders: whether `len` bytes are past its cap or,
     /// with `long` (long work), a park was requested or the deadline has
     /// passed. Records the stop.
-    pub(crate) fn report_stop(&mut self, len: usize, long: bool) -> bool {
+    #[doc(hidden)]
+    pub fn report_stop(&mut self, len: usize, long: bool) -> bool {
         if self.render.report_cap == usize::MAX {
             return false;
         }
@@ -3537,7 +3550,8 @@ impl Vm {
     }
 
     /// The prelude function `name`.
-    pub(crate) fn prelude_fn(&mut self, name: &str) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn prelude_fn(&mut self, name: &str) -> Result<Value, Raised> {
         let k = self.intern(name)?;
         match self.prelude_get(k)? {
             Some(f) => Ok(f),
@@ -3752,7 +3766,8 @@ impl Vm {
 
     /// Value slot `i` of `r` (`UNDEFINED` if out of range).
     #[inline(never)]
-    pub(crate) fn slot(&self, r: Ref, i: u32) -> Value {
+    #[doc(hidden)]
+    pub fn slot(&self, r: Ref, i: u32) -> Value {
         self.heap.get(r, i).unwrap_or(Value::UNDEFINED)
     }
 
@@ -3868,7 +3883,8 @@ impl Vm {
 
     /// [`Vm::obj_len_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
-    pub(crate) fn obj_len(&self, r: Ref) -> u32 {
+    #[doc(hidden)]
+    pub fn obj_len(&self, r: Ref) -> u32 {
         self.obj_len_hot(r)
     }
 
@@ -4056,7 +4072,8 @@ impl Vm {
     }
 
     /// Appends the text of `str` value `v` to `b` (nothing for non-strings).
-    pub(crate) fn sbuf_push(&self, b: &mut StrBuf, v: Value) {
+    #[doc(hidden)]
+    pub fn sbuf_push(&self, b: &mut StrBuf, v: Value) {
         if let Some(r) = v.as_str_ref().filter(|_| Vm::is_str(v)) {
             let _ = b.push_ref(&self.heap, r);
         }
@@ -4180,13 +4197,15 @@ impl Vm {
     }
 
     /// The type object for `t`.
-    pub(crate) fn type_obj(&self, t: T) -> Value {
+    #[doc(hidden)]
+    pub fn type_obj(&self, t: T) -> Value {
         self.code.types[t as usize]
     }
 
     /// [`Vm::type_of_typeobj_hot`], out of line (`tests/hot_accessors.rs`).
     #[inline(never)]
-    pub(crate) fn type_of_typeobj(&self, v: Value) -> Option<T> {
+    #[doc(hidden)]
+    pub fn type_of_typeobj(&self, v: Value) -> Option<T> {
         self.type_of_typeobj_hot(v)
     }
 
@@ -4200,7 +4219,8 @@ impl Vm {
     }
 
     /// The Python type of `v`.
-    pub(crate) fn type_of(&self, v: Value) -> T {
+    #[doc(hidden)]
+    pub fn type_of(&self, v: Value) -> T {
         if v.is_int() {
             return T::int;
         }
@@ -4381,7 +4401,8 @@ impl Vm {
     }
 
     /// Items of a tuple, copied.
-    pub(crate) fn tuple_items(&self, t: Value) -> Vec<Value> {
+    #[doc(hidden)]
+    pub fn tuple_items(&self, t: Value) -> Vec<Value> {
         match t.as_obj() {
             Some(r) => self.values_of(r, usize::MAX),
             None => Vec::new(),
@@ -4815,7 +4836,8 @@ impl Vm {
     }
 
     /// A new cell holding `v`.
-    pub(crate) fn new_cell(&mut self, v: Value) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_cell(&mut self, v: Value) -> Result<Value, Raised> {
         let r = {
             let res = self.heap.alloc_init(ty::CELL, 0, &[v], &[]);
             self.hx_hot(res)
@@ -4824,10 +4846,425 @@ impl Vm {
     }
 
     /// The source file of loaded code `ci`.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn source_of(&self, ci: u32) -> Option<&Source> {
+    pub fn source_of(&self, ci: u32) -> Option<&Source> {
         let c = self.code.codes.get(ci as usize)?;
         self.code.sources.get(c.source as usize)
+    }
+
+    /// Source file by index.
+    #[doc(hidden)]
+    pub fn source_by_index(&self, src: u32) -> Option<&Source> {
+        self.code.sources.get(src as usize)
+    }
+
+    /// Loaded code object `ci`.
+    #[doc(hidden)]
+    pub fn code_obj(&self, ci: u32) -> Option<&CodeObj> {
+        self.code.codes.get(ci as usize).map(Arc::as_ref)
+    }
+
+    /// Current report cap (`RenderState::report_cap`).
+    #[doc(hidden)]
+    pub fn report_cap(&self) -> usize {
+        self.render.report_cap
+    }
+
+    /// Sets `RenderState::report_cap`.
+    #[doc(hidden)]
+    pub fn set_report_cap(&mut self, cap: usize) {
+        self.render.report_cap = cap;
+    }
+
+    /// Marks `RenderState::report_cut = true`.
+    #[doc(hidden)]
+    pub fn set_report_cut(&mut self) {
+        self.render.report_cut = true;
+    }
+
+    /// Whether `RenderState::report_cut` is set.
+    #[doc(hidden)]
+    pub fn report_is_cut(&self) -> bool {
+        self.render.report_cut
+    }
+
+    /// Increments and returns `RenderState::report_steps`.
+    #[doc(hidden)]
+    pub fn bump_report_steps(&mut self) -> u32 {
+        self.render.report_steps = self.render.report_steps.saturating_add(1);
+        self.render.report_steps
+    }
+
+    /// Known bundled module names (`ModuleState::known_modules`).
+    #[doc(hidden)]
+    pub fn known_modules(&self) -> &'static [&'static str] {
+        self.modules.known_modules
+    }
+
+    /// The session's builtins dict (`CodeState::builtins`).
+    #[doc(hidden)]
+    pub fn builtins_dict(&self) -> Value {
+        self.code.builtins
+    }
+
+    /// The importable bundled Python modules (`ModuleState::stdlib`).
+    #[doc(hidden)]
+    pub fn stdlib_modules(&self) -> &'static [StdModule] {
+        self.modules.stdlib
+    }
+
+    /// Bridge to `Vm::stringify` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_stringify(&mut self, v: Value) -> Result<crate::scratch::NativeText, Raised> {
+        self.stringify(v)
+    }
+
+    /// Bridge to `Vm::method_owner` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_method_owner(&self, obj: Value) -> T {
+        self.method_owner(obj)
+    }
+
+    /// Prelude globals dict (`CodeState::prelude_globals`).
+    #[doc(hidden)]
+    pub fn prelude_globals(&self) -> Value {
+        self.code.prelude_globals
+    }
+
+    /// Registered host modules slice (`HostState::host_modules`).
+    #[doc(hidden)]
+    pub fn host_modules_slice(&self) -> &[Arc<RegisteredHostModule>] {
+        &self.host.host_modules
+    }
+
+    /// Synthesized signature code indices (`CodeState::synth`).
+    #[doc(hidden)]
+    pub fn code_synth(&self) -> &[u32] {
+        &self.code.synth
+    }
+
+    /// Mutable reference to synthesized signature code indices.
+    #[doc(hidden)]
+    pub fn code_synth_mut(&mut self) -> &mut Vec<u32> {
+        &mut self.code.synth
+    }
+
+    /// Bridge to `Vm::reserve_code` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_reserve_code(&mut self, additional: u64) -> Result<(), Raised> {
+        self.reserve_code(additional)
+    }
+
+    /// Walks live call frames, returning `(code_index, call_pc)` pairs.
+    #[doc(hidden)]
+    pub fn walk_frames_pcs(&self) -> Vec<(u32, u32)> {
+        crate::interp::walk_frames(
+            &self.exec.stack,
+            &self.exec.specials,
+            &self.code.codes,
+            self.exec.frame_base,
+            self.exec.depth,
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| (f.code, f.call_pc))
+        .collect()
+    }
+
+    /// Steps one frame outward from `(base, sp)`, returning `(code_index, call_pc)`.
+    #[doc(hidden)]
+    pub fn caller_frame_step(&self, base: &mut usize, sp: &mut usize) -> Option<(u32, u32)> {
+        crate::interp::caller_frame(
+            &self.exec.stack,
+            &self.exec.specials,
+            &self.code.codes,
+            base,
+            sp,
+        )
+        .map(|f| (f.code, f.call_pc))
+    }
+
+    /// Base of the frame calling the active builtin (`ExecState::frame_base`).
+    #[doc(hidden)]
+    pub fn frame_base(&self) -> usize {
+        self.exec.frame_base
+    }
+
+    /// Number of special frames (`ExecState::specials.len()`).
+    #[doc(hidden)]
+    pub fn specials_len(&self) -> usize {
+        self.exec.specials.len()
+    }
+
+    /// Current call depth (`ExecState::depth`).
+    #[doc(hidden)]
+    pub fn exec_depth(&self) -> u32 {
+        self.exec.depth
+    }
+
+    /// Reads stack slot `idx`, if in bounds.
+    #[doc(hidden)]
+    pub fn stack_get(&self, idx: usize) -> Option<Value> {
+        self.exec.stack.get(idx).copied()
+    }
+
+    /// Borrows a slice of the VM value stack.
+    #[doc(hidden)]
+    pub fn stack_slice(&self, range: core::ops::Range<usize>) -> &[Value] {
+        &self.exec.stack[range]
+    }
+
+    /// Whether `v` is the dead-register sentinel (`crate::interp::DEAD`).
+    #[doc(hidden)]
+    pub fn is_dead_val(v: Value) -> bool {
+        v == crate::interp::DEAD
+    }
+
+    /// Increments `HostState::outside_reads`.
+    #[doc(hidden)]
+    pub fn bump_outside_reads(&mut self) {
+        self.host.outside_reads = self.host.outside_reads.wrapping_add(1);
+    }
+
+    /// Reads the host wall clock, if configured.
+    #[doc(hidden)]
+    pub fn read_wall_clock(&self) -> Option<f64> {
+        self.host.wall_clock.as_ref().map(|f| f())
+    }
+
+    /// Takes the host local time zone TZif buffer temporarily.
+    #[doc(hidden)]
+    pub fn take_local_zone(&mut self) -> Option<Vec<u8>> {
+        self.host.local_zone.take()
+    }
+
+    /// Restores the host local time zone TZif buffer.
+    #[doc(hidden)]
+    pub fn put_local_zone(&mut self, z: Vec<u8>) {
+        self.host.local_zone = Some(z);
+    }
+
+    /// Whether `HostState::zone_source` is configured.
+    #[doc(hidden)]
+    pub fn has_zone_source(&self) -> bool {
+        self.host.zone_source.is_some()
+    }
+
+    /// Reads a zone key from `HostState::zone_source`: `None` if no source,
+    /// `Some(result)` otherwise.
+    #[doc(hidden)]
+    pub fn read_zone_source(&mut self, key: &str) -> Option<Option<Vec<u8>>> {
+        self.host.zone_source.as_mut().map(|s| s(key))
+    }
+
+    /// Fills `buf` from `HostState::entropy`, returning `false` if none is configured.
+    #[doc(hidden)]
+    pub fn fill_entropy(&mut self, buf: &mut [u8]) -> bool {
+        match &mut self.host.entropy {
+            Some(f) => {
+                f(buf);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Bridge to `Vm::ensure_stack` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_ensure_stack(&mut self, n: usize) -> Result<(), Raised> {
+        self.ensure_stack(n)
+    }
+
+    /// Bridge to `Vm::bind_params` for `mm-natives`.
+    #[doc(hidden)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Vm::bind_params for mm-natives"
+    )]
+    #[inline]
+    pub fn vm_bind_params(
+        &mut self,
+        name: &str,
+        names: &[String],
+        p: &mm_compile::bytecode::ParamSpec,
+        defaults: Value,
+        kwdefaults: Value,
+        pos: &[Value],
+        kws: &[(Value, Value)],
+        base: usize,
+        rest: Option<Value>,
+    ) -> Result<(), Raised> {
+        self.bind_params(name, names, p, defaults, kwdefaults, pos, kws, base, rest)
+    }
+
+    /// Bridge to `Vm::user_method` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_user_method(&mut self, v: Value, name: crate::class::Dn) -> Option<Value> {
+        self.user_method(v, name)
+    }
+
+    /// Bridge to `Vm::get_iter` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_get_iter(&mut self, v: Value) -> Result<Value, Raised> {
+        self.get_iter(v)
+    }
+
+    /// Pushes `args` onto the VM stack and returns a `CallArgs` pointing at them.
+    #[doc(hidden)]
+    pub fn push_call_args(&mut self, args: &[Value]) -> CallArgs {
+        let base = self.exec.stack.len();
+        self.exec.stack.extend_from_slice(args);
+        CallArgs {
+            base: u32::try_from(base).unwrap_or(u32::MAX),
+            n: u32::try_from(args.len()).unwrap_or(u32::MAX),
+            kw: u32::MAX,
+        }
+    }
+
+    /// Bridge to `Vm::repr` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_repr(&mut self, v: Value) -> Result<crate::scratch::NativeText, Raised> {
+        self.repr(v)
+    }
+
+    /// Bridge to `Vm::class_repr_name` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_class_repr_name(&self, c: Value) -> String {
+        self.class_repr_name(c)
+    }
+
+    /// Bridge to `Vm::text_needs_py` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_text_needs_py(&mut self, v: Value) -> bool {
+        self.text_needs_py(v)
+    }
+
+    /// Bridge to `Vm::format_str(v, FormatSpec::Value(spec))` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_format_str_value(&mut self, v: Value, spec: Value) -> Result<Value, Raised> {
+        self.format_str(v, crate::text::FormatSpec::Value(spec))
+    }
+
+    /// Bridge to `Vm::surrogate` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_surrogate(&mut self, what: &str, c: i64) -> Raised {
+        self.surrogate(what, c)
+    }
+
+    /// Bridge to `Vm::getattr` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_getattr(&mut self, obj: Value, name: Value) -> Result<Value, Raised> {
+        self.getattr(obj, name)
+    }
+
+    /// Bridge to `Vm::range_parts` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_range_parts(&self, r: Value) -> (i64, i64, i64) {
+        self.range_parts(r)
+    }
+
+    /// Bridge to `Vm::range_len` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_range_len(&self, r: Value) -> u64 {
+        self.range_len(r)
+    }
+
+    /// Bridge to `Vm::nests` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_nests(it: Value) -> bool {
+        Vm::nests(it)
+    }
+
+    /// Bridge to `Vm::enum_item` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_enum_item(&mut self, r: Ref, x: Value) -> Result<Value, Raised> {
+        self.enum_item(r, x)
+    }
+
+    /// Bridge to `Vm::is_native_iter` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_is_native_iter(v: Value) -> bool {
+        Vm::is_native_iter(v)
+    }
+
+    /// Bridge to `Vm::user_frames` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_user_frames(&self, base: usize) -> usize {
+        self.user_frames(base)
+    }
+
+    /// Writes `str` value `s` directly to `stream` if a host output callback is set.
+    #[doc(hidden)]
+    pub fn write_stream_str(&mut self, stream: Stream, s: Value) {
+        if let Some(out) = self.host.output.as_mut() {
+            let text = s
+                .as_str_ref()
+                .and_then(|r| self.heap.as_str(r).ok())
+                .unwrap_or("");
+            out(stream, text);
+        }
+    }
+
+    /// User globals dict (`CodeState::globals`).
+    #[doc(hidden)]
+    pub fn globals_dict(&self) -> Value {
+        self.code.globals
+    }
+
+    /// Imported modules dict (`ModuleState::modules`).
+    #[doc(hidden)]
+    pub fn modules_dict(&self) -> Value {
+        self.modules.modules
+    }
+
+    /// Replaces the running `contextvars` context dict with `d`, returning the previous one.
+    #[doc(hidden)]
+    pub fn swap_context(&mut self, d: Value) -> Value {
+        core::mem::replace(&mut self.sched.context, d)
+    }
+
+    /// Active recursion limit (`FuelState::recursion_limit`).
+    #[doc(hidden)]
+    pub fn recursion_limit(&self) -> u32 {
+        self.limits.recursion_limit
+    }
+
+    /// Updates `FuelState::recursion_limit`, clamped to `recursion_ceiling`.
+    #[doc(hidden)]
+    pub fn set_recursion_limit_clamped(&mut self, n: u32) {
+        self.limits.recursion_limit = n.min(self.limits.recursion_ceiling);
+    }
+
+    /// Currently handled exception (`ExecState::handled`).
+    #[doc(hidden)]
+    pub fn handled_exc(&self) -> Value {
+        self.exec.handled
+    }
+
+    /// Bridge to `ops::copysign` for `mm-natives`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn vm_copysign(x: f64, y: f64) -> f64 {
+        crate::ops::copysign(x, y)
     }
 }
 

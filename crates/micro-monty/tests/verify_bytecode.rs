@@ -524,6 +524,7 @@ fn a_refused_live_table_runs_as_in_a_shipped_build() {
                 ..mm_core::HeapConfig::default()
             },
             stdlib: mm_stdlib::MODULES,
+            natives: &mm_natives::BUNDLE,
             ..VmConfig::default()
         })
         .expect("vm");

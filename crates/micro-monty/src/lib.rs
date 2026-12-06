@@ -1172,7 +1172,7 @@ fn environment(limits: Limits, fuel_total: Option<u64>) -> String {
          raises an exception (TimeoutError when it timed out). print() output is returned; \
          the value of a final expression is shown.\n",
         if asyncio {
-            format!("asyncio: {}.\n", mm_engine::asyncio_names())
+            format!("asyncio: {}.\n", mm_natives::excmod::asyncio_names())
         } else {
             String::new()
         },

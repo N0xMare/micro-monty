@@ -194,9 +194,11 @@ impl<'a, T> IntoIterator for &'a NativeVec<T> {
 
 /// Native text stays admitted until its consumer has finished with it.
 #[derive(Default)]
-pub(crate) struct NativeText {
+#[doc(hidden)]
+pub struct NativeText {
     // Release storage before its reservation. Direct writes must reserve first.
-    pub(crate) text: String,
+    /// Underlying text buffer.
+    pub text: String,
     charge: Option<Scratch>,
 }
 
@@ -211,7 +213,9 @@ impl NativeText {
         Ok((&mut self.text, self.charge.insert(charge)))
     }
 
-    pub(crate) fn reserve(&mut self, vm: &mut Vm, additional: usize) -> Result<(), Raised> {
+    /// Reserves room for `additional` bytes.
+    #[doc(hidden)]
+    pub fn reserve(&mut self, vm: &mut Vm, additional: usize) -> Result<(), Raised> {
         let needed = self.text.len().saturating_add(additional);
         if needed <= self.text.capacity() {
             return Ok(());
@@ -242,7 +246,9 @@ impl NativeText {
         vm.hx_hot(res)
     }
 
-    pub(crate) fn push(&mut self, vm: &mut Vm, s: &str) -> Result<(), Raised> {
+    /// Appends `s` to `self`, respecting `RenderState::report_cap`.
+    #[doc(hidden)]
+    pub fn push(&mut self, vm: &mut Vm, s: &str) -> Result<(), Raised> {
         let n = report_len(vm.render.report_cap, self.text.len(), s);
         if n < s.len() {
             vm.render.report_cut = true;
@@ -269,7 +275,8 @@ impl NativeText {
 /// the text stops one byte past it, and the caller marks the report cut.
 /// An uncaught exception's message, notes, traceback or `SyntaxError` text
 /// is then copied only as far as the host sees it, not whole.
-pub(crate) fn report_len(cap: usize, len: usize, s: &str) -> usize {
+#[doc(hidden)]
+pub fn report_len(cap: usize, len: usize, s: &str) -> usize {
     if cap == usize::MAX {
         return s.len();
     }
@@ -301,7 +308,8 @@ impl core::fmt::Display for NativeText {
 /// `UNDEFINED` marks empty slots. Half-full probing and backward-shift deletion
 /// reuse capacity without tombstones or allocations when removing identities.
 #[derive(Default)]
-pub(crate) struct NativeIds {
+#[doc(hidden)]
+pub struct NativeIds {
     ids: NativeValues,
     len: usize,
 }
@@ -324,7 +332,9 @@ impl NativeIds {
         slot
     }
 
-    pub(crate) fn insert(&mut self, heap: &mut Heap, id: Value) -> Result<bool, Error> {
+    /// Inserts `id`; returns `Ok(true)` if newly added.
+    #[doc(hidden)]
+    pub fn insert(&mut self, heap: &mut Heap, id: Value) -> Result<bool, Error> {
         // An existing identity needs no growth, even if the budget is full.
         let mut slot = 0;
         if !self.ids.is_empty() {

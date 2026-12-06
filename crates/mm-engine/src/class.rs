@@ -24,7 +24,8 @@ use alloc::{format, string::String, vec, vec::Vec};
 use mm_core::Value;
 
 /// Class slots: values, then raw words.
-pub(crate) mod cls {
+#[doc(hidden)]
+pub mod cls {
     pub const NAME: u32 = 0;
     pub const QUALNAME: u32 = 1;
     pub const BASES: u32 = 2;
@@ -381,12 +382,15 @@ impl Vm {
 
     /// Is `v` a user class?
     #[inline]
-    pub(crate) fn is_class(v: Value) -> bool {
+    /// Is `v` a user-defined class (`ty::CLASS`)?
+    #[doc(hidden)]
+    pub fn is_class(v: Value) -> bool {
         v.is_obj_kind(ty::CLASS as u8)
     }
 
     /// Is `v` a class: a user class or a builtin type object?
-    pub(crate) fn is_type(v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn is_type(v: Value) -> bool {
         v.is_obj_kind(ty::CLASS as u8) || v.is_obj_kind(ty::TYPE as u8)
     }
 
@@ -429,7 +433,8 @@ impl Vm {
     }
 
     /// `type(v)`.
-    pub(crate) fn class_of(&self, v: Value) -> Value {
+    #[doc(hidden)]
+    pub fn class_of(&self, v: Value) -> Value {
         if let Some(m) = self.meta_of_hot(v) {
             return m;
         }
@@ -443,7 +448,8 @@ impl Vm {
     }
 
     /// The builtin type a user class's instances are laid out as.
-    pub(crate) fn class_base_t(&self, c: Value) -> T {
+    #[doc(hidden)]
+    pub fn class_base_t(&self, c: Value) -> T {
         match c.as_obj() {
             Some(r) if Vm::is_class(c) => {
                 T::from_index(usize::try_from(self.raw_hot(r, cls::BASE)).unwrap_or(0))
@@ -454,7 +460,8 @@ impl Vm {
     }
 
     /// A class's `__name__`.
-    pub(crate) fn class_name(&self, c: Value) -> &str {
+    #[doc(hidden)]
+    pub fn class_name(&self, c: Value) -> &str {
         if Vm::is_class(c) {
             self.str_ref(self.vslot(c, cls::NAME))
         } else {
@@ -477,7 +484,8 @@ impl Vm {
     }
 
     /// The MRO of a class or builtin type, as a vector of classes.
-    pub(crate) fn mro_of(&self, c: Value) -> Vec<Value> {
+    #[doc(hidden)]
+    pub fn mro_of(&self, c: Value) -> Vec<Value> {
         if Vm::is_class(c) {
             return self.tuple_items(self.vslot_hot(c, cls::MRO));
         }
@@ -495,7 +503,8 @@ impl Vm {
     }
 
     /// `issubclass(c, target)` for classes and builtin types.
-    pub(crate) fn subclass_of(&self, c: Value, target: Value) -> bool {
+    #[doc(hidden)]
+    pub fn subclass_of(&self, c: Value, target: Value) -> bool {
         if c == target {
             return true;
         }
@@ -513,8 +522,9 @@ impl Vm {
 
     /// The MRO entries [`Vm::subclass_of`] reads for class `c` at most: a
     /// user class's MRO; 1 for a builtin type, whose chain is a few.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn mro_depth(&self, c: Value) -> usize {
+    pub fn mro_depth(&self, c: Value) -> usize {
         if Vm::is_class(c) {
             self.tuple_len(self.vslot_hot(c, cls::MRO))
         } else {
@@ -542,7 +552,8 @@ impl Vm {
 
     /// Looks `name` up along the MRO of class `c` (a user class or a
     /// builtin type): namespace dicts, then builtin method tables.
-    pub(crate) fn class_lookup(&self, c: Value, name: Value) -> Option<Value> {
+    #[doc(hidden)]
+    pub fn class_lookup(&self, c: Value, name: Value) -> Option<Value> {
         let s = self.str_bytes_hot(name);
         if Vm::is_class(c) {
             // One validation of the MRO and of the name for every entry.
@@ -594,8 +605,9 @@ impl Vm {
 
     /// The interned name `d`: interned once per session and kept alive by
     /// the session ([`Vm::dunders`] is a GC root).
+    #[doc(hidden)]
     #[inline]
-    pub(crate) fn dn(&mut self, d: Dn) -> Result<Value, Raised> {
+    pub fn dn(&mut self, d: Dn) -> Result<Value, Raised> {
         let i = d as usize;
         match self.code.dunders.get(i) {
             Some(&v) if v != Value::UNDEFINED => Ok(v),
@@ -836,7 +848,7 @@ impl Vm {
             .iter()
             .flat_map(|s| s.iter().skip(1).map(|v| v.to_bits()))
             .collect();
-        all.sort_unstable();
+        crate::ops::heap_sort_by(&mut all, |a, b| a < b);
         let mut tails: Vec<(u64, u32)> = Vec::new();
         for b in all {
             match tails.last_mut() {
@@ -986,7 +998,8 @@ impl Vm {
 
     /// The class of checked `base_list` (not empty) and MRO `mro_rest`
     /// (without the class itself).
-    pub(crate) fn class_with_mro(
+    #[doc(hidden)]
+    pub fn class_with_mro(
         &mut self,
         name: Value,
         base_list: &[Value],
@@ -1294,7 +1307,8 @@ impl Vm {
 
     /// The rest of [`Vm::build_resolved`] once class `c` is made: its
     /// metaclass, `__class__` cell, `__set_name__` and `__init_subclass__`.
-    pub(crate) fn class_made(
+    #[doc(hidden)]
+    pub fn class_made(
         &mut self,
         c: Value,
         kwargs: Value,
@@ -1364,7 +1378,8 @@ impl Vm {
     /// An int subclass's instance as its int, else `v`: CPython's
     /// `PyLong_Check` paths read its value and never call its own
     /// `__index__` or `__int__`.
-    pub(crate) fn int_unbx(&self, v: Value) -> Value {
+    #[doc(hidden)]
+    pub fn int_unbx(&self, v: Value) -> Value {
         match self.backing_hot(v) {
             Some(b) if Vm::is_intlike(b) => b,
             _ => v,
@@ -1385,7 +1400,8 @@ impl Vm {
     }
 
     /// A new instance of builtin-type subclass `c` extending `value`.
-    pub(crate) fn new_bx(&mut self, c: Value, value: Value) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn new_bx(&mut self, c: Value, value: Value) -> Result<Value, Raised> {
         let hint = c.as_obj().map_or(2, |r| self.raw(r, cls::HINT));
         let o = self.new_instance(c, u32::try_from(hint).unwrap_or(2))?;
         if let Some(r) = o.as_obj() {
@@ -1717,7 +1733,8 @@ impl Vm {
 
     /// Where an instance's attribute names are, for hints: its shape's
     /// names (at most 32), or the dict whose keys they are (`None`).
-    pub(crate) fn inst_attr_names(&self, o: Value) -> (Vec<Value>, Value) {
+    #[doc(hidden)]
+    pub fn inst_attr_names(&self, o: Value) -> (Vec<Value>, Value) {
         if o.is_obj_kind(ty::EXC as u8) {
             return (Vec::new(), self.vslot(o, exc_slot::DICT));
         }
@@ -1755,8 +1772,9 @@ impl Vm {
     // ----------------------------------------------------- attributes
 
     /// A bound method object.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn new_method(&mut self, func: Value, obj: Value) -> Result<Value, Raised> {
+    pub fn new_method(&mut self, func: Value, obj: Value) -> Result<Value, Raised> {
         let r = {
             let res = self.heap.alloc_init(ty::METHOD, 0, &[obj, func], &[]);
             self.hx(res)
@@ -2632,14 +2650,17 @@ impl Vm {
     }
 
     /// An interned string if it exists (no allocation).
-    pub(crate) fn find_interned(&self, s: &str) -> Option<Value> {
+    /// Interned string `s`, if already in the intern table.
+    #[doc(hidden)]
+    pub fn find_interned(&self, s: &str) -> Option<Value> {
         self.heap.find_interned(s).map(Value::from_str_ref)
     }
 
     /// The qualified name used in reports: `Outer.Name` (no module for
     /// `__main__` and builtins).
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn class_report_name(&self, c: Value) -> String {
+    pub fn class_report_name(&self, c: Value) -> String {
         if !Vm::is_class(c) {
             // Engine types CPython defines outside `builtins`
             // (`asyncio.exceptions.CancelledError`) report their module.

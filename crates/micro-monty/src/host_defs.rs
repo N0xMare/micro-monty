@@ -571,7 +571,7 @@ impl Session {
         modules
             .into_iter()
             .map(|m| {
-                let text = mm_engine::render_module_stub(&m);
+                let text = mm_natives::hostmod::render_module_stub(&m);
                 (m.name, text)
             })
             .collect()

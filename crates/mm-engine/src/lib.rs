@@ -96,10 +96,20 @@ pub mod class;
 pub mod cont;
 mod dict;
 mod dunder;
-mod exc;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod exc;
 mod generator;
 mod hints;
-mod host;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod host;
 mod interp;
 #[doc(hidden)]
 #[allow(
@@ -110,7 +120,12 @@ pub mod intops;
 #[cfg(feature = "json")]
 mod json;
 mod lifecycle;
-mod mmmod;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod mmmod;
 #[doc(hidden)]
 #[allow(
     rustdoc::private_intra_doc_links,
@@ -131,7 +146,12 @@ mod numtext;
 )]
 pub mod ops;
 mod percent;
-mod prelude;
+#[doc(hidden)]
+#[allow(
+    rustdoc::private_intra_doc_links,
+    reason = "doc(hidden) internal module for mm-natives"
+)]
+pub mod prelude;
 #[doc(hidden)]
 #[allow(
     rustdoc::private_intra_doc_links,
@@ -162,7 +182,7 @@ pub mod vm;
 mod walk;
 
 pub use aio::FutureStatus;
-pub use hints::{HintGroup, asyncio_names};
+pub use hints::HintGroup;
 pub use lifecycle::Counters;
 pub use modules::{BUNDLED, is_bundled};
 
@@ -172,7 +192,7 @@ pub use builtins::{Native, find_method, method_names, native};
 pub use host::{
     CallStatus, HostArgs, HostBindParam, HostBinding, HostCall, HostCheck, HostClass,
     HostDefinition, HostError, HostErrorKind, HostException, HostModule, HostParam, HostSignature,
-    HostValue, MAX_HOST_DEPTH, ParamKind, Unconverted, render_module_stub,
+    HostValue, MAX_HOST_DEPTH, ParamKind, Unconverted,
 };
 pub use prelude::{PRELUDE_CHUNKS, PRELUDE_UNITS, prelude_programs};
 pub use snapshot::{NotAtSafepoint, SnapError, build_fingerprint, put_host_value, read_host_value};

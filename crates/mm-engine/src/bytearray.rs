@@ -51,9 +51,10 @@ fn grown_block(cap: usize, n: usize) -> usize {
 
 impl Vm {
     /// Is `v` a `bytearray`?
+    #[doc(hidden)]
     #[inline]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn is_bytearray(v: Value) -> bool {
+    pub fn is_bytearray(v: Value) -> bool {
         v.is_obj_kind(ty::BYTEARRAY as u8)
     }
 

@@ -17,7 +17,8 @@ use mm_compile::bytecode::op;
 use mm_core::{Tracer, Value};
 
 /// Result checks for dunders whose result type is fixed.
-pub(crate) mod check {
+#[doc(hidden)]
+pub mod check {
     pub const REPR: u8 = 0;
     pub const STR: u8 = 1;
     pub const FORMAT: u8 = 2;

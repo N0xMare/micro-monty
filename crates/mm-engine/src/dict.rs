@@ -670,7 +670,9 @@ impl Vm {
 
     /// Number of live entries of a dict.
     #[inline(never)]
-    pub(crate) fn dict_len(&self, d: Value) -> usize {
+    /// Number of live entries in dict `d`.
+    #[doc(hidden)]
+    pub fn dict_len(&self, d: Value) -> usize {
         d.as_obj()
             .and_then(|r| self.dv_hot(r))
             .map_or(0, |v| v.len as usize)
@@ -738,7 +740,8 @@ impl Vm {
 
     /// Live keys in order, read in place (nothing copied, so a dict as
     /// large as the memory limit allows costs no buffer).
-    pub(crate) fn dict_keys_in_place(&self, d: Value) -> impl Iterator<Item = Value> + '_ {
+    #[doc(hidden)]
+    pub fn dict_keys_in_place(&self, d: Value) -> impl Iterator<Item = Value> + '_ {
         let words = self
             .dict_items_buf(d)
             .and_then(|(e, n)| {
@@ -1003,7 +1006,8 @@ impl Vm {
     }
 
     /// Charges a walk's visits after its first, one fuel unit each.
-    pub(crate) fn walked(&mut self, left: u32) {
+    #[doc(hidden)]
+    pub fn walked(&mut self, left: u32) {
         self.walked_of(WALK, left);
     }
 

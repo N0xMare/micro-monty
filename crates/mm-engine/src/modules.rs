@@ -28,7 +28,8 @@ pub mod module_slot {
 
 /// The `asyncio` names written in the prelude (docs/spec.md §8.5).
 #[cfg(feature = "asyncio")]
-pub(crate) const ASYNCIO_PRELUDE: [&str; 9] = [
+#[doc(hidden)]
+pub const ASYNCIO_PRELUDE: &[&str] = &[
     "Event",
     "Future",
     "Lock",
@@ -39,6 +40,11 @@ pub(crate) const ASYNCIO_PRELUDE: [&str; 9] = [
     "isfuture",
     "run",
 ];
+
+/// Empty when the `asyncio` engine feature is disabled.
+#[cfg(not(feature = "asyncio"))]
+#[doc(hidden)]
+pub const ASYNCIO_PRELUDE: &[&str] = &[];
 
 /// Whether `import name` finds an engine module ([`BUNDLED`], or a
 /// submodule of a bundled package) before any host module of that name.
@@ -77,8 +83,9 @@ impl Vm {
     }
 
     /// The module's name.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn module_name(&self, m: Value) -> String {
+    pub fn module_name(&self, m: Value) -> String {
         String::from(self.str_ref_hot(self.vslot_hot(m, module_slot::NAME)))
     }
 
@@ -606,8 +613,9 @@ impl Vm {
     }
 
     /// The stream a `sys.stdout`/`sys.stderr` object writes to.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn stream_of(&self, v: Value) -> Option<Stream> {
+    pub fn stream_of(&self, v: Value) -> Option<Stream> {
         if !v.is_obj_kind(ty::STREAM as u8) {
             return None;
         }

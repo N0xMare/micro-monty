@@ -189,7 +189,6 @@ macro_rules! n {
 }
 
 /// A cold builtin/method implemented in `mm-natives`.
-#[cfg(feature = "re")]
 macro_rules! cn {
     ($name:literal, $owner:expr, $min:expr, $max:expr, $params:expr, $kw:expr) => {
         Def {
@@ -261,6 +260,23 @@ macro_rules! u {
     };
 }
 
+/// A cold unbound twin implemented in `mm-natives`.
+macro_rules! cu {
+    ($name:literal, $owner:expr, $min:expr, $max:expr, $params:expr, $kw:expr) => {
+        Def {
+            name: $name,
+            owner: $owner,
+            min: $min,
+            max: $max,
+            params: $params,
+            kwonly: $kw,
+            module: Some(UNBOUND),
+            f: cold_unlinked,
+            cold: true,
+        }
+    };
+}
+
 const NO: &[&str] = &[];
 const L: Option<T> = Some(T::list);
 const D: Option<T> = Some(T::dict);
@@ -324,11 +340,11 @@ const DEFS: &[Def] = &[
     n!("iter", None, 1, 2, NO, NO, bi_iter),
     n!("next", None, 1, 2, NO, NO, bi_next),
     n!("reversed", None, 1, 1, NO, NO, bi_reversed),
-    n!("round", None, 1, 2, &["number", "ndigits"], NO, bi_round),
-    n!("divmod", None, 2, 2, NO, NO, bi_divmod),
-    n!("pow", None, 2, 3, &["base", "exp", "mod"], NO, bi_pow),
-    n!("chr", None, 1, 1, NO, NO, bi_chr),
-    n!("ord", None, 1, 1, NO, NO, bi_ord),
+    cn!("round", None, 1, 2, &["number", "ndigits"], NO),
+    cn!("divmod", None, 2, 2, NO, NO),
+    cn!("pow", None, 2, 3, &["base", "exp", "mod"], NO),
+    cn!("chr", None, 1, 1, NO, NO),
+    cn!("ord", None, 1, 1, NO, NO),
     n!("bin", None, 1, 1, NO, NO, bi_bin),
     n!("hex", None, 1, 1, NO, NO, bi_hex),
     n!("oct", None, 1, 1, NO, NO, bi_oct),
@@ -336,9 +352,9 @@ const DEFS: &[Def] = &[
     n!("format", None, 1, 2, NO, NO, bi_format),
     n!("getattr", None, 2, 3, NO, NO, bi_getattr),
     n!("hasattr", None, 2, 2, NO, NO, bi_hasattr),
-    n!("vars", None, 0, 1, NO, NO, bi_vars),
+    cn!("vars", None, 0, 1, NO, NO),
     // `<scope>`: what a compiled zero-argument `dir()` passes (compiler).
-    n!("dir", None, 0, 1, NO, &["<scope>"], bi_dir),
+    cn!("dir", None, 0, 1, NO, &["<scope>"]),
     n!("ascii", None, 1, 1, NO, NO, bi_ascii),
     n!("issubclass", None, 2, 2, NO, NO, bi_issubclass),
     n!("setattr", None, 3, 3, NO, NO, bi_setattr),
@@ -519,25 +535,17 @@ const DEFS: &[Def] = &[
     n!("__new__", FL, 1, VAR, NO, &["**"], float_new),
     n!("__new__", BY, 1, VAR, NO, &["**"], bytes_new),
     n!("__new__", OB, 1, VAR, NO, &["**"], object_new),
-    n!("__repr__", OB, 1, 1, NO, NO, object_repr),
-    n!("__str__", OB, 1, 1, NO, NO, object_str),
-    n!("__format__", OB, 2, 2, NO, NO, object_format),
+    cn!("__repr__", OB, 1, 1, NO, NO),
+    cn!("__str__", OB, 1, 1, NO, NO),
+    cn!("__format__", OB, 2, 2, NO, NO),
     n!("__eq__", OB, 2, 2, NO, NO, object_eq),
     n!("__ne__", OB, 2, 2, NO, NO, object_ne),
     n!("__hash__", OB, 1, 1, NO, NO, object_hash),
     n!("__setattr__", OB, 3, 3, NO, NO, object_setattr),
     n!("__getattribute__", OB, 2, 2, NO, NO, object_getattribute),
     n!("__delattr__", OB, 2, 2, NO, NO, object_delattr),
-    n!(
-        "__init_subclass__",
-        OB,
-        1,
-        1,
-        NO,
-        &["**"],
-        object_init_subclass
-    ),
-    n!("mro", TY, 1, 1, NO, NO, type_mro),
+    cn!("__init_subclass__", OB, 1, 1, NO, &["**"]),
+    cn!("mro", TY, 1, 1, NO, NO),
     // `_object___dir__`, `_type___dir__` and `_module___dir__` in the prelude.
     n!("__dir__", OB, 1, 1, NO, NO, to_module_twin),
     n!("__dir__", TY, 1, 1, NO, NO, to_module_twin),
@@ -549,16 +557,16 @@ const DEFS: &[Def] = &[
     n!("__delattr__", TY, 2, 2, NO, NO, object_delattr),
     // BaseException
     n!("__init__", BE, 1, VAR, NO, &["**"], exc_init),
-    n!("__str__", BE, 1, 1, NO, NO, exc_str_m),
+    cn!("__str__", BE, 1, 1, NO, NO),
     u!("__init__", BE, 1, VAR, NO, &["**"], exc_init_unbound),
-    u!("__str__", BE, 1, 1, NO, NO, exc_str_unbound),
+    cu!("__str__", BE, 1, 1, NO, NO),
     n!("__init__", UD, 1, VAR, NO, &["**"], unicode_decode_init),
     n!("__init__", UE, 1, VAR, NO, &["**"], unicode_encode_init),
-    n!("__str__", UD, 1, 1, NO, NO, unicode_decode_str),
-    n!("__str__", UE, 1, 1, NO, NO, unicode_encode_str),
-    n!("__repr__", BE, 1, 1, NO, NO, object_repr),
-    n!("with_traceback", BE, 2, 2, NO, NO, exc_with_traceback),
-    n!("add_note", BE, 2, 2, NO, NO, exc_add_note),
+    cn!("__str__", UD, 1, 1, NO, NO),
+    cn!("__str__", UE, 1, 1, NO, NO),
+    cn!("__repr__", BE, 1, 1, NO, NO),
+    cn!("with_traceback", BE, 2, 2, NO, NO),
+    cn!("add_note", BE, 2, 2, NO, NO),
     // generator
     n!("send", GE, 2, 2, NO, NO, gen_send),
     n!("throw", GE, 2, 4, NO, NO, gen_throw),
@@ -572,23 +580,15 @@ const DEFS: &[Def] = &[
     n!("__await__", CO, 1, 1, NO, NO, coro_await),
     n!("__next__", CI, 1, 1, NO, NO, gen_next),
     n!("__iter__", CI, 1, 1, NO, NO, self_iter),
-    n!(
-        "__length_hint__",
-        Some(T::range_iterator),
-        1,
-        1,
-        NO,
-        NO,
-        range_hint
-    ),
+    cn!("__length_hint__", Some(T::range_iterator), 1, 1, NO, NO),
     // property
     n!("__get__", PR, 2, 3, NO, NO, descr_get),
     n!("__get__", Some(T::function), 2, 3, NO, NO, descr_get),
     n!("__get__", Some(T::classmethod), 2, 3, NO, NO, descr_get),
     n!("__get__", Some(T::staticmethod), 2, 3, NO, NO, descr_get),
-    n!("getter", PR, 2, 2, NO, NO, prop_getter),
-    n!("setter", PR, 2, 2, NO, NO, prop_setter),
-    n!("deleter", PR, 2, 2, NO, NO, prop_deleter),
+    cn!("getter", PR, 2, 2, NO, NO),
+    cn!("setter", PR, 2, 2, NO, NO),
+    cn!("deleter", PR, 2, 2, NO, NO),
     // list
     n!("append", L, 2, 2, NO, NO, list_append),
     n!("extend", L, 2, 2, NO, NO, list_extend),
@@ -605,8 +605,8 @@ const DEFS: &[Def] = &[
     n!("index", TU, 2, 4, NO, NO, seq_index),
     n!("count", TU, 2, 2, NO, NO, seq_count),
     // range
-    n!("index", RA, 2, 2, NO, NO, range_index),
-    n!("count", RA, 2, 2, NO, NO, range_count),
+    cn!("index", RA, 2, 2, NO, NO),
+    cn!("count", RA, 2, 2, NO, NO),
     // dict
     n!("get", D, 2, 3, NO, NO, dict_get),
     n!("pop", D, 2, 3, NO, NO, dict_pop),
@@ -809,44 +809,12 @@ const DEFS: &[Def] = &[
     ),
     n!("translate", S, 2, 2, NO, NO, crate::strmeth::translate),
     n!("maketrans", S, 2, 4, NO, NO, to_module_twin),
-    n!(
-        "encode",
-        S,
-        1,
-        3,
-        &["", "encoding", "errors"],
-        NO,
-        crate::bytes::str_encode
-    ),
+    cn!("encode", S, 1, 3, &["", "encoding", "errors"], NO),
     // bytes
-    n!(
-        "decode",
-        BY,
-        1,
-        3,
-        &["", "encoding", "errors"],
-        NO,
-        crate::bytes::decode
-    ),
-    n!(
-        "hex",
-        BY,
-        1,
-        3,
-        &["", "sep", "bytes_per_sep"],
-        NO,
-        crate::bytes::hex
-    ),
-    n!("fromhex", BY, 2, 2, NO, NO, crate::bytes::fromhex),
-    n!(
-        "translate",
-        BY,
-        2,
-        3,
-        &["", "", "delete"],
-        NO,
-        crate::bytes::translate
-    ),
+    cn!("decode", BY, 1, 3, &["", "encoding", "errors"], NO),
+    cn!("hex", BY, 1, 3, &["", "sep", "bytes_per_sep"], NO),
+    cn!("fromhex", BY, 2, 2, NO, NO),
+    cn!("translate", BY, 2, 3, &["", "", "delete"], NO),
     // bytearray: the mutators; the rest is bytes' run (`method_index`).
     n!("__setitem__", BA, 3, 3, NO, NO, slot_setitem),
     n!("__delitem__", BA, 2, 2, NO, NO, slot_delitem),
@@ -859,9 +827,9 @@ const DEFS: &[Def] = &[
     n!("reverse", BA, 1, 1, NO, NO, crate::bytearray::reverse),
     n!("copy", BA, 1, 1, NO, NO, crate::bytearray::copy),
     n!("find", BY, 2, 4, NO, NO, crate::bytes::find),
-    n!("rfind", BY, 2, 4, NO, NO, crate::bytes::rfind),
-    n!("index", BY, 2, 4, NO, NO, crate::bytes::index),
-    n!("count", BY, 2, 4, NO, NO, crate::bytes::count),
+    cn!("rfind", BY, 2, 4, NO, NO),
+    cn!("index", BY, 2, 4, NO, NO),
+    cn!("count", BY, 2, 4, NO, NO),
     n!("startswith", BY, 2, 4, NO, NO, crate::bytes::startswith),
     n!("endswith", BY, 2, 4, NO, NO, crate::bytes::endswith),
     n!(
@@ -873,109 +841,51 @@ const DEFS: &[Def] = &[
         NO,
         crate::bytes::split
     ),
-    n!(
-        "rsplit",
-        BY,
-        1,
-        3,
-        &["", "sep", "maxsplit"],
-        NO,
-        crate::bytes::rsplit
-    ),
-    n!("join", BY, 2, 2, NO, NO, crate::bytes::join),
-    n!("strip", BY, 1, 2, NO, NO, crate::bytes::strip),
-    n!("lstrip", BY, 1, 2, NO, NO, crate::bytes::lstrip),
-    n!("rstrip", BY, 1, 2, NO, NO, crate::bytes::rstrip),
-    n!("replace", BY, 3, 4, NO, NO, crate::bytes::replace),
-    n!("upper", BY, 1, 1, NO, NO, crate::bytes::upper),
-    n!("lower", BY, 1, 1, NO, NO, crate::bytes::lower),
-    n!("isascii", BY, 1, 1, NO, NO, crate::bytes::isascii),
-    n!("isalpha", BY, 1, 1, NO, NO, crate::bytes::isalpha),
-    n!("isalnum", BY, 1, 1, NO, NO, crate::bytes::isalnum),
-    n!("isdigit", BY, 1, 1, NO, NO, crate::bytes::isdigit),
-    n!("ljust", BY, 2, 3, NO, NO, crate::bytes::ljust),
-    n!("partition", BY, 2, 2, NO, NO, crate::bytes::partition),
-    n!("rpartition", BY, 2, 2, NO, NO, crate::bytes::rpartition),
+    cn!("rsplit", BY, 1, 3, &["", "sep", "maxsplit"], NO),
+    cn!("join", BY, 2, 2, NO, NO),
+    cn!("strip", BY, 1, 2, NO, NO),
+    cn!("lstrip", BY, 1, 2, NO, NO),
+    cn!("rstrip", BY, 1, 2, NO, NO),
+    cn!("replace", BY, 3, 4, NO, NO),
+    cn!("upper", BY, 1, 1, NO, NO),
+    cn!("lower", BY, 1, 1, NO, NO),
+    cn!("isascii", BY, 1, 1, NO, NO),
+    cn!("isalpha", BY, 1, 1, NO, NO),
+    cn!("isalnum", BY, 1, 1, NO, NO),
+    cn!("isdigit", BY, 1, 1, NO, NO),
+    cn!("ljust", BY, 2, 3, NO, NO),
+    cn!("partition", BY, 2, 2, NO, NO),
+    cn!("rpartition", BY, 2, 2, NO, NO),
     // int
-    n!(
-        "bit_length",
-        IN,
-        1,
-        1,
-        NO,
-        NO,
-        crate::intops::int_bit_length
-    ),
-    n!("bit_count", IN, 1, 1, NO, NO, crate::intops::int_bit_count),
-    n!("conjugate", IN, 1, 1, NO, NO, crate::intops::int_conjugate),
-    n!(
-        "is_integer",
-        IN,
-        1,
-        1,
-        NO,
-        NO,
-        crate::intops::int_is_integer
-    ),
-    n!(
-        "as_integer_ratio",
-        IN,
-        1,
-        1,
-        NO,
-        NO,
-        crate::intops::int_as_integer_ratio
-    ),
-    n!(
+    cn!("bit_length", IN, 1, 1, NO, NO),
+    cn!("bit_count", IN, 1, 1, NO, NO),
+    cn!("conjugate", IN, 1, 1, NO, NO),
+    cn!("is_integer", IN, 1, 1, NO, NO),
+    cn!("as_integer_ratio", IN, 1, 1, NO, NO),
+    cn!(
         "to_bytes",
         IN,
         1,
         3,
         &["", "length", "byteorder"],
-        &["signed"],
-        crate::intops::int_to_bytes
+        &["signed"]
     ),
-    n!(
+    cn!(
         "from_bytes",
         IN,
         2,
         3,
         &["", "bytes", "byteorder"],
-        &["signed"],
-        crate::intops::int_from_bytes
+        &["signed"]
     ),
     // float
-    n!(
-        "is_integer",
-        FL,
-        1,
-        1,
-        NO,
-        NO,
-        crate::intops::float_is_integer
-    ),
-    n!(
-        "conjugate",
-        FL,
-        1,
-        1,
-        NO,
-        NO,
-        crate::intops::float_conjugate
-    ),
-    n!(
-        "as_integer_ratio",
-        FL,
-        1,
-        1,
-        NO,
-        NO,
-        crate::intops::float_as_integer_ratio
-    ),
+    cn!("is_integer", FL, 1, 1, NO, NO),
+    cn!("conjugate", FL, 1, 1, NO, NO),
+    cn!("as_integer_ratio", FL, 1, 1, NO, NO),
     // sys.stdout / sys.stderr
-    n!("write", IO, 2, 2, NO, NO, stream_write),
-    n!("flush", IO, 1, 1, NO, NO, stream_flush),
-    n!("writelines", IO, 2, 2, NO, NO, stream_writelines),
+    cn!("write", IO, 2, 2, NO, NO),
+    cn!("flush", IO, 1, 1, NO, NO),
+    cn!("writelines", IO, 2, 2, NO, NO),
     // asyncio (host futures keep `done`, `result`, `exception`, `cancel`
     // and `cancelled` without it)
     #[cfg(feature = "asyncio")]
@@ -1138,54 +1048,30 @@ const DEFS: &[Def] = &[
         &["a", "b"],
         &["rel_tol", "abs_tol"]
     ),
-    m!(
-        "sys",
-        "setrecursionlimit",
-        1,
-        1,
-        NO,
-        NO,
-        sys_setrecursionlimit
-    ),
-    m!(
-        "sys",
-        "getrecursionlimit",
-        0,
-        0,
-        NO,
-        NO,
-        sys_getrecursionlimit
-    ),
-    m!("sys", "exception", 0, 0, NO, NO, sys_exception),
-    m!("sys", "exc_info", 0, 0, NO, NO, sys_exc_info),
-    m!("traceback", "_extract", 2, 2, NO, NO, tb_extract),
-    m!("traceback", "_hint", 2, 2, NO, NO, tb_hint),
+    cm!("sys", "setrecursionlimit", 1, 1, NO, NO),
+    cm!("sys", "getrecursionlimit", 0, 0, NO, NO),
+    cm!("sys", "exception", 0, 0, NO, NO),
+    cm!("sys", "exc_info", 0, 0, NO, NO),
+    cm!("traceback", "_extract", 2, 2, NO, NO),
+    cm!("traceback", "_hint", 2, 2, NO, NO),
     #[cfg(feature = "ast")]
     cm!("ast", "_parse", 4, 4, NO, NO),
     #[cfg(feature = "tokenize")]
     cm!("tokenize", "_tokens", 1, 1, NO, NO),
-    m!("_mm", "module_dict", 0, 1, NO, NO, mm_module_dict),
-    m!("_mm", "signature", 7, 7, NO, NO, crate::mmmod::mm_signature),
-    m!(
-        "_mm",
-        "nfkc_table",
-        0,
-        0,
-        NO,
-        NO,
-        crate::mmmod::mm_nfkc_table
-    ),
+    cm!("_mm", "module_dict", 0, 1, NO, NO),
+    cm!("_mm", "signature", 7, 7, NO, NO),
+    cm!("_mm", "nfkc_table", 0, 0, NO, NO),
     m!("_mm", "backing", 1, 1, NO, NO, crate::mmmod::mm_backing),
-    m!("_mm", "index", 1, 2, NO, NO, crate::mmmod::mm_index),
+    cm!("_mm", "index", 1, 2, NO, NO),
     // Also `method`'s constructor (see `ctor`).
-    m!("_mm", "method", 2, 2, NO, NO, crate::mmmod::mm_method),
-    m!("_mm", "clock", 0, 0, NO, NO, crate::mmmod::mm_clock),
-    m!("_mm", "tzif", 1, 1, NO, NO, crate::mmmod::mm_tzif),
-    m!("_mm", "caller", 2, 2, NO, NO, crate::mmmod::mm_caller),
+    cm!("_mm", "method", 2, 2, NO, NO),
+    cm!("_mm", "clock", 0, 0, NO, NO),
+    cm!("_mm", "tzif", 1, 1, NO, NO),
+    cm!("_mm", "caller", 2, 2, NO, NO),
     // The prelude's `_exc_match_any`'s; in `_mm`, not a `p!` native,
     // because those are bound at startup (1,464 instructions [M]).
-    m!("_mm", "exc_match_part", 4, 4, NO, NO, mm_exc_match_part),
-    m!("_mm", "exc_name", 1, 1, NO, NO, crate::mmmod::mm_exc_name),
+    cm!("_mm", "exc_match_part", 4, 4, NO, NO),
+    cm!("_mm", "exc_name", 1, 1, NO, NO),
     m!(
         "_mm",
         "raise_next",
@@ -1196,61 +1082,29 @@ const DEFS: &[Def] = &[
         crate::mmmod::mm_raise_next
     ),
     // The prelude's, here because prelude natives are bound at startup.
-    m!("_mm", "unicode_fields", 3, 3, NO, NO, mm_unicode_fields),
-    m!("_mm", "unicode_str", 1, 2, NO, NO, mm_unicode_str),
-    m!(
-        "_mm",
-        "make_class",
-        7,
-        7,
-        NO,
-        NO,
-        crate::mmmod::mm_make_class
-    ),
-    m!("_mm", "ctx_get", 0, 0, NO, NO, mm_ctx_get),
-    m!("_mm", "ctx_swap", 1, 1, NO, NO, mm_ctx_swap),
-    m!("_mm", "ctx_copy", 0, 0, NO, NO, mm_ctx_copy),
+    cm!("_mm", "unicode_fields", 3, 3, NO, NO),
+    cm!("_mm", "unicode_str", 1, 2, NO, NO),
+    cm!("_mm", "make_class", 7, 7, NO, NO),
+    cm!("_mm", "ctx_get", 0, 0, NO, NO),
+    cm!("_mm", "ctx_swap", 1, 1, NO, NO),
+    cm!("_mm", "ctx_copy", 0, 0, NO, NO),
     #[cfg(feature = "asyncio")]
     m!("_mm", "aio_task_ctx", 2, 2, NO, NO, aio_task_ctx),
     #[cfg(feature = "asyncio")]
     m!("_mm", "aio_unretrieved", 0, 0, NO, NO, aio_unretrieved),
     #[cfg(feature = "asyncio")]
     m!("_mm", "aio_escape", 0, 0, NO, NO, aio_escape),
-    m!("_mm", "code_kind", 1, 1, NO, NO, crate::mmmod::mm_code_kind),
-    m!(
-        "_mm",
-        "local_zone",
-        0,
-        0,
-        NO,
-        NO,
-        crate::mmmod::mm_local_zone
-    ),
+    cm!("_mm", "code_kind", 1, 1, NO, NO),
+    cm!("_mm", "local_zone", 0, 0, NO, NO),
     // A builtin function in CPython; the work is itertools.py's `_tee_py`.
     m!("itertools", "tee", 1, 2, NO, NO, to_module_twin),
-    m!(
-        "_mm",
-        "gc_collect",
-        0,
-        0,
-        NO,
-        NO,
-        crate::mmmod::mm_gc_collect
-    ),
-    m!("_mm", "gc_wait", 0, 0, NO, NO, crate::mmmod::mm_gc_wait),
-    m!("_mm", "urandom", 1, 1, NO, NO, crate::mmmod::mm_urandom),
-    m!("_mm", "hint", 1, 1, NO, NO, crate::hints::mm_hint),
-    m!("_mm", "nest", 1, 2, NO, NO, mm_nest),
-    m!("_mm", "host_help", 1, 1, NO, NO, crate::host::mm_host_help),
-    m!(
-        "_mm",
-        "os_function",
-        1,
-        1,
-        NO,
-        NO,
-        crate::mmmod::mm_os_function
-    ),
+    cm!("_mm", "gc_collect", 0, 0, NO, NO),
+    cm!("_mm", "gc_wait", 0, 0, NO, NO),
+    cm!("_mm", "urandom", 1, 1, NO, NO),
+    cm!("_mm", "hint", 1, 1, NO, NO),
+    cm!("_mm", "nest", 1, 2, NO, NO),
+    cm!("_mm", "host_help", 1, 1, NO, NO),
+    cm!("_mm", "os_function", 1, 1, NO, NO),
     #[cfg(feature = "datetime")]
     cm!("_mm", "dt_iso", 2, 2, NO, NO),
     #[cfg(feature = "datetime")]
@@ -1356,7 +1210,7 @@ const DEFS: &[Def] = &[
     p!("_dict_probe", 5, 5, pl_dict_probe),
     // Not `_prelude`, which a session start binds: host classes and record
     // classes hold them by index (`REC_NEW`, `HOST_FIELD`).
-    m!("_mm", "rec_new", 1, VAR, NO, &["**"], crate::host::rec_new),
+    cm!("_mm", "rec_new", 1, VAR, NO, &["**"]),
     m!("_mm", "host_field", 2, 2, NO, NO, crate::host::host_field),
     p!("_pct", 3, 3, crate::percent::pl_pct),
     #[cfg(feature = "json")]
@@ -1410,7 +1264,7 @@ const DEFS: &[Def] = &[
     p!("_class_slot", 3, 3, pl_class_slot),
     p!("_index_callable", 1, 1, pl_index_callable),
     n!("locals", None, 0, 0, NO, NO, bi_locals),
-    m!("_mm", "locals", 0, 1, NO, NO, crate::mmmod::mm_locals),
+    cm!("_mm", "locals", 0, 1, NO, NO),
 ];
 
 // ------------------------------------------------------- packed table
@@ -2308,8 +2162,9 @@ impl Vm {
 
     /// An index argument clamped to the `i64` range, like CPython's
     /// `PyNumber_AsSsize_t(o, NULL)`.
+    #[doc(hidden)]
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn ssize_arg(&mut self, v: Value) -> Result<i64, Raised> {
+    pub fn ssize_arg(&mut self, v: Value) -> Result<i64, Raised> {
         let v = if self.uflags(v) & crate::class::f::INDEX == 0 {
             self.unbx(v)
         } else {
@@ -2964,7 +2819,9 @@ impl Vm {
         self.check_self(a, T::set, name)
     }
 
-    fn check_self(&mut self, a: &CallArgs, owner: T, name: &str) -> Result<Value, Raised> {
+    /// Checks that positional argument 0 has builtin type `owner`.
+    #[doc(hidden)]
+    pub fn check_self(&mut self, a: &CallArgs, owner: T, name: &str) -> Result<Value, Raised> {
         let s = self.arg(a, 0);
         let t = self.type_of(s);
         if t == owner || (owner == T::int && t == T::bool) {
@@ -3117,74 +2974,6 @@ fn bi_print(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::NONE)
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
-fn stream_write(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let me = vm.check_self(&a, T::TextIOWrapper, "write")?;
-    let s = vm.arg_o(&a, 1);
-    if !Vm::is_str(s) {
-        return Err(write_type_error(vm, s));
-    }
-    let stream = vm.stream_of(me).unwrap_or(Stream::Stdout);
-    if let Some(out) = vm.host.output.as_mut() {
-        let text = s
-            .as_str_ref()
-            .and_then(|r| vm.heap.as_str(r).ok())
-            .unwrap_or("");
-        out(stream, text);
-    }
-    vm.new_int(i64::try_from(vm.str_len(s)).unwrap_or(i64::MAX))
-}
-
-/// `write`'s TypeError for `x`, not a str (the argument clinic's: `None`
-/// by name).
-#[cfg_attr(mm_shipped, optimize(size))]
-fn write_type_error(vm: &mut Vm, x: Value) -> Raised {
-    let msg = format!(
-        "write() argument must be str, not {}",
-        if x == Value::NONE {
-            "None"
-        } else {
-            vm.type_name(x)
-        }
-    );
-    vm.err(T::TypeError, &msg)
-}
-
-/// `writelines(lines)`: a list or tuple of up to a step's work of items is
-/// written here, each as `write` takes it, up to the first that is not a
-/// str; any other iterable goes on in `_TextIOWrapper_writelines`.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn stream_writelines(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let me = vm.check_self(&a, T::TextIOWrapper, "writelines")?;
-    let Some(items) = vm
-        .seq_items(vm.arg_o(&a, 1))
-        .filter(|xs| (xs.len() as u64) < nstep::STEP_WORK)
-    else {
-        return Err(vm.need_py());
-    };
-    vm.burn(items.len() as u64);
-    let stream = vm.stream_of(me).unwrap_or(Stream::Stdout);
-    for x in items {
-        if !Vm::is_str(x) {
-            return Err(write_type_error(vm, x));
-        }
-        if let Some(out) = vm.host.output.as_mut() {
-            let text = x
-                .as_str_ref()
-                .and_then(|r| vm.heap.as_str(r).ok())
-                .unwrap_or("");
-            out(stream, text);
-        }
-    }
-    Ok(Value::NONE)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn stream_flush(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    vm.check_self(&a, T::TextIOWrapper, "flush")?;
-    Ok(Value::NONE)
-}
-
 #[cfg(feature = "asyncio")]
 #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
 fn aio_gather(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
@@ -3255,29 +3044,6 @@ fn aio_create_task(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         // `str(name)` may run Python code.
         n => vm.prelude_request("_aio_create_named", alloc::vec![c, n], Cont::None),
     }
-}
-
-/// `_mm.ctx_get()`: the running `contextvars` context, a dict.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn mm_ctx_get(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    vm.context_dict()
-}
-
-/// `_mm.ctx_swap(d)`: makes dict `d` (or `None`, empty) the running
-/// context; returns the one it replaces.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn mm_ctx_swap(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let d = vm.arg_o(&a, 0);
-    if d != Value::NONE && !d.is_obj_kind(ty::DICT as u8) {
-        return Err(vm.err(T::TypeError, "a context dict is required"));
-    }
-    Ok(core::mem::replace(&mut vm.sched.context, d))
-}
-
-/// `_mm.ctx_copy()`: a copy of the running context, `None` when empty.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn mm_ctx_copy(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    vm.context_copy()
 }
 
 /// `_mm.aio_unretrieved()`: the failed tasks and futures whose exception
@@ -3578,8 +3344,9 @@ fn bi_len(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.new_int(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn bi_repr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+pub fn bi_repr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
     if let Some(r) = vm.dunder_call(v, Dn::Repr, &[], Cont::Check(check::REPR))? {
         return Ok(r);
@@ -3738,46 +3505,6 @@ impl Vm {
         }
         self.dunder_call(c, name, &[v], Cont::None)
     }
-}
-
-/// `_mm.exc_match_part(e, types, i, check)`: items `i` on of tuple `types`,
-/// a walk's worth (`dict::WALK` visits), for `except types`
-/// (`_exc_match_any`): with `check`, each must be an exception class (else
-/// CPython's `TypeError`), a visit each; else whether one is `e`'s class or
-/// a base of it, a visit per entry of its MRO. The index to go on from, or
-/// `None` on a match.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn mm_exc_match_part(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (e, types) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
-    let check = vm.arg_o(&a, 3) == Value::TRUE;
-    let n = vm.tuple_len(types);
-    let lo = vm
-        .int_of(vm.arg_o(&a, 2))
-        .and_then(|i| usize::try_from(i).ok())
-        .unwrap_or(n)
-        .min(n);
-    let c = vm.class_of(e);
-    let cost = if check { 1 } else { vm.mro_depth(c).max(1) };
-    let hi = n.min(lo + (crate::dict::WALK as usize / cost).max(1));
-    let mut next = Value::int(hi as i64).unwrap_or(Value::NONE);
-    for k in lo..hi {
-        let t = vm.vslot(types, k as u32);
-        if check {
-            let ok = (Vm::is_class(t) && vm.class_base_t(t).is_exception())
-                || vm.type_of_typeobj(t).is_some_and(T::is_exception);
-            if !ok {
-                return Err(vm.err(
-                    T::TypeError,
-                    "catching classes that do not inherit from BaseException is not allowed",
-                ));
-            }
-        } else if vm.subclass_of(c, t) {
-            next = Value::NONE;
-            break;
-        }
-    }
-    vm.walked(crate::dict::WALK.saturating_sub(((hi - lo) * cost) as u32));
-    Ok(next)
 }
 
 /// `type.__new__(mcls, name, bases, ns, **kwargs)`.
@@ -5425,277 +5152,6 @@ fn reversed_of(vm: &mut Vm, v: Value) -> Result<Value, Raised> {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
-fn bi_round(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let v = vm.arg_o(&a, 0);
-    let nd = vm.arg_o(&a, 1);
-    let dargs: &[Value] = if nd == Value::UNDEFINED || nd == Value::NONE {
-        &[]
-    } else {
-        &[nd]
-    };
-    if let Some(r) = vm.dunder_call(v, Dn::Round, dargs, Cont::None)? {
-        return Ok(r);
-    }
-    let v = vm.unbx(v);
-    // The number's type first, as CPython looks `__round__` up before it
-    // converts `ndigits`.
-    if !Vm::is_heap_int(v) && vm.int_of_o(v).is_none() && v.as_float().is_none() {
-        let msg = format!("type {} doesn't define __round__ method", vm.type_name(v));
-        return Err(vm.err(T::TypeError, &msg));
-    }
-    let nd = if nd == Value::UNDEFINED || nd == Value::NONE {
-        None
-    } else {
-        Some(vm.ssize_arg(nd)?)
-    };
-    if Vm::is_heap_int(v) {
-        let b = vm.big_of(v).unwrap_or_default();
-        let Some(n) = nd.filter(|&n| n < 0) else {
-            return Ok(v);
-        };
-        // 10**k / 2 > |b| once k exceeds its bit length.
-        if n.unsigned_abs() > b.bit_length() {
-            return vm.new_int(0);
-        }
-        // `10 ** k`, the division by it and the product.
-        let (k, lb) = (n.unsigned_abs(), b.mag.len() as u64);
-        let lp = (k * 3322 / 1000).div_ceil(32) + 1;
-        vm.work_room(
-            crate::intops::div_ns(lb, lp)
-                .saturating_add(crate::intops::mul_ns(lb.saturating_sub(lp) + 1, lp))
-                .saturating_add(crate::intops::mul_ns(lp / 2 + 1, lp / 2 + 1).saturating_mul(2)),
-        )?;
-        let p = crate::bigint::Big::from_i64(10).pow(k);
-        let (q, r) = b.divmod_floor(&p);
-        let twice = r.shl(1);
-        let up = match twice.cmp(&p) {
-            Ordering::Greater => true,
-            Ordering::Equal => q.bit(0),
-            Ordering::Less => false,
-        };
-        let q = if up {
-            q.add(&crate::bigint::Big::from_i64(1))
-        } else {
-            q
-        };
-        return vm.new_big(&q.mul(&p));
-    }
-    if let Some(i) = vm.int_of_o(v) {
-        let Some(n) = nd else { return vm.new_int(i) };
-        if n >= 0 {
-            return vm.new_int(i);
-        }
-        let p = 10i128
-            .checked_pow(u32::try_from(-n).unwrap_or(40))
-            .unwrap_or(i128::MAX);
-        let x = i128::from(i);
-        let q = x.div_euclid(p);
-        let r = x.rem_euclid(p);
-        let q = if 2 * r > p || (2 * r == p && q % 2 != 0) {
-            q + 1
-        } else {
-            q
-        };
-        return vm.int_from_i128(q * p);
-    }
-    // A float here (the type check above).
-    let f = v.as_float().unwrap_or_default();
-    match nd {
-        None => {
-            if !f.is_finite() {
-                return Err(vm.err(
-                    if f.is_nan() {
-                        T::ValueError
-                    } else {
-                        T::OverflowError
-                    },
-                    if f.is_nan() {
-                        "cannot convert float NaN to integer"
-                    } else {
-                        "cannot convert float infinity to integer"
-                    },
-                ));
-            }
-            // Half to even, then exactly: a float past 2**63 is an integer
-            // already.
-            let fl = crate::ops::floor(f);
-            let diff = f - fl;
-            let r = if diff > 0.5 || (diff == 0.5 && fl % 2.0 != 0.0) {
-                fl + 1.0
-            } else {
-                fl
-            };
-            vm.new_big(&crate::bigint::Big::from_f64(r))
-        }
-        Some(n) => {
-            // CPython's NDIGITS_MAX and NDIGITS_MIN.
-            if !f.is_finite() || n > 323 {
-                return Ok(v);
-            }
-            if n < -308 {
-                return Ok(Value::float(0.0 * f));
-            }
-            let s = if n >= 0 {
-                format!("{:.*}", usize::try_from(n).unwrap_or(0), f)
-            } else {
-                // Correctly rounded, as CPython's dtoa: the float's exact
-                // value `mant * 2**e` to a multiple of 10**k, half to even.
-                let bits = f.to_bits();
-                let exp = ((bits >> 52) & 0x7FF) as i64;
-                let (mant, e) = match exp {
-                    0 => (bits & ((1 << 52) - 1), -1074),
-                    _ => ((bits & ((1 << 52) - 1)) | (1 << 52), exp - 1075),
-                };
-                let p = crate::bigint::Big::from_i64(10).pow(n.unsigned_abs());
-                let m = crate::bigint::Big::from_u64(mant, false);
-                let (num, den) = if e >= 0 {
-                    (m.shl(e.unsigned_abs()), p.clone())
-                } else {
-                    (m, p.shl(e.unsigned_abs()))
-                };
-                let (q, r) = num.divmod_floor(&den);
-                let up = match r.shl(1).cmp(&den) {
-                    Ordering::Greater => true,
-                    Ordering::Equal => q.bit(0),
-                    Ordering::Less => false,
-                };
-                let q = if up {
-                    q.add(&crate::bigint::Big::from_i64(1))
-                } else {
-                    q
-                };
-                let Some(r) = q.mul(&p).to_f64() else {
-                    return Err(vm.err(T::OverflowError, "rounded value too large to represent"));
-                };
-                // The sign survives a result of zero, as in CPython.
-                return Ok(Value::float(crate::ops::copysign(r, f)));
-            };
-            Ok(Value::float(s.parse().unwrap_or(f)))
-        }
-    }
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn bi_divmod(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (x, y) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
-    let num = |v: Value| Vm::is_intlike(v) || v.is_float();
-    if vm.user_class(x).is_some() || vm.user_class(y).is_some() {
-        // User slots: the prelude twin (`binary_op1`).
-        return Err(vm.need_py());
-    }
-    if !num(x) || !num(y) {
-        return Err(vm.err(
-            T::TypeError,
-            &format!(
-                "unsupported operand type(s) for divmod(): '{}' and '{}'",
-                vm.type_name(x),
-                vm.type_name(y)
-            ),
-        ));
-    }
-    if (Vm::is_heap_int(x) || Vm::is_heap_int(y))
-        && let (Some(p), Some(q)) = (vm.big_of(x), vm.big_of(y))
-        && !q.is_zero()
-    {
-        // One division, not two (docs/spec.md §5, bounded native steps).
-        return vm.big_divmod(&p, &q);
-    }
-    let q = vm.binop(mm_compile::ast::BinOp::FloorDiv, x, y, false)?;
-    let r = vm.binop(mm_compile::ast::BinOp::Mod, x, y, false)?;
-    vm.alloc_tuple(&[q, r])
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn bi_pow(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (x, y, m) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1), vm.arg_o(&a, 2));
-    if m == Value::UNDEFINED || m == Value::NONE {
-        return vm.binop(mm_compile::ast::BinOp::Pow, x, y, false);
-    }
-    if [x, y, m].iter().any(|&v| vm.user_class(v).is_some()) {
-        // User slots: the prelude twin.
-        return Err(vm.need_py());
-    }
-    if let (Some(b), Some(e), Some(md)) = (vm.big_of(x), vm.big_of(y), vm.big_of(m)) {
-        return vm.big_modpow(&b, &e, &md);
-    }
-    // CPython's `ternary_op` over the builtin slots: int's declines unless
-    // all are ints, float's rejects any modulus.
-    if x.is_float() || y.is_float() || m.is_float() {
-        return Err(vm.err(
-            T::TypeError,
-            "pow() 3rd argument not allowed unless all arguments are integers",
-        ));
-    }
-    let msg = format!(
-        "unsupported operand type(s) for ** or pow(): '{}', '{}', '{}'",
-        String::from(vm.type_name(x)),
-        String::from(vm.type_name(y)),
-        vm.type_name(m)
-    );
-    Err(vm.err(T::TypeError, &msg))
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn bi_chr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let v = vm.arg_o(&a, 0);
-    // Any int out of range, however large, is a ValueError.
-    let i = if Vm::is_heap_int(v) {
-        -1
-    } else {
-        vm.int_arg(v, "chr")?
-    };
-    match u32::try_from(i).ok().and_then(char::from_u32) {
-        Some(c) => {
-            let mut b = [0u8; 4];
-            vm.new_str(c.encode_utf8(&mut b))
-        }
-        None if (0xD800..=0xDFFF).contains(&i) => Err(vm.surrogate("chr()", i)),
-        None => Err(vm.err(T::ValueError, "chr() arg not in range(0x110000)")),
-    }
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn bi_ord(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let mut v = vm.arg_o(&a, 0);
-    // A str or bytes subclass: its value.
-    if let Some(b) = vm.backing(v)
-        && (Vm::is_str(b) || Vm::is_bytes_like(b))
-    {
-        v = b;
-    }
-    if Vm::is_bytes_like(v) {
-        return match *vm.bytes_data(v) {
-            [c] => vm.new_int(i64::from(c)),
-            ref d => {
-                let msg = format!(
-                    "ord() expected a character, but string of length {} found",
-                    d.len()
-                );
-                Err(vm.err(T::TypeError, &msg))
-            }
-        };
-    }
-    if !Vm::is_str(v) {
-        return Err(vm.err(
-            T::TypeError,
-            &format!(
-                "ord() expected string of length 1, but {} found",
-                vm.type_name(v)
-            ),
-        ));
-    }
-    let n = vm.str_len(v);
-    if n != 1 {
-        return Err(vm.err(
-            T::TypeError,
-            &format!("ord() expected a character, but string of length {n} found"),
-        ));
-    }
-    let c = vm.str_ref(v).chars().next().map_or(0, |c| c as u32);
-    vm.new_int(i64::from(c))
-}
-
 /// `bin` (`shift` 1), `oct` (3) and `hex` (4): [`Vm::pow2_text`], a
 /// step at a time.
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -5977,8 +5433,9 @@ fn bi_oct(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 }
 
 /// `callable(v)`.
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn is_callable(vm: &Vm, v: Value) -> bool {
+pub fn is_callable(vm: &Vm, v: Value) -> bool {
     matches!(
         vm.type_of(v),
         T::function | T::builtin | T::type_ | T::method | T::staticmethod
@@ -6145,21 +5602,6 @@ fn bi_super(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.new_super(vm.arg_o(&a, 0), vm.arg_o(&a, 1))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
-fn prop_copy(vm: &mut Vm, a: &CallArgs, i: u32) -> Result<Value, Raised> {
-    let p = vm.arg_o(a, 0);
-    let mut parts = [Value::NONE; 4];
-    for (k, x) in parts.iter_mut().enumerate() {
-        *x = vm.vslot(p, u32::try_from(k).unwrap_or(0));
-    }
-    parts[i as usize] = vm.arg_o(a, 1);
-    let r = {
-        let res = vm.heap.alloc_init(ty::PROPERTY, 0, &parts, &[]);
-        vm.hx(res)
-    }?;
-    Ok(Value::from_ref(r, ty::PROPERTY as u8))
-}
-
 /// `__get__(obj, type=None)` of functions, classmethods, staticmethods and
 /// properties: what attribute lookup binds (`None` for `obj` is the class
 /// access, which returns a function or property itself).
@@ -6182,21 +5624,6 @@ fn descr_get(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         });
     }
     vm.bind_attr(d, obj, cls)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn prop_getter(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    prop_copy(vm, &a, 0)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn prop_setter(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    prop_copy(vm, &a, 1)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn prop_deleter(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    prop_copy(vm, &a, 2)
 }
 
 // ----------------------------------------------------------- object
@@ -6552,109 +5979,6 @@ fn object_new(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Err(vm.err(T::TypeError, &msg))
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
-fn object_repr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let v = vm.arg_o(&a, 0);
-    let s = if v.is_obj_kind(ty::EXC as u8) {
-        let args = vm.vslot(v, crate::vm::exc_slot::ARGS);
-        let n = args.as_obj().map_or(0, |r| vm.obj_len(r));
-        for i in 0..n {
-            let x = vm.vslot(args, i);
-            if vm.text_needs_py(x) {
-                return Err(vm.need_py());
-            }
-        }
-        let mut out = NativeText::default();
-        let len = vm.type_name(v).len();
-        out.reserve(vm, len)?;
-        out.text.push_str(vm.type_name(v));
-        if n == 1 {
-            out.push(vm, "(")?;
-            let text = vm.repr(vm.vslot(args, 0))?;
-            out.push(vm, &text)?;
-            drop(text);
-            out.push(vm, ")")?;
-        } else {
-            let text = vm.repr(args)?;
-            out.push(vm, &text)?;
-        }
-        out
-    } else if v.is_obj_kind(ty::INST as u8) {
-        let c = vm.class_of(v);
-        let name = vm.class_repr_name(c);
-        let addr = 0x7f00_0000_0000_u64 + (u64::from(v.as_obj().map_or(0, mm_core::Ref::raw)) << 3);
-        let mut out = NativeText::default();
-        out.push(vm, "<")?;
-        out.push(vm, &name)?;
-        out.push(vm, " object at 0x")?;
-        out.push(vm, &format!("{addr:x}"))?;
-        out.push(vm, ">")?;
-        out
-    } else {
-        vm.repr(v)?
-    };
-    vm.new_str(&s)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn object_str(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let v = vm.arg_o(&a, 0);
-    if let Some(r) = vm.dunder_call(v, Dn::Repr, &[], Cont::Check(check::REPR))? {
-        return Ok(r);
-    }
-    // `repr(v)`: a builtin-type subclass reprs as its value.
-    bi_repr(vm, a)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn object_format(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (v, spec) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1));
-    // A str subclass spec is read as its text.
-    let spec = if Vm::is_str(vm.unbx(spec)) {
-        vm.unbx(spec)
-    } else {
-        spec
-    };
-    // `(1).__format__(spec)`: the builtin types without their own
-    // `__format__` entry format as `format()` does; an empty spec is
-    // `str(v)`, which a subclass may override.
-    let fl = vm.uflags(v);
-    let own_str = vm.str_ref(spec).is_empty()
-        && (fl & crate::class::f::STR != 0
-            || fl & crate::class::f::REPR != 0 && !Vm::is_str(vm.unbx(v)));
-    if Vm::is_str(spec)
-        && !own_str
-        && matches!(vm.type_of(vm.unbx(v)), T::int | T::bool | T::float | T::str)
-    {
-        // A str subclass instance itself, which a no-op spec gives back.
-        let v = if Vm::is_str(vm.unbx(v)) {
-            v
-        } else {
-            vm.unbx(v)
-        };
-        return vm.format_str(v, FormatSpec::Value(spec));
-    }
-    if Vm::is_str(spec) && !vm.str_ref(spec).is_empty() {
-        let msg = format!(
-            "unsupported format string passed to {}.__format__",
-            vm.type_name(v)
-        );
-        return Err(vm.err(T::TypeError, &msg));
-    }
-    if vm.uflags(v) & (crate::class::f::STR | crate::class::f::REPR) != 0 {
-        let m = if vm.uflags(v) & crate::class::f::STR != 0 {
-            Dn::Str
-        } else {
-            Dn::Repr
-        };
-        if let Some(r) = vm.dunder_call(v, m, &[], Cont::Check(check::STR))? {
-            return Ok(r);
-        }
-    }
-    let s = vm.stringify(v)?;
-    vm.new_str(&s)
-}
-
 #[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
 #[cfg_attr(mm_shipped, optimize(size))]
 fn object_eq(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
@@ -6747,94 +6071,11 @@ fn object_delattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     })
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
-fn type_mro(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let c = own_self(vm, &a, &[ty::TYPE, ty::CLASS], T::type_, "mro")?;
-    let m = vm.mro_of(c);
-    vm.new_list(&m)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn bi_vars(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    if a.n == 0 {
-        return bi_locals(vm, a);
-    }
-    let o = vm.arg_o(&a, 0);
-    let k = vm.intern("__dict__")?;
-    match vm.getattr(o, k) {
-        Err(Raised) if vm.exc_type(vm.exec.exc) == T::AttributeError => {
-            Err(vm.err(T::TypeError, "vars() argument must have __dict__ attribute"))
-        }
-        r => r,
-    }
-}
-
-fn bi_locals(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
+#[doc(hidden)]
+pub fn bi_locals(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
     // Keep native descriptor semantics, but give the frame walker a
     // Python frame whose header names the frame that invoked the builtin.
     vm.prelude_request("_locals", Vec::new(), Cont::None)
-}
-
-/// `dir()` and `dir(o)`. `dir(o)` is the prelude's `_dir`: the `__dir__`
-/// of `o`'s type (`object.__dir__`, `type.__dir__` and `module.__dir__`
-/// are prelude code too). Without an argument it sorts the module globals
-/// or the scope a compiled `dir()` passes as `<scope>`: a class namespace,
-/// or the variable names of its caller's registers.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn bi_dir(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    if a.n > 0 {
-        return Err(vm.need_py());
-    }
-    let scope = vm.kwarg(&a, 0);
-    let names = if scope.is_obj_kind(ty::TUPLE as u8) {
-        // Registers at or above the argument window (the caller's
-        // temporaries, or past its frame) are never read.
-        let base = vm.exec.frame_base;
-        let mut bound = Vec::new();
-        for (i, n) in vm.tuple_items(scope).into_iter().enumerate() {
-            if base + i + crate::vm::HDR >= a.base as usize {
-                break;
-            }
-            let v = vm
-                .exec
-                .stack
-                .get(base + i)
-                .copied()
-                .unwrap_or(Value::UNDEFINED);
-            let v = if v.is_obj_kind(ty::CELL as u8) {
-                vm.vslot(v, 0)
-            } else {
-                v
-            };
-            // Hidden compiler names (`.0`) are not variables.
-            if v != Value::UNDEFINED && Vm::is_str(n) && !vm.str_ref(n).starts_with('.') {
-                bound.push(n);
-            }
-        }
-        vm.new_list(&bound)?
-    } else if scope.is_obj_kind(ty::DICT as u8) {
-        scope
-    } else {
-        vm.code.globals
-    };
-    vm.prelude_request("_dir_sort", alloc::vec![names], Cont::None)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn object_init_subclass(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let kw = vm.kwarg(&a, 0);
-    if kw != Value::UNDEFINED && kw != Value::NONE && vm.dict_len(kw) > 0 {
-        // CPython names the class by its `__qualname__`.
-        let c = vm.arg_o(&a, 0);
-        let name = if Vm::is_class(c) {
-            vm.str_ref(vm.vslot(c, crate::class::cls::QUALNAME))
-        } else {
-            vm.class_name(c)
-        };
-        let msg = format!("{name}.__init_subclass__() takes no keyword arguments");
-        return Err(vm.err(T::TypeError, &msg));
-    }
-    Ok(Value::NONE)
 }
 
 // ------------------------------------------------------- exceptions
@@ -6871,18 +6112,16 @@ fn exc_init_unbound(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::NONE)
 }
 
-fn unicode_decode_str(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    unicode_str_m(vm, a, true)
-}
-
-fn unicode_encode_str(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    unicode_str_m(vm, a, false)
-}
-
 /// `self` of a method `name` of `UnicodeDecodeError` (`decode`) or
 /// `UnicodeEncodeError`: CPython's `TypeError` for anything else.
+#[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-fn unicode_self(vm: &mut Vm, e: Value, decode: bool, name: &str) -> Result<mm_core::Ref, Raised> {
+pub fn unicode_self(
+    vm: &mut Vm,
+    e: Value,
+    decode: bool,
+    name: &str,
+) -> Result<mm_core::Ref, Raised> {
     if let Some(r) = e.as_obj().filter(|_| vm.unicode_decode(e) == Some(decode)) {
         return Ok(r);
     }
@@ -6898,27 +6137,10 @@ fn unicode_self(vm: &mut Vm, e: Value, decode: bool, name: &str) -> Result<mm_co
     Err(vm.err(T::TypeError, &msg))
 }
 
-/// `UnicodeDecodeError.__str__` (`decode`) and `UnicodeEncodeError.__str__`:
-/// from the fields (`BaseException.__str__` is the arguments'), in the
-/// prelude's `_str`, which `str()` reaches when a field's `str()` needs
-/// Python code (an explicit `__str__` call is rare; `str()` stays native).
-#[cfg_attr(mm_shipped, optimize(size))]
-fn unicode_str_m(vm: &mut Vm, a: CallArgs, decode: bool) -> Result<Value, Raised> {
-    let e = vm.arg_o(&a, 0);
-    unicode_self(vm, e, decode, "__str__")?;
-    let t = vm.alloc_tuple(&[e])?;
-    vm.prelude_request("_str", alloc::vec![t], Cont::None)
-}
-
 /// Whether `e` is a `UnicodeDecodeError` (`Some(true)`) or
-/// `UnicodeEncodeError` of no user class. A method of an exception
-/// instance is looked up in `BaseException`'s table (`Vm::method_owner`:
-/// a test there for the two costs the dispatch loop's registers 6% of
-/// fib's Ir [M]), so their `__init__` and `__str__` start in
-/// `BaseException`'s. A user subclass reaches theirs through its class;
-/// `BaseException.__init__(e, ...)` and `BaseException.__str__(e)` through a
-/// type are the unbound twins, which do not look ([`unbound`]).
-fn plain_unicode_error(vm: &Vm, e: Value) -> Option<bool> {
+/// `UnicodeEncodeError` of no user class.
+#[doc(hidden)]
+pub fn plain_unicode_error(vm: &Vm, e: Value) -> Option<bool> {
     if !e.is_obj_kind(ty::EXC as u8) {
         return None;
     }
@@ -6963,135 +6185,6 @@ fn unicode_init_m(vm: &mut Vm, a: CallArgs, decode: bool) -> Result<Value, Raise
     )
 }
 
-/// `_mm.unicode_fields(e, decode, a)`: [`Vm::unicode_init`] on the five
-/// arguments `a`: `None` once kept, else the index of the one the prelude
-/// converts first.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn mm_unicode_fields(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (e, d, t) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1), vm.arg_o(&a, 2));
-    Ok(match vm.unicode_init(e, d == Value::TRUE, t)? {
-        Some(i) => Value::int(i as i64).unwrap_or(Value::NONE),
-        None => Value::NONE,
-    })
-}
-
-/// `_mm.unicode_str(e, reason)`: what the prelude's `_str` takes `str()` of
-/// for Unicode error `e`'s `reason` (`True`) or `encoding`: `''` without an
-/// `object`, `'<NULL>'` unset, else the field. `_mm.unicode_str(e)`: the
-/// middle of `str(e)`, between those two ([`Vm::unicode_str`]).
-#[cfg_attr(mm_shipped, optimize(size))]
-fn mm_unicode_str(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let e = vm.arg_o(&a, 0);
-    if a.n == 1 {
-        let s = vm.unicode_str(e, false)?.unwrap_or_default();
-        return vm.new_str(&s);
-    }
-    let i = if vm.arg_o(&a, 1) == Value::TRUE { 4 } else { 0 };
-    match (vm.unicode_raw(e, 1), vm.unicode_raw(e, i)) {
-        (Value::UNDEFINED, _) => vm.new_str(""),
-        (_, Value::UNDEFINED) => vm.new_str("<NULL>"),
-        (_, v) => Ok(v),
-    }
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn exc_str_m(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    if let Some(decode) = plain_unicode_error(vm, vm.arg_o(&a, 0)) {
-        return unicode_str_m(vm, a, decode);
-    }
-    exc_str_unbound(vm, a)
-}
-
-/// `BaseException.__str__` as a type gives it: from the arguments, whatever
-/// `e` is ([`UNBOUND`]).
-#[cfg_attr(mm_shipped, optimize(size))]
-fn exc_str_unbound(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let e = vm.arg_o(&a, 0);
-    if let Some(s) = vm.syntax_str(e)? {
-        return vm.new_str(&s);
-    }
-    let args = vm.vslot(e, crate::vm::exc_slot::ARGS);
-    let n = vm.tuple_len(args);
-    let os_error = vm.exc_type(e).is_subclass(T::OSError);
-    let s = match n {
-        0 => NativeText::default(),
-        // `[Errno 2] No such file or directory: 'name' -> 'name2'`
-        2..=5 if os_error => {
-            let no = vm.vslot(args, 0);
-            let msg = vm.vslot(args, 1);
-            let mut s = NativeText::default();
-            s.push(vm, "[Errno ")?;
-            let text = vm.stringify(no)?;
-            s.push(vm, &text)?;
-            drop(text);
-            s.push(vm, "] ")?;
-            let text = vm.stringify(msg)?;
-            s.push(vm, &text)?;
-            drop(text);
-            let f = vm.vslot(args, 2);
-            if n > 2 && f != Value::NONE {
-                s.push(vm, ": ")?;
-                let text = vm.repr(f)?;
-                s.push(vm, &text)?;
-                drop(text);
-                let f2 = vm.vslot(args, 4);
-                if n == 5 && f2 != Value::NONE {
-                    s.push(vm, " -> ")?;
-                    let text = vm.repr(f2)?;
-                    s.push(vm, &text)?;
-                }
-            }
-            s
-        }
-        1 if vm.exc_type(e) == T::KeyError => vm.repr(vm.vslot(args, 0))?,
-        1 => {
-            let x = vm.vslot(args, 0);
-            if let Some(r) = vm.dunder_call(x, Dn::Str, &[], Cont::Check(check::STR))? {
-                return Ok(r);
-            }
-            vm.stringify(x)?
-        }
-        _ => vm.repr(args)?,
-    };
-    vm.new_str(&s)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn exc_with_traceback(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let e = own_self(vm, &a, &[ty::EXC], T::BaseException, "with_traceback")?;
-    vm.set_traceback(e, vm.arg_o(&a, 1))?;
-    Ok(e)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn exc_add_note(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (e, n) = (
-        own_self(vm, &a, &[ty::EXC], T::BaseException, "add_note")?,
-        vm.arg_o(&a, 1),
-    );
-    if !Vm::is_str(n) {
-        let msg = format!(
-            "add_note() argument must be str, not {}",
-            if n == Value::NONE {
-                "None"
-            } else {
-                vm.type_name(n)
-            }
-        );
-        return Err(vm.err(T::TypeError, &msg));
-    }
-    let k = vm.intern("__notes__")?;
-    let notes = if let Some(l) = vm.inst_get(e, k) {
-        l
-    } else {
-        let l = vm.new_list(&[])?;
-        vm.inst_set(e, k, l)?;
-        l
-    };
-    vm.list_push(notes, n)?;
-    Ok(Value::NONE)
-}
-
 // ------------------------------------------------------- generators
 
 /// The `self` of method `name` of `owner` (a generator, a coroutine, an
@@ -7106,7 +6199,8 @@ fn exc_add_note(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// definition and a `sys` struct sequence included, past what refuses a
 /// cell's writes to them (`Vm::refuse_shared_change`).
 #[cfg_attr(mm_shipped, optimize(size))]
-fn own_self(
+#[doc(hidden)]
+pub fn own_self(
     vm: &mut Vm,
     a: &CallArgs,
     kinds: &[u16],
@@ -7152,14 +6246,6 @@ fn gen_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     }
     let g = own_self(vm, &a, &[ty::GEN], T::generator, "__next__")?;
     vm.call_request(g, alloc::vec![Value::NONE], Cont::GenSend)
-}
-
-/// `range_iterator.__length_hint__()`: the items left.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn range_hint(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let it = vm.check_self(&a, T::range_iterator, "__length_hint__")?;
-    let left = it.as_obj().map_or(0, |r| vm.raw(r, 3));
-    vm.new_int128(i128::from(left))
 }
 
 /// `generator.__iter__()`: itself.
@@ -7341,75 +6427,6 @@ fn pl_hash_arg(vm: &mut Vm, v: Value) -> Result<u64, Raised> {
     vm.int_of_o(v)
         .map(i64::cast_unsigned)
         .ok_or_else(|| vm.err(T::TypeError, "hash must be an int"))
-}
-
-/// `sys.setrecursionlimit(n)`: CPython's checks; the host's configured
-/// limit stays the ceiling (docs/spec.md §11).
-#[cfg_attr(mm_shipped, optimize(size))]
-fn sys_setrecursionlimit(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let n = vm.int_arg(vm.arg_o(&a, 0), "")?;
-    if n < 1 {
-        return Err(vm.err(
-            T::ValueError,
-            "recursion limit must be greater or equal than 1",
-        ));
-    }
-    let depth = vm.user_frames(vm.exec.frame_base) as i64 + 1;
-    if n <= depth {
-        let msg = format!(
-            "cannot set the recursion limit to {n} at the recursion depth {depth}: the limit is too low"
-        );
-        return Err(vm.err(T::RecursionError, &msg));
-    }
-    vm.limits.recursion_limit = u32::try_from(n)
-        .unwrap_or(u32::MAX)
-        .min(vm.limits.recursion_ceiling);
-    Ok(Value::NONE)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn sys_getrecursionlimit(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    vm.new_int(i64::from(vm.limits.recursion_limit))
-}
-
-/// `sys.exception()`: the exception being handled, or `None`.
-#[allow(clippy::unnecessary_wraps, reason = "the one builtin signature")]
-#[cfg_attr(mm_shipped, optimize(size))]
-fn sys_exception(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    Ok(vm.exec.handled)
-}
-
-/// `sys.exc_info()`: `(type, value, traceback)` of the exception being
-/// handled, or three `None`s.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn sys_exc_info(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
-    let e = vm.exec.handled;
-    if e == Value::NONE {
-        return vm.alloc_tuple(&[Value::NONE; 3]);
-    }
-    let (t, tb) = (vm.class_of(e), vm.traceback_of(e)?);
-    vm.alloc_tuple(&[t, e, tb])
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn tb_extract(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    vm.tb_extract(vm.arg_o(&a, 0), vm.arg_o(&a, 1))
-}
-
-/// `_hint(exc, with_tb)`: the "Did you mean" (or micro-monty note) CPython's
-/// `TracebackException` appends to `str(exc)`, or `None`.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn tb_hint(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let e = vm.arg_o(&a, 0);
-    if !e.is_obj_kind(ty::EXC as u8) {
-        return Ok(Value::NONE);
-    }
-    let with_tb = vm.truthy(vm.arg_o(&a, 1));
-    let hint = vm.hint_of(e, with_tb);
-    if hint == Value::NONE && vm.forgot_await(e) {
-        return vm.new_str(crate::hints::AWAIT_HINT);
-    }
-    Ok(hint)
 }
 
 /// The dict `d` is, or the one a `dict_keys`/`dict_items` view reads (the
@@ -8039,20 +7056,6 @@ fn bi_import(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     )
 }
 
-/// The registry or a module namespace without materializing its exports.
-/// Only the prelude uses this; it exposes reads of names, not the dicts.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn mm_module_dict(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    if a.n == 0 {
-        return Ok(vm.modules.modules);
-    }
-    let m = vm.arg_o(&a, 0);
-    if !m.is_obj_kind(ty::MODULE as u8) {
-        return Err(vm.err(T::TypeError, "expected a module"));
-    }
-    Ok(vm.vslot(m, crate::modules::module_slot::DICT))
-}
-
 #[cfg_attr(mm_shipped, optimize(size))]
 fn bi_hasattr(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let (o, n) = (vm.arg_o(&a, 0), vm.unbx(vm.arg_o(&a, 1)));
@@ -8509,42 +7512,6 @@ fn bi_zip(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::from_ref(r, ty::ZIP as u8))
 }
 
-/// `_mm.nest(x)`: for `_zip_long`, the `zip` of tuple `x`'s iterators, or
-/// `None` when one of them runs Python code; for `_nest_next`, the
-/// iterators tuple of a `zip`, the iterator an `enumerate` reads, or
-/// `None` for another iterator. `nest(e, x)` is enumerate `e`'s next item
-/// around `x`, its count going up by one. A module function, not a
-/// prelude native: those are bound at every session's start.
-fn mm_nest(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let x = vm.arg_o(&a, 0);
-    if a.n == 2 {
-        return match x.as_obj().filter(|_| x.is_obj_kind(ty::ENUMERATE as u8)) {
-            Some(r) => vm.enum_item(r, vm.arg_o(&a, 1)),
-            None => Ok(Value::NONE),
-        };
-    }
-    if Vm::nests(x) {
-        return Ok(vm.vslot(x, 0));
-    }
-    let Some(t) = x.as_obj().filter(|_| x.is_obj_kind(ty::TUPLE as u8)) else {
-        return Ok(Value::NONE);
-    };
-    let words = vm.heap.slot_words(t).unwrap_or(&[]);
-    vm.burn(words.len() as u64 / 8);
-    let words = vm.heap.slot_words(t).unwrap_or(&[]);
-    if !words
-        .iter()
-        .all(|&w| Value::from_bits(w).is_some_and(Vm::is_native_iter))
-    {
-        return Ok(Value::NONE);
-    }
-    let r = {
-        let res = vm.heap.alloc_init(ty::ZIP, 0, &[x], &[]);
-        vm.hx(res)
-    }?;
-    Ok(Value::from_ref(r, ty::ZIP as u8))
-}
-
 #[cfg_attr(mm_shipped, optimize(size))]
 fn bi_slice(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let get = |vm: &Vm, i| {
@@ -8721,53 +7688,6 @@ fn seq_index(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 #[cfg_attr(mm_shipped, optimize(size))]
 fn seq_count(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     vm.seq_scan(vm.arg_o(&a, 0), vm.arg_o(&a, 1), 0, 0, usize::MAX)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn range_index(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let r = vm.check_self(&a, T::range, "index")?;
-    range_search(vm, r, vm.arg_o(&a, 1), 1)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn range_count(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let r = vm.check_self(&a, T::range, "count")?;
-    range_search(vm, r, vm.arg_o(&a, 1), 0)
-}
-
-/// `range.count(x)` (`kind` 0) and `range.index(x)` (1), as CPython's: in
-/// closed form for an `int` or `bool`; any other `x` compares item by item
-/// in the prelude, a unit per item.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn range_search(vm: &mut Vm, r: Value, x: Value, kind: i64) -> Result<Value, Raised> {
-    let pos = match vm.int_of_o(x) {
-        Some(i) => {
-            let (s, e, st) = vm.range_parts(r);
-            let inside = if st > 0 {
-                s <= i && i < e
-            } else {
-                e < i && i <= s
-            };
-            let d = i128::from(i) - i128::from(s);
-            (inside && d % i128::from(st) == 0).then(|| d / i128::from(st))
-        }
-        // An int past `i64` is past every item.
-        None if Vm::is_heap_int(x) => None,
-        None => {
-            let n = i128::from(vm.range_len(r));
-            let mut args = alloc::vec![r, x];
-            for w in [0, n, i128::from(kind), 0] {
-                args.push(vm.int_from_i128(w)?);
-            }
-            let f = vm.prelude_fn("_seq_scan_rest")?;
-            return Ok(vm.request_call(f, args, Cont::None));
-        }
-    };
-    match (kind, pos) {
-        (0, _) => vm.new_int(i64::from(pos.is_some())),
-        (_, Some(p)) => vm.int_from_i128(p),
-        _ => Err(vm.err(T::ValueError, "range.index(x): x not in range")),
-    }
 }
 
 #[cfg_attr(mm_shipped, optimize(size))]
