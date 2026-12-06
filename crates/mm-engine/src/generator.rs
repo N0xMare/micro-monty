@@ -338,6 +338,18 @@ impl Vm {
         Ok(true)
     }
 
+    /// Marks `gn` as newly suspended so the next [`Vm::clear_suspended`]
+    /// pass visits it without rescanning older already-cleared generators
+    /// when `gn` is at the end of [`Vm::gens`].
+    #[inline]
+    fn mark_gen_dirty(&mut self, gn: Value) {
+        if self.gc.gens.last() == Some(&gn) {
+            self.gc.gens_dirty_from = self.gc.gens_dirty_from.min(self.gc.gens.len() - 1);
+        } else {
+            self.gc.gens_dirty_from = 0;
+        }
+    }
+
     /// [`Vm::gen_yield`] for a plain generator, with guarded writes (the
     /// kind byte proves the generator's slots).
     #[inline]
@@ -355,6 +367,7 @@ impl Vm {
         debug_assert_eq!(g::YPC, g::STATE + 1);
         self.heap
             .set_raw_pair_guarded(r, g::STATE, [g::SUSPENDED, pc as u64]);
+        self.mark_gen_dirty(gn);
         if self.heap.get_guarded(r, g::HANDLED) != Value::NONE {
             self.own_handler_suspend(r, g::HANDLED);
         }
@@ -536,11 +549,11 @@ impl Vm {
     /// after a snapshot and in the one restored from it. Returns `true`
     /// once the pass reached the end (the cursor is back at 0).
     pub(crate) fn clear_suspended(&mut self, mut budget: u64) -> bool {
-        // An unbudgeted pass (a full collection's) covers every generator,
-        // also those a sliced pass in progress already passed and that
-        // have yielded since.
-        if budget == u64::MAX {
-            self.gc.gens_at = 0;
+        // An unbudgeted pass (a full collection's) covers every generator
+        // that may have suspended since the last pass, also those a sliced
+        // pass in progress already passed and that have yielded since.
+        if budget == u64::MAX || self.gc.gens_at == 0 {
+            self.gc.gens_at = self.gc.gens_dirty_from.min(self.gc.gens.len());
         }
         while let Some(&gn) = self.gc.gens.get(self.gc.gens_at) {
             if budget == 0 {
@@ -550,6 +563,7 @@ impl Vm {
             budget = budget.saturating_sub(1 + self.clear_saved(gn));
         }
         self.gc.gens_at = 0;
+        self.gc.gens_dirty_from = self.gc.gens.len();
         true
     }
 
@@ -653,6 +667,7 @@ impl Vm {
                 *ypc = pc as u64;
             }
         }
+        self.mark_gen_dirty(gn);
         self.gen_leave(gn);
     }
 

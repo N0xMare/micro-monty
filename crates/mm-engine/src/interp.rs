@@ -1239,10 +1239,26 @@ impl Vm {
             }
         };
         let gens = &mut self.gc.gens;
+        let gens_dirty_from = &mut self.gc.gens_dirty_from;
         let shared_chars = &mut self.render.shared_chars;
         let mut weak = |t: &mut mm_core::Tracer<'_>| {
             Vm::sweep_fresh(fresh, t);
-            gens.retain(|&g| t.marked(g));
+            let prev_clean = (*gens_dirty_from).min(gens.len());
+            let mut w = 0usize;
+            for r in 0..gens.len() {
+                if r == prev_clean {
+                    *gens_dirty_from = w;
+                }
+                let g = gens[r];
+                if t.marked(g) {
+                    gens[w] = g;
+                    w += 1;
+                }
+            }
+            if prev_clean == gens.len() {
+                *gens_dirty_from = w;
+            }
+            gens.truncate(w);
             // As weak as the intern table, which drops the same strings.
             for c in shared_chars.iter_mut() {
                 if !t.marked(*c) {
@@ -1569,20 +1585,23 @@ impl Vm {
         }
         if callee.is_obj_kind(ty::FUNC as u8) {
             let cidx = u32::try_from(self.vslot_raw(callee, fn_slot::CODE)).unwrap_or(0);
-            let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
+            let Some(code) = self.code.codes.get(cidx as usize) else {
                 return Err(self.err(T::SystemError, "bad code index"));
             };
             let nregs = code.code.nregs as usize;
             let p = &code.code.params;
             let argc = p.argcount as usize;
             let simple = nkw == 0 && p.is_simple();
+            let total = p.total() as usize;
+            let is_gen = code.code.is_generator;
+            let is_coro = code.code.is_coroutine;
             // What `Ic::Call` caches: the call's fast path runs the callee
             // in place, its arguments its first registers. The miss that
             // fills the cache puts the frame there too, so where a frame
             // sits, and how far the stack grows, does not depend on whether
             // the cache was filled (a restore empties it).
             let fits = simple && npos == argc;
-            let cached = ic.filter(|_| fits && !code.code.is_coroutine && !code.code.is_generator);
+            let cached = ic.filter(|_| fits && !is_coro && !is_gen);
             let top = if cached.is_some() { args } else { top };
             self.ensure_stack(top + nregs + 1)?;
             if let Some(slot) = cached {
@@ -1610,6 +1629,7 @@ impl Vm {
                     self.exec.stack[top + i] = self.vslot_hot(d, j);
                 }
             } else {
+                let code = self.code.codes[cidx as usize].clone();
                 let pos: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
                 let kws: Vec<(Value, Value)> = if nkw == 0 {
                     Vec::new()
@@ -1623,14 +1643,13 @@ impl Vm {
                 };
                 self.bind_args(callee, &code, &pos, &kws, top, None)?;
             }
-            let total = code.code.params.total() as usize;
             for v in &mut self.exec.stack[top + total.min(nregs)..top + nregs] {
                 *v = Value::UNDEFINED;
             }
-            if code.code.is_generator {
+            if is_gen {
                 return Ok(Some(self.new_gen(callee, cidx, top, nregs)?));
             }
-            if code.code.is_coroutine {
+            if is_coro {
                 return Ok(Some(self.new_coro(callee, top, nregs)?));
             }
             self.enter_frame(st, callee, cidx, top, call_pc, ret_pc, cont)?;
@@ -3094,9 +3113,9 @@ impl Vm {
         r: usize,
     ) -> Result<Value, Raised> {
         let cidx = self.code.codes[st.ci as usize].module_base + child;
-        let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
+        if (cidx as usize) >= self.code.codes.len() {
             return Err(self.err(T::SystemError, "bad code index"));
-        };
+        }
         let mut k = r;
         let mut take = |bit: u8, vm: &Vm| {
             if flags & bit != 0 {
@@ -3110,7 +3129,6 @@ impl Vm {
         let defaults = take(1, self);
         let kwdefaults = take(2, self);
         let closure = take(4, self);
-        drop(code);
         self.new_function(cidx, defaults, kwdefaults, closure)
     }
 
@@ -3127,11 +3145,13 @@ impl Vm {
         if closure != Value::NONE && !self.is_closure(closure) {
             return Err(self.not_a_cell());
         }
-        let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
+        let Some(code) = self.code.codes.get(cidx as usize) else {
             return Err(self.err(T::SystemError, "bad code index"));
         };
+        let g = self.globals_of(code);
         let (name, qual) = if code.name == Value::NONE {
             // A module body's names, not interned at its load.
+            let code = code.clone();
             (
                 self.intern_hot(&code.code.name)?,
                 self.intern_hot(&code.code.qualname)?,
@@ -3139,7 +3159,6 @@ impl Vm {
         } else {
             (code.name, code.qualname)
         };
-        let g = self.globals_of(&code);
         let f = {
             let res = self.heap.alloc_init(
                 ty::FUNC,
@@ -5310,6 +5329,16 @@ impl Vm {
                     }
                 }
                 let fc = self.take_frame_cont(fr);
+                if let Cont::Init(inst) = fc
+                    && !stop
+                    && acc == Value::NONE
+                {
+                    acc = inst;
+                    pc = fr.ret_pc as usize;
+                    tick!();
+                    sync!();
+                    return Ok(Rare::Frames);
+                }
                 if matches!(fc, Cont::CoroSend) {
                     self.coro_left(coro);
                 }
@@ -5587,8 +5616,61 @@ impl Vm {
                     let _ = self.err(T::SystemError, "micro-monty: yield outside a generator");
                     fail!(false);
                 }
-                sync!();
                 if st.coro.is_obj_kind(ty::GEN as u8) {
+                    // Single-loop `sum(gen)` / `any(gen)` / `all(gen)`: fold
+                    // the yielded value in place without saving/restoring the
+                    // generator frame or popping to the caller.
+                    if !acc.is_obj_kind(ty::EXC as u8)
+                        && self.exec.depth != 0
+                        && base.checked_sub(1).and_then(|i| self.exec.stack.get(i))
+                            == Some(&SPECIAL_LINK)
+                        && let Some(&fr) = self.exec.specials.last()
+                        && fr.cont != 0
+                        && let Some(Some(Cont::GenFold { val, .. })) =
+                            self.exec.conts.get_mut(fr.cont as usize - 1)
+                    {
+                        let cur = *val;
+                        let fuel = if let Some(t) = cur.as_int() {
+                            let x = acc.as_int().or(match acc {
+                                Value::TRUE => Some(1),
+                                Value::FALSE => Some(0),
+                                _ => None,
+                            });
+                            if let Some(x) = x
+                                && let Some(s) = t.checked_add(x)
+                                && let Some(v) = Value::int(s)
+                            {
+                                *val = v;
+                                3
+                            } else {
+                                0
+                            }
+                        } else {
+                            let truth = if acc == Value::FALSE || acc == Value::NONE {
+                                Some(false)
+                            } else if acc == Value::TRUE {
+                                Some(true)
+                            } else {
+                                acc.as_int().map(|i| i != 0)
+                            };
+                            if truth == Some(cur == Value::FALSE) {
+                                2
+                            } else {
+                                0
+                            }
+                        };
+                        if fuel != 0 {
+                            acc = Value::NONE;
+                            pc += 1;
+                            if self.limits.fuel.is_some() {
+                                self.burn(fuel);
+                            }
+                            tick!();
+                            sync!();
+                            return Ok(Rare::Next);
+                        }
+                    }
+                    sync!();
                     self.gen_yield_fast(st, pc, code.code.nregs as usize);
                     if acc.is_obj_kind(ty::EXC as u8) && self.take_raise_next(acc) {
                         // `_mm.raise_next`: suspended here, the generator
@@ -5619,6 +5701,7 @@ impl Vm {
                         return Ok(Rare::Frames);
                     }
                 } else {
+                    sync!();
                     self.gen_yield(st, pc);
                 }
                 let Some(fr) = self.pop_frame(st) else {

@@ -81,7 +81,7 @@ const CODE_PRELUDE: u8 = 5;
 ///   set tables;
 /// - what an opcode's operands mean, with the same format;
 /// - how frames, generators or coroutines keep their state.
-pub(crate) const SNAPSHOT_EPOCH: u32 = 34;
+pub(crate) const SNAPSHOT_EPOCH: u32 = 35;
 
 /// This build's engine fingerprint for snapshot build ids: what an image
 /// written by this engine means. The layout epoch; the codecs and every
@@ -268,6 +268,7 @@ fn put_cont(out: &mut Sink<'_>, c: &Cont) {
         Cont::CallIterEq { it, exit, v } => (27, [it, v, Value::NONE], [exit, 0, 0, 0]),
         Cont::CoroSend => (28, [Value::NONE; 3], [0; 4]),
         Cont::AwaitStep(w) => (29, [w, Value::NONE, Value::NONE], [0; 4]),
+        Cont::GenFold { gn, val } => (30, [gn, val, Value::NONE], [0; 4]),
     };
     put_u8(out, tag);
     for v in vals {
@@ -1549,6 +1550,14 @@ fn read_cont(r: &mut Rd<'_, '_>) -> Res<Cont> {
         },
         28 => Cont::CoroSend,
         29 => Cont::AwaitStep(v[0]),
+        30 if v[0].is_obj_kind(ty::GEN as u8)
+            && (v[1].is_int() || v[1] == Value::TRUE || v[1] == Value::FALSE) =>
+        {
+            Cont::GenFold {
+                gn: v[0],
+                val: v[1],
+            }
+        }
         _ => return Err(SnapError::Corrupt("continuation")),
     })
 }
@@ -1938,6 +1947,7 @@ fn check_frames(
                         // Registers of the frame the result lands in.
                         Cont::StoreReg(r) => (r as usize) < nregs,
                         Cont::Unpack { r, n } => r as usize + n as usize <= nregs,
+                        Cont::GenFold { gn, .. } => owner == gn,
                         _ => true,
                     },
                     _ => false,
@@ -2896,6 +2906,7 @@ impl Vm {
                 oom_defer_at,
                 gens,
                 gens_at,
+                gens_dirty_from: 0,
                 dead_cache: Vec::new(),
             },
             sched: crate::vm::Scheduler {

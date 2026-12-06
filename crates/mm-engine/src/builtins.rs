@@ -3691,6 +3691,20 @@ fn fold_start(
     acc: Value,
     extra: Value,
 ) -> Result<Value, Raised> {
+    if it.is_obj_kind(ty::GEN as u8) && vm.gen_state(it) != crate::generator::g::RUNNING {
+        let fast = match kind {
+            fold::SUM if acc.is_int() => Some((3, acc)),
+            fold::ANY => Some((1, Value::TRUE)),
+            fold::ALL => Some((1, Value::FALSE)),
+            _ => None,
+        };
+        if let Some((fuel, val)) = fast {
+            if vm.limits.fuel.is_some() {
+                vm.burn(fuel);
+            }
+            return Ok(vm.request_call(it, Vec::new(), Cont::GenFold { gn: it, val }));
+        }
+    }
     let mut st = [acc, extra];
     let mut raw = [kind, stage::ANY, 0, 0, 0, 0];
     if kind == fold::SUM {
@@ -4973,7 +4987,7 @@ fn bi_all(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 fn any_all(vm: &mut Vm, a: CallArgs, stop: bool) -> Result<Value, Raised> {
     let src = vm.arg_o(&a, 0);
     let it = vm.get_iter(src)?;
-    if it.is_obj_kind(ty::ITER as u8) {
+    if it.is_obj_kind(ty::ITER as u8) || it.is_obj_kind(ty::GEN as u8) {
         let kind = if stop { fold::ANY } else { fold::ALL };
         return fold_start(vm, kind, it, Value::UNDEFINED, Value::UNDEFINED);
     }

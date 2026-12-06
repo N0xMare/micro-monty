@@ -1025,8 +1025,7 @@ pub(crate) fn lower(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
             let out = &mut small[..bytes.len()];
             out.copy_from_slice(bytes);
             out.make_ascii_lowercase();
-            let res = vm.heap.new_str_ascii(out);
-            return Ok(Value::from_str_ref(vm.hx(res)?));
+            return new_ascii(vm, out);
         }
     }
     if let Some(v) = big_map(vm, &a, mk::LOWER, Value::NONE) {
@@ -3122,14 +3121,24 @@ pub(crate) fn repeat(
     if bytes != 0
         && let Some(out) = small.get_mut(..bytes)
     {
+        let ascii = vm.str_ascii(s);
         let src = vm.str_bytes_hot(s);
         for chunk in out.chunks_exact_mut(src.len()) {
             chunk.copy_from_slice(src);
+        }
+        if ascii && bytes > 2 {
+            return new_ascii(vm, out);
         }
         return vm.new_utf8(out);
     }
     let t = vm.str_ref_hot(s).repeat(k);
     vm.new_str(&t)
+}
+
+#[inline(never)]
+fn new_ascii(vm: &mut Vm, out: &[u8]) -> Result<Value, Raised> {
+    let res = vm.heap.new_str_ascii(out);
+    Ok(Value::from_str_ref(vm.hx(res)?))
 }
 
 // --- replace

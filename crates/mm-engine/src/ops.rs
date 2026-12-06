@@ -2344,7 +2344,9 @@ impl Vm {
         {
             let n = self.obj_len_hot(r) as usize;
             return match Vm::norm_index(i, n) {
-                Some(k) => Ok(self.slot_hot(r, u32::try_from(k).unwrap_or(u32::MAX))),
+                Some(k) => Ok(self
+                    .heap
+                    .get_guarded(r, u32::try_from(k).unwrap_or(u32::MAX))),
                 None => Err(self.err(T::IndexError, "tuple index out of range")),
             };
         }

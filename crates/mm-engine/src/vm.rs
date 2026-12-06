@@ -1289,6 +1289,10 @@ pub(crate) struct GcState {
     /// while parked between two slices leaves the next cell a pass to
     /// start over.
     pub(crate) gens_at: usize,
+    /// Prefix of `gens` whose suspended generators already have `g::CLEARED`
+    /// set and have not yielded since (`Vm::clear_suspended`). Not in an
+    /// image; a restore starts at 0 so its first pass verifies every entry.
+    pub(crate) gens_dirty_from: usize,
     /// Dead sets of suspended pcs, by code index and pc, direct-mapped
     /// (`crate::generator::DEAD_CACHE`): a function of the code alone,
     /// emptied once `reclaim_code` has renumbered the codes (after its own
@@ -1692,6 +1696,7 @@ impl Vm {
                 oom_defer_at: 0,
                 gens: Vec::new(),
                 gens_at: 0,
+                gens_dirty_from: 0,
                 dead_cache: Vec::new(),
             },
             sched: Scheduler {
@@ -1873,6 +1878,7 @@ impl Vm {
                     oom_defer_at,
                     gens,
                     gens_at,
+                    gens_dirty_from,
                     dead_cache,
                 },
             sched:
@@ -2061,6 +2067,7 @@ impl Vm {
                 oom_defer_at: *oom_defer_at,
                 gens: copy_vec(gens),
                 gens_at: *gens_at,
+                gens_dirty_from: *gens_dirty_from,
                 dead_cache: copy_vec(dead_cache),
             },
             sched: Scheduler {
@@ -3555,6 +3562,8 @@ impl Vm {
     }
 
     /// The prelude function `name`.
+    #[cold]
+    #[inline(never)]
     #[doc(hidden)]
     pub fn prelude_fn(&mut self, name: &str) -> Result<Value, Raised> {
         let k = self.intern(name)?;
@@ -3602,6 +3611,8 @@ impl Vm {
     /// Marks the pending failure as "needs Python code": the caller hands
     /// the whole operation to its prelude twin. If nothing does, the
     /// exception left pending says so.
+    #[cold]
+    #[inline(never)]
     #[doc(hidden)]
     pub fn need_py(&mut self) -> Raised {
         let _ = self.err(

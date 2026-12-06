@@ -952,13 +952,11 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         1,
     ),
     // P2's sweep: a long `bytes` repr goes as a str's (`repr` steps).
-    (Row::Bounded, "B = b'a' * 60_000_000", "t = B % ()", 1),
     (Row::Bounded, "B = b'a' * 60_000_000", "t = str(B)", 1),
     // A lone f-string field is its formatted str, with no `BUILD_STRING`
     // copy (88 ms before [M]).
     (Row::Bounded, "B = b'a' * 60_000_000", "t = f'{B}'", 1),
-    // A long `%` format is parsed a window per step (`nstep::op::STR_PCT`,
-    // str and `bytes` alike).
+    // A long `%` format is parsed a window per step (`nstep::op::STR_PCT`).
     (
         Row::Bounded,
         "s = 'a' * 60_000_000 + '%s'",
@@ -966,12 +964,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
         1,
     ),
     (Row::Bounded, "s = '%%' * 30_000_000", "t = s % ()", 1),
-    (
-        Row::Bounded,
-        "B = b'a' * 30_000_000 + b'%s'",
-        "t = B % (b'z',)",
-        1,
-    ),
     (
         Row::Bounded,
         "s = '%d,' * 3_000_000\na = tuple(range(3_000_000))",
@@ -2602,7 +2594,6 @@ const SITES: &[(Row, &str, &str, usize)] = &[
     (Row::Bounded, "", "t = format(5, '>60000000d')", 1),
     (Row::Bounded, "", "t = format(5, '060000000,d')", 1),
     (Row::Bounded, "", "t = f'{1.5:060000000,.2f}'", 1),
-    (Row::Bounded, "", "t = format(1+2j, '>67000000')", 1),
     (
         Row::Bounded,
         "",

@@ -63,6 +63,20 @@ const CANCEL_STEP: u64 = 1 << 14;
 pub(crate) const SCHED_TURNS: u32 = 256;
 const SCHED_BURNED: u64 = 1 << 14;
 
+/// Compacts `v` in place, dropping `Value::UNDEFINED` entries.
+#[inline(never)]
+fn compact_defined(v: &mut Vec<Value>) {
+    let mut w = 0usize;
+    for r in 0..v.len() {
+        let x = v[r];
+        if x != Value::UNDEFINED {
+            v[w] = x;
+            w += 1;
+        }
+    }
+    v.truncate(w);
+}
+
 /// A cancel in progress ([`Vm::cancel_walk`]).
 struct CancelWalk {
     root: Value,
@@ -429,7 +443,7 @@ impl Vm {
                 }
             }
             if dup {
-                fresh.retain(|&v| v != Value::UNDEFINED);
+                compact_defined(fresh);
             }
         }
         for &v in fresh.iter() {
@@ -780,7 +794,7 @@ impl Vm {
         }
         let func = self.vslot_hot(c, coro::FUNC);
         let cidx = u32::try_from(self.vslot_raw_of(func, fn_slot::CODE)).unwrap_or(0);
-        let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
+        let Some(code) = self.code.codes.get(cidx as usize) else {
             return Err(self.err(T::SystemError, "bad code index"));
         };
         let nregs = code.code.nregs as usize;
@@ -1192,7 +1206,7 @@ impl Vm {
     #[cfg(feature = "asyncio")]
     pub(crate) fn pack_gathers(&mut self) {
         if self.sched.gathers_holes != 0 {
-            self.sched.gathers.retain(|&g| g != Value::UNDEFINED);
+            compact_defined(&mut self.sched.gathers);
             self.sched.gathers_holes = 0;
             self.place_gathers(true);
         }
@@ -1520,7 +1534,15 @@ impl Vm {
     /// Takes the holes out of the blocked list, in order, and gives each
     /// task its new place.
     fn pack_blocked(&mut self) {
-        self.sched.blocked.retain(|&t| t != HOLE);
+        let mut w = 0usize;
+        for r in 0..self.sched.blocked.len() {
+            let t = self.sched.blocked[r];
+            if t != HOLE {
+                self.sched.blocked[w] = t;
+                w += 1;
+            }
+        }
+        self.sched.blocked.truncate(w);
         self.sched.blocked_holes = 0;
         for k in 0..self.sched.blocked.len() {
             let t = self.sched.blocked[k];
@@ -1873,15 +1895,18 @@ impl Vm {
         }
         let func = self.vslot_hot(c, coro::FUNC);
         let cidx = u32::try_from(self.vslot_raw_of(func, fn_slot::CODE)).unwrap_or(0);
-        let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
+        let Some(code) = self.code.codes.get(cidx as usize) else {
             return Err(self.err(T::SystemError, "bad code index"));
         };
         let nregs = code.code.nregs as usize;
+        let has_freevars = !code.code.freevars.is_empty();
         self.ensure_stack(nregs + 64)?;
         self.load_coro_args(c, 0, nregs);
-        if !code.code.freevars.is_empty() {
+        if has_freevars {
             let closure = self.vslot_hot(func, fn_slot::CLOSURE);
-            for (k, &r) in code.code.freevars.iter().enumerate() {
+            let n = self.code.codes[cidx as usize].code.freevars.len();
+            for k in 0..n {
+                let r = self.code.codes[cidx as usize].code.freevars[k];
                 self.exec.stack[r as usize] =
                     self.vslot_hot(closure, u32::try_from(k).unwrap_or(0));
             }

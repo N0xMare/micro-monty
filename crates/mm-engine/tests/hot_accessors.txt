@@ -100,7 +100,6 @@ dict.rs::probe_with
 dunder.rs::op_compare
 dunder.rs::op_delitem
 dunder.rs::op_get_iter
-dunder.rs::op_getitem
 dunder.rs::op_setitem_in
 exc.rs::add_tb
 exc.rs::attach_context

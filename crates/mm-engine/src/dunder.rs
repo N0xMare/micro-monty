@@ -25,6 +25,7 @@ impl Vm {
     }
 
     /// A call of class attribute `m` as a method of `obj`.
+    #[inline(never)]
     pub(crate) fn call_dunder(
         &mut self,
         m: Value,
@@ -69,6 +70,7 @@ impl Vm {
 
     /// A VM operation's result from `n`: a value, or `UNDEFINED` with the
     /// call left as a request.
+    #[inline(never)]
     pub(crate) fn next_request(&mut self, n: Next) -> Result<Value, Raised> {
         match n {
             Next::Acc(v) => Ok(v),
@@ -92,6 +94,7 @@ impl Vm {
 
     /// Calls dunder `name` of user object `v` as a builtin or a VM
     /// operation (the request marker), or `None` if it does not define it.
+    #[inline(never)]
     #[doc(hidden)]
     pub fn dunder_call(
         &mut self,
@@ -119,6 +122,7 @@ impl Vm {
 
     /// Calls dunder `name` of user object `v` as a VM operation (the
     /// request marker), or `None` if the class does not define it.
+    #[inline(never)]
     fn dunder_request(
         &mut self,
         v: Value,
@@ -720,6 +724,7 @@ impl Vm {
     }
 
     /// `bool(v)` that needs no Python code, if it can be decided so.
+    #[inline(never)]
     pub(crate) fn truthy_fast(&self, v: Value) -> Option<bool> {
         if self.uflags(v) & (f::BOOL | f::LEN) != 0 || v == Value::NOT_IMPLEMENTED {
             return None;
@@ -731,40 +736,55 @@ impl Vm {
 
     /// `o[k]` as the dispatch loop runs it.
     pub(crate) fn op_getitem(&mut self, o: Value, k: Value) -> Result<Value, Raised> {
+        if let Some(kind) = o.obj_kind().map(u16::from)
+            && matches!(kind, ty::INST | ty::EXC | ty::CLASS | ty::TYPE)
+            && let Some(r) = self.op_getitem_custom(o, k)?
+        {
+            return Ok(r);
+        }
+        self.getitem(o, k)
+    }
+
+    #[cold]
+    fn op_getitem_custom(&mut self, o: Value, k: Value) -> Result<Option<Value>, Raised> {
         if self.user_class(o).is_some() {
             if let Some(r) = self.dunder_request(o, Dn::Getitem, &[k], Cont::None)? {
-                return Ok(r);
+                return Ok(Some(r));
             }
-            if self.backing_hot(o).is_some() {
-                return self.getitem(o, k);
+            if self.backing(o).is_some() {
+                return Ok(None);
             }
             let msg = format!("'{}' object is not subscriptable", self.type_name(o));
             return Err(self.err(T::TypeError, &msg));
         }
         if Vm::is_class(o) {
-            if self.meta_of_hot(o).is_some()
+            if self.meta_of(o).is_some()
                 && let Some(r) = self.dunder_request(o, Dn::Getitem, &[k], Cont::None)?
             {
-                return Ok(r);
+                return Ok(Some(r));
             }
             let key = self.dn(Dn::ClassGetitem)?;
             if let Some(m) = self.class_lookup(o, key) {
                 let m = if m.is_obj_kind(ty::CLASSMETHOD as u8) {
-                    self.vslot_hot(m, 0)
+                    self.vslot(m, 0)
                 } else {
                     m
                 };
                 let n = Next::Invoke(m, Args::of(&[o, k]), Value::NONE, Cont::None);
-                return self.next_request(n);
+                return Ok(Some(self.next_request(n)?));
             }
             let msg = format!("type '{}' is not subscriptable", self.class_tpname(o));
             return Err(self.err(T::TypeError, &msg));
         }
-        if self.type_of_typeobj_hot(o).is_some_and(generic_type) {
+        if self.type_of_typeobj(o).is_some_and(generic_type) {
             // `list[int]`: a `types.GenericAlias`.
-            return self.prelude_request("_generic_alias", vec![o, k], Cont::None);
+            return Ok(Some(self.prelude_request(
+                "_generic_alias",
+                vec![o, k],
+                Cont::None,
+            )?));
         }
-        self.getitem(o, k)
+        Ok(None)
     }
 
     /// `o[k] = v` as the dispatch loop runs it (a request is left in

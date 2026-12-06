@@ -141,6 +141,10 @@ pub enum Cont {
         top: bool,
         from_: bool,
     },
+    /// `sum(gn, start)` (`val` is a small int), `any(gn)` (`val == TRUE`), or
+    /// `all(gn)` (`val == FALSE`) over a plain generator; folds in place at
+    /// `YIELD` and falls back to the prelude on non-int/overflow/user `__bool__`.
+    GenFold { gn: Value, val: Value },
 }
 
 /// Non-yield outcomes of a generator linked directly to its caller.
@@ -246,7 +250,8 @@ impl Cont {
             | Cont::CallIter { it: v, .. }
             | Cont::WithExit(v)
             | Cont::AttrDefault(v)
-            | Cont::AwaitStep(v) => out.value(v),
+            | Cont::AwaitStep(v)
+            | Cont::GenFold { gn: v, .. } => out.value(v),
             Cont::NewInit { cls, args, kw } => out.values(&[cls, args, kw]),
             Cont::Import { module, dotted, .. } => out.values(&[module, dotted]),
             Cont::BxWrap(c) | Cont::Native { state: c, .. } => out.value(c),
@@ -618,7 +623,54 @@ impl Vm {
             (Cont::StoreReg(_) | Cont::AttrDefault(_) | Cont::GetattrFallback(..), Stop(v)) => {
                 Next::Acc(v)
             }
+            (Cont::GenFold { val, .. }, Stop(_)) => Next::Acc(if val.is_int() {
+                val
+            } else {
+                Value::from_bool(val == Value::FALSE)
+            }),
+            (Cont::GenFold { gn, val }, Val(v)) => self.finish_gen_fold(gn, val, v)?,
         })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_gen_fold(&mut self, gn: Value, val: Value, v: Value) -> Result<Next, Raised> {
+        let (name, args) = if let Some(a) = val.as_int() {
+            let (t, x) = if let Some(b) = self.int_of(v)
+                && let Some(s) = a.checked_add(b)
+            {
+                (self.new_int(s)?, self.render.missing)
+            } else {
+                (val, v)
+            };
+            let zero = Value::int(0).unwrap_or(Value::NONE);
+            (
+                "_sum_rest",
+                Args::from(vec![t, x, gn, zero, Value::float(0.0)]),
+            )
+        } else {
+            let stop = val == Value::TRUE;
+            match self.truthy_fast(v) {
+                Some(t) if t == stop => return Ok(Next::Acc(val)),
+                Some(_) => {
+                    if self.limits.fuel.is_some() {
+                        self.burn(2);
+                    }
+                    return Ok(Next::Invoke(
+                        gn,
+                        Args::of(&[]),
+                        Value::NONE,
+                        Cont::GenFold { gn, val },
+                    ));
+                }
+                None => (
+                    if stop { "_any_rest" } else { "_all_rest" },
+                    Args::of(&[v, gn]),
+                ),
+            }
+        };
+        let f = self.prelude_fn(name)?;
+        Ok(Next::Invoke(f, args, Value::NONE, Cont::None))
     }
 
     /// The exception path of [`Vm::finish`]: `self.exc` left the called

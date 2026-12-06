@@ -1,13 +1,10 @@
 # Native-to-Python hand-off sites (`need_py()` calls): file, enclosing
 # function, count. Written by `cargo xtask handoffs`; checked in
-# `cargo xtask check`. 113 sites in 81 functions in 13 files.
+# `cargo xtask check`. 113 sites in 81 functions in 15 files.
 crates/mm-engine/src/builtins.rs	any_all	1
 crates/mm-engine/src/builtins.rs	bi_ascii	1
-crates/mm-engine/src/builtins.rs	bi_dir	1
-crates/mm-engine/src/builtins.rs	bi_divmod	1
 crates/mm-engine/src/builtins.rs	bi_enumerate	1
 crates/mm-engine/src/builtins.rs	bi_float	1
-crates/mm-engine/src/builtins.rs	bi_pow	1
 crates/mm-engine/src/builtins.rs	bi_print	3
 crates/mm-engine/src/builtins.rs	bi_zip	2
 crates/mm-engine/src/builtins.rs	dict_fill_phase	1
@@ -18,11 +15,9 @@ crates/mm-engine/src/builtins.rs	int_arg	1
 crates/mm-engine/src/builtins.rs	list_init	1
 crates/mm-engine/src/builtins.rs	min_max	1
 crates/mm-engine/src/builtins.rs	object_new	1
-crates/mm-engine/src/builtins.rs	object_repr	1
 crates/mm-engine/src/builtins.rs	set_init	1
 crates/mm-engine/src/builtins.rs	set_many	1
 crates/mm-engine/src/builtins.rs	set_update_many	1
-crates/mm-engine/src/builtins.rs	stream_writelines	1
 crates/mm-engine/src/builtins.rs	to_module_twin	1
 crates/mm-engine/src/builtins.rs	view_isdisjoint	3
 crates/mm-engine/src/bytearray.rs	ba_bad_index	1
@@ -31,7 +26,6 @@ crates/mm-engine/src/bytearray.rs	byte_arg_other	1
 crates/mm-engine/src/bytearray.rs	extend	1
 crates/mm-engine/src/bytes.rs	bytes_getitem	1
 crates/mm-engine/src/bytes.rs	construct	3
-crates/mm-engine/src/bytes.rs	fromhex	1
 crates/mm-engine/src/bytes.rs	int_byte	1
 crates/mm-engine/src/bytes.rs	search_bound	1
 crates/mm-engine/src/dict.rs	dict_pair	1
@@ -40,7 +34,6 @@ crates/mm-engine/src/dict.rs	hard	1
 crates/mm-engine/src/dict.rs	hash_depth	3
 crates/mm-engine/src/exc.rs	unicode_str	1
 crates/mm-engine/src/interp.rs	dispatch_rare	1
-crates/mm-engine/src/intops.rs	int_from_bytes	1
 crates/mm-engine/src/ops.rs	binop_bx	3
 crates/mm-engine/src/ops.rs	binop_in	5
 crates/mm-engine/src/ops.rs	collect	2
@@ -76,6 +69,13 @@ crates/mm-engine/src/text.rs	repr_cold_type	1
 crates/mm-engine/src/text.rs	repr_walk	1
 crates/mm-engine/src/text.rs	str_capped	1
 crates/mm-engine/src/text.rs	stringify	1
+crates/mm-natives/src/builtinsmod.rs	bi_dir	1
+crates/mm-natives/src/builtinsmod.rs	bi_divmod	1
+crates/mm-natives/src/builtinsmod.rs	bi_pow	1
+crates/mm-natives/src/builtinsmod.rs	object_repr	1
+crates/mm-natives/src/builtinsmod.rs	stream_writelines	1
+crates/mm-natives/src/bytesmod.rs	fromhex	1
+crates/mm-natives/src/intmod.rs	int_from_bytes	1
 crates/mm-natives/src/math.rs	fold_seq	1
 crates/mm-natives/src/math.rs	gcd_all	2
 crates/mm-natives/src/math.rs	integer	1
