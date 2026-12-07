@@ -12,8 +12,7 @@ TypeScript syntax only, so Node (≥ 23.6) runs them and the test suite directly
 and bundlers (Wrangler's esbuild) strip types. `npm run build` emits publishable
 `.js` and `.d.ts` files into `dist/` (supporting Node ≥ 20, Deno, Bun, browsers
 via the `browser` export condition, Cloudflare Workers via `workerd`, and
-runtime-agnostic custom guest loading via `./core` + `./guest.wasm`);
-`package.json` remains `"private": true` until release.
+runtime-agnostic custom guest loading via `./core` + `./guest.wasm`).
 
 | File | What |
 |---|---|
@@ -279,7 +278,7 @@ Package entrypoints (compiled `dist/` supports Node ≥ 20):
 
 `LICENSE` and `THIRD_PARTY.md` are concrete copies synced with the repository
 root (checked by `test/package.test.ts` and `scripts/check-pack.mjs`) because
-`npm pack` omits symlinks. `package.json` stays `"private": true` until release.
+`npm pack` omits symlinks.
 
 ## Measurements
 

@@ -1,7 +1,9 @@
 {
 	"name": "@micro-monty/wasm",
 	"version": "0.0.5",
-	"private": true,
+	"publishConfig": {
+		"access": "public"
+	},
 	"description": "JavaScript/TypeScript host for the micro-monty Python 3.14 subset Wasm sandbox (Node, Deno, Bun, browsers, Cloudflare Workers / workerd)",
 	"type": "module",
 	"license": "MIT AND PSF-2.0 AND Unicode-3.0",

@@ -10,6 +10,157 @@ repository. The 0.0.1 entry stays as published: the docs it cites
 hashes are pre-release history, kept in the private archive
 `N0xMare/micro-monty-archive` (branch `history-0.0.1`).
 
+## 0.0.5 (2026-12-07)
+
+The fifth release, from `f091974`: empirical code-mode trim (−169 to
+−186 KiB across every shipped artifact vs 0.0.4 [M]), young-segment and
+sealed-setup minor GC, `SessionTemplate` CoW `Arc<CodeObj>` forking,
+`mm-natives` split, ABI v6 (4-export `mm_call`, direct wire streaming,
+zero-copy `DIRECT_VIEWS` + `OP_RESERVE_*`, fallible `mm_input` OOM),
+canonical build-independent idle logical snapshots (`MMSTATE\0\x01`),
+and `@micro-monty/wasm` npm packaging. Every API may have changed since
+0.0.4, and images written by 0.0.4 do not restore: the build ids below
+are new.
+
+### Build ids
+
+A snapshot restores only on a build with the id that wrote it [M, on
+the release commit, `micro-monty`'s `build_id` example and `mm
+version`]:
+
+- `fe58f0b827181280d558d9fde5426c821034f1810316800d7e79768cd806ac61`: the facade's default features: an embedding with no
+  opt-in module, the shipped `mm_wasm_guest` and `mm_wasm_guest_bundle`,
+  and `mm-cell-worker` built on its own.
+- `49b3ea71aa70b61d172b83068c7a9a77b7ae9c69dd5f5a391aed98d9fb334bac`: with `mod-uuid`, `mod-unicodedata`, `mod-html-entities`
+  and `mod-ast`, as `mm` (native and `wasm32-wasip1`) builds it, and any
+  binary built together with `mm`.
+- `363e45d96055337933c83b66f257b0c472798037753d2c91d3d5340bbb935510`: the facade with `default-features = false` and the
+  `codemode` preset, as `mm_wasm_guest_codemode` and
+  `mm_wasm_guest_codemode_bundle` build it.
+
+### Published crates and packages
+
+Seven Rust crates on crates.io, at 0.0.5 and pinning each other with
+`=0.0.5`: `micro-monty`, `mm-core`, `mm-compile`, `mm-parse`,
+`mm-engine`, `mm-natives` (new in 0.0.5) and `mm-stdlib`. Still not
+published on crates.io: `mm-cli`, `mm-cell-worker`, `mm-wasm-abi`,
+`mm-wasm-guest`, `mm-wasm-host` and `mm-wasm-alloc`. The GitHub release
+also attaches all four `mm-wasm` ABI v6 guests (default, bundle,
+codemode, and the new `mm_wasm_guest_codemode_bundle`) plus the
+`@micro-monty/wasm` 0.0.5 npm tarball (`hosts/js`, published publicly
+under `@micro-monty/wasm`).
+
+### Added
+
+- **Build-independent idle logical snapshots (`MMSTATE\0\x01`):**
+  `Session::export_state` / `Session::import_state` (and ABI v6 guest
+  ops) serialize canonical idle session globals across engine upgrades
+  with cycle/sharing preservation, `slice`, `datetime.*`, and `Decimal`,
+  plus rollback atomicity on error and tight limits (`logical_state`
+  fuzz target and deterministic test suite).
+- **`mm-wasm` ABI v6 (`ABI_VERSION = 6`):** 4-export `mm_call`
+  dispatcher, direct wire streaming without intermediate copies,
+  opt-in zero-copy `STR_VIEW` / `BYTES_VIEW` (`DIRECT_VIEWS`) and
+  `OP_RESERVE_*`, fallible `mm_input` OOM reporting, mid-native
+  `park_poll` across regex/bytes/str kernels, and `wasm_wire_v6` fuzz
+  target.
+- **Young-segment and sealed-setup minor GC (`mm-core`):** seals
+  post-setup live segments so per-turn collections scan only newly
+  allocated young segments and dirty remembered-set cards, cutting
+  24 MiB setup-churn worst-step latency by 36.6× (`18.65 ms → 0.51 ms`
+  [M]).
+- **`SessionTemplate` CoW `Arc<CodeObj>` forking & `reset_to`:**
+  captures post-restore idle VMs with copy-on-write code reclamation and
+  cross-limit retargeting, promoting on first reuse so SDK session
+  replays cut allocator calls by 33% vs 0.0.4 [M].
+- **New `codemode-shell` and `codemode-ptc` presets &
+  `mm_wasm_guest_codemode_bundle.wasm`:** decoupled transitive stdlib
+  dependencies (`collections` no longer pulls `collections.abc`, `abc`
+  or `heapq`) and added the `codemode` + `host-bundle` guest packaged
+  inside `@micro-monty/wasm`.
+- **Agent ergonomics:** host-driven `asyncio.sleep`, sync-by-default JS
+  tool wrappers and `yieldTimeMs` in `@micro-monty/wasm`, JS-ism hints,
+  and multi-runtime entrypoints (`workerd`, `browser`, Node/Deno/Bun,
+  and runtime-agnostic `./core` + `./guest.wasm`).
+
+### Changed
+
+- **Engine architecture:** partitioned `struct Vm` into 8 inline
+  sub-structs; extracted 12 cold stdlib/math native modules and cold
+  exception rendering into `mm-natives` (`opt-level = "z"`); replaced
+  Python `host_defs` codegen with native `HostClass` and
+  `HostException`; replaced ad-hoc snapshot verification with a
+  declarative 44-tag `ObjSchema`; unified expression parsing onto the
+  Pratt path and reduced the Wasm stack to 256 KiB; compiled
+  `mm-wasm-guest` export bodies at `opt-level = "z"`.
+- **Compression & speed:** 2-context Huffman coding on `s1` INDEX and
+  packed shared string pool; single-loop generator folds; fast paths for
+  `floats`, `fmt`, `interp`, `held`, `json::move_text`
+  (`append_bytes_from`), `strmeth::ascii_map`, `bitmap_popcount`
+  (4-word native SWAR), `grow_interned`, and outer-loop
+  `step_slice_limit` bounds across chunked native loops.
+- **Empirical code-mode subset trim (breaking vs 0.0.4):** removed
+  `match`/`case` statements, `complex` numbers and `cmath`, 17 esoteric
+  `math`/`libm` functions and `bytes %`, `try*`/`ExceptionGroup` and
+  `async for`/async generators, unused `bytes`/`str` methods
+  (`swapcase`, `title`, `istitle`, `isnumeric`, `isprintable`,
+  `bytes.center`/`expandtabs`/`maketrans`/`removeprefix`, etc.),
+  `utf-32` codec, and `float.hex`/`fromhex`.
+
+### Fixed
+
+- Hardened sealed intern-table growth, ABI v6 wire/reserve/host/reset
+  edge cases, and Pratt parser stack bounds.
+- Updated yanked `pin-project-lite` (`0.2.17 → 0.2.19`) and vulnerable
+  `wasmtime` (`50.0.3 → 50.0.4`, RUSTSEC-2026-0646..0648) across all
+  three lockfiles (`cargo deny --all-features check` passes all three).
+- Fixed Linux cross-mount `ETXTBSY` races in `xtask/src/step_ir.rs`,
+  cross-host duplicate-recount jitter in `xtask/src/floors.rs` +
+  `xtask/src/wasm_ir.rs`, and the removed `complex` reference in
+  `conformance/codemode/real/idle_state.py`.
+
+### Measured at release [M]
+
+On the release commit (`f091974` + version bump, Rust 1.100.0, binaryen
+133, Linux x86_64):
+
+- **Shipped sizes (`cargo xtask size`) vs 0.0.4:** `hello.wasm`
+  2,073,141 B (−174,280), native `hello` 2,245,304 B (−169,344),
+  `mm_wasm_guest.wasm` 2,160,507 B (−185,748; 1,116,533 B gzip-9 /
+  959,701 B brotli-11), `mm_wasm_guest_bundle.wasm` 2,161,541 B
+  (−183,985), `mm_wasm_guest_codemode.wasm` 1,969,931 B (−171,755), and
+  new `mm_wasm_guest_codemode_bundle.wasm` 1,970,539 B (932,528 B
+  gzip-9 / 780,412 B brotli-11).
+- **Instruction counts vs 0.0.4 (zero Ir accept lines):** `wasm-ir`
+  0.8805× geomean (`startup` −30,829); `v8-ir` 0.8897× plain / 0.8898×
+  bundle geomean; `replay-ir` 0.9687× Ir without allocator, 0.9034×
+  median, 0.6673× allocator calls (0/159 regressions); `native-ir`
+  `floats` 0.4974×, `generators` 0.6407×, `fmt` 0.8188×, `held` 0.8553×,
+  `interp` 0.9304×, `startup` −14,920; `step-ir` 1,424/1,424 bounded
+  rows passing across glibc, musl and mimalloc; uncapped timed step
+  oracle 12/12 passing across glibc, musl malloc and musl mimalloc.
+- **Conformance & durability:** 510 of 568 CPython-scored Monty corpus
+  cases (`conformance/results/micro-monty.md`; the 40-case drop from
+  0.0.4's 550 is the intentional trim of `match`, `complex`, and unused
+  `math`/`bytes`/`str`/`codecs` features), 66 of 69 scored host cases,
+  495/495 own cases, 1,722/1,722 synthetic code-mode solutions,
+  2,841/2,841 recorded cells across 160 real sessions, 1,761/1,761
+  native durability runs (0 fuel moves), `idle_state` unchanged, and
+  `carry` (`v0.0.1 → 0.0.5`) 1,136/1,136 cells exact.
+
+### Known issues
+
+- Carries forward the standing 0.0.4 known issues below that apply to
+  the 0.0.5 subset (cross-target code-reclamation debt in images,
+  class-syntax `TypedDict` qualifiers, `__index__` deprecation warnings,
+  OOM retries inside exception formatting / plain `with` exit,
+  `strptime` Python fallback step bound, read-only `sys.modules`,
+  `type` reflection omissions, and the documented CPython differences in
+  `docs/user-guide.md`).
+- `fuzz/difffuzz`'s program generator still emits syntax and methods
+  trimmed in 0.0.5 (`match`, `ExceptionGroup`, `str.swapcase`,
+  `math.comb`, `float.fromhex`, etc.).
+
 ## 0.0.4 (2026-12-04)
 
 The fourth release, from `a29c5a2` and the commits of its landing

@@ -334,7 +334,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "micro-monty"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "mm-compile",
  "mm-core",
@@ -346,15 +346,15 @@ dependencies = [
 
 [[package]]
 name = "mm-compile"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "mm-core"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "mm-engine"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "mm-compile",
  "mm-core",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "mm-natives"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "mm-compile",
  "mm-core",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "mm-parse"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "mm-compile",
  "ruff_python_ast",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "mm-stdlib"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "mm-compile",
  "mm-engine",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "mm-wasm-abi"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "micro-monty",
 ]

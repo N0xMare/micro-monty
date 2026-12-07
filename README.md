@@ -17,13 +17,13 @@ as part of its conformance gate.
 
 ## Size, speed and specs
 
-Measured on `main` (`49067d0`, heading toward v0.0.5) [M]:
+Measured at v0.0.5 (`cargo xtask size`, Rust 1.100.0, binaryen 133) [M]:
 
 - **Shipped binary sizes (stripped, `opt-level`, `-Cpanic=immediate-abort`):**
-  - Native `hello`: **2,219,704 B** (`-194,672 B` vs v0.0.4).
-  - `hello.wasm` (`wasm32-unknown-unknown`): **2,065,047 B** (`-182,374 B` vs v0.0.4).
-  - Default Wasm guest `mm_wasm_guest.wasm`: **2,152,669 B** raw (**1,113,453 B** gzip-9 / **957,670 B** brotli-11).
-  - Code-mode bundle Wasm guest `mm_wasm_guest_codemode_bundle.wasm`: **1,962,676 B** raw (**929,431 B** gzip-9 / **777,638 B** brotli-11); minimal `nostdlib` guest **1,706,998 B** raw (**612,886 B** brotli-11).
+  - Native `hello`: **2,245,304 B** (`-169,344 B` vs v0.0.4).
+  - `hello.wasm` (`wasm32-unknown-unknown`): **2,073,141 B** (`-174,280 B` vs v0.0.4).
+  - Default Wasm guest `mm_wasm_guest.wasm`: **2,160,507 B** raw (**1,116,533 B** gzip-9 / **959,701 B** brotli-11; `-185,748 B` raw vs v0.0.4).
+  - Code-mode bundle Wasm guest `mm_wasm_guest_codemode_bundle.wasm`: **1,970,539 B** raw (**932,528 B** gzip-9 / **780,412 B** brotli-11); code-mode guest `mm_wasm_guest_codemode.wasm`: **1,969,931 B** raw (`-171,755 B` vs v0.0.4).
 - **Speed vs CPython 3.14.7 (`bench/`, Core Ultra 7 265K, pinned):** **12 of 17**
   benchmarks beat CPython 3.14.7 on wall-clock median (`startup` 6.94× at 0.81 ms,
   `aio` 3.07×, `loop` 2.92×, `json` 1.98×, `floats` 1.83×, `closure` 1.76×,
@@ -78,7 +78,7 @@ From crates.io, as a library (`cargo add micro-monty`):
 
 ```toml
 [dependencies]
-micro-monty = "0.0.4"
+micro-monty = "0.0.5"
 ```
 
 The [user guide](docs/user-guide.md) is the crate's documentation: embedding,

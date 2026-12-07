@@ -29,8 +29,12 @@ name: Release
 # - The `@micro-monty/wasm` npm tarball (`micro-monty-wasm-<version>.tgz`),
 #   packaging `hosts/js`'s compiled `dist/` with the shipped
 #   `mm_wasm_guest_codemode_bundle` guest from the `wasm` job, verified by
-#   `npm test`, `npm pack --dry-run` and `hosts/js/scripts/verify-tarball.mjs`
-#   (no `npm publish` while `hosts/js/package.json` is `"private": true`).
+#   `npm test`, `npm pack --dry-run` and `hosts/js/scripts/verify-tarball.mjs`.
+#   On `v*` tags (never on manual dry runs) once the repo variable
+#   `NPM_AUTO_PUBLISH` is `true`, `publish-npm` publishes that exact verified
+#   tarball to npmjs.com with `--provenance --access public` once all native,
+#   wasm and npm jobs pass (via zero-token GitHub OIDC Trusted Publishing, or
+#   `NPM_TOKEN` if set).
 # - SHA256SUMS, and release notes listing each binary's snapshot build_id
 #   (`mm version`, `mm-cell-worker --version`, the wasip1 round trip).
 on:
@@ -244,7 +248,6 @@ jobs:
           npm run build
           MM_GUEST=default MM_GUEST_OLD=codemode npm test
           MM_GUEST=bundle MM_GUEST_OLD=codemode-bundle npm test
-      # No `npm publish` while hosts/js/package.json keeps `"private": true`.
       - name: Pack and verify tarball
         working-directory: hosts/js
         run: |
@@ -323,3 +326,37 @@ jobs:
           gh release create "$REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "micro-monty $REF_NAME" --notes-file notes.md
+
+  publish-npm:
+    name: Publish @micro-monty/wasm to npm
+    needs: [native, wasm, npm]
+    if: github.ref_type == 'tag' && vars.NPM_AUTO_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm
+          path: out-npm
+      - name: Publish verified tarball to npmjs.com
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="${REF_NAME#v}"
+          tarball="out-npm/micro-monty-wasm-${version}.tgz"
+          test -f "$tarball"
+          if [ -n "$NPM_TOKEN" ]; then
+            cfg=$(mktemp)
+            trap 'rm -f "$cfg"' EXIT
+            chmod 600 "$cfg"
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$cfg"
+            npm --userconfig "$cfg" publish --provenance --access public "$tarball"
+          else
+            npm publish --provenance --access public "$tarball"
+          fi
