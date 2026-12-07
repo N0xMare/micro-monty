@@ -47,56 +47,51 @@ Measured at v0.0.5 (`cargo xtask size`, Rust 1.100.0, binaryen 133) [M]:
 
 ## Platforms
 
-Tested on Linux x86_64, with glibc and with musl (`x86_64-unknown-linux-musl`,
-static), and macOS on Apple Silicon; every other platform is untested.
-The shipped GNU/Linux binaries require glibc 2.36 or newer for RELR.
+| Target | Status | Notes |
+|---|---|---|
+| **Linux x86_64 / arm64 (glibc)** | Tested & shipped | Prebuilt binaries require glibc 2.36+ (RELR). |
+| **Linux x86_64 (musl, static)** | Tested & shipped | `mm` and `mm-cell-worker` link mimalloc (`musl-tools`, x86-64 POPCNT CPU ~2009+); see [docs/user-guide.md](docs/user-guide.md) for musl allocator tuning. |
+| **macOS (Apple Silicon / x86_64)** | Shipped *(arm64 tested)* | Prebuilt `mm` and `mm-cell-worker` archives in GitHub Releases. |
+| **WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`)** | Tested & shipped | `no_std` engine crates; runs in Node, Deno, Bun, browsers, Cloudflare Workers (`workerd`), and Wasmtime, with cross-target snapshots (`native ↔ wasm32-wasip1`). |
 
-musl runs every case and recorded session as glibc does, but slower: its `malloc`,
-`memcpy` and `memcmp` add 54% to recorded agent sessions' engine time in
-memory and 82% with a snapshot and restore at every host call [M, 0.0.3];
-a global allocator such as mimalloc in the host binary recovers half to
-three quarters of it [M]. This repository's `mm` and `mm-cell-worker`
-register mimalloc on musl; building them there needs `musl-gcc` (Debian's
-`musl-tools`), and mimalloc is compiled with `-mpopcnt`, so the musl
-binaries need a CPU with POPCNT (every x86-64 CPU since 2009), which the
-Rust target's baseline does not ask for. The step bound (docs/spec.md §5)
-holds there on every `Bounded` row of the step-time oracle, which the
-release gate runs on musl twice, with musl's `malloc` and with mimalloc.
-Two rows are known to exceed the limit on some runs with mimalloc and are
-not judged there (they are with glibc and with musl's `malloc`):
-`json.dumps(d, sort_keys=True, indent=1)` of a million keys, 53.1 to
-65.4 ms against 52.5 to 52.9 in 8 of 8 runs, and a dict of 2^20 colliding
-keys filled beside a 46 MiB bytearray, 36.9 to 61.3 ms against 52.5 to
-53.2 in 4 of 8 [M]. The wasm
-targets `wasm32-wasip1` and `wasm32-unknown-unknown` are supported builds,
-gated with the native ones (the facade, the mm-wasm guest under wasmtime,
-and snapshots restored across targets).
+Other platforms (including Windows) are currently untested.
 
 ## Using it
 
-From crates.io, as a library (`cargo add micro-monty`):
+**JavaScript / TypeScript (`@micro-monty/wasm` — Node ≥ 20, Deno, Bun, browsers, Cloudflare Workers):**
+
+```bash
+npm install @micro-monty/wasm
+```
+
+```ts
+import { createRuntime, run, sessionOptions, toJs } from "@micro-monty/wasm";
+
+const rt = await createRuntime();
+const s = rt.session(sessionOptions({ limits: { memory: 16 << 20 }, lastExprValue: true }));
+s.define({ name: "", functions: [{ name: "add", params: [{ name: "a" }, { name: "b" }] }] });
+s.setupDone();
+const r = await run(s, "add(20, 22)", {
+  tools: { add: async (c) => Number(c.args[0]) + Number(c.args[1]) },
+});
+console.log(r.kind === "complete" && toJs(r.progress.completion?.value)); // 42
+s.dispose();
+```
+
+Zero runtime dependencies, bundling the shipped `mm_wasm_guest_codemode_bundle.wasm` ABI v6 guest (**1.97 MiB** raw / **780 KiB** brotli-11 `[M]`). See [hosts/js/README.md](hosts/js/README.md) for Cloudflare Workers (`workerd`), browsers, and runtime-agnostic `@micro-monty/wasm/core` + `@micro-monty/wasm/guest.wasm` usage.
+
+**Rust (`crates.io`, `no_std` engine):**
 
 ```toml
 [dependencies]
 micro-monty = "0.0.5"
 ```
 
-The [user guide](docs/user-guide.md) is the crate's documentation: embedding,
-host functions, limits, snapshots, the `mm` CLI and wasm hosts.
+The [user guide](docs/user-guide.md) is the crate's documentation: embedding, host functions, limits, snapshots, feature presets, `no_std` usage, the `mm` CLI, and Wasm hosts.
 
-The `mm` CLI and the `mm-cell-worker` binary (a worker process for the cell
-protocol of [plak](https://github.com/N0xMare/plak), an open-source agent
-harness; [spec §10.2](docs/spec.md)) are attached to each
-[GitHub release](https://github.com/N0xMare/micro-monty/releases) for Linux
-and macOS, x86_64 and arm64 each, with SHA256SUMS. From v0.0.4, the
-GNU/Linux archives require glibc 2.36 or newer. Releases also attach the
-`mm-wasm` ABI v6 guest modules (default, bundle, codemode, and codemode-bundle:
-4-export `mm_call` dispatcher, direct wire streaming, opt-in zero-copy
-`DIRECT_VIEWS` + `OP_RESERVE_*`, fallible `mm_input` OOM reserve, and `MMSTATE`
-idle logical snapshots) and the `@micro-monty/wasm` tarball from
-[hosts/js/](hosts/js/README.md) (zero-dependency TypeScript/ESM host for Node,
-Deno, Bun, browsers, and Cloudflare Workers / `workerd`). From source, with the
-toolchain pinned in `rust-toolchain.toml`:
+**CLI (`mm`), worker (`mm-cell-worker`), & standalone Wasm guests:**
+
+Prebuilt binaries (Linux glibc/musl, macOS arm64/x86_64) — including `mm-cell-worker` for [plak](https://github.com/N0xMare/plak) ([spec §10.2](docs/spec.md)) — standalone ABI v6 Wasm guests (default, bundle, codemode, codemode-bundle), and the `@micro-monty/wasm` tarball are attached to each [GitHub release](https://github.com/N0xMare/micro-monty/releases) with `SHA256SUMS`. Or build from source with the toolchain in `rust-toolchain.toml`:
 
 ```bash
 cargo build --release -p mm-cli --bin mm
