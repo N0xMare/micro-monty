@@ -209,13 +209,19 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         );
     }
     let stale = floors::stale(&root, "wasm-ir", &base_sha, tag, write, &keys)?;
+    let mut stale_side = Vec::with_capacity(stale.len());
     for (s, _) in &stale {
-        sides.push(Side {
-            label: format!("floor-{}", short(s)),
-            target: "floor",
-            name: format!("{} (a floor's build)", short(s)),
-            sha: Some(s.clone()),
-        });
+        if *s == base_sha {
+            stale_side.push(1);
+        } else {
+            stale_side.push(sides.len());
+            sides.push(Side {
+                label: format!("floor-{}", short(s)),
+                target: "floor",
+                name: format!("{} (a floor's build)", short(s)),
+                sha: Some(s.clone()),
+            });
+        }
     }
     for side in &sides {
         println!("wasm-ir: {:<6} = {}", side.label, side.name);
@@ -226,7 +232,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         c.iter().map(|(k, v)| (k.clone(), v.total())).collect()
     };
     let totals: Vec<BTreeMap<String, u64>> = counts.iter().map(total).collect();
-    let recounted = floors::recounted(&stale, &totals[2..]);
+    let stale_totals: Vec<BTreeMap<String, u64>> =
+        stale_side.iter().map(|&idx| totals[idx].clone()).collect();
+    let recounted = floors::recounted(&stale, &stale_totals);
     let head_build = match sides[0].sha.as_deref() {
         Some(s) => floors::build_id(&root, Some(s))?,
         None => floors::build_id(&root, None)?,

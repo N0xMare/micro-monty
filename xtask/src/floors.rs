@@ -283,7 +283,11 @@ pub(crate) fn stale(
     };
     let mut out = Vec::new();
     for (build, names) in wanted {
-        let Some((_, sha)) = line.iter().find(|(b, _)| b == build) else {
+        // Prefer the oldest commit on the line with this build (e.g., the tag
+        // itself rather than a later floor-seed commit that changed no build
+        // input), so pre-tag checks reuse the tag's own count instead of
+        // recounting an identical artifact under a second path.
+        let Some((_, sha)) = line.iter().rfind(|(b, _)| b == build) else {
             return Err(format!(
                 "{gate}: the floors of {} are stale (another counting method, tool, host or \
                  program source) and no commit since {since} has their build {build}, so they \
@@ -1630,7 +1634,7 @@ mod tests {
         .unwrap();
         commit(&dir, "floors");
         let keys = keys(&["fib"], "k");
-        // Found in both modes, as a commit with that build (the newest).
+        // Found in both modes, as a commit with that build (the oldest).
         let head = git(&dir, &["rev-parse", "HEAD"]).unwrap();
         for (base, tag_base) in [(&tag, true), (&head, false)] {
             let found = stale(&dir, "native-ir", base, tag_base, false, &keys).unwrap();

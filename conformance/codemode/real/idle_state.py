@@ -58,7 +58,7 @@ MARK = '\x1eIDLE '
 
 PROBE = '''
 def __mm_idle_probe(skip):
-    plain = (type(None), bool, int, float, complex, str, bytes, bytearray, range, slice)
+    plain = (type(None), bool, int, float, str, bytes, bytearray, range, slice)
     out = {}
     g = globals()
     for name in list(g):
