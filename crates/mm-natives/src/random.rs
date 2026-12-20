@@ -57,11 +57,17 @@ impl Mt {
         self.index = N;
     }
 
-    fn init_by_array(&mut self, key: &[u32]) {
+    fn init_by_array(&mut self, key: &[u32], vm: &Vm) {
         self.init_genrand(19_650_218);
         let (mut i, mut j) = (1usize, 0usize);
         let len = key.len().max(1);
-        for _ in 0..N.max(len) {
+        // _mt_seed is atomic: latch requests during a long mix and
+        // finish the bounded key before publishing the state. Neither a
+        // park nor a fuel boundary may expose a partially seeded MT.
+        for k in 0..N.max(len) {
+            if k & 0x3fff == 0x3fff {
+                let _ = vm.poll_park();
+            }
             let p = self.mt[i - 1];
             self.mt[i] = (self.mt[i] ^ (p ^ (p >> 30)).wrapping_mul(1_664_525))
                 .wrapping_add(key.get(j).copied().unwrap_or(0))
@@ -137,7 +143,7 @@ impl Mt {
 
 /// Runs `f` on the state in `st` (a `bytes` of the right size), writing
 /// it back afterwards.
-fn with_state<R>(vm: &mut Vm, st: Value, f: impl FnOnce(&mut Mt) -> R) -> Result<R, Raised> {
+fn with_state<R>(vm: &mut Vm, st: Value, f: impl FnOnce(&mut Mt, &Vm) -> R) -> Result<R, Raised> {
     let b = if Vm::is_bytes(st) {
         vm.vslot(st, 0).as_byte_ref()
     } else {
@@ -149,7 +155,7 @@ fn with_state<R>(vm: &mut Vm, st: Value, f: impl FnOnce(&mut Mt) -> R) -> Result
     let Some(mut mt) = vm.heap.bytes(b).ok().and_then(Mt::load) else {
         return Err(vm.err(T::TypeError, "random: bad generator state"));
     };
-    let r = f(&mut mt);
+    let r = f(&mut mt, vm);
     if let Ok(data) = vm.heap.bytes_mut(b) {
         mt.store(data);
     }
@@ -175,8 +181,15 @@ pub(crate) fn mt_seed(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if !Vm::is_bytes(key_v) {
         return Err(vm.err(T::TypeError, "random: the key must be bytes"));
     }
+    let count = vm.bytes_data(key_v).len().div_ceil(4).max(1);
+    let _scratch = vm.hx(vm.heap.reserve_scratch(count * 4))?;
+    let mut key = Vec::new();
+    if key.try_reserve_exact(count).is_err() {
+        return Err(vm.err(T::MemoryError, ""));
+    }
+    // Decoding costs the full input, even for a padded zero key.
+    vm.burn(count as u64 / 16);
     let data = vm.bytes_data(key_v);
-    let mut key: Vec<u32> = Vec::with_capacity(data.len() / 4 + 1);
     // Whole words as fixed-size reads, the tail apart: a slice copy of a
     // run-time length is a `memcpy` call per word.
     let (words, tail) = data.as_chunks::<4>();
@@ -192,14 +205,17 @@ pub(crate) fn mt_seed(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if key.is_empty() {
         key.push(0);
     }
-    vm.burn(key.len() as u64 / 16);
-    with_state(vm, vm.arg_o(&a, 0), |mt| mt.init_by_array(&key))?;
+    vm.burn(key.len().saturating_sub(N) as u64 / 8);
+    with_state(vm, vm.arg_o(&a, 0), |mt, vm| mt.init_by_array(&key, vm))?;
+    if vm.park_requested() {
+        vm.force_check();
+    }
     Ok(Value::NONE)
 }
 
 /// `_mt_random(state)`: a float in [0, 1) (`genrand_res53`).
 pub(crate) fn mt_random(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let x = with_state(vm, vm.arg_o(&a, 0), Mt::random)?;
+    let x = with_state(vm, vm.arg_o(&a, 0), |mt, _| mt.random())?;
     Ok(Value::float(x))
 }
 
@@ -211,7 +227,7 @@ pub(crate) fn mt_bits(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return Err(vm.err(T::ValueError, "Cannot convert negative int"));
     };
     if k <= 64 {
-        let x = with_state(vm, vm.arg_o(&a, 0), |mt| mt.bits64(k as u32))?;
+        let x = with_state(vm, vm.arg_o(&a, 0), |mt, _| mt.bits64(k as u32))?;
         return vm.int_from_i128(i128::from(x));
     }
     let words = (k - 1) / 32 + 1;
@@ -222,7 +238,7 @@ pub(crate) fn mt_bits(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return Err(vm.err(T::MemoryError, ""));
     }
     vm.burn(words / 8);
-    let out = with_state(vm, vm.arg_o(&a, 0), |mt| {
+    let out = with_state(vm, vm.arg_o(&a, 0), |mt, _| {
         let mut out = Vec::with_capacity(nbytes);
         let mut left = k;
         while left > 0 {
@@ -249,7 +265,7 @@ pub(crate) fn mt_below(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return vm.new_int(0);
     }
     let k = 64 - n.leading_zeros();
-    let r = with_state(vm, vm.arg_o(&a, 0), |mt| {
+    let r = with_state(vm, vm.arg_o(&a, 0), |mt, _| {
         loop {
             let r = mt.bits64(k);
             if r < n {
@@ -262,7 +278,7 @@ pub(crate) fn mt_below(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 
 /// `_mt_getstate(state)`: the 624 words and the index, as a tuple.
 pub(crate) fn mt_getstate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    let (words, index) = with_state(vm, vm.arg_o(&a, 0), |mt| (mt.mt, mt.index))?;
+    let (words, index) = with_state(vm, vm.arg_o(&a, 0), |mt, _| (mt.mt, mt.index))?;
     let mut items = Vec::with_capacity(N + 1);
     for w in words {
         items.push(vm.new_int(i64::from(w))?);
@@ -287,7 +303,7 @@ pub(crate) fn mt_setstate(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         };
         *d = x as u32;
     }
-    with_state(vm, vm.arg_o(&a, 0), |mt| {
+    with_state(vm, vm.arg_o(&a, 0), |mt, _| {
         mt.mt.copy_from_slice(&vals[..N]);
         mt.index = (vals[N] as usize).min(N);
     })?;

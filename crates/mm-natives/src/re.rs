@@ -49,12 +49,8 @@ const FOLD_EVERY: u32 = 64;
 /// Steps per fuel unit.
 const STEPS_PER_FUEL: u64 = 32;
 
-/// Backtrack-stack words a call may push without a charge.
-const STACK_FREE: usize = 1 << 16;
-
-/// Bytes charged per backtrack-stack word: the word, and its saved word
-/// and bytes when the call ends a slice.
-const STACK_WORD_COST: u64 = 12;
+/// REP_UNTIL can push an alternative and two undo records in one step.
+const STACK_STEP: usize = 9;
 
 /// Span words of matches a call collects before it ends its slice.
 const FOUND_WORDS: usize = 1 << 16;
@@ -122,6 +118,8 @@ mod bt {
     pub const BARRIER: u32 = 5;
     /// `[r, count, pos, body, max]`: a lazy repeat's next iteration.
     pub const LAZY: u32 = 6;
+    /// `[capture_pos]`: a suspended GROUPREF, only at the top.
+    pub const GROUPREF: u32 = 7;
 }
 
 const ATOMIC_KIND: u32 = 4;
@@ -129,6 +127,7 @@ const ATOMIC_KIND: u32 = 4;
 /// Words of a frame with tag `t`, the tag included.
 fn frame_len(t: u32) -> usize {
     match t {
+        bt::GROUPREF => 2,
         bt::ALT | bt::UNDO => 3,
         bt::BARRIER => 4,
         bt::REPG | bt::REPL | bt::LAZY => 6,
@@ -346,13 +345,26 @@ struct Run {
     seen: Vec<bool>,
 }
 
-/// One match: `lastindex` and the group spans as byte offsets.
-struct Found {
-    lastindex: u32,
-    spans: Vec<u32>,
-}
-
 impl Run {
+    /// Reserve the next stack window before pushing. Even the last
+    /// instruction in the window has room for all its records.
+    fn grow_stack(
+        &mut self,
+        heap: &Heap,
+        charge: &mut Scratch,
+        len: usize,
+    ) -> Result<(), mm_core::Error> {
+        let room = (charge.bytes() as u64).saturating_add(heap.available_bytes()) / 4;
+        let words = len
+            .saturating_mul(2)
+            .max(64)
+            .min(usize::try_from(room).unwrap_or(usize::MAX))
+            .max(len + STACK_STEP);
+        reserve(heap, charge, &mut self.stack, words)?;
+        self.check_at = words - STACK_STEP + 1;
+        Ok(())
+    }
+
     fn lastindex_slot(&self) -> usize {
         2 * self.ngroups
     }
@@ -608,16 +620,20 @@ impl Run {
             }};
         }
         let w = |i: usize| code.get(i).copied().ok_or(Stop::Bad);
+        let mut pause = |steps: u64| {
+            if steps >= budget {
+                return true;
+            }
+            if steps < *next_poll {
+                return false;
+            }
+            *next_poll = steps.saturating_add(1 << 14);
+            vm.poll_park()
+        };
         loop {
             *steps += 1;
-            if *steps >= budget {
+            if pause(*steps) {
                 return Ok(None);
-            }
-            if *steps >= *next_poll {
-                *next_poll = steps.saturating_add(1 << 14);
-                if vm.poll_park() {
-                    return Ok(None);
-                }
             }
             if self.stack.len() >= self.check_at {
                 return Err(Stop::Memory);
@@ -837,7 +853,14 @@ impl Run {
                         fail!();
                     }
                     let mut p = self.pos;
-                    let mut q = a as usize;
+                    // Case folding can change UTF-8 width, so save both
+                    // cursors. Backtracking restores pos from a choice point.
+                    let mut q = if self.stack.last() == Some(&bt::GROUPREF) {
+                        self.stack.pop();
+                        self.stack.pop().ok_or(Stop::Bad)? as usize
+                    } else {
+                        a as usize
+                    };
                     let mut ok = true;
                     let full = Subj {
                         b: s.b,
@@ -845,6 +868,11 @@ impl Run {
                         end: s.b.len(),
                     };
                     while q < b as usize {
+                        if pause(*steps) {
+                            self.pos = p;
+                            self.push(&[q as u32, bt::GROUPREF]);
+                            return Ok(None);
+                        }
                         *steps += 1;
                         let (Some((x, q2)), Some((y, p2))) = (full.next(q), s.next(p)) else {
                             ok = false;
@@ -903,7 +931,7 @@ impl Run {
     /// pcs on instructions, positions on char boundaries of `b`, group
     /// registers holding positions, whole frames. A guest can pass `_exec`
     /// any saved state.
-    fn fits(&self, starts: &[u64], b: &[u8], text: bool) -> bool {
+    fn fits(&self, code: &[u32], starts: &[u64], b: &[u8], text: bool) -> bool {
         let at = |p: u32| {
             let p = p as usize;
             p == b.len() || b.get(p).is_some_and(|&x| !text || x & 0xC0 != 0x80)
@@ -929,6 +957,12 @@ impl Run {
                 return false;
             };
             let ok = match (tag, self.stack.get(base..i - 1).unwrap_or(&[])) {
+                (bt::GROUPREF, &[q]) => {
+                    i == self.stack.len()
+                        && self.active
+                        && code.get(self.pc) == Some(&op::GROUPREF)
+                        && at(q)
+                }
                 (bt::ALT, &[to, pos]) => pc(to) && at(pos),
                 (bt::UNDO, &[slot, old]) => reg(slot, old),
                 (bt::REPG, &[next, _, _, pos, _]) => pc(next) && at(pos),
@@ -946,8 +980,8 @@ impl Run {
     }
 
     /// Saves the run as words.
-    fn save(&self) -> Vec<u32> {
-        let mut out = vec![
+    fn save(&self, out: &mut Vec<u32>) {
+        out.extend_from_slice(&[
             self.search as u32,
             u32::from(self.must_advance),
             self.start as u32,
@@ -957,10 +991,9 @@ impl Run {
             self.limit,
             self.regs.len() as u32,
             self.last_end as u32,
-        ];
+        ]);
         out.extend_from_slice(&self.regs);
         out.extend_from_slice(&self.stack);
-        out
     }
 }
 
@@ -1102,12 +1135,30 @@ fn width(code: &[u32], pc: usize) -> Option<usize> {
 /// instruction. `_exec` and `_match` take whatever `bytes` a guest passes
 /// them, so a program is checked before it runs; the matcher then never
 /// meets a bad register or a set it does not charge for.
-fn check_program(code: &[u32]) -> Option<Vec<u64>> {
-    let w = |i: usize| code.get(i).copied();
-    let (ngroups, nrep) = (w(1)? as usize, w(2)? as usize);
-    if w(0)? != MAGIC || ngroups == 0 || w(3)? > 1 {
-        return None;
+fn check_program(code: &[u32]) -> Result<(Vec<u64>, usize), T> {
+    let [MAGIC, groups, repeats, 0..=1, _, ..] = *code else {
+        return Err(T::SystemError);
+    };
+    // Each capture beyond group zero needs two SAVE instructions,
+    // each repeat an INIT and UNTIL. A tiny program cannot claim a
+    // large register file. Check in u32 even on a 64-bit host.
+    let captures = groups.checked_sub(1).ok_or(T::SystemError)?;
+    let nregs = groups
+        .checked_add(repeats)
+        .and_then(|n| n.checked_mul(2))
+        .and_then(|n| n.checked_add(1))
+        .filter(|&n| n <= 1 << 20)
+        .ok_or(T::MemoryError)?;
+    if (4 * captures + 9 * repeats) as usize > code.len() - HDR - 1 {
+        return Err(T::MemoryError);
     }
+    let starts =
+        check_instructions(code, groups as usize, repeats as usize).ok_or(T::SystemError)?;
+    Ok((starts, nregs as usize))
+}
+
+fn check_instructions(code: &[u32], ngroups: usize, nrep: usize) -> Option<Vec<u64>> {
+    let w = |i: usize| code.get(i).copied();
     // Instruction starts, and the words jumps go to.
     let mut starts = vec![0u64; code.len().div_ceil(64)];
     let mut targets = starts.clone();
@@ -1155,7 +1206,7 @@ fn check_program(code: &[u32]) -> Option<Vec<u64>> {
             op::SAVE if (w(pc + 1)? as usize) < 2 * ngroups => 2,
             op::REP1 => {
                 // The item follows; `next` is the word after it.
-                let after = width(code, pc + 5).map(|n| pc + 5 + n);
+                let after = width(code, pc + 5).and_then(|n| (pc + 5).checked_add(n));
                 if w(pc + 1)? > 2 || after != Some(w(pc + 4)? as usize) {
                     return None;
                 }
@@ -1307,12 +1358,34 @@ impl Chars<'_> {
     }
 }
 
+/// Grow one of a slice's buffers under a shared reservation. The charge
+/// lives at least as long as all buffers it covers, including across the
+/// arena allocations that turn the matches into Python objects.
+fn reserve<X>(
+    heap: &Heap,
+    charge: &mut Scratch,
+    buf: &mut Vec<X>,
+    capacity: usize,
+) -> Result<(), mm_core::Error> {
+    if capacity > buf.capacity() {
+        let bytes = (capacity - buf.capacity())
+            .checked_mul(size_of::<X>())
+            .and_then(|extra| charge.bytes().checked_add(extra))
+            .ok_or(mm_core::Error::OutOfMemory)?;
+        charge.resize(heap, bytes)?;
+        buf.try_reserve_exact(capacity - buf.len())
+            .map_err(|_| mm_core::Error::OutOfMemory)?;
+    }
+    Ok(())
+}
+
 /// What one slice of a program found.
 struct Slice {
     /// Each match's `lastindex` (-1 for none) and spans as char offsets
     /// (-1 when unset), for output kind 0.
-    out: Vec<Vec<i64>>,
-    found: Vec<Found>,
+    out: Vec<i64>,
+    /// Flat rows of byte spans followed by lastindex, as in Run::regs.
+    found: Vec<u32>,
     /// Segments between matches (output kind 2), as byte offsets.
     segs: Vec<(usize, usize)>,
     /// The run's state when the slice ran out before it finished.
@@ -1321,6 +1394,7 @@ struct Slice {
     hint: (usize, usize),
     /// Groups, with group 0.
     ngroups: usize,
+    charge: Scratch,
 }
 
 /// [`exec_slice`], its inputs admitted first. Decoding the program and the
@@ -1399,13 +1473,9 @@ fn exec_slice(
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    let starts = (code.len() > HDR).then(|| check_program(&code)).flatten();
-    let Some(starts) = starts else {
-        return Err(vm.err(T::SystemError, "re: corrupt program"));
-    };
+    let (starts, nregs) =
+        check_program(&code).map_err(|kind| vm.err(kind, "re: corrupt program"))?;
     let ngroups = code[1] as usize;
-    let nrep = code[2] as usize;
-    let nregs = 2 * ngroups + 1 + 2 * nrep;
     let saved_words: Option<Vec<u32>> = if Vm::is_bytes(saved) {
         Some(
             vm.bytes_data(saved)
@@ -1423,7 +1493,7 @@ fn exec_slice(
     } else {
         vm.bytes_data(subj_v).len()
     };
-    if blen >= (u32::MAX - 1) as usize || nregs > 1 << 20 {
+    if blen >= (u32::MAX - 1) as usize {
         return Err(vm.err(T::OverflowError, "re: the string is too long"));
     }
     let ascii = !text || vm.str_ascii(subj_v);
@@ -1439,6 +1509,12 @@ fn exec_slice(
     } else {
         (pos_c, endpos_c.max(pos_c))
     };
+    let mut outputs = vm.hx(vm.heap.reserve_scratch(0))?;
+    let mut registers = vm.hx(vm.heap.reserve_scratch(0))?;
+    let mut regs = Vec::new();
+    vm.hx(reserve(&vm.heap, &mut registers, &mut regs, nregs))?;
+    regs.resize(nregs, NONE);
+    let mut charge = vm.hx(vm.heap.reserve_scratch(0))?;
     let (out, found, segs, stop, saved, hint) = {
         let subj = if text {
             vm.str_bytes(subj_v)
@@ -1471,9 +1547,8 @@ fn exec_slice(
             active: false,
             pc: HDR,
             pos: start,
-            regs: vec![NONE; nregs],
-            // Room for a few frames: most attempts never reallocate.
-            stack: Vec::with_capacity(64),
+            regs,
+            stack: Vec::new(),
             check_at: 0,
             ngroups,
             last_end: 0,
@@ -1484,30 +1559,34 @@ fn exec_slice(
             if sw.len() < 9 || sw[7] as usize != nregs || sw.len() < 9 + nregs {
                 return Err(vm.err(T::SystemError, "re: corrupt saved state"));
             }
-            run.last_end = (sw[8] as usize).min(subj.len());
-            run.search = (sw[0] as usize).min(subj.len());
+            if [sw[8], sw[0], sw[2], sw[5]]
+                .iter()
+                .any(|&p| p as usize > subj.len())
+            {
+                return Err(vm.err(T::OverflowError, "re: saved position out of range"));
+            }
+            run.last_end = sw[8] as usize;
+            run.search = sw[0] as usize;
             run.must_advance = sw[1] != 0;
-            run.start = (sw[2] as usize).min(subj.len());
+            run.start = sw[2] as usize;
             run.active = sw[3] != 0;
             run.pc = sw[4] as usize;
-            run.pos = (sw[5] as usize).min(subj.len());
+            run.pos = sw[5] as usize;
             run.limit = sw[6];
             run.regs.copy_from_slice(&sw[9..9 + nregs]);
-            run.stack.extend_from_slice(&sw[9 + nregs..]);
-            if !run.fits(&starts, subj, text) {
+            let stack = &sw[9 + nregs..];
+            if run.grow_stack(&vm.heap, &mut charge, stack.len()).is_err() {
+                return Err(vm.err(T::MemoryError, ""));
+            }
+            run.stack.extend_from_slice(stack);
+            if !run.fits(&code, &starts, subj, text) {
                 return Err(vm.err(T::SystemError, "re: corrupt saved state"));
             }
-        }
-        run.check_at = (run.stack.len() * 2).max(STACK_FREE);
-        // The stack past `STACK_FREE` words is charged three times: itself,
-        // and at a slice its saved words and their bytes.
-        let Ok(mut charge) = vm.heap.reserve_scratch(0) else {
+        } else if run.grow_stack(&vm.heap, &mut charge, 0).is_err() {
             return Err(vm.err(T::MemoryError, ""));
-        };
-        if run.check_at > STACK_FREE {
-            run.check_at = stack_charge(&mut charge, &vm.heap, run.check_at, run.stack.len());
         }
-        let mut found: Vec<Found> = Vec::new();
+        let mut found = Vec::new();
+        let stride = 2 * ngroups + 1;
         // Matches wait here, outside the arena, until the call returns:
         // past `FOUND_WORDS` the call ends its slice, so they move to the
         // arena's result list before more are found.
@@ -1556,15 +1635,33 @@ fn exec_slice(
                 {
                     // The skip is byte work: one step per 2 bytes, so
                     // one fuel unit per 64 (docs/spec.md §5).
-                    let p = find_char(&s, at, l);
-                    steps += (p.unwrap_or(s.end).saturating_sub(at) / 2) as u64;
-                    match p {
-                        Some(p) => at = p,
-                        None => break Stop::Done,
+                    let base_steps = steps;
+                    let from = at;
+                    loop {
+                        // End each window on a character boundary, so a
+                        // multi-byte literal never straddles two windows.
+                        let window = (budget.saturating_sub(steps).min(1 << 14) as usize) * 2;
+                        let mut until = (at + window).min(s.end);
+                        while s.text && until < s.end && s.b[until] & 0xc0 == 0x80 {
+                            until += 1;
+                        }
+                        let hit = find_char(&s, at, until, l);
+                        let next = hit.unwrap_or(until);
+                        steps = base_steps + ((next - from) / 2) as u64;
+                        if next != at {
+                            run.must_advance = false;
+                            run.search = next;
+                            at = next;
+                        }
+                        if hit.is_some() || at == s.end || steps >= budget || vm.poll_park() {
+                            break;
+                        }
                     }
-                    if at != run.search {
-                        run.must_advance = false;
-                        run.search = at;
+                    if at == s.end {
+                        break Stop::Done;
+                    }
+                    if steps >= budget || vm.park_requested() {
+                        break Stop::Sliced;
                     }
                 } else if run.mode == 1 && !firsts.is_empty() {
                     // `weight` steps a char, up to the slice's budget.
@@ -1607,15 +1704,23 @@ fn exec_slice(
                 Ok(None) => break Stop::Sliced,
                 Ok(Some(true)) => {
                     run.active = false;
-                    let li = run.regs[run.lastindex_slot()];
-                    found.push(Found {
-                        lastindex: li,
-                        spans: run.regs[..2 * ngroups].to_vec(),
-                    });
+                    if found.len() + stride > found.capacity() {
+                        let cap = (2 * found.capacity()).max(found.len() + stride);
+                        if reserve(&vm.heap, &mut outputs, &mut found, cap).is_err() {
+                            break Stop::Memory;
+                        }
+                    }
+                    found.extend_from_slice(&run.regs[..stride]);
                     found_words += 2 * ngroups + 8;
                     run.limit = run.limit.saturating_sub(1);
                     let (st0, en0) = (run.regs[0] as usize, run.regs[1] as usize);
                     if out_kind == 2 {
+                        if segs.len() == segs.capacity() {
+                            let cap = (2 * segs.len()).max(4);
+                            if reserve(&vm.heap, &mut outputs, &mut segs, cap).is_err() {
+                                break Stop::Memory;
+                            }
+                        }
                         segs.push((run.last_end, st0));
                         run.last_end = en0;
                     }
@@ -1644,11 +1749,7 @@ fn exec_slice(
                 }
                 Err(Stop::Memory) => {
                     let len = run.stack.len();
-                    run.check_at =
-                        stack_charge(&mut charge, &vm.heap, run.check_at.saturating_mul(2), len);
-                    if len >= run.check_at
-                        || run.stack.try_reserve_exact(run.check_at - len).is_err()
-                    {
+                    if run.grow_stack(&vm.heap, &mut charge, len).is_err() {
                         break Stop::Memory;
                     }
                     continue;
@@ -1660,36 +1761,52 @@ fn exec_slice(
             }
         };
         if out_kind == 2 && matches!(stop, Stop::Done) {
+            let cap = segs.len() + 1;
+            if reserve(&vm.heap, &mut outputs, &mut segs, cap).is_err() {
+                return Err(vm.err(T::MemoryError, ""));
+            }
             segs.push((run.last_end, subj.len()));
         }
         let saved_out = if matches!(stop, Stop::Sliced) {
-            Some(run.save())
+            let mut words = Vec::new();
+            if reserve(
+                &vm.heap,
+                &mut outputs,
+                &mut words,
+                9 + nregs + run.stack.len(),
+            )
+            .is_err()
+            {
+                return Err(vm.err(T::MemoryError, ""));
+            }
+            run.save(&mut words);
+            Some(words)
         } else {
             None
         };
         // Spans as char offsets.
-        let mut out: Vec<Vec<i64>> = Vec::new();
+        let mut out = Vec::new();
         if out_kind == 0 || out_kind == 3 {
-            for f in &found {
-                let mut v = Vec::with_capacity(f.spans.len() + 1);
-                v.push(if f.lastindex == NONE {
-                    -1
-                } else {
-                    i64::from(f.lastindex)
-                });
-                for &b in &f.spans {
-                    v.push(if b == NONE {
+            if reserve(&vm.heap, &mut outputs, &mut out, found.len()).is_err() {
+                return Err(vm.err(T::MemoryError, ""));
+            }
+            for row in found.chunks_exact(stride) {
+                let li = row[stride - 1];
+                out.push(if li == NONE { -1 } else { i64::from(li) });
+                for &b in &row[..stride - 1] {
+                    out.push(if b == NONE {
                         -1
                     } else {
                         i64::try_from(chars.index(b as usize)).unwrap_or(-1)
                     });
                 }
-                out.push(v);
             }
         }
         (out, found, segs, stop, saved_out, chars.anchor)
     };
     vm.burn(steps / STEPS_PER_FUEL);
+    // The arena result has its own charge (alloc_tuple / build_match).
+    vm.burn_bytes(found.len() * 4 + out.len() * 8);
     if matches!(stop, Stop::Sliced) && vm.park_requested() {
         vm.force_check();
     }
@@ -1697,6 +1814,7 @@ fn exec_slice(
         Stop::Bad => Err(vm.err(T::SystemError, "re: corrupt program")),
         Stop::Memory => Err(vm.err(T::MemoryError, "")),
         _ => Ok(Slice {
+            charge: outputs,
             out,
             found,
             segs,
@@ -1732,6 +1850,7 @@ pub(crate) fn re_exec(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     );
     let saved = vm.list_get(st, 0);
     let Slice {
+        charge: mut outputs,
         out,
         found,
         segs,
@@ -1751,6 +1870,8 @@ pub(crate) fn re_exec(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     )?;
     let text = Vm::is_str(subj_v);
     let results = vm.list_get(st, 1);
+    let stride = 2 * ngroups + 1;
+    let mut items = Vec::new();
     if out_kind == 3 {
         // `re.Match` objects, of the pattern and positions `st` adds.
         let p = vm.list_get(st, 5);
@@ -1758,29 +1879,35 @@ pub(crate) fn re_exec(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         let (pos, endpos) = (vm.int_arg(pos, "")?, vm.int_arg(endpos, "")?);
         let span = clamp_span(vm, subj_v, pos, endpos);
         let string = vm.arg_o(&a, 1);
-        for (f, c) in found.iter().zip(&out) {
+        for (f, c) in found.chunks_exact(stride).zip(out.chunks_exact(stride)) {
             let m = build_match(vm, p, string, span, f, c)?;
             vm.list_push(results, m)?;
         }
     }
-    for f in out.into_iter().filter(|_| out_kind == 0) {
-        let mut items = Vec::with_capacity(f.len());
-        for (k, x) in f.into_iter().enumerate() {
-            items.push(if k == 0 && x < 0 {
-                Value::NONE
-            } else {
-                vm.new_int(x)?
-            });
+    if out_kind == 0 && !out.is_empty() {
+        vm.hx(reserve(&vm.heap, &mut outputs, &mut items, stride))?;
+        for f in out.chunks_exact(stride) {
+            items.clear();
+            for (k, &x) in f.iter().enumerate() {
+                items.push(if k == 0 && x < 0 {
+                    Value::NONE
+                } else {
+                    vm.new_int(x)?
+                });
+            }
+            let t = vm.alloc_tuple(&items)?;
+            vm.list_push(results, t)?;
         }
-        let t = vm.alloc_tuple(&items)?;
-        vm.list_push(results, t)?;
     }
     if out_kind == 1 {
+        if ngroups > 2 && !found.is_empty() {
+            vm.hx(reserve(&vm.heap, &mut outputs, &mut items, ngroups - 1))?;
+        }
         // findall's items: the match, its one group, or a tuple of groups.
-        for f in &found {
+        for f in found.chunks_exact(stride) {
             let piece = |vm: &mut Vm, g: usize| {
-                let (a, b) = (f.spans[2 * g] as usize, f.spans[2 * g + 1] as usize);
-                if f.spans[2 * g] == NONE {
+                let (a, b) = (f[2 * g] as usize, f[2 * g + 1] as usize);
+                if f[2 * g] == NONE {
                     piece(vm, subj_v, text, 0, 0)
                 } else {
                     piece(vm, subj_v, text, a, b)
@@ -1790,7 +1917,7 @@ pub(crate) fn re_exec(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
                 1 => piece(vm, 0)?,
                 2 => piece(vm, 1)?,
                 _ => {
-                    let mut items = Vec::with_capacity(ngroups - 1);
+                    items.clear();
                     for g in 1..ngroups {
                         items.push(piece(vm, g)?);
                     }
@@ -1805,13 +1932,7 @@ pub(crate) fn re_exec(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         vm.list_push(results, v)?;
     }
     let saved = match &saved_out {
-        Some(words) => {
-            let mut bytes = Vec::with_capacity(words.len() * 4);
-            for x in words {
-                bytes.extend_from_slice(&x.to_le_bytes());
-            }
-            vm.new_bytes(&bytes)?
-        }
+        Some(words) => words_bytes(vm, words)?,
         None => Value::NONE,
     };
     let (hb, hc) = (
@@ -1829,25 +1950,6 @@ pub(crate) fn re_exec(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     Ok(Value::from_bool(saved_out.is_none()))
 }
 
-/// Charges a backtrack stack of up to `want` words (its 4 bytes a word, and
-/// twice that for a slice's saved state), or as many as the memory limit
-/// still has room for; returns the words charged, at least `len`, the
-/// stack's current length (a stack that cannot grow fails its next check).
-fn stack_charge(charge: &mut Scratch, heap: &Heap, want: usize, len: usize) -> usize {
-    let room = usize::try_from(
-        (charge.bytes() as u64).saturating_add(heap.available_bytes()) / STACK_WORD_COST,
-    )
-    .unwrap_or(usize::MAX);
-    let words = want.min(room).max(len);
-    let bytes = words.saturating_mul(STACK_WORD_COST as usize);
-    if charge.resize(heap, bytes).is_err() {
-        // Matching goes on with the stack it has: nothing is raised.
-        heap.take_refused();
-        return len;
-    }
-    words
-}
-
 /// Bytes `a..b` of the subject, as a `str` or `bytes`.
 fn piece(vm: &mut Vm, subj: Value, text: bool, a: usize, b: usize) -> Result<Value, Raised> {
     if text {
@@ -1858,15 +1960,17 @@ fn piece(vm: &mut Vm, subj: Value, text: bool, a: usize, b: usize) -> Result<Val
             Ok(())
         })
     } else {
-        let data = vm.bytes_data(subj).get(a..b).unwrap_or(&[]).to_vec();
-        vm.new_bytes(&data)
+        if a > b || b > vm.bytes_data(subj).len() {
+            return vm.new_bytes(&[]);
+        }
+        vm.bytes_slice(subj, a, b)
     }
 }
 
-/// The first offset at or after `from` (and before `s.end`) where `c`
+/// The first offset at or after `from` (and before `until`) where `c`
 /// starts.
-fn find_char(s: &Subj<'_>, from: usize, c: u32) -> Option<usize> {
-    let hay = s.b.get(from..s.end)?;
+fn find_char(s: &Subj<'_>, from: usize, until: usize, c: u32) -> Option<usize> {
+    let hay = s.b.get(from..until)?;
     if !s.text || c < 0x80 {
         let b = u8::try_from(c).ok()?;
         return hay.iter().position(|&x| x == b).map(|i| from + i);
@@ -1999,12 +2103,11 @@ pub(crate) fn re_match(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         let st = vm.new_list(&[saved, results, Value::FALSE, hc, hb, p, pv, ev])?;
         return match_py(vm, &a, st);
     }
-    match (s.found.first(), s.out.first()) {
-        (Some(f), Some(c)) => {
-            let span = clamp_span(vm, subj, pos, endpos);
-            build_match(vm, p, subj, span, f, c)
-        }
-        _ => Ok(Value::NONE),
+    if s.found.is_empty() {
+        Ok(Value::NONE)
+    } else {
+        let span = clamp_span(vm, subj, pos, endpos);
+        build_match(vm, p, subj, span, &s.found, &s.out)
     }
 }
 
@@ -2016,16 +2119,23 @@ fn build_match(
     p: Value,
     subj: Value,
     span: [u64; 2],
-    f: &Found,
+    f: &[u32],
     c: &[i64],
 ) -> Result<Value, Raised> {
-    let ngroups = f.spans.len() / 2;
-    let mut raw = Vec::with_capacity(mt::HEAD + 4 * ngroups);
+    let ngroups = f.len() / 2;
+    let mut raw = Vec::new();
+    let mut charge = vm.hx(vm.heap.reserve_scratch(0))?;
+    vm.hx(reserve(
+        &vm.heap,
+        &mut charge,
+        &mut raw,
+        mt::HEAD + 4 * ngroups,
+    ))?;
     raw.extend_from_slice(&span);
     raw.push(c.first().copied().unwrap_or(-1).cast_unsigned());
     raw.push(ngroups as u64);
     for g in 0..ngroups {
-        let byte = |k: usize| match f.spans.get(k) {
+        let byte = |k: usize| match f.get(k) {
             Some(&b) if b != NONE => u64::from(b),
             _ => u64::MAX,
         };
@@ -2054,7 +2164,9 @@ fn match_py(vm: &mut Vm, a: &CallArgs, st: Value) -> Result<Value, Raised> {
 
 /// Words as little-endian `bytes`.
 fn words_bytes(vm: &mut Vm, words: &[u32]) -> Result<Value, Raised> {
-    let mut bytes = Vec::with_capacity(words.len() * 4);
+    let mut bytes = Vec::new();
+    let mut charge = vm.hx(vm.heap.reserve_scratch(0))?;
+    vm.hx(reserve(&vm.heap, &mut charge, &mut bytes, words.len() * 4))?;
     for x in words {
         bytes.extend_from_slice(&x.to_le_bytes());
     }

@@ -363,10 +363,17 @@ pub(crate) fn mm_urandom(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let Ok(n) = usize::try_from(n) else {
         return Err(vm.err(T::ValueError, "negative argument not allowed"));
     };
-    if !vm.heap.would_fit(n as u64 + 64) {
+    // fill_entropy borrows the whole VM, so the arena destination and
+    // the host's buffer must both fit before we consume any entropy.
+    if n as u64 > mm_core::MAX_OBJECT_BYTES {
         return Err(vm.err(T::MemoryError, ""));
     }
-    let mut buf = alloc::vec![0u8; n];
+    let _scratch = vm.hx(vm.heap.reserve_scratch(n))?;
+    let mut buf = Vec::new();
+    if !vm.heap.would_fit(n as u64 + 64) || buf.try_reserve_exact(n).is_err() {
+        return Err(vm.err(T::MemoryError, ""));
+    }
+    buf.resize(n, 0);
     vm.bump_outside_reads();
     if !vm.fill_entropy(&mut buf) {
         return Err(vm.err(
