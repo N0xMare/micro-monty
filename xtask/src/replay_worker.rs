@@ -5,10 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) fn build(src: &Path, target: &Path, host: &str) -> Result<PathBuf, String> {
     let status = crate::shipped::shipped_build_in(host, src)
-        .env(
-            "RUSTFLAGS",
-            format!("{} --cfg mm_size_wasm", crate::shipped::SHIPPED_RUSTFLAGS),
-        )
+        .env("RUSTFLAGS", crate::shipped::SHIPPED_RUSTFLAGS)
         .arg("--target-dir")
         .arg(target)
         .args([

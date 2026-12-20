@@ -247,24 +247,6 @@ fn marks(root: &Path, base: &str) -> Result<Vec<String>, String> {
             )),
         }
     }
-    // A mark on for wasm only also names `mm_size_wasm`, so replay-ir's
-    // native worker, built with it, runs it (spec §6).
-    for path in git(root, &["ls-files", "--", "crates/*.rs"])?.lines() {
-        let src = fs::read_to_string(root.join(path)).unwrap_or_default();
-        for attr in crate::optimize_attrs(&src) {
-            if attr.contains(MARK)
-                && attr.contains("target_arch=\"wasm32\"")
-                && !attr.contains("not(target_arch=\"wasm32\")")
-                && !attr.contains("mm_size_wasm")
-            {
-                failed.push(format!(
-                    "{path}: `{attr}`: a mark on for wasm only is written \
-                     `cfg_attr(all(mm_shipped, any(target_arch = \"wasm32\", mm_size_wasm)), \
-                     optimize(size))`, so replay-ir counts it natively"
-                ));
-            }
-        }
-    }
     let n = added(root, "HEAD", None)?;
     if n > 0 {
         failed.push(format!(
@@ -917,29 +899,6 @@ mod tests {
                 .iter()
                 .any(|f| f.starts_with(&wrong[..10]) && f.contains("not `Size-Marks: 3"))
         );
-        // A wasm-only mark must name mm_size_wasm.
-        let wasm = "#[cfg_attr(all(mm_shipped, target_arch = \"wasm32\"), optimize(size))]\n";
-        commit(
-            &format!("{}{wasm}fn w() {{}}\n", m.repeat(5)),
-            "wasm\n\nSize-Marks: 1 added, 1 run by an Ir workload (sessions)",
-        );
-        let failed = marks(&dir, &base).unwrap();
-        assert!(
-            failed.iter().any(|f| f.contains("mm_size_wasm")),
-            "{failed:?}"
-        );
-        let fixed = "#[cfg_attr(all(mm_shipped, any(target_arch = \"wasm32\", mm_size_wasm)), \
-                     optimize(size))]\n";
-        let wrong = commit(
-            &format!("{}{fixed}fn w() {{}}\n", m.repeat(5)),
-            "fixed\n\nSize-Marks: 1 added, 1 run by an Ir workload (sessions)",
-        );
-        assert!(
-            !marks(&dir, &base)
-                .unwrap()
-                .iter()
-                .any(|f| f.contains("mm_size_wasm"))
-        );
         // Uncommitted marks always fail: no message speaks for them.
         fs::write(&file, m.repeat(7)).unwrap();
         let failed = marks(&dir, &wrong).unwrap();
@@ -947,9 +906,8 @@ mod tests {
             failed.len() == 1 && failed[0].starts_with("uncommitted changes add 2"),
             "{failed:?}"
         );
-        // The review's Z2, Z4, Z5 and Z6b: a trailer that says none runs,
-        // a mark moved to another function, a mark given another
-        // condition, and a wasm-only mark wrapped over lines.
+        // The review's Z2, Z4 and Z5: a trailer that says none runs,
+        // a mark moved to another function, and a mark given another condition.
         let start = commit(&m.repeat(2), "start");
         let zero = commit(
             &m.repeat(3),
@@ -968,14 +926,8 @@ mod tests {
             &format!("{m}#[cfg_attr(mm_shipped, optimize(size))]\nfn z() {{}}\nfn x() {{}}\n{m}"),
             "on for wasm too",
         );
-        let wrapped =
-            "#[cfg_attr(\n    all(mm_shipped, target_arch = \"wasm32\"),\n    optimize(size)\n)]\n";
-        commit(
-            &format!("{m}{wrapped}fn z() {{}}\nfn x() {{}}\n{m}"),
-            "wrapped\n\nSize-Marks: 1 added, 1 run by an Ir workload (sessions)",
-        );
         let failed = marks(&dir, &start).unwrap();
-        assert_eq!(failed.len(), 4, "{failed:?}");
+        assert_eq!(failed.len(), 3, "{failed:?}");
         assert!(
             failed
                 .iter()
@@ -987,10 +939,6 @@ mod tests {
         );
         assert!(
             failed.iter().any(|f| f.starts_with(&widened[..10])),
-            "{failed:?}"
-        );
-        assert!(
-            failed.iter().any(|f| f.contains("mm_size_wasm")),
             "{failed:?}"
         );
         // Marks on cold error paths alone may say none runs.

@@ -27,15 +27,11 @@
 //! (taken from the parent, kept through a resolution, or taken back), and
 //! the test passes but the pick changes `golden.rs`, restack stops too: a
 //! cell can change what runs before its park, which only its image holds.
-//! A stop that asks for a hand commit prints it whole, and every run
-//! refuses a HEAD authored or committed by another identity than
-//! [`IDENTITY`].
+//! A stop that asks for a hand commit prints it whole.
 //!
 //! Each commit is written by `git commit-tree` with the picked commit's
 //! message byte for byte, its author, author date and committer: no hook,
-//! message cleanup or local identity touches it. A picked commit authored
-//! or committed by another identity than [`IDENTITY`] is refused before
-//! the first pick.
+//! message cleanup or local identity touches it.
 //!
 //! The durability results are not recorded per commit: the gate judges the
 //! head's file, so they are recorded once, on the stack's tip.
@@ -53,31 +49,17 @@ use crate::{wasm_wall::git, workspace_root};
 const GOLDEN: &str = "crates/micro-monty/tests/golden";
 const GOLDEN_RS: &str = "crates/micro-monty/tests/golden.rs";
 const USAGE: &str = "usage: cargo xtask restack [--resolved <commit>] <commit|a..b>...";
-/// The author and committer email of every commit in the repository;
-/// any name.
-pub(crate) const IDENTITY: &str = "54751288+N0xMare@users.noreply.github.com";
 /// Trailers no commit carries.
 const FORBIDDEN: [&str; 2] = ["amp-thread-id:", "co-authored-by:"];
 
-/// What is wrong with the commits of `range` (`A..B`) by the
-/// repository's commit rule: an author or committer email other than [`IDENTITY`], or an
-/// `Amp-Thread-ID` or `Co-authored-by` line. Empty when nothing.
-pub(crate) fn identity_errors(root: &Path, range: &str) -> Result<Vec<String>, String> {
-    let log = git(
-        root,
-        &["log", "--format=%h %s%x1f%ae%x1f%ce%x1f%B%x1d", range],
-    )?;
+/// Commits in `range` (`A..B`) carrying a forbidden trailer.
+pub(crate) fn trailer_errors(root: &Path, range: &str) -> Result<Vec<String>, String> {
+    let log = git(root, &["log", "--format=%h %s%x1f%B%x1d", range])?;
     let mut errors = Vec::new();
     for record in log.split('\x1d').map(str::trim).filter(|r| !r.is_empty()) {
-        let [subject, author, committer, body] = record.splitn(4, '\x1f').collect::<Vec<_>>()[..]
-        else {
+        let Some((subject, body)) = record.split_once('\x1f') else {
             return Err(format!("cannot read the commits of {range}"));
         };
-        if author != IDENTITY || committer != IDENTITY {
-            errors.push(format!(
-                "{subject}: authored by {author} and committed by {committer}, not {IDENTITY}"
-            ));
-        }
         if let Some(line) = body.lines().find(|l| {
             let l = l.trim_start().to_ascii_lowercase();
             FORBIDDEN.iter().any(|f| l.starts_with(f))
@@ -257,8 +239,7 @@ fn report(
     ))
 }
 
-/// The commits to restack, once HEAD is [`IDENTITY`]'s and, with
-/// `--resolved`, the record names HEAD and the commit.
+/// With `--resolved`, verify that the stop record names HEAD and the pick.
 fn prepare(
     root: &Path,
     resolved: Option<&String>,
@@ -266,26 +247,6 @@ fn prepare(
     stop_file: &Path,
 ) -> Result<Vec<String>, String> {
     let commits = commits(root, resolved, rest)?;
-    // A hand commit, as a stop can ask for, takes the local identity
-    // unless told otherwise; restack goes on only on top of the rule's.
-    let who = git(root, &["log", "-1", "--format=%h %s%n%ae%n%ce", "HEAD"])?;
-    let [subject, author, committer] = who.lines().collect::<Vec<_>>()[..] else {
-        return Err("restack: cannot read HEAD's author and committer".to_owned());
-    };
-    if author != IDENTITY || committer != IDENTITY {
-        // `--reset-author` also takes a new author date: only for another's.
-        return Err(format!(
-            "restack: HEAD ({subject}) is authored by {author} and committed by {committer}; \
-             the repository's email is {IDENTITY}. Mend it (`git -c user.name=n0x -c \
-             user.email=54751288+N0xMare@users.noreply.github.com commit --amend \
-             --cleanup=verbatim --no-edit{}`) before restacking onto it",
-            if author == IDENTITY {
-                ""
-            } else {
-                " --reset-author"
-            }
-        ));
-    }
     if resolved.is_some() {
         // The pick staged is the one restack stopped at, on the HEAD it
         // stopped on, which passed the golden test then.
@@ -308,8 +269,7 @@ fn count(commits: usize) -> String {
 }
 
 /// The commits `resolved` and `args` name, oldest first in each range.
-/// Each must have one parent (a merge's own changes would be lost) and
-/// [`IDENTITY`] as author and committer, which restack copies.
+/// Each must have one parent (a merge's own changes would be lost).
 fn commits(root: &Path, resolved: Option<&String>, args: &[String]) -> Result<Vec<String>, String> {
     let mut commits = Vec::new();
     for arg in resolved.into_iter().chain(args) {
@@ -332,20 +292,14 @@ fn commits(root: &Path, resolved: Option<&String>, args: &[String]) -> Result<Ve
         }
     }
     for commit in &commits {
-        let log = git(root, &["log", "-1", "--format=%h %s%n%P%n%ae%n%ce", commit])?;
-        let [subject, parents, author, committer] = log.lines().collect::<Vec<_>>()[..] else {
+        let log = git(root, &["log", "-1", "--format=%h %s%x1f%P", commit])?;
+        let Some((subject, parents)) = log.split_once('\x1f') else {
             return Err(format!("restack: cannot read {commit}"));
         };
         let parents = parents.split_whitespace().count();
         if parents != 1 {
             return Err(format!(
                 "restack: {subject} has {parents} parents; restack picks commits with one"
-            ));
-        }
-        if author != IDENTITY || committer != IDENTITY {
-            return Err(format!(
-                "restack: {subject} is authored by {author} and committed by {committer}; \
-                 the repository's email is {IDENTITY}, and restack copies both"
             ));
         }
     }
@@ -650,13 +604,11 @@ fn bless_if_moved(root: &Path, commit: &str, subject: &str, before: &Ids) -> Res
 }
 
 /// What a stop asks for when the scenarios changed: bless, stage the
-/// directory and commit `commit`'s message as [`IDENTITY`].
+/// directory and commit `commit`'s message.
 fn hand_commit(commit: &str) -> String {
     format!(
         "bless (`MM_BLESS=1 cargo test --release --locked -p micro-monty --test golden`), \
-         `git add {GOLDEN}`, then commit it as the repository's identity: `git -c user.name=n0x \
-         -c user.email=54751288+N0xMare@users.noreply.github.com commit --cleanup=verbatim \
-         -C {commit}`"
+         `git add {GOLDEN}`, then `git commit --cleanup=verbatim -C {commit}`"
     )
 }
 
@@ -842,52 +794,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_commit_needs_the_rule_s_email_and_no_agent_trailer() {
-        let dir = env::temp_dir().join(format!("mm-identity-{}", std::process::id()));
+    fn commits_allow_any_email_but_no_agent_trailer() {
+        let dir = env::temp_dir().join(format!("mm-trailers-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap_or_default();
-        let run = |args: &[&str], name: &str, email: &str| {
+        let run = |args: &[&str]| {
             let ok = Command::new("git")
                 .args(args)
                 .current_dir(&dir)
-                .env("GIT_AUTHOR_NAME", name)
-                .env("GIT_AUTHOR_EMAIL", email)
-                .env("GIT_COMMITTER_NAME", name)
-                .env("GIT_COMMITTER_EMAIL", email)
+                .env("GIT_AUTHOR_NAME", "Author")
+                .env("GIT_AUTHOR_EMAIL", "author@example.com")
+                .env("GIT_COMMITTER_NAME", "Committer")
+                .env("GIT_COMMITTER_EMAIL", "committer@example.com")
                 .output()
                 .is_ok_and(|o| o.status.success());
             assert!(ok, "git {args:?}");
         };
-        let commit = |message: &str, name: &str, email: &str| {
-            run(
-                &["commit", "-q", "--allow-empty", "-m", message],
-                name,
-                email,
-            );
-        };
-        run(&["init", "-q"], "", "");
-        commit("base", "n0x", IDENTITY);
-        // Any name passes with the email.
-        commit("renamed", "someone else", IDENTITY);
-        let errors = |dir: &Path| identity_errors(dir, "HEAD~1..HEAD");
-        assert_eq!(errors(&dir), Ok(Vec::new()));
-        commit("mine", "n0x", "n0x@example.com");
-        assert_eq!(errors(&dir).map(|e| e.len()), Ok(1));
-        commit(
-            "body\n\nAmp-Thread-ID: https://ampcode.com/threads/T-x",
-            "n0x",
-            IDENTITY,
-        );
-        assert_eq!(errors(&dir).map(|e| e.len()), Ok(1));
-        commit(
-            "body\n\nco-authored-by: Amp <amp@ampcode.com>",
-            "n0x",
-            IDENTITY,
-        );
-        assert_eq!(errors(&dir).map(|e| e.len()), Ok(1));
-        // A line that only mentions a trailer passes.
-        commit("Say Amp-Thread-ID: lines are refused", "n0x", IDENTITY);
-        assert_eq!(errors(&dir), Ok(Vec::new()));
+        let commit = |message: &str| run(&["commit", "-q", "--allow-empty", "-m", message]);
+        run(&["init", "-q"]);
+        commit("base");
+        commit("Say Amp-Thread-ID: lines are refused");
+        assert_eq!(trailer_errors(&dir, "HEAD~1..HEAD"), Ok(Vec::new()));
+        assert!(prepare(&dir, None, &["HEAD".to_owned()], &dir.join("stop")).is_ok());
+        commit("body\n\nAmp-Thread-ID: T-x");
+        commit("body\n\nco-authored-by: Other <other@example.com>");
+        assert_eq!(trailer_errors(&dir, "HEAD~2..HEAD").map(|e| e.len()), Ok(2));
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -44,9 +44,7 @@
 //! `getrandom` ([`FIXED_RANDOM`]).
 //!
 //! Both workers are `mm-cell-worker`'s `replay_worker` built with this
-//! checkout's shipped recipe and `--cfg mm_size_wasm`, which turns on the
-//! `optimize(size)` marks that are otherwise on for wasm only, so the
-//! sessions cover them too (the 0.0.2 performance review, section 17);
+//! checkout's shipped recipe;
 //! the base's is built in its own tree ([`crate::shipped::refs_dir`]) with
 //! its own toolchain. Counts are cached per worker binary, keyed by
 //! valgrind, the host and the workload (the traces and `gate.py`): a head

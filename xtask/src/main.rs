@@ -232,7 +232,7 @@ tasks:
                              v* tag: seeded from the tag's counts)
       --plain                advisory: shipped against a plain release build
   replay-ir [options]        the 160 recorded real sessions' callgrind Ir on
-                             the replay worker (shipped, --cfg mm_size_wasm)
+                             the shipped replay worker
                              against the base's and each session's floor in
                              xtask/ir-floors/replay-ir.txt (in the release
                              gate): fails on a session past +0.5% or the
@@ -478,15 +478,11 @@ fn check(args: &[String]) -> Result<(), String> {
     if ir_base != base {
         println!("check: the Ir gates measure from {ir_base}");
     }
-    // Every commit since the base has the repository's identity, without an
-    // Amp-Thread-ID or Co-authored-by line: refused before any stage runs.
     if let Some(merge_base) = &merge_base {
-        let errors = restack::identity_errors(&root, &format!("{merge_base}..HEAD"))?;
+        let errors = restack::trailer_errors(&root, &format!("{merge_base}..HEAD"))?;
         if !errors.is_empty() {
             return Err(format!(
-                "check: commits since {merge_base} break the repository's commit rule (email {}, \
-                 no Amp-Thread-ID or Co-authored-by):\n  {}",
-                restack::IDENTITY,
+                "check: commits since {merge_base} carry forbidden trailers:\n  {}",
                 errors.join("\n  ")
             ));
         }

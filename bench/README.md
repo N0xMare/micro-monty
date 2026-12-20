@@ -27,6 +27,11 @@ QuickJS. Each prints one checksum line, the same on every engine;
 | bytearray | `bytearray.*` | 600k `append`s, 80k `+=` of an 8-byte chunk with item writes, index reads, a stepped slice and `sum` |
 | floats | `floats.*` | 200k rounds of `**` (`x ** 2`, `(x / 4) ** 3`, `2.0 ** k`), negation and float compares, on exact dyadic values |
 
+`re.py` is a standalone Python benchmark, outside the runner's fixed list.
+It extracts timings and Unicode paths from tool logs and redacts usernames
+with a backreference. Run `python3.14 bench/re.py` or `mm run bench/re.py`;
+both print `600000 5000 5000` [M].
+
 `json` lives in `json_rows.*` so the script cannot shadow Python's `json`
 module. The checksums avoid floats, so Python and JavaScript print the same;
 `floats` keeps every value dyadic and exact, so its integers agree too. The JS
