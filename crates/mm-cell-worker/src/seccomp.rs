@@ -15,13 +15,13 @@
 //!   binary's allocator there) calls at a thread's first allocation on a
 //!   machine with two or more NUMA nodes, and which returns two numbers
 //!   and takes no descriptor;
-//! - threads (the stdin reader and the cancel repeater): `clone` with
+//! - threads (the stdin reader): `clone` with
 //!   `CLONE_THREAD` only (`clone3` fails with `ENOSYS`, so glibc falls back
 //!   to `clone`, whose flags a filter can read), `set_robust_list`, `rseq`,
 //!   `prctl(PR_SET_NAME)`, `sched_getaffinity`, `sigaltstack`,
 //!   `rt_sigprocmask`, `rt_sigreturn`, `futex`, `sched_yield`, `exit`;
-//! - time and entropy: `clock_gettime`, `clock_nanosleep`, `nanosleep`
-//!   (the cancel repeater's sleep), `getrandom` (std's hash keys and the
+//! - time and entropy: `clock_gettime`, `clock_nanosleep`, `nanosleep`,
+//!   `getrandom` (std's hash keys and the
 //!   engine's default entropy for `random`/`os.urandom`/`uuid`);
 //! - the end: `getrusage` (resource report), `exit_group`, and what
 //!   `abort` needs to raise `SIGABRT` on itself (`getpid`, `gettid`,

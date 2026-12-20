@@ -75,9 +75,3 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# plakous-cell (MIT), pinned by rev for mm-cell-worker until plak publishes
-# it to crates.io (Cargo.toml, [workspace.dependencies]). Not a dependency of
-# any published crate.
-allow-git = ["https://github.com/N0xMare/plak"]
-# fuzz/ and mm-wasm-host do not use it.
-unused-allowed-source = "allow"

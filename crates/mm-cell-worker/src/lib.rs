@@ -26,8 +26,7 @@
 //! limit).
 //!
 //! It uses std I/O and threads, not an async runtime: [`serve`] blocks the
-//! calling thread, and starts one reader thread (and, while a `Cancel` is
-//! pending, one park-repeating thread). An async host bridges its pipe to
+//! calling thread and starts one reader thread. An async host bridges its pipe to
 //! blocking `Read`/`Write` (for tokio, `tokio_util::io::SyncIoBridge`).
 
 #![forbid(unsafe_code)]

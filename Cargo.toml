@@ -45,9 +45,8 @@ mm-parse = { path = "crates/mm-parse", version = "=0.0.5" }
 micro-monty = { path = "crates/micro-monty", version = "=0.0.5", default-features = false }
 mm-wasm-abi = { path = "crates/mm-wasm-abi", version = "=0.0.5" }
 mm-wasm-alloc = { path = "crates/mm-wasm-alloc" }
-# Not on crates.io yet; switch to `plakous-cell = "=0.0.x"` once plak publishes it.
 # Only `mm-cell-worker` (publish = false) may depend on it.
-plakous-cell = { git = "https://github.com/N0xMare/plak", rev = "9ba53187ce597c27b948c89c11fe2821471f1781" }
+plakous-cell = "=0.0.4"
 serde_json = "1"
 
 [workspace.lints.rust]

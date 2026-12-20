@@ -547,8 +547,9 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "plakous-cell"
-version = "0.0.2"
-source = "git+https://github.com/N0xMare/plak?rev=9ba53187ce597c27b948c89c11fe2821471f1781#9ba53187ce597c27b948c89c11fe2821471f1781"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbce91c5292c5d44a0706aa5d8cf45019b824a9bbeb6f0689285834fe7e2787f"
 dependencies = [
  "nix",
  "serde",
