@@ -62,6 +62,30 @@ fn image(heap: &Heap) -> Vec<u8> {
     out
 }
 
+#[test]
+fn partial_mark_fits_the_live_budget_on_restore() {
+    let mut heap = Heap::new(HeapConfig::default());
+    let wide = Value::from_ref(heap.alloc(T, 0, 40_000, 0).unwrap(), 0);
+    heap.set_incremental(1, 0);
+    heap.force_collection();
+    let mut roots = |t: &mut mm_core::Tracer<'_>| t.value(wide);
+    assert!(heap.collect_step(&mut roots, &mut |_| {}).is_none());
+    // The first scan needs exactly one (address, next slot) cursor.
+    let limit = heap.total_charged_bytes() + 8;
+    heap.set_memory_limit(limit);
+    assert!(heap.collect_step(&mut roots, &mut |_| {}).is_none());
+    assert_eq!(heap.available_bytes(), 0);
+    assert_eq!(heap.total_charged_bytes(), limit);
+    let mut restored = Heap::read_snapshot(&mut Reader::new(&image(&heap)), limit).unwrap();
+    assert_eq!(restored.total_charged_bytes(), limit);
+    restored.copy_incremental(&heap);
+    for h in [&mut heap, &mut restored] {
+        assert!(h.collect_step(&mut roots, &mut |_| {}).is_none());
+        assert_eq!(h.available_bytes(), 8);
+    }
+    assert_eq!(image(&heap), image(&restored));
+}
+
 /// A block may still have a header after its last root goes away. Both
 /// spaces must distinguish these blocks from the survivors before sweeping.
 #[test]

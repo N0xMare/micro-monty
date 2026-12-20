@@ -319,6 +319,7 @@ impl Vm {
                 + self.sched.tasks.capacity() * size_of::<Option<Task>>()
                 + self.sched.ready.capacity() * size_of::<Ready>()
                 + self.sched.blocked.capacity() * size_of::<usize>()
+                + self.sched.unretrieved.capacity() * size_of::<Value>()
                 + self.sched.gathers.capacity() * size_of::<Value>()
                 + self.exec.consumed.capacity()
                     * size_of::<(Value, crate::scratch::NativeValues)>()
@@ -485,13 +486,21 @@ impl Vm {
             || !self.gc.gc_off
                 && (debt > (self.heap.stats().live_bytes / 8).max(16 << 10)
                     || debt > self.heap.available_bytes() / 4
-                    || (self.heap.should_collect() && !self.heap.incremental()))
+                    || (self.heap.should_collect_major() && !self.heap.incremental()))
         {
             let collected = self.reclaim_code();
             self.code.code_kept = self.code.code_charge;
             if wall && !collected {
                 self.collect_now();
             }
+        } else if !self.gc.gc_off
+            && !self.gc.gc_pending
+            && !self.code.codes.is_empty()
+            && self.heap.request_minor_if_due()
+        {
+            self.collect_now();
+            // A minor collection leaves dead old objects for a full retry.
+            self.heap.idle_collected = false;
         }
     }
 

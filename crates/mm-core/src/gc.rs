@@ -43,6 +43,15 @@ pub const SEAL_MIN_LIVE: u64 = 1 << 20;
 /// collection so dead old objects are reclaimed periodically even without OOM.
 const MAX_MINOR_RUNS: u32 = 16;
 
+/// Transient requests between cells, consumed before the guest runs.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Collection {
+    #[default]
+    Full,
+    Seal,
+    Minor,
+}
+
 /// Hands roots to a collection. Everything reachable from a root survives.
 pub struct Tracer<'a> {
     words: &'a mut Words,
@@ -395,6 +404,14 @@ fn rescan_sealed(
     }
 }
 
+/// A step may only grow the partial list within the budget left before
+/// taking the mark stack out of the heap. If a cursor does not fit, finish
+/// that object now, just as on allocator failure.
+struct PartialScans {
+    entries: Vec<(u32, u32)>,
+    limit: u64,
+}
+
 /// Like [`drain`], but stops once `budget` units of work (an object and
 /// its value slots) are done. Returns the budget left: 0 if it stopped
 /// early (the stack may still hold work).
@@ -407,12 +424,12 @@ fn drain_some(
     words: &mut Words,
     bytes: &mut Bytes,
     stack: &mut Vec<u32>,
-    partial: &mut Vec<(u32, u32)>,
+    partial: &mut PartialScans,
     mut budget: u64,
     chunk: usize,
 ) -> u64 {
     while budget > 0 {
-        let (a, from) = if let Some(p) = partial.pop() {
+        let (a, from) = if let Some(p) = partial.entries.pop() {
             p
         } else if let Some(a) = stack.pop() {
             (a, 0)
@@ -441,7 +458,7 @@ fn scan(
     words: &mut Words,
     bytes: &mut Bytes,
     stack: &mut Vec<u32>,
-    partial: &mut Vec<(u32, u32)>,
+    partial: &mut PartialScans,
     a: u32,
     from: usize,
     chunk: usize,
@@ -462,9 +479,12 @@ fn scan(
         clippy::cast_possible_truncation,
         reason = "slot counts are below 2^32"
     )]
-    if n - from > chunk && partial.try_reserve(1).is_ok() {
+    if n - from > chunk
+        && (partial.entries.len() as u64) < partial.limit
+        && partial.entries.try_reserve_exact(1).is_ok()
+    {
         end = from + chunk;
-        partial.push((a, end as u32));
+        partial.entries.push((a, end as u32));
     }
     let n = end - from;
     let Some(slots) = s.data.get(off + 1 + from..off + 1 + end) else {
@@ -489,7 +509,7 @@ fn rescan(
     words: &mut Words,
     bytes: &mut Bytes,
     stack: &mut Vec<u32>,
-    partial: &mut Vec<(u32, u32)>,
+    partial: &mut PartialScans,
     idx: usize,
     chunk: usize,
 ) -> u64 {
@@ -770,7 +790,7 @@ impl Heap {
         }
         self.inc.mark = Mark::Idle;
         self.mark_stack.clear();
-        self.inc.partial.clear();
+        self.inc.partial = Vec::new();
         for m in self
             .words
             .marks
@@ -882,8 +902,11 @@ impl Heap {
         // a full collection would mark everything again, in one step.
         let held = self.inc.mark == Mark::Held;
         let chunk = if self.inc.verify { 64 } else { CHUNK };
+        let mut partial = PartialScans {
+            limit: self.inc.partial.capacity() as u64 + self.available_bytes() / 8,
+            entries: core::mem::take(&mut self.inc.partial),
+        };
         let mut stack = core::mem::take(&mut self.mark_stack);
-        let mut partial = core::mem::take(&mut self.inc.partial);
         let done = loop {
             let before = budget;
             budget = drain_some(
@@ -956,7 +979,10 @@ impl Heap {
             stack = core::mem::take(&mut self.mark_stack);
         };
         self.mark_stack = stack;
-        self.inc.partial = partial;
+        // The image records the entries, not spare capacity. Return that
+        // space before the guest can allocate or the session can park.
+        partial.entries.shrink_to_fit();
+        self.inc.partial = partial.entries;
         let Some(done) = done else {
             // Not converging: the guest waits for this mark from now on,
             // and for the next few from their start, doubling while marks
@@ -972,10 +998,13 @@ impl Heap {
         self.inc.penalty = 0;
         // Remark: the roots, the segments dirtied since their last rescan,
         // and everything they reach, in this step.
-        let chunk = if self.inc.verify { 64 } else { CHUNK };
         self.mark_roots(roots, true);
         let mut stack = core::mem::take(&mut self.mark_stack);
-        let mut partial = core::mem::take(&mut self.inc.partial);
+        // The remark drains all work in this step; no cursors are needed.
+        let mut partial = PartialScans {
+            entries: Vec::new(),
+            limit: 0,
+        };
         for idx in 1..self.words.segs.len() {
             if self
                 .words
@@ -993,16 +1022,8 @@ impl Heap {
                 );
             }
         }
-        drain_some(
-            &mut self.words,
-            &mut self.bytes,
-            &mut stack,
-            &mut partial,
-            u64::MAX,
-            chunk,
-        );
+        drain(&mut self.words, &mut self.bytes, &mut stack);
         self.mark_stack = stack;
-        self.inc.partial = partial;
         self.inc.mark = Mark::Idle;
         if self.inc.verify {
             self.verify_mark(roots);
@@ -1026,13 +1047,30 @@ impl Heap {
         roots: &mut dyn FnMut(&mut Tracer<'_>),
         weak: &mut dyn FnMut(&mut Tracer<'_>),
     ) -> GcStats {
+        if self.collection == Collection::Minor {
+            self.collection = Collection::Full;
+            if self.can_minor_gc() {
+                return self.collect_minor(roots, weak);
+            }
+        }
         self.collect_full(roots, weak)
+    }
+
+    /// Select a young-only synchronous collection if the minor threshold
+    /// was reached. The engine supplies its usual roots via `collect_weak`.
+    #[must_use]
+    pub fn request_minor_if_due(&mut self) -> bool {
+        if self.collection != Collection::Full || !self.should_collect_minor() {
+            return false;
+        }
+        self.collection = Collection::Minor;
+        true
     }
 
     /// Marks the next full collection to sweep non-lazily and seal qualifying
     /// setup segments (`Session::setup_done`).
     pub fn request_seal(&mut self) {
-        self.seal_requested = true;
+        self.collection = Collection::Seal;
     }
 
     /// Whether any word or byte segment is currently sealed.
@@ -1234,7 +1272,7 @@ impl Heap {
             };
             (false, promote)
         } else {
-            let setup_seal = core::mem::take(&mut self.seal_requested);
+            let setup_seal = core::mem::take(&mut self.collection) == Collection::Seal;
             self.minor_runs = 0;
             // Sweep lazily only where marks are incremental: a sweep must not
             // fill one step there, and smaller heaps sweep as before.
@@ -1283,7 +1321,25 @@ impl Heap {
         self.stats()
     }
 
-    /// Should the engine collect at its next safepoint? True once the bytes
+    /// Is either kind of collection due at the next safepoint?
+    #[must_use]
+    pub fn should_collect(&self) -> bool {
+        self.should_collect_major() || self.should_collect_minor()
+    }
+
+    fn should_collect_minor(&self) -> bool {
+        // When a large setup heap (>= `min_live / 2`) is sealed and eligible
+        // for minor GC, collect young garbage every `min_live / 4` (8 MiB) so
+        // minor GC stays fast without firing premature major collections when
+        // `can_minor_gc()` is false.
+        self.has_sealed()
+            && self.inc.slice != 0
+            && self.live_now() >= self.inc.min_live / 2
+            && self.stats.allocated_since_gc >= self.inc.min_live / 4
+            && self.can_minor_gc()
+    }
+
+    /// Is a collection due independently of the young generation? True once the bytes
     /// allocated since the last collection exceed `gc_ratio_percent` of the
     /// live bytes after it (floored at `gc_min_bytes`), or under memory
     /// pressure: at least 1/64 of the limit allocated since the last
@@ -1296,25 +1352,13 @@ impl Heap {
     /// live heap, while half of the uncommitted budget stays for natives,
     /// which cannot collect.
     #[must_use]
-    pub fn should_collect(&self) -> bool {
+    pub fn should_collect_major(&self) -> bool {
         if self.inc.forced || self.marks_tight() {
             return true;
         }
         let since = u128::from(self.stats.allocated_since_gc);
         let base = u128::from(self.live_now().max(self.config.gc_min_bytes));
         if since * 100 > base * u128::from(self.config.gc_ratio_percent) {
-            return true;
-        }
-        // When a large setup heap (>= `min_live / 2`) is sealed and eligible
-        // for minor GC, collect young garbage every `min_live / 4` (8 MiB) so
-        // minor GC stays fast without firing premature major collections when
-        // `can_minor_gc()` is false.
-        if self.has_sealed()
-            && self.inc.slice != 0
-            && self.live_now() >= self.inc.min_live / 2
-            && self.stats.allocated_since_gc >= self.inc.min_live / 4
-            && self.can_minor_gc()
-        {
             return true;
         }
         let limit = self.config.memory_limit;

@@ -1671,19 +1671,30 @@ impl Vm {
             return;
         }
         if self.sched.unretrieved.len() >= 64 && self.sched.unretrieved.len().is_power_of_two() {
-            let keep: Vec<Value> = self
-                .sched
-                .unretrieved
-                .iter()
-                .copied()
-                .filter(|&f| self.raw_of(f, aw::MUST_CANCEL) == aw::LOG_TB)
-                .collect();
-            self.sched.unretrieved = keep;
+            let mut pending = core::mem::take(&mut self.sched.unretrieved);
+            pending.retain(|&f| self.raw_of(f, aw::MUST_CANCEL) == aw::LOG_TB);
+            self.sched.unretrieved = pending;
         }
-        if self.sched.unretrieved.try_reserve(1).is_ok() {
-            self.set_raw_of(a, aw::MUST_CANCEL, aw::LOG_TB);
-            self.sched.unretrieved.push(a);
+        if self.sched.unretrieved.len() == self.sched.unretrieved.capacity() {
+            // Settlement is already committed. A diagnostic must not replace
+            // the task's exception or leave an OOM retry for its caller.
+            let exc = self.exec.exc;
+            let extra = self.sched.unretrieved.len().max(4);
+            if self
+                .reserve_execution((extra * size_of::<Value>()) as u64)
+                .is_err()
+            {
+                self.heap.take_refused();
+                self.exec.exc = exc;
+                return;
+            }
+            if self.sched.unretrieved.try_reserve_exact(extra).is_err() {
+                let _ = self.reserve_execution(0);
+                return;
+            }
         }
+        self.set_raw_of(a, aw::MUST_CANCEL, aw::LOG_TB);
+        self.sched.unretrieved.push(a);
     }
 
     /// `a`'s exception was retrieved.
@@ -3600,5 +3611,55 @@ impl Vm {
             Err(i) => self.sched.futures.insert(i, (id, f)),
         }
         Ok(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::{LOOP_IN_RUN, NativeBundle, VmConfig};
+
+    #[test]
+    #[allow(clippy::expect_used, reason = "test")]
+    fn unretrieved_failures_fit_the_same_budget_after_restore() {
+        let mut vm = Vm::new(VmConfig::default()).expect("vm");
+        vm.sched.loop_flags |= LOOP_IN_RUN;
+        let mut tasks = Vec::new();
+        for _ in 0..65 {
+            tasks.push(
+                vm.new_awaitable(ty::TASK, vm.exec.memory_error, Value::NONE, aw::FAILED, 0)
+                    .expect("task"),
+            );
+        }
+        let before = vm.execution_bytes();
+        for &task in &tasks[..64] {
+            vm.note_unretrieved(task);
+        }
+        assert_eq!(
+            vm.execution_bytes(),
+            before + 64 * size_of::<Value>() as u64
+        );
+        let limit = vm.heap.total_charged_bytes();
+        vm.heap.set_memory_limit(limit);
+        let exc = vm.exec.exc;
+        vm.note_unretrieved(tasks[64]);
+        assert_eq!(vm.exec.exc, exc);
+        assert_eq!(vm.heap.peek_refused(), 0);
+        assert_eq!(vm.sched.unretrieved, tasks[..64]);
+        vm.retrieved(tasks[0]);
+        vm.note_unretrieved(tasks[64]);
+        assert_eq!(vm.sched.unretrieved, tasks[1..]);
+        let mut image = Vec::new();
+        vm.write_snapshot(&mut image).expect("snapshot");
+        let copy = Vm::read_snapshot(
+            &mut mm_core::Reader::new(&image),
+            vm.modules.stdlib,
+            &NativeBundle::EMPTY,
+            None,
+            limit,
+        )
+        .expect("same-budget restore");
+        assert_eq!(copy.sched.unretrieved, vm.sched.unretrieved);
+        assert_eq!(copy.heap.total_charged_bytes(), limit);
     }
 }

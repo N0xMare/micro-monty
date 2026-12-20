@@ -303,9 +303,8 @@ pub struct Heap {
     /// Consecutive minor collections since the last major collection; caps
     /// minor cadence so dead old objects are reclaimed periodically. In the image.
     pub(crate) minor_runs: u32,
-    /// Transient flag set by [`Heap::request_seal`] (`Session::setup_done`)
-    /// so the next full collection sweeps non-lazily and seals setup segments.
-    pub(crate) seal_requested: bool,
+    /// One-shot choice for the engine's next synchronous collection.
+    pub(crate) collection: crate::gc::Collection,
 }
 
 /// A copy of `v` with the same contents and capacity: a heap's charge and
@@ -342,7 +341,7 @@ impl Heap {
             inc,
             idle_collected,
             minor_runs,
-            seal_requested,
+            collection,
         } = self;
         Heap {
             words: words.fork(),
@@ -361,7 +360,7 @@ impl Heap {
             inc: inc.fork(),
             idle_collected: *idle_collected,
             minor_runs: *minor_runs,
-            seal_requested: *seal_requested,
+            collection: *collection,
         }
     }
 }
@@ -445,7 +444,7 @@ impl Heap {
             inc: crate::gc::Inc::new(),
             idle_collected: false,
             minor_runs: 0,
-            seal_requested: false,
+            collection: crate::gc::Collection::Full,
         }
     }
 
@@ -1491,6 +1490,7 @@ impl Heap {
         self.committed_bytes()
             .saturating_add(self.external_bytes)
             .saturating_add(self.mark_stack.capacity() as u64 * 4)
+            .saturating_add(self.inc.partial.capacity() as u64 * 8)
             .saturating_add(self.words.metadata_bytes())
             .saturating_add(self.bytes.metadata_bytes())
             .saturating_add((3 * size_of::<usize>()) as u64)
@@ -1504,6 +1504,7 @@ impl Heap {
             .saturating_sub(self.committed_bytes())
             .saturating_sub(self.external_bytes)
             .saturating_sub(self.mark_stack.capacity() as u64 * 4)
+            .saturating_sub(self.inc.partial.capacity() as u64 * 8)
             .saturating_sub(self.words.metadata_bytes())
             .saturating_sub(self.bytes.metadata_bytes())
             .saturating_sub((3 * size_of::<usize>()) as u64)
@@ -2159,6 +2160,23 @@ mod tests {
         // Full major GC must agree on exact `live_bytes`.
         let major_stats = heap.collect(&mut |t| t.values(&roots));
         assert_eq!(major_stats.live_bytes, minor_stats.live_bytes);
+    }
+
+    #[test]
+    fn sealed_bitmap_must_end_at_its_last_nonzero_word() {
+        let (mut heap, _, _) = sealed_setup_heap();
+        // Enough young segments for a second bitmap word to be in bounds.
+        for _ in 0..64 {
+            assert!(heap.alloc(types::FIRST_ENGINE, 0, 40_000, 0).is_ok());
+        }
+        assert!(heap.words.segs.len() > 64);
+        assert_eq!(heap.words.sealed.len(), 1);
+        assert!(restore(&heap, u64::MAX, true).is_ok());
+        heap.words.sealed.push(0);
+        assert_eq!(
+            restore(&heap, u64::MAX, true).err(),
+            Some(Error::BadSnapshot)
+        );
     }
 
     #[test]

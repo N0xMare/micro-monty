@@ -1259,14 +1259,11 @@ impl<S: Store> Space<S> {
             self.sealed
                 .try_reserve_exact(nsealed)
                 .map_err(|_| Error::OutOfMemory)?;
-            let mut any = false;
             for _ in 0..nsealed {
-                let w = input.u64().ok_or(e)?;
-                any |= w != 0;
-                self.sealed.push(w);
+                self.sealed.push(input.u64().ok_or(e)?);
             }
             let rem = self.segs.len() & 63;
-            if !any
+            if self.sealed.last() == Some(&0)
                 || crate::space::bit(&self.sealed, 0)
                 || (nsealed == max_words && rem != 0 && self.sealed[nsealed - 1] >> rem != 0)
             {

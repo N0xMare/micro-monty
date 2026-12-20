@@ -443,3 +443,46 @@ fn growing_heap_past_seal_threshold_does_not_fire_premature_major_gc() {
         "ys = copy.deepcopy(xs)\nassert len(ys) == 600_000",
     );
 }
+
+#[test]
+fn cell_boundary_collects_young_garbage_without_unsealing_setup() {
+    let engine = Engine::new(EngineConfig::default());
+    let mut s = Session::new(&engine).expect("session");
+    run_ok(
+        &mut s,
+        &engine,
+        "setup = [bytearray(256 * 1024) for _ in range(96)]",
+    );
+    s.setup_done();
+    let sealed = s.gc_sealed_segments();
+    assert!(sealed.1 > 0);
+    // Defer the young trigger through the allocating cells' safepoints,
+    // then restore the default thresholds for the next prepare_cell.
+    s.set_gc_incremental(0, 32 << 20);
+    let before = s.gc_collections();
+    for _ in 0..2 {
+        run_ok(&mut s, &engine, "tmp = bytearray(4 << 20)\ndel tmp");
+    }
+    assert_eq!(s.gc_collections(), before);
+    s.set_gc_incremental(1 << 18, 32 << 20);
+    let code = engine
+        .compile(
+            "for _ in range(1000):\n    assert len(setup) == 96",
+            "test.py",
+        )
+        .expect("compile");
+    s.request_park();
+    assert!(matches!(
+        s.start(&code),
+        Progress::Parked {
+            reason: ParkReason::Requested
+        }
+    ));
+    assert_eq!(s.gc_collections(), before + 1);
+    assert_eq!(s.gc_minor_runs(), 1);
+    assert_eq!(s.gc_sealed_segments(), sealed);
+    assert!(matches!(
+        s.resume(Resume::Continue),
+        Ok(Progress::Complete(_))
+    ));
+}

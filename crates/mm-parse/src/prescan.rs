@@ -153,6 +153,12 @@ pub fn check(src: &str) -> Result<(), CompileError> {
             }
             Some(Mode::FSpec { base }) => {
                 if c == b'{' {
+                    if depth >= MAX_BRACKETS {
+                        return Err(CompileError::syntax(
+                            "too many nested parentheses".into(),
+                            at(line, col(i, line_start)),
+                        ));
+                    }
                     modes.push(Mode::FExpr { base: depth });
                     depth += 1;
                     saved.push(chain);
@@ -341,4 +347,22 @@ pub fn check(src: &str) -> Result<(), CompileError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_BRACKETS, check};
+
+    #[test]
+    fn replacement_fields_in_format_specs_count_as_brackets() {
+        let field = "f'{x:{width}}'";
+        let open = "(".repeat(MAX_BRACKETS as usize - 2);
+        let close = ")".repeat(open.len());
+        assert!(check(&alloc::format!("{open}{field}{close}")).is_ok());
+        let err = check(&alloc::format!("({open}{field}{close})")).err();
+        assert_eq!(
+            err.map(|e| (e.kind, e.pos.col)),
+            Some(("SyntaxError", MAX_BRACKETS + 4))
+        );
+    }
 }
