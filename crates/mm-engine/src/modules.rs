@@ -256,64 +256,64 @@ impl Vm {
         let mut eager = Vec::new();
         let mut next_child = 0;
         for entry in entries {
-            let [k, v] = if let Binding::Copy(i) = entry.binding {
-                parent_entries[usize::from(i)]
-            } else {
-                let k = self.intern(entry.name())?;
-                let v = match entry.binding {
-                    Binding::Lazy => Value::UNDEFINED,
-                    Binding::Eager(i) => {
-                        if i == 0 {
-                            eager = self.prelude_get_all(spec::eager_units(s))?;
-                        }
-                        eager[usize::from(i)].ok_or_else(|| {
-                            self.err(T::SystemError, "micro-monty: the prelude is corrupt")
-                        })?
-                    }
-                    Binding::Type(t) => self.code.types[t as usize],
-                    Binding::Float(i) => {
-                        Value::float(crate::nstep::MATH_CONSTANTS[usize::from(i)].1)
-                    }
-                    Binding::Text(i) => self.new_str(spec::text(i))?,
-                    Binding::Int(i) => self.new_int(spec::integer(i))?,
-                    Binding::None => Value::NONE,
-                    Binding::BuiltinNames => {
-                        let mut names = [Value::NONE; BUNDLED.len()];
-                        for (&n, v) in BUNDLED.iter().zip(&mut names) {
-                            *v = self.new_str(n)?;
-                        }
-                        self.alloc_tuple(&names)?
-                    }
-                    Binding::Argv => {
-                        let script = self.new_str("")?;
-                        self.new_list(&[script])?
-                    }
-                    Binding::Path => self.new_list(&[])?,
-                    Binding::Stream(id) => {
-                        let res = self.heap.alloc_init(ty::STREAM, 0, &[], &[u64::from(id)]);
-                        Value::from_ref(self.hx(res)?, ty::STREAM as u8)
-                    }
-                    Binding::Child(i) => {
-                        let child = spec::SPECS[usize::from(i)];
-                        let n = self.intern(child.name())?;
-                        let v = self.build_bundled(child, n, &pairs[..used], &mut [])?;
-                        children[next_child] = v;
-                        next_child += 1;
-                        v
-                    }
-                    Binding::All(len) => {
-                        let len = usize::from(len);
-                        let mut names = [Value::NONE; spec::MAX_ENTRIES];
-                        for (name, &[key, _]) in names.iter_mut().zip(&pairs[..len]) {
-                            *name = key;
-                        }
-                        self.alloc_tuple(&names[..len])?
-                    }
-                    Binding::Copy(_) => unreachable!(),
+            // A copied entry already has its key. For every other binding,
+            // intern the key before allocating its value, in manifest order.
+            macro_rules! bind {
+                ($value:expr) => {
+                    [self.intern(entry.name())?, $value]
                 };
-                [k, v]
+            }
+            pairs[used] = match entry.binding {
+                Binding::Copy(i) => parent_entries[usize::from(i)],
+                Binding::Lazy => bind!(Value::UNDEFINED),
+                Binding::Eager(i) => bind!({
+                    if i == 0 {
+                        eager = self.prelude_get_all(spec::eager_units(s))?;
+                    }
+                    eager[usize::from(i)].ok_or_else(|| {
+                        self.err(T::SystemError, "micro-monty: the prelude is corrupt")
+                    })?
+                }),
+                Binding::Type(t) => bind!(self.code.types[t as usize]),
+                Binding::Float(i) => {
+                    bind!(Value::float(crate::nstep::MATH_CONSTANTS[usize::from(i)].1))
+                }
+                Binding::Text(i) => bind!(self.new_str(spec::text(i))?),
+                Binding::Int(i) => bind!(self.new_int(spec::integer(i))?),
+                Binding::None => bind!(Value::NONE),
+                Binding::BuiltinNames => bind!({
+                    let mut names = [Value::NONE; BUNDLED.len()];
+                    for (&n, v) in BUNDLED.iter().zip(&mut names) {
+                        *v = self.new_str(n)?;
+                    }
+                    self.alloc_tuple(&names)?
+                }),
+                Binding::Argv => bind!({
+                    let script = self.new_str("")?;
+                    self.new_list(&[script])?
+                }),
+                Binding::Path => bind!(self.new_list(&[])?),
+                Binding::Stream(id) => bind!({
+                    let res = self.heap.alloc_init(ty::STREAM, 0, &[], &[u64::from(id)]);
+                    Value::from_ref(self.hx(res)?, ty::STREAM as u8)
+                }),
+                Binding::Child(i) => bind!({
+                    let child = spec::SPECS[usize::from(i)];
+                    let n = self.intern(child.name())?;
+                    let v = self.build_bundled(child, n, &pairs[..used], &mut [])?;
+                    children[next_child] = v;
+                    next_child += 1;
+                    v
+                }),
+                Binding::All(len) => bind!({
+                    let len = usize::from(len);
+                    let mut names = [Value::NONE; spec::MAX_ENTRIES];
+                    for (name, &[key, _]) in names.iter_mut().zip(&pairs[..len]) {
+                        *name = key;
+                    }
+                    self.alloc_tuple(&names[..len])?
+                }),
             };
-            pairs[used] = [k, v];
             used += 1;
         }
         let d = self.dict_from_namespace(&pairs[..used])?;

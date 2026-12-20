@@ -2067,348 +2067,25 @@ impl Vm {
 
         let mut budget = heap.available_bytes();
         charge(&mut budget, Self::fixed_bytes(stdlib.len()))?;
-        let n = need(r.count(8), "sources")?;
-        charge(&mut budget, n as u64 * size_of::<Source>() as u64)?;
-        let mut sources = Vec::with_capacity(n);
-        for _ in 0..n {
-            let name = need(r.str(), "source")?;
-            let text = need(r.str(), "source")?;
-            charge(&mut budget, (name.len() + text.len()) as u64)?;
-            sources.push(Source {
-                name: name.into(),
-                text: text.into(),
-                unit: None,
-                reclaim_index: 0,
-            });
-        }
-        let nmods = need(r.count(20), "host modules")?;
-        charge(
+        let mut sources = read_sources(r, &mut budget)?;
+        let host_modules = read_host_modules(r, &mut budget)?;
+        let CodeTable {
+            mut codes,
+            n_ics,
+            tramp,
+            prelude_unpack,
+            std_scratch,
+            std_codes,
+            std_globals,
+            mut unpackers,
+            synth,
+        } = read_code_table(
+            r,
             &mut budget,
-            nmods as u64 * size_of::<Arc<RegisteredHostModule>>() as u64,
+            &mut sources,
+            stdlib,
+            module_cache.as_deref(),
         )?;
-        let mut host_modules = Vec::with_capacity(nmods);
-        let mut host_scratch = 0;
-        for _ in 0..nmods {
-            host_modules.push(read_host_module(r, &mut budget, &mut host_scratch)?);
-        }
-        let tramp = need(r.u32(), "code table")?;
-        let prelude_unpack = need(r.u64(), "prelude unpacking workspace")?;
-        // Recover program decode workspace from the referenced code on this
-        // target. Only the width-independent prelude unpacking peak is saved.
-        let mut std_scratch = prelude_unpack.max(crate::prelude::unpack_bound());
-        charge(&mut budget, std_scratch)?;
-        let nstd = need(r.count(20), "bundled modules")?;
-        if nstd != stdlib.len() {
-            return Err(SnapError::Corrupt("bundled modules"));
-        }
-        let mut std_codes = Vec::with_capacity(nstd);
-        let mut std_globals = Vec::with_capacity(nstd);
-        let mut std_prog: Option<(usize, Arc<crate::vm::DecodedModule>)> = None;
-        let mut unit_prog: Option<([u16; 2], Arc<crate::vm::DecodedModule>)> = None;
-        // A prelude chunk unpacked without its instructions, for the units
-        // after the first that the image names in it.
-        let mut partial = None;
-        let mut unpackers = None;
-        for _ in 0..nstd {
-            let first = need(r.u32(), "bundled modules")?;
-            let end = need(r.u32(), "bundled modules")?;
-            let entry = need(r.u32(), "bundled modules")?;
-            std_codes.push(if first == u32::MAX {
-                None
-            } else if first <= entry && entry < end {
-                Some((first, end, entry))
-            } else {
-                return Err(SnapError::Corrupt("bundled modules"));
-            });
-            std_globals.push(need(r.value(), "bundled modules")?);
-        }
-        let n = need(r.count(14), "code table")?;
-        // Table pointers, Arc headers and inline CodeObjs, before any allocation.
-        charge(
-            &mut budget,
-            n as u64 * (size_of::<CodeObj>() + 3 * size_of::<usize>()) as u64,
-        )?;
-        let mut codes: Vec<Arc<CodeObj>> = Vec::with_capacity(n);
-        // Codes read by reference: a bundled module's, and a prelude unit's.
-        let mut std_refs = 0u64;
-        let mut refs = 0usize;
-        let mut n_ics = 0u32;
-        let mut verify_scratch = 0;
-        let mut far = false;
-        for i in 0..n {
-            let ci = u32::try_from(i).map_err(|_| SnapError::Corrupt("code table"))?;
-            let kind = need(r.u8(), "code")?;
-            if (kind == CODE_TRAMPOLINE) != (ci == tramp) {
-                return Err(SnapError::Corrupt("code"));
-            }
-            let mut unit_at = None;
-            let mut std_at = None;
-            let code = match kind {
-                CODE_TRAMPOLINE => {
-                    let c = CodeObj::trampoline(ci, 0).code;
-                    charge(&mut budget, c.buffer_bytes())?;
-                    c
-                }
-                CODE_STDLIB => {
-                    let k = need(r.u32(), "code")? as usize;
-                    let at = need(r.u32(), "code")?;
-                    let Some(Some((first, end, _))) = std_codes.get(k).copied() else {
-                        return Err(SnapError::Corrupt("bundled code"));
-                    };
-                    if first.checked_add(at) != Some(ci) || ci >= end {
-                        return Err(SnapError::Corrupt("bundled code"));
-                    }
-                    if std_prog.as_ref().is_none_or(|(key, _)| *key != k) {
-                        // Keep only one decoded module alive (beyond what the
-                        // module cache holds). The reservation is a maximum,
-                        // not the sum of imported programs.
-                        drop(std_prog.take());
-                        let allowance = budget.saturating_add(std_scratch);
-                        let mut workspace = allowance;
-                        // Instructions are decoded when a code first runs
-                        // (`Vm::load_bytecode`), charged here all the same.
-                        let p = stdlib[k]
-                            .decode(
-                                k,
-                                module_cache.as_deref(),
-                                &mut unpackers,
-                                &mut workspace,
-                                true,
-                            )
-                            .map_err(|e| match e {
-                                mm_compile::DecodeError::Invalid => {
-                                    SnapError::Corrupt("bundled code")
-                                }
-                                mm_compile::DecodeError::TooLarge => SnapError::TooLarge,
-                            })?;
-                        let used = allowance - workspace;
-                        if used > std_scratch {
-                            charge(&mut budget, used - std_scratch)?;
-                            std_scratch = used;
-                        }
-                        if usize::try_from(end - first).ok() != Some(p.program.codes.len()) {
-                            return Err(SnapError::Corrupt("bundled code"));
-                        }
-                        std_prog = Some((k, p));
-                    }
-                    let c = need(
-                        std_prog
-                            .as_ref()
-                            .and_then(|(_, p)| p.program.codes.get(at as usize)),
-                        "bundled code",
-                    )?;
-                    charge(&mut budget, c.buffer_bytes())?;
-                    std_refs += 1;
-                    std_at = Some((k, first));
-                    c.clone()
-                }
-                CODE_PRELUDE => {
-                    let mut half = || need(r.u32().and_then(|v| u16::try_from(v).ok()), "code");
-                    let unit = [half()?, half()?];
-                    let at = need(r.u32(), "code")?;
-                    if unit_prog.as_ref().is_none_or(|(u, _)| *u != unit) {
-                        // One unit's program at a time; its codes are
-                        // consecutive.
-                        drop(unit_prog.take());
-                        let allowance = budget.saturating_add(std_scratch);
-                        let p = crate::prelude::unit_program(
-                            unit,
-                            module_cache.as_deref(),
-                            &mut unpackers,
-                            allowance,
-                            Some(&mut partial),
-                        )
-                        .map_err(|e| match e {
-                            mm_compile::DecodeError::Invalid => SnapError::Corrupt("prelude code"),
-                            mm_compile::DecodeError::TooLarge => SnapError::TooLarge,
-                        })?;
-                        if p.workspace > std_scratch {
-                            charge(&mut budget, p.workspace - std_scratch)?;
-                            std_scratch = p.workspace;
-                        }
-                        unit_prog = Some((unit, p));
-                    }
-                    let c = need(
-                        unit_prog
-                            .as_ref()
-                            .and_then(|(_, p)| p.program.codes.get(at as usize)),
-                        "prelude code",
-                    )?;
-                    charge(&mut budget, c.buffer_bytes())?;
-                    unit_at = Some((unit, at));
-                    c.clone()
-                }
-                CODE_ENCODED => Arc::new(Code::decode_bounded(r.rest_mut(), &mut budget).map_err(
-                    |e| match e {
-                        mm_compile::DecodeError::Invalid => SnapError::Corrupt("code"),
-                        mm_compile::DecodeError::TooLarge => SnapError::TooLarge,
-                    },
-                )?),
-                _ => return Err(SnapError::Corrupt("code")),
-            };
-            let scratch = code.verify_scratch_bytes() as u64;
-            charge(&mut budget, scratch.saturating_sub(verify_scratch))?;
-            verify_scratch = verify_scratch.max(scratch);
-            if check && kind == CODE_ENCODED && !(code.verify() && sends_ok(&code)) {
-                return Err(SnapError::Corrupt("code verification"));
-            }
-            let module_base = need(r.u32(), "code")?;
-            let source = need(r.u32(), "code")?;
-            let is_prelude = need(r.bool(), "code")?;
-            let gslot = need(r.u32(), "code")?;
-            if gslot as usize >= crate::vm::GSLOT_STD as usize + nstd
-                || (gslot != crate::vm::GSLOT_USER && !is_prelude)
-            {
-                return Err(SnapError::Corrupt("code"));
-            }
-            let consts = read_values(
-                r,
-                &mut budget,
-                code.consts.len()..=code.consts.len(),
-                "code values",
-            )?;
-            let names = read_values(
-                r,
-                &mut budget,
-                code.names.len()..=code.names.len(),
-                "code values",
-            )?;
-            // A function made from the code takes them as its names.
-            let mut both = [Value::NONE; 2];
-            for v in &mut both {
-                *v = need(r.value(), "code values")?;
-                if *v != Value::NONE && !Vm::is_str(*v) {
-                    return Err(SnapError::Corrupt("code values"));
-                }
-            }
-            let [name, qualname] = both;
-            if module_base > ci || (source != u32::MAX && source as usize >= sources.len()) {
-                return Err(SnapError::Corrupt("code"));
-            }
-            // A traceback draws a stored code's position under its source's
-            // line, as many carets as its columns say (`Vm::format_frame`):
-            // each within the source. A source without text (a host
-            // program's) draws no line. Judged once the table shows the
-            // source is the code's own (not a prelude unit's).
-            if let (true, CODE_ENCODED, Some(s)) = (check, kind, sources.get(source as usize))
-                && !s.text.is_empty()
-            {
-                let room = s.text.len() as u64;
-                far |= code.positions.iter().any(|p| {
-                    [
-                        p.pos.col,
-                        p.pos.end_col,
-                        p.anchor.left_col,
-                        p.anchor.right_col,
-                    ]
-                    .iter()
-                    .any(|&c| u64::from(c) > room)
-                });
-            }
-            // Whose instructions a first run decodes (`load_bytecode_in`):
-            // a stdlib module's codes from its first, in its globals. Every
-            // other code has its instructions.
-            if let Some((k, first)) = std_at
-                && (module_base != first
-                    || u64::from(gslot) != crate::vm::GSLOT_STD as u64 + k as u64)
-            {
-                return Err(SnapError::Corrupt("bundled code"));
-            }
-            if std_at.is_none() && unit_at.is_none() && code.bytecode_deferred() {
-                return Err(SnapError::Corrupt("code"));
-            }
-            if let Some((unit, at)) = unit_at {
-                // A unit's codes sit together, under its own source.
-                let s = sources.get_mut(source as usize);
-                let Some(s) = s.filter(|s| s.unit.is_none_or(|u| u == unit)) else {
-                    return Err(SnapError::Corrupt("prelude code"));
-                };
-                if ci.checked_sub(at) != Some(module_base)
-                    || !is_prelude
-                    || gslot != crate::vm::GSLOT_PRELUDE
-                {
-                    return Err(SnapError::Corrupt("prelude code"));
-                }
-                s.unit = Some(unit);
-                refs += 1;
-            }
-            // Keyword-name tuples are read for their length.
-            for (k, v) in code.consts.iter().zip(&consts) {
-                if let Konst::Names(ns) = k {
-                    let len = v
-                        .as_obj()
-                        .filter(|_| v.is_obj_kind(ty::TUPLE as u8))
-                        .and_then(|o| heap.header(o).ok())
-                        .filter(|h| h.type_id() == ty::TUPLE)
-                        .map(mm_core::Header::len);
-                    if len != u32::try_from(ns.len()).ok() {
-                        return Err(SnapError::Corrupt("code constants"));
-                    }
-                } else if let Konst::Native(offset) = k {
-                    let range = crate::builtins::PRIVATE_NATIVE_RANGE;
-                    let i = range.start + u32::from(*offset);
-                    if (unit_at.is_none() && std_at.is_none())
-                        || i >= range.end
-                        || *v != Value::native(i)
-                    {
-                        return Err(SnapError::Corrupt("code constants"));
-                    }
-                }
-            }
-            let ic_base = n_ics;
-            charge(
-                &mut budget,
-                u64::from(code.n_ics) * size_of::<crate::vm::Ic>() as u64,
-            )?;
-            n_ics = need(n_ics.checked_add(code.n_ics), "code table")?;
-            codes.push(Arc::new(CodeObj {
-                code,
-                consts,
-                names,
-                name,
-                qualname,
-                ic_base,
-                module_base,
-                source,
-                prelude: is_prelude,
-                gslot,
-                reclaim_live: false,
-                reclaim_index: 0,
-            }));
-        }
-        // The writer writes every code of a loaded bundled module's range,
-        // of a prelude unit's source and of a host program's source by
-        // reference, so the restored session's own image reads the same
-        // codes: each such code was read so, and the ranges lie in the
-        // table without overlapping (each of their codes read once, by one).
-        if std_codes
-            .iter()
-            .flatten()
-            .map(|&(first, end, _)| u64::from(end - first))
-            .sum::<u64>()
-            != std_refs
-        {
-            return Err(SnapError::Corrupt("bundled modules"));
-        }
-        let flagged = codes.iter().filter(|c| {
-            sources
-                .get(c.source as usize)
-                .is_some_and(|s| s.unit.is_some())
-        });
-        if flagged.count() != refs {
-            return Err(SnapError::Corrupt("code table"));
-        }
-        if far {
-            return Err(SnapError::Corrupt("code"));
-        }
-        if tramp as usize >= codes.len() {
-            return Err(SnapError::Corrupt("code table"));
-        }
-        if n_ics > (1 << 24) {
-            return Err(SnapError::Corrupt("code table"));
-        }
-        let synth = read_synth(r, &codes)?;
-        charge(&mut budget, (synth.capacity() * size_of::<u32>()) as u64)?;
 
         let mut fixed = [Value::NONE; 9];
         for v in &mut fixed {
@@ -2436,31 +2113,7 @@ impl Vm {
             types.push(need(r.value(), "types")?);
         }
         let gver = need(r.u64(), "registers")?;
-        let recursion_limit = need(r.u32(), "registers")?;
-        let recursion_ceiling = need(r.u32(), "registers")?;
-        // `sys.setrecursionlimit` stays under the ceiling.
-        if recursion_limit > recursion_ceiling {
-            return Err(SnapError::Corrupt("registers"));
-        }
-        let fuel = {
-            let some = need(r.bool(), "registers")?;
-            let f = need(r.u64(), "registers")?;
-            some.then_some(f)
-        };
-        let ticks = need(r.u32(), "registers")?.cast_signed();
-        let tick_period = need(r.u32(), "registers")?.cast_signed();
-        let sp_phase = need(r.u32(), "registers")?.cast_signed();
-        let burned = need(r.u64(), "registers")?;
-        let long_work = need(r.bool(), "registers")?;
-        // A period ends at the next multiple of `TICKS` at the latest, and
-        // `long_work` comes from a charge past 64 units (`Vm::burn`).
-        if !(0..crate::vm::TICKS).contains(&sp_phase)
-            || !(1..=crate::vm::TICKS - sp_phase).contains(&tick_period)
-            || !(0..=tick_period).contains(&ticks)
-            || (long_work && burned <= 64)
-        {
-            return Err(SnapError::Corrupt("registers"));
-        }
+        let mut limits = read_limits(r)?;
         let slow = need(r.bool(), "registers")?;
         let seq = need(r.u64(), "registers")?;
         let vclock = f64::from_bits(need(r.u64(), "registers")?);
@@ -2481,40 +2134,12 @@ impl Vm {
         if next_version > 1 << 62 || (check && version >= next_version) {
             return Err(SnapError::Corrupt("registers"));
         }
-        let want_text = need(r.bool(), "registers")?;
-        let completion_text = if need(r.bool(), "registers")? {
-            let mut values = [Value::NONE; 2];
-            for v in &mut values {
-                *v = need(r.value(), "completion text")?;
-                let obj = need(v.as_str_ref().filter(|_| Vm::is_str(*v)), "completion text")?;
-                heap.as_str(obj)
-                    .map_err(|_| SnapError::Corrupt("completion text"))?;
-            }
-            Some((values[0], values[1]))
-        } else {
-            None
-        };
-        let has_zone = need(r.bool(), "registers")?;
-        let zone = need(r.bytes(), "registers")?;
-        charge(&mut budget, zone.len() as u64)?;
-        let local_zone = has_zone.then(|| zone.to_vec());
-        let post = match need(r.u8(), "registers")? {
-            0 => None,
-            1 => Some(Post::Render(need(r.value(), "registers")?)),
-            2 => Some(Post::Complete(need(r.value(), "registers")?)),
-            _ => return Err(SnapError::Corrupt("registers")),
-        };
+        let (render, local_zone) = read_render(r, &mut budget, missing, empty_tuple)?;
 
         let stack = read_stack(r, &mut budget)?;
         let depth = need(r.u32(), "frames")?;
         let specials = read_frames(r, &mut budget)?;
         let saved = read_opt_state(r)?;
-        let cur = read_index(r, "tasks")?;
-        let ntasks = need(r.count(1), "tasks")?;
-        charge(
-            &mut budget,
-            ntasks as u64 * size_of::<Option<Task>>() as u64,
-        )?;
         let mut bundled = Bundled {
             sources: &sources,
             stdlib,
@@ -2522,151 +2147,20 @@ impl Vm {
             unpackers: &mut unpackers,
         };
         let mut starts = Starts::default();
-        let mut tasks = Vec::with_capacity(ntasks);
-        for _ in 0..ntasks {
-            if !need(r.bool(), "task")? {
-                tasks.push(None);
-                continue;
-            }
-            let handle = need(r.value(), "task")?;
-            let t_handled = need(r.value(), "task")?;
-            let awaiting = need(r.value(), "task")?;
-            let t_context = need(r.value(), "task")?;
-            let t_stack = read_stack(r, &mut budget)?;
-            let t_depth = need(r.u32(), "frames")?;
-            let t_specials = read_frames(r, &mut budget)?;
-            let st = read_opt_state(r)?
-                .map(|s| check_state(&mut codes, &mut bundled, &mut starts, s, t_stack.len()))
-                .transpose()?;
-            let mut task = Task::new(handle, t_context);
-            task.stack = t_stack;
-            task.depth = t_depth;
-            task.specials = t_specials;
-            task.handled = t_handled;
-            task.awaiting = awaiting;
-            if let Some(st) = st {
-                task.st = st;
-                task.saved = true;
-            }
-            tasks.push(Some(task));
-        }
-        let nready = need(r.count(9), "run queue")?;
-        charge(&mut budget, nready as u64 * size_of::<Ready>() as u64)?;
-        let mut ready = VecDeque::with_capacity(nready);
-        for _ in 0..nready {
-            ready.push_back(match need(r.u8(), "run queue")? {
-                0 => {
-                    let i = need(r.u64(), "run queue")?;
-                    Ready::Task(need(usize::try_from(i).ok(), "run queue")?)
-                }
-                1 => Ready::Gather(need(r.value(), "run queue")?, need(r.value(), "run queue")?),
-                _ => return Err(SnapError::Corrupt("run queue")),
-            });
-        }
-        let nblocked = need(r.count(4), "blocked")?;
-        charge(&mut budget, nblocked as u64 * size_of::<usize>() as u64)?;
-        let mut blocked = Vec::with_capacity(nblocked);
-        let mut blocked_holes = 0;
-        for k in 0..nblocked {
-            let i = read_index(r, "blocked")?;
-            if i == u32::MAX as usize {
-                blocked.push(crate::vm::HOLE);
-                blocked_holes += 1;
-                continue;
-            }
-            // Its place in the list (`Task::at`): a task is listed once.
-            if let Some(Some(t)) = tasks.get_mut(i) {
-                if t.at != crate::vm::NOT_BLOCKED {
-                    return Err(SnapError::Corrupt("blocked"));
-                }
-                t.at = u32::try_from(k).unwrap_or(crate::vm::NOT_BLOCKED);
-            }
-            blocked.push(i);
-        }
-        let gathers = read_values(r, &mut budget, 0..=usize::MAX, "gathers")?;
-        let gathers_holes = gathers.iter().filter(|&&g| g == Value::UNDEFINED).count();
-        let iter_left = read_index(r, "run queue")?;
-        if iter_left > ready.len() {
-            return Err(SnapError::Corrupt("run queue"));
-        }
-        let iter_open = need(r.bool(), "run queue")?;
-        let stop_wait = need(r.u32(), "run queue")?;
-        // The full domain of the encoded byte is exactly the valid interval.
-        const { assert!(crate::aio::SCHED_TURNS == 256) };
-        let sched_turns = u32::from(need(r.u8(), "run queue")?);
-        let task_counter = need(r.u64(), "run queue")?;
-        let task_names = need(r.value(), "run queue")?;
-        let context = need(r.value(), "run queue")?;
-        let escape = need(r.value(), "run queue")?;
-        // The scheduler's cancel in progress: its step checks the state.
-        let cancelling = need(r.value(), "run queue")?;
-        if !(cancelling == Value::NONE || cancelling.is_obj_kind(ty::NSTATE as u8)) {
-            return Err(SnapError::Corrupt("run queue"));
-        }
-        let run_handled = need(r.value(), "run queue")?;
-        let unretrieved = read_values(r, &mut budget, 0..=usize::MAX, "run queue")?;
-        let loop_flags = need(r.u8(), "run queue")?;
-        let nfut = need(r.count(16), "futures")?;
-        charge(&mut budget, nfut as u64 * size_of::<(u64, Value)>() as u64)?;
-        let mut futures = Vec::with_capacity(nfut);
-        for _ in 0..nfut {
-            let id = need(r.u64(), "futures")?;
-            if futures.last().is_some_and(|&(prev, _)| prev >= id) || id >= next_call {
-                return Err(SnapError::Corrupt("futures"));
-            }
-            futures.push((id, need(r.value(), "futures")?));
-        }
-        let nconts = need(r.count(1), "continuations")?;
-        charge(
+        let mut sched = read_scheduler(
+            r,
             &mut budget,
-            nconts as u64 * (size_of::<Option<Cont>>() + size_of::<u32>()) as u64,
+            &mut codes,
+            &mut bundled,
+            &mut starts,
+            SchedulerRegisters {
+                seq,
+                vclock,
+                next_call,
+            },
         )?;
-        let mut conts = Vec::with_capacity(nconts);
-        for _ in 0..nconts {
-            conts.push(if need(r.bool(), "continuations")? {
-                Some(read_cont(r)?)
-            } else {
-                None
-            });
-        }
-        let nfree = need(r.count(4), "continuations")?;
-        if nfree > nconts {
-            return Err(SnapError::Corrupt("continuations"));
-        }
-        let mut cont_free = Vec::with_capacity(nconts);
-        for _ in 0..nfree {
-            cont_free.push(need(r.u32(), "continuations")?);
-        }
-
-        let nshapes = need(r.count(8), "shapes")?;
-        charge(&mut budget, nshapes as u64 * size_of::<Shape>() as u64)?;
-        let mut shapes = Vec::with_capacity(nshapes);
-        for _ in 0..nshapes {
-            let names = read_values(r, &mut budget, 0..=crate::class::MAX_SHAPE_ATTRS, "shapes")?;
-            let nt = need(r.count(12), "shapes")?;
-            charge(&mut budget, nt as u64 * size_of::<(Value, u32)>() as u64)?;
-            let mut trans = Vec::with_capacity(nt);
-            for _ in 0..nt {
-                trans.push((need(r.value(), "shapes")?, need(r.u32(), "shapes")?));
-            }
-            shapes.push(Shape {
-                names,
-                trans,
-                reclaim_index: 0,
-            });
-        }
-        // A transition adds one name and points to a newer shape.
-        let trans_ok = shapes.iter().enumerate().all(|(i, sh)| {
-            sh.trans.iter().all(|&(_, to)| {
-                to as usize > i
-                    && shapes
-                        .get(to as usize)
-                        .is_some_and(|t| t.names.len() == sh.names.len() + 1)
-            })
-        });
-        if shapes.is_empty() || !trans_ok {
-            return Err(SnapError::Corrupt("shapes"));
-        }
+        let Continuations { conts, cont_free } = read_continuations(r, &mut budget)?;
+        let shapes = read_shapes(r, &mut budget)?;
         let nids = need(r.count(4), "host ids")?;
         charge(&mut budget, nids as u64 * size_of::<String>() as u64)?;
         let mut host_ids = Vec::with_capacity(nids);
@@ -2679,72 +2173,22 @@ impl Vm {
             max_depth: need(r.u32(), "host args")?,
             lenient: need(r.bool(), "host args")?,
         };
-        let fuel_wanted = need(r.u64(), "fuel wanted")?;
+        limits.fuel_wanted = need(r.u64(), "fuel wanted")?;
         let rerun = need(r.bool(), "rerun")?;
         let rerun_at = need(r.u64(), "rerun")?;
-        let ncalls = need(r.count(13), "call log")?;
-        charge(
-            &mut budget,
-            ncalls as u64 * size_of::<crate::host::CallEntry>() as u64,
-        )?;
-        let mut call_log: Vec<crate::host::CallEntry> = Vec::with_capacity(ncalls);
-        for _ in 0..ncalls {
-            let id = need(r.u64(), "call log")?;
-            let function = need(r.u32(), "call log")?;
-            let status = need(
-                r.u8().and_then(crate::host::CallStatus::from_code),
-                "call log",
-            )?;
-            if call_log.last().is_some_and(|&(prev, _, _)| prev >= id) || id >= next_call {
-                return Err(SnapError::Corrupt("call log"));
-            }
-            call_log.push((id, function, status));
-        }
-        let fresh = read_values(r, &mut budget, 0..=usize::MAX, "coroutines")?;
-        let gens = read_values(r, &mut budget, 0..=usize::MAX, "generators")?;
-        let gens_at = need(r.u32(), "generators")? as usize;
-        if gens_at > gens.len() {
-            return Err(SnapError::Corrupt("generators"));
-        }
-        let gc_owed = need(r.bool(), "collector")?;
-        let gc_pending = need(r.bool(), "collector")?;
-        let tick_spare = need(r.u32(), "collector")?.cast_signed();
-        if !(0..=tick_period - ticks).contains(&tick_spare) {
-            return Err(SnapError::Corrupt("collector"));
-        }
-        let gc_wait = need(r.u64(), "collector")?;
-        let gc_release = need(r.bool(), "collector")?;
-        let oom_wait = need(r.bool(), "collector")?;
-        let oom_defer_at = need(r.u64(), "collector")?;
-        let ndunders = need(r.count(8), "collector")?;
-        // The dunder-name cache: empty, or each name's interned `str`.
-        if ndunders != 0 && ndunders != crate::class::NDUNDERS {
-            return Err(SnapError::Corrupt("dunders"));
-        }
-        let mut dunders = Vec::with_capacity(ndunders);
-        for i in 0..ndunders {
-            let v = need(r.value(), "dunders")?;
-            let ok = v == Value::UNDEFINED
-                || v.as_str_ref().is_some_and(|o| {
-                    heap.str_flags(o)
-                        .is_ok_and(|f| f & mm_core::flags::INTERNED != 0)
-                        && heap
-                            .str_bytes(o)
-                            .is_ok_and(|b| b == crate::class::dunder_name(i).as_bytes())
-                });
-            if !ok {
-                return Err(SnapError::Corrupt("dunders"));
-            }
-            dunders.push(v);
-        }
+        let call_log = read_call_log(r, &mut budget, next_call)?;
+        sched.fresh = read_values(r, &mut budget, 0..=usize::MAX, "coroutines")?;
+        let gc = read_collector(r, &mut budget, &mut limits)?;
+        let dunders = read_dunders(r)?;
         let code_debt = need(r.u64(), "collector")?;
         let external = need(r.u64(), "collector")?;
-        let ncaps = 23 + 2 * tasks.iter().flatten().count() + 2 * shapes.len();
+        let ncaps = 23 + 2 * sched.tasks.iter().flatten().count() + 2 * shapes.len();
         if r.remaining() != ncaps * 4 {
             return Err(SnapError::Corrupt("capacities"));
         }
         let caps = need(r.take(ncaps * 4), "capacities")?.as_chunks::<4>().0;
 
+        let nconts = conts.len();
         // Cross-checks: every state, frame, continuation and task index.
         let saved = match saved {
             Some(s) => Some(check_state(
@@ -2770,7 +2214,7 @@ impl Vm {
             &conts,
             &mut held,
         )?;
-        for t in tasks.iter().flatten() {
+        for t in sched.tasks.iter().flatten() {
             check_frames(
                 &heap,
                 &mut codes,
@@ -2792,38 +2236,13 @@ impl Vm {
                 _ => return Err(SnapError::Corrupt("continuations")),
             }
         }
-        let task_ok = |i: usize| i < tasks.len();
-        if (!tasks.is_empty() && !task_ok(cur))
-            || !blocked.iter().all(|&i| i == crate::vm::HOLE || task_ok(i))
-            || !ready.iter().all(|e| match e {
-                Ready::Task(i) => task_ok(*i),
-                Ready::Gather(..) => true,
-            })
-        {
-            return Err(SnapError::Corrupt("tasks"));
-        }
+        check_task_indices(&sched)?;
         if let (Some((_, pc)), Some(st)) = (host_call, &saved)
             && !starts.has(st.ci, &codes[st.ci as usize].code, pc as usize)
         {
             return Err(SnapError::Corrupt("host call"));
         }
-        // The registry names every generator in the heap once, which the
-        // walk that checks them lists in address order.
-        if check {
-            check_generators(&heap, &mut codes, &mut bundled, &mut starts, &gens)?;
-        } else {
-            // The checked image or live template already supplied the registry.
-            // A suspended generator needs its instructions before a collection
-            // clears its dead registers, even when it never resumes.
-            for &v in &gens {
-                let r = need(v.as_obj(), "generator")?;
-                if heap.get_raw(r, crate::generator::g::STATE) == Ok(crate::generator::g::SUSPENDED)
-                {
-                    let ci = need(heap.get_raw(r, crate::generator::g::CODE).ok(), "generator")?;
-                    bundled.load(&mut codes, need(ci.try_into().ok(), "generator")?)?;
-                }
-            }
-        }
+        restore_generators(r, &mut codes, &mut bundled, &mut starts, &gc.gens)?;
         // `HostArgs` setters cap the depth; keep the cap.
         host_args.max_depth = host_args.max_depth.min(1000);
 
@@ -2871,72 +2290,9 @@ impl Vm {
                 code_kept: 0,
                 code_sums: (0, 0, 0),
             },
-            limits: crate::vm::FuelState {
-                recursion_limit,
-                recursion_ceiling,
-                fuel,
-                ticks,
-                tick_period,
-                tick_spare,
-                sp_phase,
-                tick_epoch: 0,
-                fuel_overdraft: 0,
-                fuel_wanted,
-                afford: false,
-                long_work,
-                burned,
-                check_before: false,
-                long_build: false,
-                text_over: core::cell::Cell::new(0),
-                work: core::cell::Cell::new(0),
-            },
-            gc: crate::vm::GcState {
-                gc_pending,
-                gc_wait,
-                gc_release,
-                gc_owed,
-                gc_off: false,
-                gc_yield: false,
-                gc_stress: false,
-                gc_inc_stress: false,
-                oom_wait,
-                oom_rerun: u64::MAX,
-                oom_rerun_at: u64::MAX,
-                hand_off_refused: u64::MAX,
-                oom_defer_at,
-                gens,
-                gens_at,
-                gens_dirty_from: 0,
-                dead_cache: Vec::new(),
-            },
-            sched: crate::vm::Scheduler {
-                tasks,
-                task_hint: 0,
-                parked_bytes: 0,
-                cur,
-                ready,
-                blocked,
-                blocked_holes,
-                gathers,
-                gathers_holes,
-                iter_left,
-                iter_open,
-                stop_wait,
-                callback_queue: 0,
-                sched_turns,
-                task_counter,
-                task_names,
-                context,
-                escape,
-                cancelling,
-                run_handled,
-                unretrieved,
-                loop_flags,
-                futures,
-                seq,
-                vclock,
-                fresh,
-            },
+            limits,
+            gc,
+            sched,
             host: crate::vm::HostState {
                 next_call,
                 host_call,
@@ -2971,36 +2327,38 @@ impl Vm {
                 known_modules: &[],
                 natives,
             },
-            render: crate::vm::RenderState {
-                missing,
-                empty_tuple,
-                shared_chars: Vec::new(),
-                sbuf: mm_core::StrBuf::new(),
-                post,
-                completion_text,
-                want_text,
-                int_bits_text: false,
-                host_text: false,
-                report_cap: usize::MAX,
-                report_cut: false,
-                report_steps: 0,
-                name_error_built: true,
-            },
+            render,
         };
         if rerun {
             vm.gc.oom_rerun = vm.op_stamp();
         }
         vm.gc.oom_rerun_at = rerun_at;
+        vm.restore_charges(caps, ics_len, code_debt, external, &mut budget)?;
+        if check {
+            check_steps(&vm)?;
+            check_gathers(&vm)?;
+        }
+        Ok(vm)
+    }
+
+    fn restore_charges(
+        &mut self,
+        caps: &[[u8; 4]],
+        ics_len: usize,
+        code_debt: u64,
+        external: u64,
+        budget: &mut u64,
+    ) -> Res<()> {
         // Both of its terms are in the image (the queue, the gathers' LEFT).
-        vm.sched.callback_queue = vm.count_callback_queue();
-        vm.reserve_code(u64::from(n_ics) * size_of::<crate::vm::Ic>() as u64)
+        self.sched.callback_queue = self.count_callback_queue();
+        self.reserve_code(ics_len as u64 * size_of::<crate::vm::Ic>() as u64)
             .map_err(|_| SnapError::TooLarge)?;
-        vm.reserve_scheduler(ntasks, vm.sched.gathers.len(), 0)
+        self.reserve_scheduler(self.sched.tasks.len(), self.sched.gathers.len(), 0)
             .map_err(|_| SnapError::TooLarge)?;
         // The capacities and charges of the session that wrote the image,
         // so the restored one is charged what that one is.
-        vm.reserve_capacities(caps, ics_len, &mut budget)?;
-        vm.sched.parked_bytes = vm
+        self.reserve_capacities(caps, ics_len, budget)?;
+        self.sched.parked_bytes = self
             .sched
             .tasks
             .iter()
@@ -3009,25 +2367,852 @@ impl Vm {
             .sum();
         // The code charge with the capacities reserved above, as the
         // session that wrote the image counts its own.
-        vm.code.code_charge = vm.code_bytes();
+        self.code.code_charge = self.code_bytes();
         // The debt was counted in the writer's sizes; where this target's
         // charge is smaller, all of it is debt.
-        vm.code.code_kept = vm.code.code_charge.saturating_sub(code_debt);
+        self.code.code_kept = self.code.code_charge.saturating_sub(code_debt);
         // The charge is at least the code and execution state this restore
         // rebuilt and charged, so an understated one cannot lift the
         // guest's memory cap. A trusted read takes it the same way, so a
         // template made from such bytes (`SessionTemplate::from_image`)
         // instantiates the session the checked read made.
-        let external = external.max(vm.code.code_charge.saturating_add(vm.execution_bytes()));
-        vm.heap
+        let external = external.max(self.code.code_charge.saturating_add(self.execution_bytes()));
+        self.heap
             .set_external_bytes(external)
             .map_err(|_| SnapError::TooLarge)?;
-        if check {
-            check_steps(&vm)?;
-            check_gathers(&vm)?;
-        }
-        Ok(vm)
+        Ok(())
     }
+}
+
+fn read_sources(r: &mut Rd<'_, '_>, budget: &mut u64) -> Res<Vec<Source>> {
+    let n = need(r.count(8), "sources")?;
+    charge(budget, n as u64 * size_of::<Source>() as u64)?;
+    let mut sources = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = need(r.str(), "source")?;
+        let text = need(r.str(), "source")?;
+        charge(budget, (name.len() + text.len()) as u64)?;
+        sources.push(Source {
+            name: name.into(),
+            text: text.into(),
+            unit: None,
+            reclaim_index: 0,
+        });
+    }
+    Ok(sources)
+}
+
+fn read_host_modules(r: &mut Rd<'_, '_>, budget: &mut u64) -> Res<Vec<Arc<RegisteredHostModule>>> {
+    let nmods = need(r.count(20), "host modules")?;
+    charge(
+        budget,
+        nmods as u64 * size_of::<Arc<RegisteredHostModule>>() as u64,
+    )?;
+    let mut host_modules = Vec::with_capacity(nmods);
+    let mut host_scratch = 0;
+    for _ in 0..nmods {
+        host_modules.push(read_host_module(r, budget, &mut host_scratch)?);
+    }
+    Ok(host_modules)
+}
+
+/// Keep the code table mutable until all parked frames and generators
+/// have loaded the instructions they need.
+struct CodeTable {
+    codes: Vec<Arc<CodeObj>>,
+    n_ics: u32,
+    tramp: u32,
+    prelude_unpack: u64,
+    std_scratch: u64,
+    std_codes: Vec<Option<(u32, u32, u32)>>,
+    std_globals: Vec<Value>,
+    unpackers: crate::vm::Unpackers,
+    synth: Vec<u32>,
+}
+
+fn read_code_table(
+    r: &mut Rd<'_, '_>,
+    budget: &mut u64,
+    sources: &mut [Source],
+    stdlib: &'static [crate::vm::StdModule],
+    cache: Option<&dyn crate::vm::ModuleCache>,
+) -> Res<CodeTable> {
+    let check = r.check;
+    let tramp = need(r.u32(), "code table")?;
+    let prelude_unpack = need(r.u64(), "prelude unpacking workspace")?;
+    // Recover program decode workspace from the referenced code on this
+    // target. Only the width-independent prelude unpacking peak is saved.
+    let mut std_scratch = prelude_unpack.max(crate::prelude::unpack_bound());
+    charge(budget, std_scratch)?;
+    let nstd = need(r.count(20), "bundled modules")?;
+    if nstd != stdlib.len() {
+        return Err(SnapError::Corrupt("bundled modules"));
+    }
+    let mut std_codes = Vec::with_capacity(nstd);
+    let mut std_globals = Vec::with_capacity(nstd);
+    let mut std_prog: Option<(usize, Arc<crate::vm::DecodedModule>)> = None;
+    let mut unit_prog: Option<([u16; 2], Arc<crate::vm::DecodedModule>)> = None;
+    // A prelude chunk unpacked without its instructions, for the units
+    // after the first that the image names in it.
+    let mut partial = None;
+    let mut unpackers = None;
+    for _ in 0..nstd {
+        let first = need(r.u32(), "bundled modules")?;
+        let end = need(r.u32(), "bundled modules")?;
+        let entry = need(r.u32(), "bundled modules")?;
+        std_codes.push(if first == u32::MAX {
+            None
+        } else if first <= entry && entry < end {
+            Some((first, end, entry))
+        } else {
+            return Err(SnapError::Corrupt("bundled modules"));
+        });
+        std_globals.push(need(r.value(), "bundled modules")?);
+    }
+    let n = need(r.count(14), "code table")?;
+    // Table pointers, Arc headers and inline CodeObjs, before any allocation.
+    charge(
+        budget,
+        n as u64 * (size_of::<CodeObj>() + 3 * size_of::<usize>()) as u64,
+    )?;
+    let mut codes: Vec<Arc<CodeObj>> = Vec::with_capacity(n);
+    // Codes read by reference: a bundled module's, and a prelude unit's.
+    let mut std_refs = 0u64;
+    let mut refs = 0usize;
+    let mut n_ics = 0u32;
+    let mut verify_scratch = 0;
+    let mut far = false;
+    for i in 0..n {
+        let ci = u32::try_from(i).map_err(|_| SnapError::Corrupt("code table"))?;
+        let kind = need(r.u8(), "code")?;
+        if (kind == CODE_TRAMPOLINE) != (ci == tramp) {
+            return Err(SnapError::Corrupt("code"));
+        }
+        let mut unit_at = None;
+        let mut std_at = None;
+        let code = match kind {
+            CODE_TRAMPOLINE => {
+                let c = CodeObj::trampoline(ci, 0).code;
+                charge(budget, c.buffer_bytes())?;
+                c
+            }
+            CODE_STDLIB => {
+                let k = need(r.u32(), "code")? as usize;
+                let at = need(r.u32(), "code")?;
+                let Some(Some((first, end, _))) = std_codes.get(k).copied() else {
+                    return Err(SnapError::Corrupt("bundled code"));
+                };
+                if first.checked_add(at) != Some(ci) || ci >= end {
+                    return Err(SnapError::Corrupt("bundled code"));
+                }
+                if std_prog.as_ref().is_none_or(|(key, _)| *key != k) {
+                    // Keep only one decoded module alive (beyond what the
+                    // module cache holds). The reservation is a maximum,
+                    // not the sum of imported programs.
+                    drop(std_prog.take());
+                    let allowance = budget.saturating_add(std_scratch);
+                    let mut workspace = allowance;
+                    // Instructions are decoded when a code first runs
+                    // (`Vm::load_bytecode`), charged here all the same.
+                    let p = stdlib[k]
+                        .decode(k, cache, &mut unpackers, &mut workspace, true)
+                        .map_err(|e| match e {
+                            mm_compile::DecodeError::Invalid => SnapError::Corrupt("bundled code"),
+                            mm_compile::DecodeError::TooLarge => SnapError::TooLarge,
+                        })?;
+                    let used = allowance - workspace;
+                    if used > std_scratch {
+                        charge(budget, used - std_scratch)?;
+                        std_scratch = used;
+                    }
+                    if usize::try_from(end - first).ok() != Some(p.program.codes.len()) {
+                        return Err(SnapError::Corrupt("bundled code"));
+                    }
+                    std_prog = Some((k, p));
+                }
+                let c = need(
+                    std_prog
+                        .as_ref()
+                        .and_then(|(_, p)| p.program.codes.get(at as usize)),
+                    "bundled code",
+                )?;
+                charge(budget, c.buffer_bytes())?;
+                std_refs += 1;
+                std_at = Some((k, first));
+                c.clone()
+            }
+            CODE_PRELUDE => {
+                let mut half = || need(r.u32().and_then(|v| u16::try_from(v).ok()), "code");
+                let unit = [half()?, half()?];
+                let at = need(r.u32(), "code")?;
+                if unit_prog.as_ref().is_none_or(|(u, _)| *u != unit) {
+                    // One unit's program at a time; its codes are
+                    // consecutive.
+                    drop(unit_prog.take());
+                    let allowance = budget.saturating_add(std_scratch);
+                    let p = crate::prelude::unit_program(
+                        unit,
+                        cache,
+                        &mut unpackers,
+                        allowance,
+                        Some(&mut partial),
+                    )
+                    .map_err(|e| match e {
+                        mm_compile::DecodeError::Invalid => SnapError::Corrupt("prelude code"),
+                        mm_compile::DecodeError::TooLarge => SnapError::TooLarge,
+                    })?;
+                    if p.workspace > std_scratch {
+                        charge(budget, p.workspace - std_scratch)?;
+                        std_scratch = p.workspace;
+                    }
+                    unit_prog = Some((unit, p));
+                }
+                let c = need(
+                    unit_prog
+                        .as_ref()
+                        .and_then(|(_, p)| p.program.codes.get(at as usize)),
+                    "prelude code",
+                )?;
+                charge(budget, c.buffer_bytes())?;
+                unit_at = Some((unit, at));
+                c.clone()
+            }
+            CODE_ENCODED => Arc::new(Code::decode_bounded(r.rest_mut(), budget).map_err(
+                |e| match e {
+                    mm_compile::DecodeError::Invalid => SnapError::Corrupt("code"),
+                    mm_compile::DecodeError::TooLarge => SnapError::TooLarge,
+                },
+            )?),
+            _ => return Err(SnapError::Corrupt("code")),
+        };
+        let scratch = code.verify_scratch_bytes() as u64;
+        charge(budget, scratch.saturating_sub(verify_scratch))?;
+        verify_scratch = verify_scratch.max(scratch);
+        if check && kind == CODE_ENCODED && !(code.verify() && sends_ok(&code)) {
+            return Err(SnapError::Corrupt("code verification"));
+        }
+        let module_base = need(r.u32(), "code")?;
+        let source = need(r.u32(), "code")?;
+        let is_prelude = need(r.bool(), "code")?;
+        let gslot = need(r.u32(), "code")?;
+        if gslot as usize >= crate::vm::GSLOT_STD as usize + nstd
+            || (gslot != crate::vm::GSLOT_USER && !is_prelude)
+        {
+            return Err(SnapError::Corrupt("code"));
+        }
+        let consts = read_values(
+            r,
+            budget,
+            code.consts.len()..=code.consts.len(),
+            "code values",
+        )?;
+        let names = read_values(
+            r,
+            budget,
+            code.names.len()..=code.names.len(),
+            "code values",
+        )?;
+        // A function made from the code takes them as its names.
+        let mut both = [Value::NONE; 2];
+        for v in &mut both {
+            *v = need(r.value(), "code values")?;
+            if *v != Value::NONE && !Vm::is_str(*v) {
+                return Err(SnapError::Corrupt("code values"));
+            }
+        }
+        let [name, qualname] = both;
+        if module_base > ci || (source != u32::MAX && source as usize >= sources.len()) {
+            return Err(SnapError::Corrupt("code"));
+        }
+        // A traceback draws a stored code's position under its source's
+        // line, as many carets as its columns say (`Vm::format_frame`):
+        // each within the source. A source without text (a host
+        // program's) draws no line. Judged once the table shows the
+        // source is the code's own (not a prelude unit's).
+        if let (true, CODE_ENCODED, Some(s)) = (check, kind, sources.get(source as usize))
+            && !s.text.is_empty()
+        {
+            let room = s.text.len() as u64;
+            far |= code.positions.iter().any(|p| {
+                [
+                    p.pos.col,
+                    p.pos.end_col,
+                    p.anchor.left_col,
+                    p.anchor.right_col,
+                ]
+                .iter()
+                .any(|&c| u64::from(c) > room)
+            });
+        }
+        // Whose instructions a first run decodes (`load_bytecode_in`):
+        // a stdlib module's codes from its first, in its globals. Every
+        // other code has its instructions.
+        if let Some((k, first)) = std_at
+            && (module_base != first || u64::from(gslot) != crate::vm::GSLOT_STD as u64 + k as u64)
+        {
+            return Err(SnapError::Corrupt("bundled code"));
+        }
+        if std_at.is_none() && unit_at.is_none() && code.bytecode_deferred() {
+            return Err(SnapError::Corrupt("code"));
+        }
+        if let Some((unit, at)) = unit_at {
+            // A unit's codes sit together, under its own source.
+            let s = sources.get_mut(source as usize);
+            let Some(s) = s.filter(|s| s.unit.is_none_or(|u| u == unit)) else {
+                return Err(SnapError::Corrupt("prelude code"));
+            };
+            if ci.checked_sub(at) != Some(module_base)
+                || !is_prelude
+                || gslot != crate::vm::GSLOT_PRELUDE
+            {
+                return Err(SnapError::Corrupt("prelude code"));
+            }
+            s.unit = Some(unit);
+            refs += 1;
+        }
+        check_code_constants(
+            r.heap,
+            &code,
+            &consts,
+            unit_at.is_some() || std_at.is_some(),
+        )?;
+        let ic_base = n_ics;
+        charge(
+            budget,
+            u64::from(code.n_ics) * size_of::<crate::vm::Ic>() as u64,
+        )?;
+        n_ics = need(n_ics.checked_add(code.n_ics), "code table")?;
+        codes.push(Arc::new(CodeObj {
+            code,
+            consts,
+            names,
+            name,
+            qualname,
+            ic_base,
+            module_base,
+            source,
+            prelude: is_prelude,
+            gslot,
+            reclaim_live: false,
+            reclaim_index: 0,
+        }));
+    }
+    // The writer writes every code of a loaded bundled module's range,
+    // of a prelude unit's source and of a host program's source by
+    // reference, so the restored session's own image reads the same
+    // codes: each such code was read so, and the ranges lie in the
+    // table without overlapping (each of their codes read once, by one).
+    if std_codes
+        .iter()
+        .flatten()
+        .map(|&(first, end, _)| u64::from(end - first))
+        .sum::<u64>()
+        != std_refs
+    {
+        return Err(SnapError::Corrupt("bundled modules"));
+    }
+    let flagged = codes.iter().filter(|c| {
+        sources
+            .get(c.source as usize)
+            .is_some_and(|s| s.unit.is_some())
+    });
+    if flagged.count() != refs {
+        return Err(SnapError::Corrupt("code table"));
+    }
+    if far {
+        return Err(SnapError::Corrupt("code"));
+    }
+    if tramp as usize >= codes.len() {
+        return Err(SnapError::Corrupt("code table"));
+    }
+    if n_ics > (1 << 24) {
+        return Err(SnapError::Corrupt("code table"));
+    }
+    let synth = read_synth(r, &codes)?;
+    charge(budget, (synth.capacity() * size_of::<u32>()) as u64)?;
+    Ok(CodeTable {
+        codes,
+        n_ics,
+        tramp,
+        prelude_unpack,
+        std_scratch,
+        std_codes,
+        std_globals,
+        unpackers,
+        synth,
+    })
+}
+
+fn check_code_constants(heap: &Heap, code: &Code, consts: &[Value], bundled: bool) -> Res<()> {
+    // Keyword-name tuples are read for their length.
+    for (k, v) in code.consts.iter().zip(consts) {
+        if let Konst::Names(ns) = k {
+            let len = v
+                .as_obj()
+                .filter(|_| v.is_obj_kind(ty::TUPLE as u8))
+                .and_then(|o| heap.header(o).ok())
+                .filter(|h| h.type_id() == ty::TUPLE)
+                .map(mm_core::Header::len);
+            if len != u32::try_from(ns.len()).ok() {
+                return Err(SnapError::Corrupt("code constants"));
+            }
+        } else if let Konst::Native(offset) = k {
+            let range = crate::builtins::PRIVATE_NATIVE_RANGE;
+            let i = range.start + u32::from(*offset);
+            if !bundled || i >= range.end || *v != Value::native(i) {
+                return Err(SnapError::Corrupt("code constants"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `fuel_wanted` and `tick_spare` follow in the host and collector sections.
+fn read_limits(r: &mut Rd<'_, '_>) -> Res<crate::vm::FuelState> {
+    let recursion_limit = need(r.u32(), "registers")?;
+    let recursion_ceiling = need(r.u32(), "registers")?;
+    // `sys.setrecursionlimit` stays under the ceiling.
+    if recursion_limit > recursion_ceiling {
+        return Err(SnapError::Corrupt("registers"));
+    }
+    let fuel = {
+        let some = need(r.bool(), "registers")?;
+        let f = need(r.u64(), "registers")?;
+        some.then_some(f)
+    };
+    let ticks = need(r.u32(), "registers")?.cast_signed();
+    let tick_period = need(r.u32(), "registers")?.cast_signed();
+    let sp_phase = need(r.u32(), "registers")?.cast_signed();
+    let burned = need(r.u64(), "registers")?;
+    let long_work = need(r.bool(), "registers")?;
+    // A period ends at the next multiple of `TICKS` at the latest, and
+    // `long_work` comes from a charge past 64 units (`Vm::burn`).
+    if !(0..crate::vm::TICKS).contains(&sp_phase)
+        || !(1..=crate::vm::TICKS - sp_phase).contains(&tick_period)
+        || !(0..=tick_period).contains(&ticks)
+        || (long_work && burned <= 64)
+    {
+        return Err(SnapError::Corrupt("registers"));
+    }
+    Ok(crate::vm::FuelState {
+        recursion_limit,
+        recursion_ceiling,
+        fuel,
+        ticks,
+        tick_period,
+        tick_spare: 0,
+        sp_phase,
+        tick_epoch: 0,
+        fuel_overdraft: 0,
+        fuel_wanted: 0,
+        afford: false,
+        long_work,
+        burned,
+        check_before: false,
+        long_build: false,
+        text_over: core::cell::Cell::new(0),
+        work: core::cell::Cell::new(0),
+    })
+}
+
+fn read_render(
+    r: &mut Rd<'_, '_>,
+    budget: &mut u64,
+    missing: Value,
+    empty_tuple: Value,
+) -> Res<(crate::vm::RenderState, Option<Vec<u8>>)> {
+    let want_text = need(r.bool(), "registers")?;
+    let completion_text = if need(r.bool(), "registers")? {
+        let mut values = [Value::NONE; 2];
+        for v in &mut values {
+            *v = need(r.value(), "completion text")?;
+            let obj = need(v.as_str_ref().filter(|_| Vm::is_str(*v)), "completion text")?;
+            r.heap
+                .as_str(obj)
+                .map_err(|_| SnapError::Corrupt("completion text"))?;
+        }
+        Some((values[0], values[1]))
+    } else {
+        None
+    };
+    let has_zone = need(r.bool(), "registers")?;
+    let zone = need(r.bytes(), "registers")?;
+    charge(budget, zone.len() as u64)?;
+    let local_zone = has_zone.then(|| zone.to_vec());
+    let post = match need(r.u8(), "registers")? {
+        0 => None,
+        1 => Some(Post::Render(need(r.value(), "registers")?)),
+        2 => Some(Post::Complete(need(r.value(), "registers")?)),
+        _ => return Err(SnapError::Corrupt("registers")),
+    };
+    Ok((
+        crate::vm::RenderState {
+            missing,
+            empty_tuple,
+            shared_chars: Vec::new(),
+            sbuf: mm_core::StrBuf::new(),
+            post,
+            completion_text,
+            want_text,
+            int_bits_text: false,
+            host_text: false,
+            report_cap: usize::MAX,
+            report_cut: false,
+            report_steps: 0,
+            name_error_built: true,
+        },
+        local_zone,
+    ))
+}
+
+struct SchedulerRegisters {
+    seq: u64,
+    vclock: f64,
+    next_call: u64,
+}
+
+fn read_scheduler(
+    r: &mut Rd<'_, '_>,
+    budget: &mut u64,
+    codes: &mut [Arc<CodeObj>],
+    bundled: &mut Bundled<'_>,
+    starts: &mut Starts,
+    SchedulerRegisters {
+        seq,
+        vclock,
+        next_call,
+    }: SchedulerRegisters,
+) -> Res<crate::vm::Scheduler> {
+    let cur = read_index(r, "tasks")?;
+    let ntasks = need(r.count(1), "tasks")?;
+    charge(budget, ntasks as u64 * size_of::<Option<Task>>() as u64)?;
+    let mut tasks = Vec::with_capacity(ntasks);
+    for _ in 0..ntasks {
+        if !need(r.bool(), "task")? {
+            tasks.push(None);
+            continue;
+        }
+        let handle = need(r.value(), "task")?;
+        let t_handled = need(r.value(), "task")?;
+        let awaiting = need(r.value(), "task")?;
+        let t_context = need(r.value(), "task")?;
+        let t_stack = read_stack(r, budget)?;
+        let t_depth = need(r.u32(), "frames")?;
+        let t_specials = read_frames(r, budget)?;
+        let st = read_opt_state(r)?
+            .map(|s| check_state(codes, bundled, starts, s, t_stack.len()))
+            .transpose()?;
+        let mut task = Task::new(handle, t_context);
+        task.stack = t_stack;
+        task.depth = t_depth;
+        task.specials = t_specials;
+        task.handled = t_handled;
+        task.awaiting = awaiting;
+        if let Some(st) = st {
+            task.st = st;
+            task.saved = true;
+        }
+        tasks.push(Some(task));
+    }
+    let nready = need(r.count(9), "run queue")?;
+    charge(budget, nready as u64 * size_of::<Ready>() as u64)?;
+    let mut ready = VecDeque::with_capacity(nready);
+    for _ in 0..nready {
+        ready.push_back(match need(r.u8(), "run queue")? {
+            0 => {
+                let i = need(r.u64(), "run queue")?;
+                Ready::Task(need(usize::try_from(i).ok(), "run queue")?)
+            }
+            1 => Ready::Gather(need(r.value(), "run queue")?, need(r.value(), "run queue")?),
+            _ => return Err(SnapError::Corrupt("run queue")),
+        });
+    }
+    let nblocked = need(r.count(4), "blocked")?;
+    charge(budget, nblocked as u64 * size_of::<usize>() as u64)?;
+    let mut blocked = Vec::with_capacity(nblocked);
+    let mut blocked_holes = 0;
+    for k in 0..nblocked {
+        let i = read_index(r, "blocked")?;
+        if i == u32::MAX as usize {
+            blocked.push(crate::vm::HOLE);
+            blocked_holes += 1;
+            continue;
+        }
+        // Its place in the list (`Task::at`): a task is listed once.
+        if let Some(Some(t)) = tasks.get_mut(i) {
+            if t.at != crate::vm::NOT_BLOCKED {
+                return Err(SnapError::Corrupt("blocked"));
+            }
+            t.at = u32::try_from(k).unwrap_or(crate::vm::NOT_BLOCKED);
+        }
+        blocked.push(i);
+    }
+    let gathers = read_values(r, budget, 0..=usize::MAX, "gathers")?;
+    let gathers_holes = gathers.iter().filter(|&&g| g == Value::UNDEFINED).count();
+    let iter_left = read_index(r, "run queue")?;
+    if iter_left > ready.len() {
+        return Err(SnapError::Corrupt("run queue"));
+    }
+    let iter_open = need(r.bool(), "run queue")?;
+    let stop_wait = need(r.u32(), "run queue")?;
+    // The full domain of the encoded byte is exactly the valid interval.
+    const { assert!(crate::aio::SCHED_TURNS == 256) };
+    let sched_turns = u32::from(need(r.u8(), "run queue")?);
+    let task_counter = need(r.u64(), "run queue")?;
+    let task_names = need(r.value(), "run queue")?;
+    let context = need(r.value(), "run queue")?;
+    let escape = need(r.value(), "run queue")?;
+    // The scheduler's cancel in progress: its step checks the state.
+    let cancelling = need(r.value(), "run queue")?;
+    if !(cancelling == Value::NONE || cancelling.is_obj_kind(ty::NSTATE as u8)) {
+        return Err(SnapError::Corrupt("run queue"));
+    }
+    let run_handled = need(r.value(), "run queue")?;
+    let unretrieved = read_values(r, budget, 0..=usize::MAX, "run queue")?;
+    let loop_flags = need(r.u8(), "run queue")?;
+    let nfut = need(r.count(16), "futures")?;
+    charge(budget, nfut as u64 * size_of::<(u64, Value)>() as u64)?;
+    let mut futures = Vec::with_capacity(nfut);
+    for _ in 0..nfut {
+        let id = need(r.u64(), "futures")?;
+        if futures.last().is_some_and(|&(prev, _)| prev >= id) || id >= next_call {
+            return Err(SnapError::Corrupt("futures"));
+        }
+        futures.push((id, need(r.value(), "futures")?));
+    }
+    Ok(crate::vm::Scheduler {
+        tasks,
+        task_hint: 0,
+        parked_bytes: 0,
+        cur,
+        ready,
+        blocked,
+        blocked_holes,
+        gathers,
+        gathers_holes,
+        iter_left,
+        iter_open,
+        stop_wait,
+        callback_queue: 0,
+        sched_turns,
+        task_counter,
+        task_names,
+        context,
+        escape,
+        cancelling,
+        run_handled,
+        unretrieved,
+        loop_flags,
+        futures,
+        seq,
+        vclock,
+        fresh: Vec::new(), // follows the call log
+    })
+}
+
+fn check_task_indices(sched: &crate::vm::Scheduler) -> Res<()> {
+    let crate::vm::Scheduler {
+        tasks,
+        cur,
+        blocked,
+        ready,
+        ..
+    } = sched;
+    let task_ok = |i: usize| i < tasks.len();
+    if (!tasks.is_empty() && !task_ok(*cur))
+        || !blocked.iter().all(|&i| i == crate::vm::HOLE || task_ok(i))
+        || !ready.iter().all(|e| match e {
+            Ready::Task(i) => task_ok(*i),
+            Ready::Gather(..) => true,
+        })
+    {
+        return Err(SnapError::Corrupt("tasks"));
+    }
+    Ok(())
+}
+
+struct Continuations {
+    conts: Vec<Option<Cont>>,
+    cont_free: Vec<u32>,
+}
+
+fn read_continuations(r: &mut Rd<'_, '_>, budget: &mut u64) -> Res<Continuations> {
+    let nconts = need(r.count(1), "continuations")?;
+    charge(
+        budget,
+        nconts as u64 * (size_of::<Option<Cont>>() + size_of::<u32>()) as u64,
+    )?;
+    let mut conts = Vec::with_capacity(nconts);
+    for _ in 0..nconts {
+        conts.push(if need(r.bool(), "continuations")? {
+            Some(read_cont(r)?)
+        } else {
+            None
+        });
+    }
+    let nfree = need(r.count(4), "continuations")?;
+    if nfree > nconts {
+        return Err(SnapError::Corrupt("continuations"));
+    }
+    let mut cont_free = Vec::with_capacity(nconts);
+    for _ in 0..nfree {
+        cont_free.push(need(r.u32(), "continuations")?);
+    }
+    Ok(Continuations { conts, cont_free })
+}
+
+fn read_shapes(r: &mut Rd<'_, '_>, budget: &mut u64) -> Res<Vec<Shape>> {
+    let nshapes = need(r.count(8), "shapes")?;
+    charge(budget, nshapes as u64 * size_of::<Shape>() as u64)?;
+    let mut shapes = Vec::with_capacity(nshapes);
+    for _ in 0..nshapes {
+        let names = read_values(r, budget, 0..=crate::class::MAX_SHAPE_ATTRS, "shapes")?;
+        let nt = need(r.count(12), "shapes")?;
+        charge(budget, nt as u64 * size_of::<(Value, u32)>() as u64)?;
+        let mut trans = Vec::with_capacity(nt);
+        for _ in 0..nt {
+            trans.push((need(r.value(), "shapes")?, need(r.u32(), "shapes")?));
+        }
+        shapes.push(Shape {
+            names,
+            trans,
+            reclaim_index: 0,
+        });
+    }
+    // A transition adds one name and points to a newer shape.
+    let trans_ok = shapes.iter().enumerate().all(|(i, sh)| {
+        sh.trans.iter().all(|&(_, to)| {
+            to as usize > i
+                && shapes
+                    .get(to as usize)
+                    .is_some_and(|t| t.names.len() == sh.names.len() + 1)
+        })
+    });
+    if shapes.is_empty() || !trans_ok {
+        return Err(SnapError::Corrupt("shapes"));
+    }
+    Ok(shapes)
+}
+
+fn read_call_log(
+    r: &mut Rd<'_, '_>,
+    budget: &mut u64,
+    next_call: u64,
+) -> Res<Vec<crate::host::CallEntry>> {
+    let ncalls = need(r.count(13), "call log")?;
+    charge(
+        budget,
+        ncalls as u64 * size_of::<crate::host::CallEntry>() as u64,
+    )?;
+    let mut call_log: Vec<crate::host::CallEntry> = Vec::with_capacity(ncalls);
+    for _ in 0..ncalls {
+        let id = need(r.u64(), "call log")?;
+        let function = need(r.u32(), "call log")?;
+        let status = need(
+            r.u8().and_then(crate::host::CallStatus::from_code),
+            "call log",
+        )?;
+        if call_log.last().is_some_and(|&(prev, _, _)| prev >= id) || id >= next_call {
+            return Err(SnapError::Corrupt("call log"));
+        }
+        call_log.push((id, function, status));
+    }
+    Ok(call_log)
+}
+
+fn read_collector(
+    r: &mut Rd<'_, '_>,
+    budget: &mut u64,
+    limits: &mut crate::vm::FuelState,
+) -> Res<crate::vm::GcState> {
+    let gens = read_values(r, budget, 0..=usize::MAX, "generators")?;
+    let gens_at = need(r.u32(), "generators")? as usize;
+    if gens_at > gens.len() {
+        return Err(SnapError::Corrupt("generators"));
+    }
+    let gc_owed = need(r.bool(), "collector")?;
+    let gc_pending = need(r.bool(), "collector")?;
+    let tick_spare = need(r.u32(), "collector")?.cast_signed();
+    if !(0..=limits.tick_period - limits.ticks).contains(&tick_spare) {
+        return Err(SnapError::Corrupt("collector"));
+    }
+    let gc_wait = need(r.u64(), "collector")?;
+    let gc_release = need(r.bool(), "collector")?;
+    let oom_wait = need(r.bool(), "collector")?;
+    let oom_defer_at = need(r.u64(), "collector")?;
+    limits.tick_spare = tick_spare;
+    Ok(crate::vm::GcState {
+        gc_pending,
+        gc_wait,
+        gc_release,
+        gc_owed,
+        gc_off: false,
+        gc_yield: false,
+        gc_stress: false,
+        gc_inc_stress: false,
+        oom_wait,
+        oom_rerun: u64::MAX,
+        oom_rerun_at: u64::MAX,
+        hand_off_refused: u64::MAX,
+        oom_defer_at,
+        gens,
+        gens_at,
+        gens_dirty_from: 0,
+        dead_cache: Vec::new(),
+    })
+}
+
+fn read_dunders(r: &mut Rd<'_, '_>) -> Res<Vec<Value>> {
+    let heap = r.heap;
+    let ndunders = need(r.count(8), "collector")?;
+    // The dunder-name cache: empty, or each name's interned `str`.
+    if ndunders != 0 && ndunders != crate::class::NDUNDERS {
+        return Err(SnapError::Corrupt("dunders"));
+    }
+    let mut dunders = Vec::with_capacity(ndunders);
+    for i in 0..ndunders {
+        let v = need(r.value(), "dunders")?;
+        let ok = v == Value::UNDEFINED
+            || v.as_str_ref().is_some_and(|o| {
+                heap.str_flags(o)
+                    .is_ok_and(|f| f & mm_core::flags::INTERNED != 0)
+                    && heap
+                        .str_bytes(o)
+                        .is_ok_and(|b| b == crate::class::dunder_name(i).as_bytes())
+            });
+        if !ok {
+            return Err(SnapError::Corrupt("dunders"));
+        }
+        dunders.push(v);
+    }
+    Ok(dunders)
+}
+
+fn restore_generators(
+    r: &Rd<'_, '_>,
+    codes: &mut [Arc<CodeObj>],
+    bundled: &mut Bundled<'_>,
+    starts: &mut Starts,
+    gens: &[Value],
+) -> Res<()> {
+    let heap = r.heap;
+    // The registry names every generator in the heap once, which the
+    // walk that checks them lists in address order.
+    if r.check {
+        check_generators(heap, codes, bundled, starts, gens)?;
+    } else {
+        // The checked image or live template already supplied the registry.
+        // A suspended generator needs its instructions before a collection
+        // clears its dead registers, even when it never resumes.
+        for &v in gens {
+            let r = need(v.as_obj(), "generator")?;
+            if heap.get_raw(r, crate::generator::g::STATE) == Ok(crate::generator::g::SUSPENDED) {
+                let ci = need(heap.get_raw(r, crate::generator::g::CODE).ok(), "generator")?;
+                bundled.load(codes, need(ci.try_into().ok(), "generator")?)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Each tracked gather's counts (`aw::LEFT`) against the run queue:

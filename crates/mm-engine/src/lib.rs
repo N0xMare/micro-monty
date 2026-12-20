@@ -62,6 +62,31 @@ pub(crate) const LAYOUT_HASH: u64 = include!(concat!(env!("OUT_DIR"), "/layout_h
 
 extern crate alloc;
 
+// Engine snapshot tests park and corrupt live byte jobs. Compile their real
+// natives against this test VM (a dev-dependency would link a second Vm).
+#[cfg(test)]
+extern crate self as mm_engine;
+#[cfg(all(test, feature = "binascii"))]
+#[allow(dead_code, reason = "only the byte job paths run in engine tests")]
+#[path = "../../mm-natives/src/binascii.rs"]
+mod binascii;
+#[cfg(test)]
+#[allow(dead_code, reason = "only the byte job paths run in engine tests")]
+#[path = "../../mm-natives/src/bytesmod.rs"]
+mod bytesmod;
+#[cfg(all(test, feature = "hashlib"))]
+#[allow(dead_code, reason = "only the byte job paths run in engine tests")]
+#[path = "../../mm-natives/src/hashlib.rs"]
+mod hashlib;
+#[cfg(all(test, feature = "struct"))]
+#[allow(dead_code, reason = "only the byte job paths run in engine tests")]
+#[path = "../../mm-natives/src/structmod.rs"]
+mod structmod;
+#[cfg(all(test, feature = "unicodedata"))]
+#[allow(dead_code, reason = "only the byte job paths run in engine tests")]
+#[path = "../../mm-natives/src/unicodedata.rs"]
+mod unicodedata;
+
 mod aio;
 #[doc(hidden)]
 #[allow(
@@ -138,7 +163,8 @@ pub mod modules;
     reason = "doc(hidden) internal module for mm-natives"
 )]
 pub mod nstep;
-mod numtext;
+#[doc(hidden)]
+pub mod numtext;
 #[doc(hidden)]
 #[allow(
     rustdoc::private_intra_doc_links,

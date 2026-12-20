@@ -2413,7 +2413,6 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    #[allow(clippy::too_many_lines, reason = "one arm per expression kind")]
     fn expr_inner(&mut self, e: &'a Expr) -> R<()> {
         match &e.kind {
             ExprKind::Const(c) => {

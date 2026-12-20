@@ -346,7 +346,6 @@ impl Vm {
         };
         let mut runs = 0;
         let mask = size - 1;
-        #[allow(clippy::cast_possible_truncation, reason = "masked")]
         let (mut i, mut perturb, mut from) = match at.take() {
             Some((i, p, j)) => (i & mask, p, j as usize),
             None => (hash as usize & mask, hash, 0),
@@ -387,7 +386,6 @@ impl Vm {
             }
             from = 0;
             perturb >>= PERTURB_SHIFT;
-            #[allow(clippy::cast_possible_truncation, reason = "masked")]
             {
                 i = (i
                     .wrapping_mul(5)
@@ -817,7 +815,6 @@ impl Vm {
             return Err(self.err(T::SystemError, "invalid set table"));
         };
         let mask = size - 1;
-        #[allow(clippy::cast_possible_truncation, reason = "masked")]
         let mut i = hash as usize & mask;
         let mut perturb = hash;
         let mut freeslot = None;
@@ -884,7 +881,6 @@ impl Vm {
                 }
             }
             perturb >>= PERTURB_SHIFT;
-            #[allow(clippy::cast_possible_truncation, reason = "masked")]
             {
                 i = (i
                     .wrapping_mul(5)
@@ -1044,7 +1040,6 @@ impl Vm {
     /// Puts `key` in the first free slot of clean table `k`, `h`: the
     /// probes past its first run of slots, or `None` if it found none.
     fn insert_clean(&mut self, k: Ref, h: Ref, mask: usize, key: Value, hash: u64) -> Option<u64> {
-        #[allow(clippy::cast_possible_truncation, reason = "masked")]
         let mut i = hash as usize & mask;
         let mut perturb = hash;
         // Once `perturb` is spent the probes visit every slot, so a table
@@ -1075,7 +1070,6 @@ impl Vm {
             }
             jumps += 1;
             perturb >>= PERTURB_SHIFT;
-            #[allow(clippy::cast_possible_truncation, reason = "masked")]
             {
                 i = (i
                     .wrapping_mul(5)
@@ -1575,7 +1569,6 @@ impl Vm {
         }
     }
 
-    #[allow(clippy::too_many_lines, reason = "one loop over the actions")]
     fn bulk_phases(
         &mut self,
         b: &mut Bulk,

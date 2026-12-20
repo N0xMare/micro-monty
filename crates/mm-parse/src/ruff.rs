@@ -3,12 +3,6 @@
 //! engine was built against. [`crate::parse`] must agree with it on every
 //! corpus file (`tests/ruff_parity.rs`).
 
-#![allow(clippy::doc_markdown, reason = "the docs name CPython in prose")]
-#![allow(
-    clippy::missing_errors_doc,
-    reason = "every fallible function returns the one `CompileError`"
-)]
-
 use mm_compile::ast::{
     Alias, Anchor, BinOp, BoolOp, ClassDef, CmpOp, Comprehension, Const, Expr, ExprKind, FPart,
     FuncDef, Handler, Keyword, Module, Param, Params, Pos, Stmt, StmtKind, UnaryOp, WithItem,

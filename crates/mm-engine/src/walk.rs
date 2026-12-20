@@ -817,7 +817,6 @@ impl Vm {
             return Start::Leaf(Ok(Res::Found(None)));
         };
         let mask = u32::try_from(size).unwrap_or(u32::MAX).wrapping_sub(1);
-        #[allow(clippy::cast_possible_truncation, reason = "masked")]
         let i = hash as u32 & mask;
         Start::Push(Frame::SetFind {
             keys,
@@ -1041,7 +1040,6 @@ impl Vm {
         Done(Ok(Res::Bool(true)))
     }
     /// Advances frame `fr`, given the result of the child it last started.
-    #[allow(clippy::too_many_lines, reason = "one arm per frame kind")]
     #[cfg_attr(mm_shipped, optimize(size))]
     fn walk_step(&self, fr: &mut Frame, input: Option<Out>, left: &mut u32) -> Step {
         use Step::{Done, Push};
@@ -1505,7 +1503,6 @@ impl Vm {
                     }
                     *j = 0;
                     *perturb >>= PERTURB_SHIFT;
-                    #[allow(clippy::cast_possible_truncation, reason = "masked")]
                     {
                         *i = (i
                             .wrapping_mul(5)

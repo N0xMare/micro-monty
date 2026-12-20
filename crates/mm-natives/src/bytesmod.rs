@@ -4,11 +4,11 @@
 use alloc::format;
 use mm_core::Value;
 use mm_engine::bytes::{
-    Feed, Hit, Job, Out, Part, R_BYTEARRAY, R_BYTES, R_STR, W_A, W_C, W_CH, W_END, W_I, W_I0, W_O,
-    W_PASS, W_S, escaped_char, found, given, job, opt, pred, run_len_set, search, seek, seek_init,
-    split_impl, this_value,
+    Feed, Hit, Job, NO_AFFIX_WINDOW, Out, Part, R_BYTEARRAY, R_BYTES, R_STR, S_POS, W_A, W_C, W_CH,
+    W_END, W_I, W_I0, W_O, W_PASS, W_S, affix_window, cut, escaped_char, found, job, opt, pred,
+    run_len_set, search_bound, seek, seek_init, split_run, tuple_affix,
 };
-use mm_engine::types::T;
+use mm_engine::types::{T, ty};
 use mm_engine::vm::{CallArgs, Raised, Vm, exc_slot};
 
 /// A codec name, normalised as CPython's lookup does.
@@ -345,7 +345,7 @@ fn codec_arg(vm: &mut Vm, v: Value, func: &str, name: &str) -> Result<Value, Rai
 
 /// Encodes a string value with `enc`/`errors`; validates `enc`/`errors` as `str`
 /// under method name `func`. The result is a `bytearray` when `ba`.
-pub(crate) fn encode_str_hook(
+fn encode_str(
     vm: &mut Vm,
     source: Value,
     enc: Value,
@@ -428,7 +428,265 @@ pub(crate) fn decode_bytes_hook(
     vm.job_run(j)
 }
 
-// ------------------------------------------------------------- cold methods
+// ----------------------------------------------------------- constructor
+
+/// `bytes(source, encoding, errors)`.
+pub(crate) fn bi_bytes(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    construct(vm, &a, false)
+}
+
+/// `bytearray(source, encoding, errors)`.
+pub(crate) fn bi_bytearray(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    construct(vm, &a, true)
+}
+
+/// Both constructors; `ba` makes a `bytearray`.
+fn construct(vm: &mut Vm, a: &CallArgs, ba: bool) -> Result<Value, Raised> {
+    let a = *a;
+    let name = if ba { "bytearray" } else { "bytes" };
+    let src = vm.arg_o(&a, 0);
+    let (enc, errs) = (vm.arg_o(&a, 1), vm.arg_o(&a, 2));
+    if src == Value::UNDEFINED {
+        if enc != Value::UNDEFINED {
+            return Err(vm.err(T::TypeError, "encoding without a string argument"));
+        }
+        if errs != Value::UNDEFINED {
+            return Err(vm.err(T::TypeError, "errors without a string argument"));
+        }
+        return vm.new_kind(ba, &[]);
+    }
+    if Vm::is_str(src) {
+        if enc == Value::UNDEFINED {
+            return Err(vm.err(T::TypeError, "string argument without an encoding"));
+        }
+        return encode_str(vm, src, enc, errs, ba, name);
+    }
+    if enc != Value::UNDEFINED {
+        return Err(vm.err(T::TypeError, "encoding without a string argument"));
+    }
+    if errs != Value::UNDEFINED {
+        return Err(vm.err(T::TypeError, "errors without a string argument"));
+    }
+    if Vm::is_bytes(src) && !ba {
+        return Ok(src);
+    }
+    if !ba && vm.has_bytes_method(src) {
+        return Err(vm.need_py());
+    }
+    if Vm::is_bytes_like(src) {
+        return vm.bytes_copy(src, ba);
+    }
+    // An int subclass (IntEnum) without its own `__index__`: a count.
+    let src = match vm.backing(src) {
+        Some(b) if Vm::is_intlike(b) && vm.uflags(src) & mm_engine::class::f::INDEX == 0 => b,
+        _ => src,
+    };
+    if Vm::is_intlike(src) {
+        return vm.zero_bytes(src, ba);
+    }
+    if src.is_float() {
+        let msg = format!("cannot convert 'float' object to {name}");
+        return Err(vm.err(T::TypeError, &msg));
+    }
+    if vm.user_class(src).is_some() {
+        return Err(vm.need_py());
+    }
+    if Vm::ints_in_place(src) {
+        let res = if ba { R_BYTEARRAY } else { R_BYTES };
+        return vm.ints_job(src, res, Value::NONE);
+    }
+    if vm.is_iterator(src) {
+        // Pulled an item at a time in the prelude (`_pulled`), so a bad
+        // one leaves the rest in the iterator, as in CPython.
+        return Err(vm.need_py());
+    }
+    let items = match vm.collect(src) {
+        Ok(items) => items,
+        Err(e) => {
+            if vm.exc_type(vm.exec.exc) == T::TypeError && !vm.exec.slow {
+                let msg = format!("cannot convert '{}' object to {name}", vm.type_name(src));
+                return Err(vm.err(T::TypeError, &msg));
+            }
+            return Err(e);
+        }
+    };
+    let (_charge, out) = vm.ints_to_bytes(&items, ba)?;
+    vm.new_kind(ba, &out)
+}
+
+// ---------------------------------------------------------------- methods
+
+fn this_value(vm: &mut Vm, a: &CallArgs, name: &str) -> Result<Value, Raised> {
+    let s = vm.arg_o(a, 0);
+    if !Vm::is_bytes_like(s) {
+        let msg = format!(
+            "descriptor '{name}' for 'bytes' objects doesn't apply to a '{}' object",
+            vm.type_name(s)
+        );
+        return Err(vm.err(T::TypeError, &msg));
+    }
+    Ok(s)
+}
+
+/// An optional argument CPython converts when given, None included
+/// (a count, a tab size, `hex`'s separator and group size).
+fn given(v: Value) -> Option<Value> {
+    (v != Value::UNDEFINED).then_some(v)
+}
+
+/// CPython's `ADJUST_INDICES` for optional `start`/`end` arguments.
+fn window(vm: &mut Vm, len: usize, start: Value, end: Value) -> Result<(i64, i64), Raised> {
+    let n = i64::try_from(len).unwrap_or(i64::MAX);
+    let get = search_bound;
+    let mut st = get(vm, start, 0)?;
+    let mut en = get(vm, end, n)?;
+    if en > n {
+        en = n;
+    } else if en < 0 {
+        en = (en + n).max(0);
+    }
+    if st < 0 {
+        st = (st + n).max(0);
+    }
+    Ok((st, en))
+}
+
+/// The needle of find/count/index: bytes or an int byte.
+fn needle(vm: &mut Vm, v: Value) -> Result<Value, Raised> {
+    let v = vm.int_unbx(v);
+    if Vm::is_bytes_like(v) {
+        return Ok(v);
+    }
+    if Vm::is_intlike(v) {
+        return Ok(Value::int(i64::from(vm.byte_value(v)?)).unwrap_or(Value::NONE));
+    }
+    let msg = format!(
+        "argument should be integer or bytes-like object, not '{}'",
+        vm.type_name(v)
+    );
+    Err(vm.err(T::TypeError, &msg))
+}
+
+/// A `find`-family search (`mode`, a [`found`] word) or `count` of the
+/// needle in the window, a step at a time over long data.
+fn search(vm: &mut Vm, a: &CallArgs, name: &str, mode: u64, rev: bool) -> Result<Value, Raised> {
+    let s = this_value(vm, a, name)?;
+    let len = vm.bytes_data(s).len();
+    // CPython converts the bounds before checking the needle (`count`
+    // after).
+    let count = mode == found::COUNT;
+    let sub = if count {
+        needle(vm, vm.arg_o(a, 1))?
+    } else {
+        Value::NONE
+    };
+    let (st, en) = window(vm, len, vm.arg_o(a, 2), vm.arg_o(a, 3))?;
+    let sub = if count {
+        sub
+    } else {
+        needle(vm, vm.arg_o(a, 1))?
+    };
+    let m = vm.bytes_like(sub).map_or(1, <[u8]>::len) as i64;
+    let n = len as i64;
+    if count && (st > n || en < st) {
+        return vm.new_int(0);
+    }
+    if count && m == 0 {
+        return vm.new_int(en - st + 1);
+    }
+    if st > n || en - st < m {
+        return if count {
+            vm.new_int(0)
+        } else {
+            found(vm, None, mode == found::INDEX)
+        };
+    }
+    let (st, en) = (st as usize, en as usize);
+    if m == 0 {
+        return vm.new_int(if rev { en } else { st } as i64);
+    }
+    let mut j = Job::new(job::FIND, s, st, en, 0);
+    (j.w[W_A], j.w[W_A + 1]) = (mode, u64::from(rev));
+    if Vm::is_bytes_like(sub) {
+        j.v[1] = sub;
+    } else {
+        j.w[W_A + 2] = sub.as_int().unwrap_or(0) as u64;
+    }
+    seek_init(&mut j.w[W_S..], en - st);
+    vm.job_run(j)
+}
+
+pub(crate) fn find(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    search(vm, &a, "find", found::FIND, false)
+}
+
+fn affix(vm: &mut Vm, a: &CallArgs, name: &str, prefix: bool) -> Result<Value, Raised> {
+    let s = this_value(vm, a, name)?;
+    let pat = vm.arg_o(a, 1);
+    let len = vm.bytes_data(s).len();
+    let (st, en) = window(vm, len, vm.arg_o(a, 2), vm.arg_o(a, 3))?;
+    let window = if st > en {
+        NO_AFFIX_WINDOW
+    } else {
+        (st as usize, en as usize)
+    };
+    let p = vm.unbx(pat);
+    if p.is_obj_kind(ty::TUPLE as u8) {
+        return tuple_affix(vm, s, p, window, prefix);
+    }
+    let Some(pb) = vm.bytes_like(p) else {
+        vm.burn(1);
+        let msg = format!(
+            "{name} first arg must be bytes or a tuple of bytes, not {}",
+            vm.type_name(pat)
+        );
+        return Err(vm.err(T::TypeError, &msg));
+    };
+    let units = 1 + pb.len() as u64 / 64;
+    let hit = affix_window(vm.bytes_data(s).get(window.0..window.1), pb.len(), prefix)
+        .is_some_and(|part| mm_core::bytes_eq(part, pb));
+    vm.burn(units);
+    Ok(Value::from_bool(hit))
+}
+
+pub(crate) fn startswith(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    affix(vm, &a, "startswith", true)
+}
+
+pub(crate) fn endswith(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    affix(vm, &a, "endswith", false)
+}
+
+fn maxsplit(vm: &mut Vm, v: Value) -> Result<i64, Raised> {
+    match given(v) {
+        None => Ok(-1),
+        Some(x) => vm.int_arg(x, "maxsplit"),
+    }
+}
+
+fn split_impl(vm: &mut Vm, a: &CallArgs, name: &str, rev: bool) -> Result<Value, Raised> {
+    let source = this_value(vm, a, name)?;
+    let max = maxsplit(vm, vm.arg_o(a, 2))?;
+    let len = vm.bytes_data(source).len();
+    let mut j = Job::new(job::SPLIT, source, 0, len, 0);
+    j.w[W_A + 1] = u64::from(rev);
+    j.w[W_A + 2] = if max < 0 { u64::MAX } else { max as u64 };
+    if let Some(sep) = opt(vm.arg_o(a, 1)) {
+        let sep = vm.need_bytes(sep)?;
+        if vm.bytes_data(sep).is_empty() {
+            return Err(vm.err(T::ValueError, "empty separator"));
+        }
+        (j.w[W_A], j.v[1]) = (cut::SEP, sep);
+    } else {
+        j.w[W_A] = cut::SPACE;
+    }
+    seek_init(&mut j.w[W_S..], len);
+    vm.job_run(j)
+}
+
+pub(crate) fn split(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    split_impl(vm, &a, "split", false)
+}
 
 pub(crate) fn rfind(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     search(vm, &a, "rfind", found::FIND, true)
@@ -760,7 +1018,7 @@ pub(crate) fn str_encode(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         );
         return Err(vm.err(T::TypeError, &msg));
     }
-    encode_str_hook(vm, s, vm.arg_o(&a, 1), vm.arg_o(&a, 2), false, "encode")
+    encode_str(vm, s, vm.arg_o(&a, 1), vm.arg_o(&a, 2), false, "encode")
 }
 
 pub(crate) fn hex(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
@@ -915,6 +1173,10 @@ pub(crate) fn bytes_job(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<V
         job::CRC32..=job::PRED => job_scan(vm, j, start),
         job::REPLACE => job_replace(vm, j, start),
         job::MAP..=job::ENCODE => job_fill(vm, j, start),
+        job::SPLIT => job_split(vm, j, start),
+        job::AFFIX => job_affix(vm, j, start),
+        job::STRIDE => job_stride(vm, j, start),
+        job::REPEAT => job_repeat(vm, j, start),
         job::STRIP => job_strip(vm, j, start),
         #[cfg(feature = "hashlib")]
         job::SQUEEZE => crate::hashlib::job_squeeze(vm, j, start),
@@ -1672,4 +1934,271 @@ fn encode_feed(
         out.put(vm, &buf[..m])?;
     }
     Ok(Feed::Used(cut))
+}
+
+/// What [`split_next`] came to.
+enum Piece {
+    /// A piece, from and to in search order.
+    At(usize, usize),
+    /// No more pieces.
+    End,
+    /// The work ran out.
+    More,
+}
+
+/// Visits only the patterns CPython would see. A long comparison can
+/// stop inside an item; compare in small windows so a miss near the
+/// start of a large pattern does not pay for the whole pattern.
+#[inline(never)]
+fn job_affix(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
+    let (src, pats) = (j.v[0], j.v[1]);
+    let (lo, hi) = (j.at(W_I), j.at(W_END));
+    let (mut i, mut done) = (j.at(W_C), j.at(W_O));
+    let text = Vm::is_str(src);
+    let prefix = j.w[W_A] != 0;
+    let count = vm.tuple_len(pats);
+    while i < count {
+        let room = vm.job_room(start);
+        if room == 0 {
+            (j.w[W_C], j.w[W_O]) = (i as u64, done as u64);
+            return Ok(None);
+        }
+        if done == 0 && (!text || count >= 8) {
+            vm.burn(1);
+        }
+        let arg = vm.vslot(pats, i as u32);
+        let p = vm.unbx(arg);
+        if text && !Vm::is_str(p) {
+            let name = if prefix { "startswith" } else { "endswith" };
+            let msg = format!(
+                "tuple for {name} must only contain str, not {}",
+                vm.type_name(arg)
+            );
+            return Err(vm.err(T::TypeError, &msg));
+        }
+        if !text && !Vm::is_bytes_like(p) {
+            return vm.need_bytes(arg).map(Some);
+        }
+        let needle = vm.job_data(p);
+        let hay = vm.job_data(src).get(lo..hi);
+        if let Some(hay) = affix_window(hay, needle.len(), prefix) {
+            let len = needle.len();
+            let (Some(hay), Some(needle)) = (hay.get(done..), needle.get(done..)) else {
+                return Err(vm.bad_step());
+            };
+            let n = needle.len().min(room).min(1 << 16);
+            let hit = mm_core::bytes_eq(&hay[..n], &needle[..n]);
+            vm.burn_bytes(n);
+            if hit {
+                done += n;
+                if done == len {
+                    return Ok(Some(Value::TRUE));
+                }
+                continue;
+            }
+        }
+        i += 1;
+        done = 0;
+    }
+    Ok(Some(Value::FALSE))
+}
+
+/// The next piece of split job `j`, in search order.
+fn split_next(vm: &Vm, j: &mut Job, work: &mut usize) -> Piece {
+    let d = vm.bytes_data(j.v[0]);
+    let n = d.len();
+    let (rev, limit) = (j.w[W_A + 1] != 0, j.w[W_A + 2]);
+    if j.w[W_C + 1] != 0 {
+        return Piece::End;
+    }
+    let a = j.at(W_I).min(n);
+    if j.w[W_A] == cut::SEP {
+        if j.w[W_C] < limit {
+            let sep = vm.bytes_data(j.v[1]);
+            match seek(d, sep, rev, &mut j.w[W_S..], work) {
+                Hit::More => return Piece::More,
+                Hit::At(p) => {
+                    j.w[W_I] = (p + sep.len()) as u64;
+                    return Piece::At(a, p.max(a));
+                }
+                Hit::Gone => {}
+            }
+        }
+        j.w[W_C + 1] = 1;
+        Piece::At(a, n)
+    } else {
+        if j.w[W_C + 2] == 0 {
+            let len = (n - a).min(*work);
+            let k = split_run(d, a, a + len, rev, true);
+            *work -= k;
+            j.w[W_I] = (a + k) as u64;
+            if k == len && a + k < n {
+                return Piece::More;
+            }
+            if a + k >= n {
+                j.w[W_C + 1] = 1;
+                return Piece::End;
+            }
+            if j.w[W_C] >= limit {
+                j.w[W_C + 1] = 1;
+                return Piece::At(a + k, n);
+            }
+            j.w[W_C + 2] = 1;
+            j.w[W_S + S_POS] = (a + k) as u64;
+        }
+        let (a, q) = (j.at(W_I), j.at(W_S + S_POS).min(n));
+        let len = (n - q).min(*work);
+        let k = split_run(d, q, q + len, rev, false);
+        *work -= k;
+        j.w[W_S + S_POS] = (q + k) as u64;
+        if k == len && q + k < n {
+            return Piece::More;
+        }
+        j.w[W_C + 2] = 0;
+        j.w[W_I] = (q + k) as u64;
+        Piece::At(a, q + k)
+    }
+}
+
+/// A [`job::SPLIT`] job: a pass counting the pieces (into `W_O`), then
+/// one making them into a list of that many (value slot 2).
+fn job_split(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
+    let rev = j.w[W_A + 1] != 0;
+    loop {
+        if j.w[W_PASS] != 0 && j.v[2] == Value::NONE {
+            let count = j.at(W_O);
+            match vm.list_with_room(count, count) {
+                Ok(l) => j.v[2] = l,
+                Err(_) => return Ok(vm.job_failed(j)),
+            }
+        }
+        let mut work = usize::try_from(vm.job_left(start) * 64).unwrap_or(usize::MAX);
+        let before = work;
+        let r = split_next(vm, j, &mut work);
+        vm.burn((before - work).div_ceil(64) as u64);
+        match r {
+            Piece::More => return Ok(None),
+            Piece::End if j.w[W_PASS] == 0 => {
+                let count = j.at(W_C);
+                j.w[W_O] = count as u64;
+                j.w[W_PASS] = 1;
+                j.w[W_I] = 0;
+                j.w[W_C..].fill(0);
+                let n = vm.bytes_data(j.v[0]).len();
+                seek_init(&mut j.w[W_S..], n);
+                // Many pieces are made in steps of their own, so the
+                // job's state exists for `job_failed` to drop them from.
+                if count >= 1024 {
+                    return Ok(None);
+                }
+            }
+            Piece::End => return Ok(Some(j.v[2])),
+            Piece::At(a, b) => {
+                let k = j.at(W_C);
+                j.w[W_C] += 1;
+                vm.burn(1);
+                if j.w[W_PASS] != 0 {
+                    let n = vm.bytes_data(j.v[0]).len();
+                    let (x, y) = if rev { (n - b, n - a) } else { (a, b) };
+                    let Ok(piece) = vm.bytes_slice(j.v[0], x, y) else {
+                        return Ok(vm.job_failed(j));
+                    };
+                    let at = if rev {
+                        j.at(W_O).wrapping_sub(k + 1)
+                    } else {
+                        k
+                    };
+                    match (vm.list_buf(j.v[2]), u32::try_from(at)) {
+                        (Some(buf), Ok(at)) if at < vm.obj_len(buf) => {
+                            vm.set_slot(buf, at, piece);
+                        }
+                        _ => return Err(vm.bad_step()),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A [`job::REPEAT`] job: the block (value slot 2) filled with copies
+/// of the source, doubling what it holds.
+fn job_repeat(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
+    let Some(out) = j.v[2].as_byte_ref() else {
+        return Err(vm.bad_step());
+    };
+    let total = vm.heap.bytes(out).map_or(0, <[u8]>::len);
+    let mut o = j.at(W_O);
+    while o < total {
+        let room = usize::try_from(vm.job_sub_left(start) * 64).unwrap_or(usize::MAX);
+        if room == 0 {
+            j.w[W_O] = o as u64;
+            return Ok(None);
+        }
+        let len = vm.job_data(j.v[0]).len();
+        if o < len {
+            vm.copy_part(j.v[0], o, len, out, &mut o, room)?;
+            continue;
+        }
+        // From the same phase of the period: a step may have ended
+        // with `o` not a multiple of it.
+        let r = o % len.max(1);
+        let n = (total - o).min(o - r).min(room);
+        let res = vm.heap.copy_bytes(out, r, out, o, n);
+        vm.hx(res)?;
+        vm.burn(n.div_ceil(64) as u64);
+        o += n;
+    }
+    vm.job_wrap(j, out, 0).map(Some)
+}
+
+/// A [`job::STRIDE`] job: byte `start + k * step` (`W_A`, `W_A + 1`)
+/// of the source for each `k` of the block. A `struct` byte field
+/// uses stride one, zero-padding past the input; `W_A + 2` marks
+/// unpacking, whose result is a singleton tuple.
+fn job_stride(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
+    let Some(out) = j.v[2].as_byte_ref() else {
+        return Err(vm.bad_step());
+    };
+    let total = vm.heap.bytes(out).map_or(0, <[u8]>::len);
+    let (first, step) = (j.w[W_A] as i64, j.w[W_A + 1] as i64);
+    let byte_field = cfg!(feature = "struct") && step == 1;
+    let mut o = j.at(W_O);
+    while o < total {
+        // Reads far apart: a fuel unit per 8.
+        let left = usize::try_from(vm.job_left(start) * 8).unwrap_or(usize::MAX);
+        if left == 0 {
+            j.w[W_O] = o as u64;
+            return Ok(None);
+        }
+        let mut buf = [0u8; 1024];
+        let n = (total - o).min(buf.len()).min(left);
+        let d = vm.bytes_data(j.v[0]);
+        for (t, b) in buf[..n].iter_mut().enumerate() {
+            let at = first.wrapping_add(((o + t) as i64).wrapping_mul(step));
+            *b = usize::try_from(at)
+                .ok()
+                .and_then(|k| d.get(k))
+                .copied()
+                .unwrap_or(0);
+        }
+        let ok = vm
+            .heap
+            .bytes_mut(out)
+            .ok()
+            .and_then(|d| d.get_mut(o..o + n))
+            .map(|d| d.copy_from_slice(&buf[..n]))
+            .is_some();
+        if !ok {
+            return Err(vm.bad_step());
+        }
+        let units = if byte_field { n / 8 } else { n.div_ceil(8) };
+        vm.burn(units as u64);
+        o += n;
+    }
+    let v = vm.job_wrap(j, out, 0)?;
+    if byte_field && j.w[W_A + 2] != 0 {
+        vm.alloc_tuple(&[v]).map(Some)
+    } else {
+        Ok(Some(v))
+    }
 }

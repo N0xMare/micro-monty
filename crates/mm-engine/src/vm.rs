@@ -428,6 +428,12 @@ pub trait ModuleCache: Send + Sync {
     reason = "internal function pointer table wired once by mm-natives"
 )]
 pub struct ColdHooks {
+    /// One bounded scan of a `float` literal.
+    pub scan_float: fn(
+        &mut crate::numtext::NumberChars<'_>,
+        [u64; 5],
+        &mut [u8],
+    ) -> crate::numtext::FloatResult,
     /// `libm::pow` for `ops::powf`.
     pub powf: fn(f64, f64) -> f64,
     /// `math.hypot(*t)` chunked fold start.
@@ -458,11 +464,8 @@ pub struct ColdHooks {
     /// `unicodedata::category_of(cp)` for `str.isalpha`/`isalnum`.
     #[cfg(feature = "unicodedata")]
     pub ucd_category: fn(u32) -> &'static str,
-    /// Cold chunked byte jobs (`job::CRC32..=PRED`, `REPLACE`, `MAP..=ENCODE`,
-    /// `STRIP`, `SQUEEZE`, `PAD`, `DECODE_ERR`, `STRUCT`).
+    /// Byte jobs not handled directly by the engine (`Vm::job_go`).
     pub bytes_job: fn(&mut Vm, &mut crate::bytes::Job, u64) -> Result<Option<Value>, Raised>,
-    /// `bytes`/`bytearray`/`str.encode` codec encoder.
-    pub encode_str: fn(&mut Vm, Value, Value, Value, bool, &str) -> Result<Value, Raised>,
     /// `str`/`bytes.decode` codec decoder.
     pub decode_bytes: fn(&mut Vm, Value, Value, Value) -> Result<Value, Raised>,
     /// `struct` job snapshot validator.
@@ -479,6 +482,7 @@ pub struct ColdHooks {
 impl ColdHooks {
     /// Fallback hooks when `mm-natives` is not linked (core-only `mm-engine` tests).
     pub const EMPTY: Self = Self {
+        scan_float: |_, _, _| crate::numtext::FloatResult::Invalid,
         powf: |_, _| f64::NAN,
         math_hypot_of: |vm, _| Err(vm.err(T::SystemError, "unlinked cold native")),
         math_fold_step: |vm, _| Err(vm.bad_step()),
@@ -499,7 +503,6 @@ impl ColdHooks {
         #[cfg(feature = "unicodedata")]
         ucd_category: |_| "Cn",
         bytes_job: |vm, _, _| Err(vm.bad_step()),
-        encode_str: |vm, _, _, _, _, _| Err(vm.err(T::SystemError, "unlinked cold native")),
         decode_bytes: |vm, _, _, _| Err(vm.err(T::SystemError, "unlinked cold native")),
         #[cfg(feature = "struct")]
         struct_job_ok: |_, _, _| false,
@@ -535,6 +538,7 @@ impl core::fmt::Debug for NativeBundle {
 
 impl NativeBundle {
     /// Core-only bundle (hot builtins only; cold stdlib slots return `SystemError`).
+    #[cfg(not(test))]
     pub const EMPTY: Self = Self {
         funcs: &crate::builtins::HOT_FUNCS,
         hooks: &ColdHooks::EMPTY,
@@ -4709,7 +4713,8 @@ impl Vm {
     /// A list of `len` items, to be filled before they are read, with room for `cap` (appends up
     /// to it copy nothing).
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn list_with_room(&mut self, len: usize, cap: usize) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn list_with_room(&mut self, len: usize, cap: usize) -> Result<Value, Raised> {
         // `new_list` leaves room for 4.
         let l = self.new_list(&[])?;
         let Some(r) = l.as_obj() else { return Ok(l) };
@@ -5561,6 +5566,28 @@ impl Vm {
         self.find_interned(name)
             .and_then(|k| self.class_lookup(cls, k))
     }
+}
+
+#[cfg(test)]
+impl NativeBundle {
+    // Snapshot tests need the real byte jobs both on a new VM and after restoring it.
+    pub const EMPTY: Self = Self {
+        funcs: &{
+            use crate::builtins::{HOT_FUNCS, native_index};
+            use crate::bytesmod;
+            let mut funcs = HOT_FUNCS;
+            funcs[native_index(None, None, "bytes")] = bytesmod::bi_bytes;
+            funcs[native_index(None, None, "bytearray")] = bytesmod::bi_bytearray;
+            funcs[native_index(Some(T::bytes), None, "split")] = bytesmod::split;
+            funcs[native_index(Some(T::bytes), None, "startswith")] = bytesmod::startswith;
+            funcs[native_index(Some(T::bytes), None, "endswith")] = bytesmod::endswith;
+            funcs
+        },
+        hooks: &ColdHooks {
+            bytes_job: crate::bytesmod::bytes_job,
+            ..ColdHooks::EMPTY
+        },
+    };
 }
 
 #[cfg(test)]

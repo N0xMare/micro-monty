@@ -1,31 +1,30 @@
 # Native-to-Python hand-off sites (`need_py()` calls): file, enclosing
 # function, count. Written by `cargo xtask handoffs`; checked in
-# `cargo xtask check`. 113 sites in 81 functions in 15 files.
-crates/mm-engine/src/builtins.rs	any_all	1
-crates/mm-engine/src/builtins.rs	bi_ascii	1
-crates/mm-engine/src/builtins.rs	bi_enumerate	1
-crates/mm-engine/src/builtins.rs	bi_float	1
-crates/mm-engine/src/builtins.rs	bi_print	3
-crates/mm-engine/src/builtins.rs	bi_zip	2
-crates/mm-engine/src/builtins.rs	dict_fill_phase	1
-crates/mm-engine/src/builtins.rs	dict_fromkeys	1
-crates/mm-engine/src/builtins.rs	early_src	1
-crates/mm-engine/src/builtins.rs	flag_arg	1
-crates/mm-engine/src/builtins.rs	int_arg	1
-crates/mm-engine/src/builtins.rs	list_init	1
-crates/mm-engine/src/builtins.rs	min_max	1
-crates/mm-engine/src/builtins.rs	object_new	1
-crates/mm-engine/src/builtins.rs	set_init	1
-crates/mm-engine/src/builtins.rs	set_many	1
-crates/mm-engine/src/builtins.rs	set_update_many	1
-crates/mm-engine/src/builtins.rs	to_module_twin	1
-crates/mm-engine/src/builtins.rs	view_isdisjoint	3
+# `cargo xtask check`. 113 sites in 81 functions in 20 files.
+crates/mm-engine/src/builtins/args.rs	int_arg	1
+crates/mm-engine/src/builtins/args.rs	to_module_twin	1
+crates/mm-engine/src/builtins/constructors.rs	bi_enumerate	1
+crates/mm-engine/src/builtins/constructors.rs	bi_float	1
+crates/mm-engine/src/builtins/constructors.rs	bi_zip	2
+crates/mm-engine/src/builtins/constructors.rs	dict_fill_phase	1
+crates/mm-engine/src/builtins/functions.rs	any_all	1
+crates/mm-engine/src/builtins/functions.rs	bi_ascii	1
+crates/mm-engine/src/builtins/functions.rs	bi_print	3
+crates/mm-engine/src/builtins/functions.rs	min_max	1
+crates/mm-engine/src/builtins/set.rs	dict_fromkeys	1
+crates/mm-engine/src/builtins/set.rs	early_src	1
+crates/mm-engine/src/builtins/set.rs	set_many	1
+crates/mm-engine/src/builtins/set.rs	set_update_many	1
+crates/mm-engine/src/builtins/set.rs	view_isdisjoint	3
+crates/mm-engine/src/builtins/slots.rs	list_init	1
+crates/mm-engine/src/builtins/slots.rs	object_new	1
+crates/mm-engine/src/builtins/slots.rs	set_init	1
+crates/mm-engine/src/builtins/sort.rs	flag_arg	1
 crates/mm-engine/src/bytearray.rs	ba_bad_index	1
 crates/mm-engine/src/bytearray.rs	ba_source	1
 crates/mm-engine/src/bytearray.rs	byte_arg_other	1
 crates/mm-engine/src/bytearray.rs	extend	1
 crates/mm-engine/src/bytes.rs	bytes_getitem	1
-crates/mm-engine/src/bytes.rs	construct	3
 crates/mm-engine/src/bytes.rs	int_byte	1
 crates/mm-engine/src/bytes.rs	search_bound	1
 crates/mm-engine/src/dict.rs	dict_pair	1
@@ -74,6 +73,7 @@ crates/mm-natives/src/builtinsmod.rs	bi_divmod	1
 crates/mm-natives/src/builtinsmod.rs	bi_pow	1
 crates/mm-natives/src/builtinsmod.rs	object_repr	1
 crates/mm-natives/src/builtinsmod.rs	stream_writelines	1
+crates/mm-natives/src/bytesmod.rs	construct	3
 crates/mm-natives/src/bytesmod.rs	fromhex	1
 crates/mm-natives/src/intmod.rs	int_from_bytes	1
 crates/mm-natives/src/math.rs	fold_seq	1

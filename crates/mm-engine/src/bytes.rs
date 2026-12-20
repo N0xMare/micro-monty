@@ -1,6 +1,5 @@
-//! `bytes`: the type, its constructor and methods, and the codecs shared
-//! with `str.encode` (utf-8, ascii, latin-1; errors strict, replace,
-//! ignore, backslashreplace, xmlcharrefreplace).
+//! `bytes` storage, indexing, shared searches and bounded job infrastructure.
+//! Constructors, methods and codecs live in `mm-natives::bytesmod`.
 //!
 //! ```text
 //! BYTES  value slot 0: ByteRef of the data
@@ -15,7 +14,7 @@
 //! [`seek`], linear and without a table the size of the needle.
 
 use crate::types::{T, ty};
-use crate::vm::{CallArgs, Raised, Vm};
+use crate::vm::{Raised, Vm};
 use alloc::{format, string::String, vec::Vec};
 use mm_core::{ByteRef, Value};
 
@@ -33,11 +32,6 @@ pub(crate) fn find_bytes(hay: &[u8], needle: &[u8], rev: bool) -> Option<usize> 
         return None;
     };
     Some(if rev { hay.len() - p - needle.len() } else { p })
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
 /// `'\xe9'`-style text for a code point in a `UnicodeEncodeError`.
@@ -311,7 +305,8 @@ impl Vm {
 
     /// An int in `range(0, 256)`.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn byte_value(&mut self, v: Value) -> Result<u8, Raised> {
+    #[doc(hidden)]
+    pub fn byte_value(&mut self, v: Value) -> Result<u8, Raised> {
         match self.int_of_o(v).and_then(|i| u8::try_from(i).ok()) {
             Some(b) => Ok(b),
             None => Err(self.err(T::ValueError, "byte must be in range(0, 256)")),
@@ -409,111 +404,32 @@ impl Vm {
     }
 }
 
-// ----------------------------------------------------------- constructor
+impl Vm {
+    /// `bytes()` asks for `__bytes__` before treating an object as a count or iterable.
+    #[doc(hidden)]
+    pub fn has_bytes_method(&mut self, src: Value) -> bool {
+        self.user_method(src, crate::class::Dn::Bytes).is_some()
+    }
 
-/// `bytes(source, encoding, errors)`.
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn bi_bytes(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    construct(vm, &a, false)
-}
-
-/// `bytearray(source, encoding, errors)`.
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn bi_bytearray(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    construct(vm, &a, true)
-}
-
-/// Both constructors; `ba` makes a `bytearray`.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn construct(vm: &mut Vm, a: &CallArgs, ba: bool) -> Result<Value, Raised> {
-    let a = *a;
-    let name = if ba { "bytearray" } else { "bytes" };
-    let src = vm.arg_o(&a, 0);
-    let (enc, errs) = (vm.arg_o(&a, 1), vm.arg_o(&a, 2));
-    if src == Value::UNDEFINED {
-        if enc != Value::UNDEFINED {
-            return Err(vm.err(T::TypeError, "encoding without a string argument"));
-        }
-        if errs != Value::UNDEFINED {
-            return Err(vm.err(T::TypeError, "errors without a string argument"));
-        }
-        return vm.new_kind(ba, &[]);
-    }
-    if Vm::is_str(src) {
-        if enc == Value::UNDEFINED {
-            return Err(vm.err(T::TypeError, "string argument without an encoding"));
-        }
-        return (vm.modules.natives.hooks.encode_str)(vm, src, enc, errs, ba, name);
-    }
-    if enc != Value::UNDEFINED {
-        return Err(vm.err(T::TypeError, "encoding without a string argument"));
-    }
-    if errs != Value::UNDEFINED {
-        return Err(vm.err(T::TypeError, "errors without a string argument"));
-    }
-    if Vm::is_bytes(src) && !ba {
-        return Ok(src);
-    }
-    // `bytes()` asks a class's `__bytes__` before it reads the object as a
-    // count, text or items, as CPython's (`_mcall`); `bytearray()` never.
-    if !ba && vm.user_method(src, crate::class::Dn::Bytes).is_some() {
-        return Err(vm.need_py());
-    }
-    if Vm::is_bytes_like(src) {
-        return vm.bytes_copy(src, ba);
-    }
-    // An int subclass (IntEnum) without its own `__index__`: a count.
-    let src = match vm.backing(src) {
-        Some(b) if Vm::is_intlike(b) && vm.uflags(src) & crate::class::f::INDEX == 0 => b,
-        _ => src,
-    };
-    if Vm::is_intlike(src) {
-        let Some(n) = vm.int_of_o(src) else {
-            return Err(vm.index_overflow(T::OverflowError));
+    /// Allocate a zero-initialized bytes or bytearray block for an integer count.
+    #[doc(hidden)]
+    pub fn zero_bytes(&mut self, src: Value, ba: bool) -> Result<Value, Raised> {
+        let Some(n) = self.int_of_o(src) else {
+            return Err(self.index_overflow(T::OverflowError));
         };
         if n < 0 {
-            return Err(vm.err(T::ValueError, "negative count"));
+            return Err(self.err(T::ValueError, "negative count"));
         }
         let n = usize::try_from(n).unwrap_or(usize::MAX);
-        if n > (1 << 30) || !vm.heap.would_fit(n as u64) {
-            return Err(vm.err(T::MemoryError, ""));
+        if n > (1 << 30) || !self.heap.would_fit(n as u64) {
+            return Err(self.err(T::MemoryError, ""));
         }
         // Zeros: the arena block as it is allocated.
-        let b = vm.job_block(n)?;
+        let b = self.job_block(n)?;
         let res = if ba { R_BYTEARRAY } else { R_BYTES };
-        return vm.job_wrap(&Job::new(job::MAP, src, 0, 0, res), b, 0);
+        self.job_wrap(&Job::new(job::MAP, src, 0, 0, res), b, 0)
     }
-    if src.is_float() {
-        let msg = format!("cannot convert 'float' object to {name}");
-        return Err(vm.err(T::TypeError, &msg));
-    }
-    if vm.user_class(src).is_some() {
-        return Err(vm.need_py());
-    }
-    if Vm::ints_in_place(src) {
-        let res = if ba { R_BYTEARRAY } else { R_BYTES };
-        return vm.ints_job(src, res, Value::NONE);
-    }
-    if vm.is_iterator(src) {
-        // Pulled an item at a time in the prelude (`_pulled`), so a bad
-        // one leaves the rest in the iterator, as in CPython.
-        return Err(vm.need_py());
-    }
-    let items = match vm.collect(src) {
-        Ok(items) => items,
-        Err(e) => {
-            if vm.exc_type(vm.exec.exc) == T::TypeError && !vm.exec.slow {
-                let msg = format!("cannot convert '{}' object to {name}", vm.type_name(src));
-                return Err(vm.err(T::TypeError, &msg));
-            }
-            return Err(e);
-        }
-    };
-    let (_charge, out) = vm.ints_to_bytes(&items, ba)?;
-    vm.new_kind(ba, &out)
-}
 
-impl Vm {
     /// The values of `items`, each an int in `range(0, 256)`, admitted as
     /// scratch for as long as the `Vec` lives (the caller copies it into the
     /// arena at once).
@@ -571,7 +487,8 @@ impl Vm {
     /// `into.extend(src)` ([`R_APPEND`]) for a list or tuple of ints
     /// `src`, a [`job::INTS`] job reading the items in place.
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn ints_job(&mut self, src: Value, res: u64, into: Value) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn ints_job(&mut self, src: Value, res: u64, into: Value) -> Result<Value, Raised> {
         let n = self.ints_len(src);
         if res == R_APPEND {
             let len = self.bytearray_data(into).len();
@@ -592,7 +509,8 @@ impl Vm {
     /// Can [`Vm::ints_job`] read `v` in place: a list, tuple, set or
     /// frozenset?
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn ints_in_place(v: Value) -> bool {
+    #[doc(hidden)]
+    pub fn ints_in_place(v: Value) -> bool {
         v.is_obj_kind(ty::LIST as u8) || v.is_obj_kind(ty::TUPLE as u8) || Vm::is_set(v)
     }
 
@@ -641,7 +559,8 @@ impl Vm {
     /// [`Vm::bytes_slice_as`] as a native's result: a copy past a step's
     /// work goes a step at a time (a [`job::REPEAT`] of one).
     #[cfg_attr(mm_shipped, optimize(size))]
-    pub(crate) fn bytes_copy(&mut self, v: Value, ba: bool) -> Result<Value, Raised> {
+    #[doc(hidden)]
+    pub fn bytes_copy(&mut self, v: Value, ba: bool) -> Result<Value, Raised> {
         let n = self.bytes_data(v).len();
         let units = (n / 64) as u64;
         if units < crate::nstep::STEP_WORK && !(units >= (1 << 14) && self.poll_park()) {
@@ -651,22 +570,6 @@ impl Vm {
         let j = self.job_fixed(job::REPEAT, v, 0, 0, res, n)?;
         self.job_run(j)
     }
-}
-
-// ---------------------------------------------------------------- methods
-
-#[doc(hidden)]
-#[cfg_attr(mm_shipped, optimize(size))]
-pub fn this_value(vm: &mut Vm, a: &CallArgs, name: &str) -> Result<Value, Raised> {
-    let s = vm.arg_o(a, 0);
-    if !Vm::is_bytes_like(s) {
-        let msg = format!(
-            "descriptor '{name}' for 'bytes' objects doesn't apply to a '{}' object",
-            vm.type_name(s)
-        );
-        return Err(vm.err(T::TypeError, &msg));
-    }
-    Ok(s)
 }
 
 /// An optional argument CPython also takes as None (a separator, strip
@@ -681,17 +584,11 @@ pub fn opt(v: Value) -> Option<Value> {
     }
 }
 
-/// An optional argument CPython converts when given, None included
-/// (a count, a tab size, `hex`'s separator and group size).
-#[doc(hidden)]
-pub fn given(v: Value) -> Option<Value> {
-    (v != Value::UNDEFINED).then_some(v)
-}
-
 /// An optional search bound (`d` when absent) as a slice index: an
 /// oversized int clamps.
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn search_bound(vm: &mut Vm, v: Value, d: i64) -> Result<i64, Raised> {
+#[doc(hidden)]
+pub fn search_bound(vm: &mut Vm, v: Value, d: i64) -> Result<i64, Raised> {
     let Some(x) = opt(v) else { return Ok(d) };
     if let Some(i) = vm.int_of_o(x) {
         return Ok(i);
@@ -716,98 +613,6 @@ pub(crate) fn search_bound(vm: &mut Vm, v: Value, d: i64) -> Result<i64, Raised>
     ))
 }
 
-/// CPython's `ADJUST_INDICES` for optional `start`/`end` arguments.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn window(vm: &mut Vm, len: usize, start: Value, end: Value) -> Result<(i64, i64), Raised> {
-    let n = i64::try_from(len).unwrap_or(i64::MAX);
-    let get = search_bound;
-    let mut st = get(vm, start, 0)?;
-    let mut en = get(vm, end, n)?;
-    if en > n {
-        en = n;
-    } else if en < 0 {
-        en = (en + n).max(0);
-    }
-    if st < 0 {
-        st = (st + n).max(0);
-    }
-    Ok((st, en))
-}
-
-/// The needle of find/count/index: bytes or an int byte.
-#[cfg_attr(mm_shipped, optimize(size))]
-fn needle(vm: &mut Vm, v: Value) -> Result<Value, Raised> {
-    let v = vm.int_unbx(v);
-    if Vm::is_bytes_like(v) {
-        return Ok(v);
-    }
-    if Vm::is_intlike(v) {
-        return Ok(Value::int(i64::from(vm.byte_value(v)?)).unwrap_or(Value::NONE));
-    }
-    let msg = format!(
-        "argument should be integer or bytes-like object, not '{}'",
-        vm.type_name(v)
-    );
-    Err(vm.err(T::TypeError, &msg))
-}
-
-/// A `find`-family search (`mode`, a [`found`] word) or `count` of the
-/// needle in the window, a step at a time over long data.
-#[doc(hidden)]
-#[cfg_attr(mm_shipped, optimize(size))]
-pub fn search(
-    vm: &mut Vm,
-    a: &CallArgs,
-    name: &str,
-    mode: u64,
-    rev: bool,
-) -> Result<Value, Raised> {
-    let s = this_value(vm, a, name)?;
-    let len = vm.bytes_data(s).len();
-    // CPython converts the bounds before checking the needle (`count`
-    // after).
-    let count = mode == found::COUNT;
-    let sub = if count {
-        needle(vm, vm.arg_o(a, 1))?
-    } else {
-        Value::NONE
-    };
-    let (st, en) = window(vm, len, vm.arg_o(a, 2), vm.arg_o(a, 3))?;
-    let sub = if count {
-        sub
-    } else {
-        needle(vm, vm.arg_o(a, 1))?
-    };
-    let m = vm.bytes_like(sub).map_or(1, <[u8]>::len) as i64;
-    let n = len as i64;
-    if count && (st > n || en < st) {
-        return vm.new_int(0);
-    }
-    if count && m == 0 {
-        return vm.new_int(en - st + 1);
-    }
-    if st > n || en - st < m {
-        return if count {
-            vm.new_int(0)
-        } else {
-            found(vm, None, mode == found::INDEX)
-        };
-    }
-    let (st, en) = (st as usize, en as usize);
-    if m == 0 {
-        return vm.new_int(if rev { en } else { st } as i64);
-    }
-    let mut j = Job::new(job::FIND, s, st, en, 0);
-    (j.w[W_A], j.w[W_A + 1]) = (mode, u64::from(rev));
-    if Vm::is_bytes_like(sub) {
-        j.v[1] = sub;
-    } else {
-        j.w[W_A + 2] = sub.as_int().unwrap_or(0) as u64;
-    }
-    seek_init(&mut j.w[W_S..], en - st);
-    vm.job_run(j)
-}
-
 /// A search of str or bytes `src`'s bytes `st..en` for `sub` (of the same
 /// type, non-empty) giving `mode` ([`found`]: not `PARTITION`), from the
 /// end when `rev`: a step at a time, the needle's factorization kept
@@ -829,18 +634,9 @@ pub(crate) fn find_job(
     vm.job_run(j)
 }
 
-/// A [`job::FIND`] value's bytes: a str's UTF-8, or bytes-like data.
 #[cfg_attr(mm_shipped, optimize(size))]
-fn find_data(vm: &Vm, v: Value) -> &[u8] {
-    if Vm::is_str(v) {
-        vm.str_bytes(v)
-    } else {
-        vm.bytes_data(v)
-    }
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn found(vm: &mut Vm, r: Option<usize>, raise: bool) -> Result<Value, Raised> {
+#[doc(hidden)]
+pub fn found(vm: &mut Vm, r: Option<usize>, raise: bool) -> Result<Value, Raised> {
     match r {
         Some(k) => vm.new_int(k as i64),
         None if raise => Err(vm.err(T::ValueError, "subsection not found")),
@@ -848,48 +644,15 @@ fn found(vm: &mut Vm, r: Option<usize>, raise: bool) -> Result<Value, Raised> {
     }
 }
 
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn find(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    search(vm, &a, "find", found::FIND, false)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn affix(vm: &mut Vm, a: &CallArgs, name: &str, prefix: bool) -> Result<Value, Raised> {
-    let s = this_value(vm, a, name)?;
-    let pat = vm.arg_o(a, 1);
-    let len = vm.bytes_data(s).len();
-    let (st, en) = window(vm, len, vm.arg_o(a, 2), vm.arg_o(a, 3))?;
-    let window = if st > en {
-        NO_AFFIX_WINDOW
-    } else {
-        (st as usize, en as usize)
-    };
-    let p = vm.unbx(pat);
-    if p.is_obj_kind(ty::TUPLE as u8) {
-        return tuple_affix(vm, s, p, window, prefix);
-    }
-    let Some(pb) = vm.bytes_like(p) else {
-        vm.burn(1);
-        let msg = format!(
-            "{name} first arg must be bytes or a tuple of bytes, not {}",
-            vm.type_name(pat)
-        );
-        return Err(vm.err(T::TypeError, &msg));
-    };
-    let units = 1 + pb.len() as u64 / 64;
-    let hit = affix_window(vm.bytes_data(s).get(window.0..window.1), pb.len(), prefix)
-        .is_some_and(|part| mm_core::bytes_eq(part, pb));
-    vm.burn(units);
-    Ok(Value::from_bool(hit))
-}
-
 /// An inverted search never matches, not even an empty candidate. Keep
 /// the marker inside the snapshot's position limits at maximum size.
-pub(crate) const NO_AFFIX_WINDOW: (usize, usize) = (1, 0);
+#[doc(hidden)]
+pub const NO_AFFIX_WINDOW: (usize, usize) = (1, 0);
 
 /// The exact prefix or suffix to compare, if it fits in the search window.
 #[inline(never)]
-pub(crate) fn affix_window(hay: Option<&[u8]>, n: usize, prefix: bool) -> Option<&[u8]> {
+#[doc(hidden)]
+pub fn affix_window(hay: Option<&[u8]>, n: usize, prefix: bool) -> Option<&[u8]> {
     let hay = hay?;
     if prefix {
         hay.get(..n)
@@ -901,7 +664,8 @@ pub(crate) fn affix_window(hay: Option<&[u8]>, n: usize, prefix: bool) -> Option
 /// `startswith` and `endswith` over a tuple, for both text and bytes.
 #[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn tuple_affix(
+#[doc(hidden)]
+pub fn tuple_affix(
     vm: &mut Vm,
     src: Value,
     pats: Value,
@@ -913,51 +677,6 @@ pub(crate) fn tuple_affix(
     j.v[1] = pats;
     j.w[W_A] = u64::from(prefix);
     vm.job_run(j)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn startswith(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    affix(vm, &a, "startswith", true)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn endswith(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    affix(vm, &a, "endswith", false)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-fn maxsplit(vm: &mut Vm, v: Value) -> Result<i64, Raised> {
-    match given(v) {
-        None => Ok(-1),
-        Some(x) => vm.int_arg(x, "maxsplit"),
-    }
-}
-
-#[doc(hidden)]
-#[cfg_attr(mm_shipped, optimize(size))]
-pub fn split_impl(vm: &mut Vm, a: &CallArgs, name: &str, rev: bool) -> Result<Value, Raised> {
-    let source = this_value(vm, a, name)?;
-    let max = maxsplit(vm, vm.arg_o(a, 2))?;
-    let len = vm.bytes_data(source).len();
-    let mut j = Job::new(job::SPLIT, source, 0, len, 0);
-    j.w[W_A + 1] = u64::from(rev);
-    j.w[W_A + 2] = if max < 0 { u64::MAX } else { max as u64 };
-    if let Some(sep) = opt(vm.arg_o(a, 1)) {
-        let sep = vm.need_bytes(sep)?;
-        if vm.bytes_data(sep).is_empty() {
-            return Err(vm.err(T::ValueError, "empty separator"));
-        }
-        (j.w[W_A], j.v[1]) = (cut::SEP, sep);
-    } else {
-        j.w[W_A] = cut::SPACE;
-    }
-    seek_init(&mut j.w[W_S..], len);
-    vm.job_run(j)
-}
-
-#[cfg_attr(mm_shipped, optimize(size))]
-pub(crate) fn split(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
-    split_impl(vm, &a, "split", false)
 }
 
 impl Vm {
@@ -1178,7 +897,8 @@ impl Job {
 /// Search words (from [`W_S`]): the phase (0 a direct scan, 1 and 2 the
 /// needle's two maximal suffixes, 3 two-way) and the next candidate.
 pub(crate) const S_PH: usize = 0;
-pub(crate) const S_POS: usize = 1;
+#[doc(hidden)]
+pub const S_POS: usize = 1;
 /// Direct scan: the byte comparisons left before two-way takes over;
 /// two-way: its memory, `u64::MAX` for a needle without one.
 pub(crate) const S_MEM: usize = 2;
@@ -1645,73 +1365,12 @@ impl Vm {
     fn job_go(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
         match j.kind {
             job::FIND => self.job_find(j, start),
-            job::SPLIT => self.job_split(j, start),
-            job::REPEAT => self.job_repeat(j, start),
-            job::STRIDE => self.job_stride(j, start),
             job::SET_STRIDE | job::DEL_STRIDE => self.ba_stride_step(j, start),
             job::FAILED => Err(self.err(T::MemoryError, "")),
             job::INTS => self.job_ints(j, start),
             job::GROW => self.ba_grow_step(j, start),
-            job::AFFIX => self.job_affix(j, start),
             _ => (self.modules.natives.hooks.bytes_job)(self, j, start),
         }
-    }
-
-    /// Visits only the patterns CPython would see. A long comparison can
-    /// stop inside an item; compare in small windows so a miss near the
-    /// start of a large pattern does not pay for the whole pattern.
-    #[inline(never)]
-    fn job_affix(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let (src, pats) = (j.v[0], j.v[1]);
-        let (lo, hi) = (j.at(W_I), j.at(W_END));
-        let (mut i, mut done) = (j.at(W_C), j.at(W_O));
-        let text = Vm::is_str(src);
-        let prefix = j.w[W_A] != 0;
-        let count = self.tuple_len(pats);
-        while i < count {
-            let room = self.job_room(start);
-            if room == 0 {
-                (j.w[W_C], j.w[W_O]) = (i as u64, done as u64);
-                return Ok(None);
-            }
-            if done == 0 && (!text || count >= 8) {
-                self.burn(1);
-            }
-            let arg = self.vslot(pats, i as u32);
-            let p = self.unbx(arg);
-            if text && !Vm::is_str(p) {
-                let name = if prefix { "startswith" } else { "endswith" };
-                let msg = format!(
-                    "tuple for {name} must only contain str, not {}",
-                    self.type_name(arg)
-                );
-                return Err(self.err(T::TypeError, &msg));
-            }
-            if !text && !Vm::is_bytes_like(p) {
-                return self.need_bytes(arg).map(Some);
-            }
-            let needle = self.job_data(p);
-            let hay = self.job_data(src).get(lo..hi);
-            if let Some(hay) = affix_window(hay, needle.len(), prefix) {
-                let len = needle.len();
-                let (Some(hay), Some(needle)) = (hay.get(done..), needle.get(done..)) else {
-                    return Err(self.bad_step());
-                };
-                let n = needle.len().min(room).min(1 << 16);
-                let hit = mm_core::bytes_eq(&hay[..n], &needle[..n]);
-                self.burn_bytes(n);
-                if hit {
-                    done += n;
-                    if done == len {
-                        return Ok(Some(Value::TRUE));
-                    }
-                    continue;
-                }
-            }
-            i += 1;
-            done = 0;
-        }
-        Ok(Some(Value::FALSE))
     }
 
     /// The data a job reads: a `str`'s UTF-8 or bytes-like data.
@@ -1806,25 +1465,17 @@ pub mod found {
 
 /// A [`job::SPLIT`] job's pieces (`W_A`): at a separator (value slot 1) or
 /// at whitespace; `W_A + 1` from the end, `W_A + 2` the most splits.
-pub(crate) mod cut {
+#[doc(hidden)]
+pub mod cut {
     pub const SEP: u64 = 0;
     pub const SPACE: u64 = 1;
 }
 
-/// What [`Vm::split_next`] came to.
-enum Piece {
-    /// A piece, from and to in search order.
-    At(usize, usize),
-    /// No more pieces.
-    End,
-    /// The work ran out.
-    More,
-}
-
-/// The longest run of `s[a..b]` in search order whose bytes pass `f`.
+/// A run of whitespace or non-whitespace in `split` search order.
 #[doc(hidden)]
 #[cfg_attr(mm_shipped, optimize(size))]
-pub fn run_len(s: &[u8], a: usize, b: usize, rev: bool, f: impl Fn(u8) -> bool) -> usize {
+pub fn split_run(s: &[u8], a: usize, b: usize, rev: bool, space: bool) -> usize {
+    let f = |c| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) == space;
     let h = span(s, a, b, rev);
     let r = if rev {
         h.iter().rev().position(|&c| !f(c))
@@ -1834,7 +1485,7 @@ pub fn run_len(s: &[u8], a: usize, b: usize, rev: bool, f: impl Fn(u8) -> bool) 
     r.unwrap_or(h.len())
 }
 
-/// Non-generic [`run_len`] over a 256-bit byte membership bitmap; kept in
+/// A run in search order over a 256-bit byte membership bitmap; kept in
 /// `mm-engine` (`opt-level = 3`) so large `bytes.strip` steps stay tight.
 #[doc(hidden)]
 pub fn run_len_set(s: &[u8], a: usize, b: usize, rev: bool, set: [u64; 4]) -> usize {
@@ -1873,13 +1524,13 @@ impl Vm {
         let hit = loop {
             let mut work = usize::try_from(self.job_left(start) * 64).unwrap_or(usize::MAX);
             let before = work;
-            let Some(hay) = find_data(self, j.v[0]).get(st..en) else {
+            let Some(hay) = self.job_data(j.v[0]).get(st..en) else {
                 return Err(self.bad_step());
             };
             let nd = if j.v[1] == Value::NONE {
                 &one[..]
             } else {
-                find_data(self, j.v[1])
+                self.job_data(j.v[1])
             };
             let m = nd.len();
             let r = seek(hay, nd, rev, &mut j.w[W_S..], &mut work);
@@ -1903,132 +1554,14 @@ impl Vm {
         }))
     }
 
-    /// The next piece of split job `j`, in search order.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn split_next(&self, j: &mut Job, work: &mut usize) -> Piece {
-        let d = self.bytes_data(j.v[0]);
-        let n = d.len();
-        let (rev, limit) = (j.w[W_A + 1] != 0, j.w[W_A + 2]);
-        if j.w[W_C + 1] != 0 {
-            return Piece::End;
-        }
-        let a = j.at(W_I).min(n);
-        if j.w[W_A] == cut::SEP {
-            if j.w[W_C] < limit {
-                let sep = self.bytes_data(j.v[1]);
-                match seek(d, sep, rev, &mut j.w[W_S..], work) {
-                    Hit::More => return Piece::More,
-                    Hit::At(p) => {
-                        j.w[W_I] = (p + sep.len()) as u64;
-                        return Piece::At(a, p.max(a));
-                    }
-                    Hit::Gone => {}
-                }
-            }
-            j.w[W_C + 1] = 1;
-            Piece::At(a, n)
-        } else {
-            if j.w[W_C + 2] == 0 {
-                let len = (n - a).min(*work);
-                let k = run_len(d, a, a + len, rev, is_space);
-                *work -= k;
-                j.w[W_I] = (a + k) as u64;
-                if k == len && a + k < n {
-                    return Piece::More;
-                }
-                if a + k >= n {
-                    j.w[W_C + 1] = 1;
-                    return Piece::End;
-                }
-                if j.w[W_C] >= limit {
-                    j.w[W_C + 1] = 1;
-                    return Piece::At(a + k, n);
-                }
-                j.w[W_C + 2] = 1;
-                j.w[W_S + S_POS] = (a + k) as u64;
-            }
-            let (a, q) = (j.at(W_I), j.at(W_S + S_POS).min(n));
-            let len = (n - q).min(*work);
-            let k = run_len(d, q, q + len, rev, |c| !is_space(c));
-            *work -= k;
-            j.w[W_S + S_POS] = (q + k) as u64;
-            if k == len && q + k < n {
-                return Piece::More;
-            }
-            j.w[W_C + 2] = 0;
-            j.w[W_I] = (q + k) as u64;
-            Piece::At(a, q + k)
-        }
-    }
-
-    /// A [`job::SPLIT`] job: a pass counting the pieces (into `W_O`), then
-    /// one making them into a list of that many (value slot 2).
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_split(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let rev = j.w[W_A + 1] != 0;
-        loop {
-            if j.w[W_PASS] != 0 && j.v[2] == Value::NONE {
-                let count = j.at(W_O);
-                match self.list_with_room(count, count) {
-                    Ok(l) => j.v[2] = l,
-                    Err(_) => return Ok(self.job_failed(j)),
-                }
-            }
-            let mut work = usize::try_from(self.job_left(start) * 64).unwrap_or(usize::MAX);
-            let before = work;
-            let r = self.split_next(j, &mut work);
-            self.burn((before - work).div_ceil(64) as u64);
-            match r {
-                Piece::More => return Ok(None),
-                Piece::End if j.w[W_PASS] == 0 => {
-                    let count = j.at(W_C);
-                    j.w[W_O] = count as u64;
-                    j.w[W_PASS] = 1;
-                    j.w[W_I] = 0;
-                    j.w[W_C..].fill(0);
-                    let n = self.bytes_data(j.v[0]).len();
-                    seek_init(&mut j.w[W_S..], n);
-                    // Many pieces are made in steps of their own, so the
-                    // job's state exists for `job_failed` to drop them from.
-                    if count >= 1024 {
-                        return Ok(None);
-                    }
-                }
-                Piece::End => return Ok(Some(j.v[2])),
-                Piece::At(a, b) => {
-                    let k = j.at(W_C);
-                    j.w[W_C] += 1;
-                    self.burn(1);
-                    if j.w[W_PASS] != 0 {
-                        let n = self.bytes_data(j.v[0]).len();
-                        let (x, y) = if rev { (n - b, n - a) } else { (a, b) };
-                        let Ok(piece) = self.bytes_slice(j.v[0], x, y) else {
-                            return Ok(self.job_failed(j));
-                        };
-                        let at = if rev {
-                            j.at(W_O).wrapping_sub(k + 1)
-                        } else {
-                            k
-                        };
-                        match (self.list_buf(j.v[2]), u32::try_from(at)) {
-                            (Some(buf), Ok(at)) if at < self.obj_len(buf) => {
-                                self.set_slot(buf, at, piece);
-                            }
-                            _ => return Err(self.bad_step()),
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// `j` ran out of memory making its result: drops what it made and
     /// becomes a [`job::FAILED`] job, whose `MemoryError` comes a step
     /// later, once the safepoint between collected that (a handler then
     /// starts with the memory free, as it would after one failed block),
     /// charged as a raise's is (`Vm::guest_collection`).
     #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_failed(&mut self, j: &mut Job) -> Option<Value> {
+    #[doc(hidden)]
+    pub fn job_failed(&mut self, j: &mut Job) -> Option<Value> {
         j.v = [Value::NONE; 4];
         j.kind = job::FAILED;
         debug_assert!(
@@ -2196,91 +1729,6 @@ impl Vm {
             }
             self.burn(n as u64);
             (j.w[W_I], j.w[W_O]) = ((i + n) as u64, (o + m) as u64);
-        }
-    }
-
-    /// A [`job::REPEAT`] job: the block (value slot 2) filled with copies
-    /// of the source, doubling what it holds.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_repeat(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let Some(out) = j.v[2].as_byte_ref() else {
-            return Err(self.bad_step());
-        };
-        let total = self.heap.bytes(out).map_or(0, <[u8]>::len);
-        let mut o = j.at(W_O);
-        while o < total {
-            let room = usize::try_from(self.job_sub_left(start) * 64).unwrap_or(usize::MAX);
-            if room == 0 {
-                j.w[W_O] = o as u64;
-                return Ok(None);
-            }
-            let len = self.job_data(j.v[0]).len();
-            if o < len {
-                self.copy_part(j.v[0], o, len, out, &mut o, room)?;
-                continue;
-            }
-            // From the same phase of the period: a step may have ended
-            // with `o` not a multiple of it.
-            let r = o % len.max(1);
-            let n = (total - o).min(o - r).min(room);
-            let res = self.heap.copy_bytes(out, r, out, o, n);
-            self.hx(res)?;
-            self.burn(n.div_ceil(64) as u64);
-            o += n;
-        }
-        self.job_wrap(j, out, 0).map(Some)
-    }
-
-    /// A [`job::STRIDE`] job: byte `start + k * step` (`W_A`, `W_A + 1`)
-    /// of the source for each `k` of the block. A `struct` byte field
-    /// uses stride one, zero-padding past the input; `W_A + 2` marks
-    /// unpacking, whose result is a singleton tuple.
-    #[cfg_attr(mm_shipped, optimize(size))]
-    fn job_stride(&mut self, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
-        let Some(out) = j.v[2].as_byte_ref() else {
-            return Err(self.bad_step());
-        };
-        let total = self.heap.bytes(out).map_or(0, <[u8]>::len);
-        let (first, step) = (j.w[W_A] as i64, j.w[W_A + 1] as i64);
-        let byte_field = cfg!(feature = "struct") && step == 1;
-        let mut o = j.at(W_O);
-        while o < total {
-            // Reads far apart: a fuel unit per 8.
-            let left = usize::try_from(self.job_left(start) * 8).unwrap_or(usize::MAX);
-            if left == 0 {
-                j.w[W_O] = o as u64;
-                return Ok(None);
-            }
-            let mut buf = [0u8; 1024];
-            let n = (total - o).min(buf.len()).min(left);
-            let d = self.bytes_data(j.v[0]);
-            for (t, b) in buf[..n].iter_mut().enumerate() {
-                let at = first.wrapping_add(((o + t) as i64).wrapping_mul(step));
-                *b = usize::try_from(at)
-                    .ok()
-                    .and_then(|k| d.get(k))
-                    .copied()
-                    .unwrap_or(0);
-            }
-            let ok = self
-                .heap
-                .bytes_mut(out)
-                .ok()
-                .and_then(|d| d.get_mut(o..o + n))
-                .map(|d| d.copy_from_slice(&buf[..n]))
-                .is_some();
-            if !ok {
-                return Err(self.bad_step());
-            }
-            let units = if byte_field { n / 8 } else { n.div_ceil(8) };
-            self.burn(units as u64);
-            o += n;
-        }
-        let v = self.job_wrap(j, out, 0)?;
-        if byte_field && j.w[W_A + 2] != 0 {
-            self.alloc_tuple(&[v]).map(Some)
-        } else {
-            Ok(Some(v))
         }
     }
 }

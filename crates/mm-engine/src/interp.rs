@@ -2859,7 +2859,6 @@ impl Vm {
     }
 
     #[allow(
-        clippy::too_many_lines,
         clippy::too_many_arguments,
         reason = "CPython's binding algorithm in one place"
     )]
@@ -3789,10 +3788,6 @@ impl Vm {
 
     // --------------------------------------------------------- dispatch
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the dispatch loop: one arm per opcode"
-    )]
     #[allow(clippy::cognitive_complexity, reason = "the dispatch loop")]
     #[allow(
         clippy::needless_continue,
@@ -5216,10 +5211,6 @@ impl Vm {
     /// The rarely executed opcodes, kept out of [`Self::dispatch`] so its
     /// hot arms keep their registers. Runs one instruction at `st.pc`.
     /// The dispatch loop's copy of the code table keeps `code` alive.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the cold half of the dispatch loop: one arm per opcode"
-    )]
     #[inline(never)]
     fn dispatch_rare(&mut self, st: &mut State, opcode: u8, code: &CodeObj) -> Result<Rare, Fault> {
         let mut pc = st.pc;

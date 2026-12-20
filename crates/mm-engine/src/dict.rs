@@ -138,13 +138,7 @@ pub fn hash_float(v: f64) -> i64 {
         x = ((x << 28) & MODULUS) | x >> (61 - 28);
         m *= 268_435_456.0;
         e -= 28;
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "0 <= m < 2^28"
-        )]
         let y = m as u64;
-        #[allow(clippy::cast_precision_loss, reason = "y < 2^28")]
         {
             m -= y as f64;
         }
@@ -177,7 +171,6 @@ impl Geo {
     pub(crate) fn new(cap: u32) -> Geo {
         let cap = cap.max(1);
         let ebits = cap.trailing_zeros() + 1;
-        #[allow(clippy::cast_possible_truncation, reason = "ebits <= 32")]
         let emask = ((1u64 << ebits) - 1) as u32;
         Geo {
             cap,
@@ -187,7 +180,6 @@ impl Geo {
     }
 
     /// The first slot of `h`'s probe sequence.
-    #[allow(clippy::cast_possible_truncation, reason = "the two halves of h")]
     pub(crate) fn start(self, h: u64) -> u32 {
         (h as u32 ^ (h >> 32) as u32) & self.mask
     }
@@ -196,7 +188,6 @@ impl Geo {
     /// (with `perturb` starting at the hash): consecutive hashes such as
     /// small ints still get their own slots, but a probe that passes one
     /// leaves the run at once instead of walking it to its end.
-    #[allow(clippy::cast_possible_truncation, reason = "masked to the table")]
     pub(crate) fn next(self, i: u32, perturb: &mut u64) -> u32 {
         *perturb >>= 5;
         i.wrapping_mul(5)
@@ -232,7 +223,6 @@ impl Geo {
     }
 
     /// The tag bits of `h`.
-    #[allow(clippy::cast_possible_truncation, reason = "high half of h")]
     pub(crate) fn tag(self, h: u64) -> u32 {
         (h >> 32) as u32 & !self.emask
     }
@@ -266,7 +256,6 @@ pub(crate) fn check_dict_one(
     };
     let entries = vals.first().and_then(|&b| ref_of_kind(b, ty::BUF));
     let index = vals.get(1).and_then(|&b| ref_of_kind(b, ty::RAW));
-    #[allow(clippy::cast_possible_truncation, reason = "the two halves")]
     let (len, used) = (c as u32 as usize, (c >> 32) as usize);
     let (Some(entries), Some(index)) = (entries, index) else {
         // Linear or inline dict: `used` must fit in the entry buffer or inline slots.
@@ -368,7 +357,6 @@ pub(crate) fn check_dict_one(
 /// Index slot `i`.
 #[inline]
 pub(crate) fn islot(words: &[u64], i: u32) -> u32 {
-    #[allow(clippy::cast_possible_truncation, reason = "one 32-bit half")]
     words
         .get((i / 2) as usize)
         .map_or(0, |w| (w >> ((i & 1) * 32)) as u32)
@@ -418,9 +406,7 @@ pub(crate) struct Dv {
 /// The `Ref` in `bits` if they are a reference of kind `kind`.
 #[inline]
 fn ref_of_kind(bits: u64, kind: u16) -> Option<Ref> {
-    #[allow(clippy::cast_possible_truncation, reason = "the low 32 bits")]
     let r = Ref::from_raw(bits as u32);
-    #[allow(clippy::cast_possible_truncation, reason = "engine kinds fit a byte")]
     let v = Value::from_ref(r, kind as u8);
     (v.to_bits() == bits).then_some(r)
 }
@@ -611,7 +597,6 @@ impl Vm {
         if hdr.type_id() != ty::DICT || vals.len() < 2 {
             return None;
         }
-        #[allow(clippy::cast_possible_truncation, reason = "the two halves")]
         let (len, used) = (c as u32, (c >> 32) as u32);
         let globals = hdr.flags() & crate::vm::GLOBALS_FLAG != 0;
         if let Some(entries) = ref_of_kind(*vals.first()?, ty::BUF) {
@@ -1101,7 +1086,6 @@ impl Vm {
         if let Some(f) = v.as_float() {
             return Some(f);
         }
-        #[allow(clippy::cast_precision_loss, reason = "Python int to float conversion")]
         self.int_of(v).map(|i| i as f64)
     }
 
@@ -1263,7 +1247,6 @@ impl Vm {
         let g = Geo::new(cap);
         let mut deferred = 0;
         let (mut i, mut perturb, mut n) = match from {
-            #[allow(clippy::cast_possible_truncation, reason = "masked")]
             Some((i, p, n)) if RESUME => ((i as u32) & g.mask, p, n),
             _ => (g.start(h), h, 0),
         };
@@ -2185,7 +2168,6 @@ impl Vm {
         let Some(dv) = d.as_obj().and_then(|r| self.dv(r)) else {
             return Ok(Some(false));
         };
-        #[allow(clippy::cast_possible_truncation, reason = "the low half")]
         let from = at.take().map(|(w, p)| ((w as u32) as usize, p, w >> 32));
         let first = from.is_none();
         let (mut left, mut py, mut stop) = (WALK, false, None);
@@ -2379,11 +2361,9 @@ pub(crate) fn int_eq_float(i: i64, f: f64) -> bool {
     if crate::ops::fract(f) != 0.0 || !f.is_finite() {
         return false;
     }
-    #[allow(clippy::cast_precision_loss, reason = "range check")]
     if f < -9.223_372_036_854_776e18 || f >= 9.223_372_036_854_776e18 {
         return false;
     }
-    #[allow(clippy::cast_possible_truncation, reason = "integral and in range")]
     let j = f as i64;
     i == j
 }
