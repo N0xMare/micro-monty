@@ -246,7 +246,7 @@ pub(crate) enum Awaited {
     Retry(Value),
     /// The awaitable left a request whose result the `AWAIT` runs on.
     RequestRetry,
-    /// The awaitable left a request (an async generator step).
+    /// The awaitable left a request (a delegated send or throw).
     Request,
 }
 
@@ -336,7 +336,7 @@ impl Vm {
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(size))]
     fn note_fresh(&mut self, c: Value) -> Result<(), Raised> {
         let f = self.vslot_hot(c, coro::FUNC);
-        // Only the cell's own: the prelude's (`anext()`) and the bundled
+        // Only the cell's own: the prelude's coroutines and the bundled
         // modules' (probes for the coroutine type) are the engine's.
         let ci = self.vslot_raw_of(f, fn_slot::CODE);
         if usize::try_from(ci)

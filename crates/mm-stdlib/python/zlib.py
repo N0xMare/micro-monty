@@ -1,4 +1,4 @@
-# zlib: only the checksums, crc32 and adler32 (native, in mm-engine's
+# zlib: only the checksums, crc32 and adler32 (native, in mm-natives'
 # binascii.rs), with CPython's argument handling and messages. There is no
 # deflate: compress, decompress and the rest raise AttributeError
 # (docs/user-guide.md Limitations).

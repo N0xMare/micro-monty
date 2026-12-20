@@ -1598,7 +1598,6 @@ impl<S: Store> Space<S> {
         if let (Some(s), Some(m)) = (self.segs.get_mut(idx), self.marks.get_mut(idx)) {
             self.committed -= s.cost();
             *s = Seg::vacant();
-            // A released segment is a change a snapshot delta must record.
             *m = Box::new([]);
             self.vacant.push(idx);
         }

@@ -18,6 +18,7 @@ serde_json.workspace = true
 # The `full` configuration: every optional stdlib module (what `mm` enables).
 # Without it the runner has the default module set an embedder gets.
 optional-modules = [
+    "micro-monty/mod-ast",
     "micro-monty/mod-uuid",
     "micro-monty/mod-unicodedata",
     "micro-monty/mod-html-entities",

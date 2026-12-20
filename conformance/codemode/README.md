@@ -23,7 +23,7 @@ python3.14 conformance/codemode/timing.py         # where the time goes: engine 
 The run builds `mm-codemode` (`runner/`) twice in release into `target/codemode/{default,full}`:
 
 - `default`: the stdlib modules an embedder gets by default;
-- `full`: plus every optional module (`--features optional-modules`, the same set `mm` enables).
+- `full`: plus `ast`, `uuid`, `unicodedata` and `html.entities` (`--features optional-modules`, the same set `mm` enables).
 
 It then runs every solution on the three engines in parallel. A full run takes about 20 s on 16 cores.
 
@@ -116,8 +116,7 @@ solutions are kept verbatim.
 | `s` | style `a` with "returns the tool result as a Python value ... that needs no parsing" | structured |
 
 Template version 1 (`export.py --v1`, the Claude sets) asks every task to finish with `submit_answer`,
-including the 29 checker-graded tasks that do not define it; 34 solutions guard the call with
-`if "submit_answer" in globals():`, which mm rejects. Version 2 (the GPT sets) asks for it only where
+including the 29 checker-graded tasks that do not define it. Version 2 (the GPT sets) asks for it only where
 the task defines it.
 
 `results/summary.md` has the outcome tables, the mm failure causes and the import census.

@@ -27,7 +27,7 @@ use crate::types::{T, ty};
 use crate::vm::{Raised, Vm};
 use mm_core::Value;
 
-/// `math` / `cmath` float constants, kept in `mm-engine` for `module_specs` and `modules`.
+/// `math` float constants, kept in `mm-engine` for `module_specs` and `modules`.
 #[doc(hidden)]
 pub const MATH_CONSTANTS: [(&str, f64); 5] = [
     ("pi", core::f64::consts::PI),

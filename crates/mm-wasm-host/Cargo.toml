@@ -12,7 +12,7 @@ keywords = ["python", "wasm", "wasmtime", "sandbox", "micro-monty"]
 categories = ["wasm", "development-tools"]
 publish = false
 
-# Its own workspace and lockfile, so wasmtime (about 187 crates) stays out
+# Its own workspace and lockfile, so wasmtime and its dependency tree stays out
 # of the root lockfile, the engine crates and `cargo xtask size`.
 [workspace]
 

@@ -32,19 +32,22 @@ runtime-agnostic custom guest loading via `./core` + `./guest.wasm`).
 
 ## Use
 
-```ts
-import { Runtime, sessionOptions } from "./src/host.ts";
-import { run } from "./src/driver.ts";
+Install with `npm install @micro-monty/wasm`. On Workers the `workerd`
+entrypoint imports a precompiled module. It offers both the async
+`createRuntime()` used below and `createRuntimeSync()` for synchronous
+initialization, for example in a Durable Object constructor.
 
-// Node: bytes. Workers: `import guest from "./mm_wasm_guest_codemode_bundle.wasm"` (a compiled
-// WebAssembly.Module; Workers cannot compile bytes at run time).
-const rt = await Runtime.create(bytes);
+```ts
+import { createRuntime, run, sessionOptions } from "@micro-monty/wasm";
+
+const rt = await createRuntime();
 const s = rt.session(sessionOptions({ limits: { memory: 32 << 20 } }));
 s.setOutput((stream, text) => console.log(text));
 s.define({
 	name: "",
 	functions: [{ name: "get_order", params: [{ name: "order_id", kind: "keyword-only", default: null }], dictAsKwargs: true }],
 });
+s.setupDone();
 // Default: both sync and `async` JS tools look synchronous in Python (`get_order(order_id=1)`).
 const r = await run(s, "order = get_order(order_id=1)\norder['id']", {
 	tools: { get_order: async (c) => ({ id: c.args[0] }) },
@@ -59,10 +62,13 @@ const image = s.snapshot(); // park a stopped session: store the image, drop the
 const again = rt.restore(image); // later, in any isolate with the same build loaded
 ```
 
-`run` starts only on an idle session and owns it across tools, stops and yields.
-Do not call guest operations on that session until the run settles; `requestPark()`
-is safe. Use the low-level `pending()`/`resume()` API to continue a stopped run
-or a restored cell. The driver accepts only own callable tool entries.
+`run` starts a new cell on an idle session. To continue a stopped cell,
+including one restored from an image, import `drive` and call
+`await drive(session, options)`. Already pending external futures need an
+answer from `onStop`. Both drivers own the session across tools, stops and
+yields. Do not call guest operations until the promise settles; `requestPark()`
+is safe. For manual control use `pending()`/`resume()` instead.
+The driver accepts only own callable tool entries.
 A tool's own failure (a sync tool that throws, an async one that rejects)
 reaches the cell as a Python exception (`hostError`); an answer that does
 not encode or a resume the guest refuses rejects `run`, with the stopped
@@ -106,15 +112,12 @@ the memory limit.
 
 ### Typed definitions: define once, then restore
 
-A typed function is a host function that carries its signature as a
-table, so `define` compiles nothing for it; the guest compiles a host
-class's or exception's code in every session that defines it: a second
-session pays what the first did, also with several sessions in one
-instance. For many short sessions, define the modules once on a setup
-session, keep `setup.snapshot()` (per build id), and start each new
-session with `rt.restore(image)`: the image holds the tables and the
-compiled code, so a restore only decodes them, in any isolate with the
-build loaded. Call `setupDone()` on the restored session, as above. A
+`define` builds typed functions, classes and exceptions natively, without
+generating or compiling Python. Snapshots hold the binding tables and typed
+module definitions. For many short sessions, define the modules once and
+keep `setup.snapshot()` per build id. Use `rt.restore(image)` in any isolate
+with that build loaded. If setup was marked with `setupDone()` before
+capture, the restored session already has the mark. A
 session you keep can `reset()` instead, which keeps its definitions. For
 10 / 100 / 500 typed functions of two checked parameters, on the shipped
 default guest under Node (the bundle guest is the same within noise) [M]:
@@ -126,8 +129,11 @@ default guest under Node (the bundle guest is the same within noise) [M]:
 | `reset()` of a kept session | 0.1 ms | 0.1 ms | 0.2 ms |
 | The image | 52 KB | 122 KB | 465 KB |
 
-100 host classes of 10 fields and 3 such methods take about 54 ms to define
-[M]. Untyped functions (`anySignature`, `untypedModule`) have no table.
+Untyped functions (`anySignature`, `untypedModule`) have no signature table.
+
+`exportState({ policy, maxBytes })` exports logical state from an idle
+session. The default policy is `"skip"`; omitted or `null` `maxBytes` uses
+the session's memory limit, not the instance's linear-memory ceiling.
 
 The low-level API is the reference host's: `define`, `start`, `resume`
 (`{ kind: "value" | "error" | "future" | "batch" | "continue" }`), `cancel`,
@@ -157,7 +163,7 @@ and their linear memory; trapped instances, sessions and bytes are excluded
 immediately, even if their handles have not been disposed.
 
 ```ts
-const rt = await Runtime.create(bytes, { sessionsPerInstance: 16 });
+const rt = await createRuntime({ sessionsPerInstance: 16 });
 ```
 
 What it buys: the instance's fixed part (the 256 KiB shadow stack, the data
@@ -270,7 +276,7 @@ Package entrypoints (compiled `dist/` supports Node ≥ 20):
   Cloudflare Workers (`workerd` condition → `dist/workerd.js`), and browsers /
   browser bundlers (`browser` condition → `dist/browser.js`), all exporting
   `createRuntime()` wired to the bundled `mm_wasm_guest_codemode_bundle.wasm`.
-- `@micro-monty/wasm/core`: runtime-agnostic `Runtime` and `run` (zero `node:*`
+- `@micro-monty/wasm/core`: runtime-agnostic `Runtime`, `run` and `drive` (zero `node:*`
   or `.wasm` imports) for loading custom guest builds or managing
   `WebAssembly.Module` compilation yourself.
 - `@micro-monty/wasm/guest.wasm`: the packaged

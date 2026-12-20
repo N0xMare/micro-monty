@@ -888,9 +888,8 @@ impl Heap {
             .ok_or(Error::BadSlot)
     }
 
-    /// Mutable form of [`Heap::raw_words`] for engine objects (write
-    /// barrier: the segment is marked dirty). Raw slots are never traced, so
-    /// no write through it can forge a reference.
+    /// Mutable form of [`Heap::raw_words`] for engine objects. Raw slots
+    /// are never traced, so no write through it can forge a reference.
     pub fn raw_words_mut(&mut self, r: Ref) -> Result<&mut [u64], Error> {
         let (s, off) = self.words.block_mut(r.0).ok_or(Error::BadRef)?;
         let h = Header(s.data.read(off).ok_or(Error::BadRef)?);
@@ -1265,8 +1264,7 @@ impl Heap {
         s.data.get(start..start + len).ok_or(Error::BadRef)
     }
 
-    /// Mutable data of byte block `b`. Handing out the slice is the write
-    /// barrier: the segment is marked dirty.
+    /// Mutable data of byte block `b`.
     pub fn bytes_mut(&mut self, b: ByteRef) -> Result<&mut [u8], Error> {
         let (s, off) = self.bytes.block_mut(b.0).ok_or(Error::BadRef)?;
         let len = header_len(s.data.read(off).ok_or(Error::BadRef)?) as usize;
@@ -1276,7 +1274,7 @@ impl Heap {
 
     /// Copies `len` bytes of block `src` from offset `from` into block
     /// `dst` at offset `to`; the blocks may be the same and the ranges may
-    /// overlap. Like [`Heap::bytes_mut`], it marks `dst`'s segment dirty.
+    /// overlap.
     /// Both ranges are checked before anything is written.
     pub fn copy_bytes(
         &mut self,

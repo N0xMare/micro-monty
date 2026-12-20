@@ -11,7 +11,7 @@
 //! cases on `mm` built as shipped (docs/spec.md §6), whose codegen
 //! (`-Cpanic=immediate-abort`, `#[optimize(size)]` under `mm_shipped`)
 //! no other native gate runs whole (the step-time oracle has
-//! `mm_shipped`, not `-Cpanic=immediate-abort`).
+//! both flags too, but runs step rows rather than the own corpus).
 
 #![allow(clippy::expect_used, clippy::panic, reason = "test harness")]
 #![allow(clippy::doc_markdown, reason = "the docs name CPython in prose")]

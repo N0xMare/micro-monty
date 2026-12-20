@@ -1,11 +1,9 @@
-//! What the facade's module features keep and refuse: coroutines, async
-//! generators, `async with` and awaited host futures work without the
-//! `asyncio` module, and a module whose feature is off raises
-//! `ModuleNotFoundError` (and a `NameError` for it no import hint), while `math` and `sys` have no feature
-//! and always import. `cargo xtask check` also runs this file on a build
-//! that opts out of `asyncio`, `json` and `cmath` and into `ast` (`cargo test -p
-//! micro-monty --no-default-features --features mod-ast`); the
-//! workspace build has the default set, and `ast` and `uuid` through mm-cli.
+//! Coroutines, `async with` and awaited host futures work without `asyncio`.
+//! A disabled module raises `ModuleNotFoundError` and gets no import hint
+//! on `NameError`. `math`, `sys` and `importlib` always import.
+//! `cargo xtask check` also runs this file with only `mod-ast` and its
+//! dependencies (`cargo test -p micro-monty --no-default-features --features
+//! mod-ast`). The workspace build gets all optional modules through mm-cli.
 
 #![allow(clippy::expect_used, clippy::panic, reason = "tests")]
 

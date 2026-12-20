@@ -8,14 +8,11 @@ test_opcodes
 test_scope
 test_global
 test_named_expressions
-test_patma
 test_with
 test_raise
 test_exceptions
 test_baseexception
 test_exception_variations
-test_exception_group
-test_except_star
 test_augassign
 test_unpack
 test_keywordonlyarg
@@ -26,7 +23,6 @@ test_listcomps
 test_setcomps
 test_generators
 test_coroutines
-test_asyncgen
 test_string_literals
 test_fstring
 test_unary
@@ -53,7 +49,6 @@ test_int
 test_long
 test_int_literal
 test_float
-test_complex
 test_pow
 test_list
 test_tuple
@@ -75,7 +70,6 @@ test_userstring
 
 # --- bundled stdlib
 test_math
-test_cmath
 test_json.test_decode
 test_json.test_default
 test_json.test_dump

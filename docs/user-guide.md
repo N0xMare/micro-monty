@@ -289,35 +289,10 @@ session.define(&HostModule::untyped("fs.meta", &["stat"]))?;      // also the at
   `json.decoder`, `builtins`, enabled in this build or not) is refused;
   names under a bundled package that are not its modules (`json.tools`)
   are the host's.
-- **Not a cell's work.** A typed function is a host function that
-  carries its signature as a table: `define` generates and runs no
-  Python for it. The Python a host class or exception is made of runs
-  inside `define`, to its end: off the session's fuel
-  (`fuel()` and the total read the same after it, and a budget set with
-  `set_fuel` is still the next cell's, whole), with no deadline, and
-  through a park request, which stays for the next cell. Its length is the
-  definition's: a few calls per class and field, none into code a cell
-  wrote.
-- **Runs to completion.** A `define` cannot be parked or timed out:
-  generating and compiling a module's classes was never interruptible,
-  and their run is not either. One call \[M\] (native: a release build;
-  wasm: the shipped default guest), where a function has two checked
-  parameters, a class 10 fields and 3 such methods, cold is an Engine's
-  first define of the module and warm a later session's (while the
-  classes' code fits the Engine's module cache, 8 MiB by default; the
-  wasm guest has no warm path):
-
-  | Module | Native, cold | Native, warm | wasm guest under Node |
-  |---|---:|---:|---:|
-  | 100 functions | 0.4 ms | 0.4 ms | 1.5 ms |
-  | 1,000 functions | 5.2 ms | 5.2 ms | 11 ms |
-  | 10,000 functions | 0.10 s | 0.10 s | 0.12 s |
-  | 100 classes | 39 ms | 5.7 ms | 54 ms |
-  | 1,000 classes | 0.51 s | 0.47 s | 0.57 s |
-
-  A host that needs every define under about 50 ms (about 4,000
-  functions or 90 classes on the wasm guest \[E\]) splits its surface
-  into modules and checks its own deadline between `define` calls.
+- **Runs to completion.** `define` builds the definitions without running
+  a cell. It spends no cell fuel and cannot be parked or timed out. A
+  pending park request stays for the next cell. If setup must respect a
+  deadline, split the surface into modules and check between calls.
 - **Size.** A module may have any number of functions, classes and
   exceptions that fit the memory limit. Host functions, classes and
   exceptions are built natively in the engine with zero generated Python
@@ -738,11 +713,16 @@ it too.
 | `Timezone` | `dateutil`, `pytz`, `tzdata` | Use zoneinfo.ZoneInfo, or datetime with timezone.utc or fixed timedelta offsets |
 | `Validation` | `pydantic`, `attrs`, `attr`, `marshmallow` | Use dataclasses |
 | `Yaml` | `yaml`, `ruamel` | Use json, or tomllib for TOML |
-| `HtmlParsing` | `bs4`, `lxml`, `html5lib` | Use re and str methods on the text, or a tool |
+| `HtmlParsing` | `bs4`, `lxml`, `html5lib` | Try html.parser or xml.etree.ElementTree. Use re and str methods on the text, or a tool |
 | `XmlEmail` | covers no modules; its key stays for hosts that set it | micro-monty does not bundle '{module}'; use re and str methods on the text, or a tool |
 | `NotEnabled` | a bundled module whose `mod-*` feature this build leaves out | '{module}' is not enabled in this build of micro-monty |
 | `Asyncio` | a name `asyncio` lacks; its streams get `Network`, and `create_subprocess_*`, `to_thread`, `run_coroutine_threadsafe` get `Processes` | micro-monty's asyncio has Event, Future, ... ; pass coroutines to asyncio.gather (the list is generated) |
 | `OsHooks` | a refused OS hook (`open`, `Path.*`, `os.environ`, `tempfile`) | Use a tool for files, environment variables and commands |
+
+The table shows full-build defaults. The engine narrows them to the modules
+available at render time. For example, without `html.parser` or
+`xml.etree.ElementTree`, `HtmlParsing` suggests `re` (if enabled), string
+methods or a tool.
 
 `Session::set_hint(group, Some(text))` replaces a sentence (`{module}`
 stands for the module), `Some("")` drops it and `None` restores the
@@ -773,12 +753,15 @@ module set, which leaves out `ast`, `unicodedata` and `uuid`, and 210 with
 `mm`'s \[M\]. Nor does a bundled module whose feature is off.
 
 **JavaScript-ism hints.** When a cell raises a `SyntaxError` whose line
-contains common JavaScript syntax (`const`/`let`/`var` assignments, `function`
-declarations, `=>`, `===`/`!==`, `&&`/`||`, leading `//` comments, backtick
+contains common JavaScript syntax (`const`/`let`/`var` assignments,
+including object and array destructuring, `function` declarations, `=>`,
+`===`/`!==`, `&&`/`||`, leading `//` comments, backtick
 template literals, or `import(...)`), `CompileError::rendered` appends a
 `Hint: This is Python, not JavaScript; ...` line while `CompileError::message`
 stays CPython-exact. Likewise, an undefined `null`, `undefined`, `console` or
 `JSON` `NameError` appends a short Python hint to the rendered traceback only.
+A `NameError` at a bare dict key such as `{cmd: 'echo'}` can also suggest
+quoting the key: `If you meant a string dict key, quote it: 'cmd'`.
 
 **Did you forget 'await'.** A `TypeError` or `AttributeError` raised
 because a coroutine, a host future or an `asyncio.gather` was used where a
@@ -985,7 +968,7 @@ Every error leaves the session as it was.
 
 **Recipe: keep one template per tool set.** Define the host functions and
 run the helper cell once, then capture the setup; the wasm hosts have the
-same template API (ABI 3, "Session templates in wasm"). Reuse a session
+same template API (ABI 6, "Session templates in wasm"). Reuse a session
 with `reset_to` before each isolated cell. In a native code-mode fixture,
 `instantiate` from the configured template instead of rebuilding the setup
 took setup from 56.8 to 20.6 µs \[M\].
@@ -1208,7 +1191,9 @@ globals across any engine upgrade without keeping the old build loaded:
 build-ID-independent binary graph (`MMSTATE\0\x01`, trailing `xxh64` checksum)
 and `Session::import_state(&bytes)` rebuilds it directly into another idle
 session (exposed in `mm-wasm-host` as `export_state`/`import_state` and in
-`hosts/js` as `exportState`/`importState`).
+`hosts/js` as `exportState`/`importState`). In both Wasm hosts the default
+export cap (`None` in Rust, omitted or `null` `maxBytes` in JS) is the
+session's memory limit, not the store's linear-memory ceiling.
 
 - **Supported graph:** `None`, `bool`, `int` (small and arbitrary-precision),
   `float` (exact IEEE-754 bits, preserving `-0.0`, `NaN`, `±Inf`), `str`,
@@ -1226,8 +1211,11 @@ session (exposed in `mm-wasm-host` as `export_state`/`import_state` and in
 - **Atomicity & safety:** Fails with `StateError::Busy` while a cell is
   stopped, `StateError::Incompatible` on an unknown format version,
   `StateError::Corrupt` on malformed, truncated, or forged cyclic-immutable
-  inputs, and leaves target globals unchanged on any error (including
-  `MemoryError`).
+  inputs. In a clean session a failed import rolls back root bindings,
+  even on `MemoryError`. It can still load modules and allocate objects.
+  In a modified session, rebuilding containers can call previously
+  monkey-patched `__hash__` or `__eq__` methods. Their side effects are
+  not rolled back.
 
 **Carrying an idle session in Python instead.** `conformance/codemode/real/carry.py`
 is an alternative Python-level carrier that exports globals as records in
@@ -1315,19 +1303,17 @@ results do not change (`tests/sessions.rs`). The cache lives outside every
 session's limit, up to `Engine::with_module_cache(config, max_bytes)`
 (`Engine::new`: `DEFAULT_MODULE_CACHE`, 8 MiB; 0 turns it off; past it a
 session keeps its own copy). `Engine::module_cache_bytes()` reports its
-size, host code included; sizes and savings are in spec §10.3.
+size; sizes and savings are in spec §10.3.
 
-**New sessions are copies.** On native targets the cache also keeps the
-session an Engine's second `Session::new` built, for the limits it was
-built with, and later sessions with those limits copy it instead of
-building the builtins and prelude bindings again. A copy is the built
-session exactly: the same image, charge and fuel, and nothing shared that
-either can change. The kept session takes 109,888 bytes \[M\] outside the
-cache's cap and `module_cache_bytes()`, and is freed with the Engine. A
-process with one session keeps nothing; an Engine without a module cache,
-or one whose sessions keep changing limits, builds each session. wasm
-builds always build: each instance usually holds one session, and the
-copy's code does not fit the size budget.
+**New sessions are copies.** On native targets the module cache keeps a
+fresh VM from the Engine's second `Session::new`. Later sessions copy it
+(`Vm::fork_idle`) and apply their own memory, recursion and fuel limits
+(`Vm::retarget_fresh`). The same VM serves all `Limits` that fit the fresh
+heap, including across `Engine::with_limits` calls. Each copy has
+the image, charge and fuel of a fresh build and shares no mutable state.
+The kept VM is outside the cache cap and `module_cache_bytes()`. The first
+session keeps nothing. Without a module cache, or on wasm, every session
+is built from scratch.
 
 **Bound CPU with fuel slices.** Run cells with a fuel budget and resume them
 slice by slice. On `Parked { reason: Fuel }`, read `Session::fuel_wanted()`
@@ -1494,8 +1480,10 @@ cargo install --locked --git https://github.com/N0xMare/micro-monty mm-cli
 ```text
 mm run FILE
 mm version
-mm exec --json [--recursion-limit N] [--host-fixtures] [--report-fuel]
-               [--main-module] [--snapshot-every N --snapshot-dir DIR] FILE
+mm exec --json [--recursion-limit N] [--as PATH] [--main-module]
+               [--host-fixtures | --dataclass-fixtures] [--report-fuel] [--digest]
+               [--snapshot-every N (--snapshot-dir DIR | --restore-in-process)
+                | --park-every N [--snapshot-continue]] FILE
 mm resume --json DIR
 ```
 
@@ -1517,6 +1505,9 @@ mm resume --json DIR
   `--report-fuel` adds `fuel`, the units an unlimited run used.
   `--host-fixtures` provides the host functions and small virtual
   filesystem of Monty's test fixtures, for the conformance corpus.
+  `--dataclass-fixtures` enables fixtures with mutable guest-side mirrors.
+  `--as PATH` sets the displayed filename. `--digest` pins wall time and
+  entropy and adds the final-state checksum to the report.
 - **Durable runs.** With `--snapshot-every N --snapshot-dir DIR`, `exec`
   runs N fuel units per slice. At each park (and with `--host-fixtures`, at
   every host call and every wait on futures) it saves the session to
@@ -1525,7 +1516,10 @@ mm resume --json DIR
   "stdout": ...}` and exits. **`mm resume --json DIR`** restores both in a
   new process and continues to the next park, or prints the report `exec
   --json` prints for an unparked run. `cargo xtask durability` drives this
-  over every passing case.
+  over every passing case. Use `--restore-in-process` instead of
+  `--snapshot-dir DIR` to restore into a fresh Engine at each stop without
+  writing files. Alternatively, `--park-every N` resumes the same session
+  and reports fuel; add `--snapshot-continue` to snapshot without restoring.
 
 `TZ` sets the local time zone (a zoneinfo name, a path, or a POSIX rule; UTC
 without it), and `zoneinfo` reads `$TZDIR` or `/usr/share/zoneinfo`. `mm`
@@ -1583,10 +1577,9 @@ Four guests are built:
   module's data segments into every instance.
 - **`mm_wasm_guest_codemode.wasm`**, the code-mode guest: the default guest
   with the `codemode` module preset (see "Smaller module sets for code-mode
-  agents") instead of the default modules. It is about 204 KB smaller
-  (185 KB after brotli) \[M\], and as its stdlib bytecode is in its data
-  segments, that is also about 183 KB less data in each instance \[M\]. It
-  is for hosts that run the plain guest, such as wasmtime without
+  agents") instead of the default modules. At v0.0.5 it is 190,576 bytes
+  (about 191 KB) smaller \[M\]. The stdlib bytecode is in its data segments.
+  Use it for hosts that run the plain guest, such as wasmtime without
   `mm_host.bundle_read`. Its build id is the preset's, shared with
   `mm_wasm_guest_codemode_bundle.wasm`.
 - **`mm_wasm_guest_codemode_bundle.wasm`**, the code-mode bundle guest: the
@@ -1630,6 +1623,12 @@ let image = s.snapshot(None)?;
 let again = rt.restore(&image, &options)?;   // picks the loaded build by the image's id
 ```
 
+`Runtime::load(&self, path)` adds a build and makes it current without
+requiring a mutable runtime. `RuntimeConfig::wall_clock` supplies Unix
+seconds for Python (default `SystemTime::now`), independently of monotonic
+deadlines and park grace. `RuntimeConfig::entropy` fills requested bytes;
+the default per-store `RandomState` is not cryptographically secure.
+
 `RuntimeConfig` sets the store's linear-memory ceiling (default 784 MiB, for
 the default 256 MiB session limit), the park grace interrupt, an optional
 per-call budget, a precompiled `.cwasm` cache beside the module (on by
@@ -1660,19 +1659,18 @@ that follows the wasmtime host call for call, with an async driver for code
 mode (tools may be sync or `async` JS functions and default to synchronous
 Python calls `x = tool(...)`; pass `{ fn, async: true }` or `async: new Set(...)`
 for awaitable `asyncio.gather` fan-outs, fuel slices with yields and a fuel
-budget). It is currently marked private; copy `hosts/js/src` or build `dist/`
-with `npm run build`. Node 23.6 or later runs the sources as they are, and
-Wrangler's esbuild strips the types for Workers (`hosts/js/README.md`).
+budget). Install the public npm package with `npm install @micro-monty/wasm`.
+`await createRuntime()` loads its code-mode bundle. The `workerd` entry
+statically imports the compiled guest and also exports `createRuntimeSync()`
+for synchronous setup.
 
 ```ts
-import { untypedModule } from "./src/abi.ts";
-import { Runtime, sessionOptions } from "./src/host.ts";
-import { run } from "./src/driver.ts";
+import { createRuntime, run, sessionOptions, untypedModule } from "@micro-monty/wasm";
 
-// Node: bytes. Workers: `import guest from "./mm_wasm_guest_codemode_bundle.wasm"`.
-const rt = await Runtime.create(bytes);
+const rt = await createRuntime();
 const s = rt.session(sessionOptions({ limits: { memory: 32 << 20 } }));
 s.define(untypedModule("", ["get_order"]));
+s.setupDone();
 const r = await run(s, "get_order(1)", {
 	tools: { get_order: async (c) => ({ id: c.args[0] }) },
 	fuelSlice: 10_000, // yield to the event loop every 10k fuel
@@ -1682,8 +1680,11 @@ const image = s.snapshot(); // store the image, drop the session
 const again = rt.restore(image); // later, in any isolate with the same build loaded
 ```
 
-The driver starts only on an idle session and owns it until the run settles,
-including while it awaits tools or yields. Only own callable tool entries
+`run` starts a new cell on an idle session. Use `await drive(session, options)`
+from the same package to continue a stopped cell, including one restored
+from a snapshot. Supply `onStop` to answer already pending external futures.
+Both drivers own the session until they settle, including while awaiting
+tools or yielding. Only own callable tool entries
 are used. Pass `sleep: true` (or `{ maxSeconds }`) with `"asyncio.sleep"`
 defined (`SLEEP_TOOL`) to back `asyncio.sleep` with real non-blocking
 `setTimeout` timers, and `yieldTimeMs` + `onYield` to cooperatively pause or
@@ -1736,8 +1737,7 @@ and JavaScript's `instantiate(options)` accept fresh host-side options; limits
 come from the captured session. A template captured after `setup_done`
 (`setupDone`) keeps the mark; neither operation needs the call again.
 
-The guest's engine keeps its compiled host code across sessions in the same
-instance. Capture fails with `SnapshotError::Busy` while a cell is stopped;
+Capture fails with `SnapshotError::Busy` while a cell is stopped;
 using a template in another instance, or one whose limits or host
 definitions are not the session's, is `SnapshotError::Mismatch` (JavaScript
 reports `kind: "snapshot"`, `detail.kind: "mismatch"`). A trap invalidates every
@@ -1750,7 +1750,7 @@ would otherwise give each session its own instance.
 The guest dispatches `op::TEMPLATE_CAPTURE`, `op::TEMPLATE_INSTANTIATE`,
 `op::RESET_TO`, and `op::TEMPLATE_DROP` through `mm_call`. Template ids are not portable.
 For another instance or isolate, use a snapshot instead: it still carries
-compiled typed definitions and restores on any guest of the same build id.
+native host definitions and restores on any guest of the same build id.
 
 **Swapping parked sessions.** To reuse the current instance, first copy
 out the outgoing snapshot, then call `s.restore(&incoming, &options)`
@@ -1793,7 +1793,7 @@ It is empty on other targets and is for single-threaded modules (no
 
 ## Optional stdlib modules
 
-The default build bundles `json`, `re`, `collections`, `itertools`,
+The default build bundles `json`, `re`, `collections`, `collections.abc`, `itertools`,
 `functools`, `datetime`, `random`, `asyncio`, `typing`, `base64`, `hashlib`,
 `dataclasses`, `operator`, `copy`, `heapq`, `bisect`, `string`, `textwrap`,
 `enum`, `abc`, `binascii`, `time`, `os`, `pathlib`, `fnmatch`, `posixpath`,
@@ -1803,7 +1803,7 @@ The default build bundles `json`, `re`, `collections`, `itertools`,
 `numbers`, `contextvars`, `fractions`, `statistics`, `tomllib`, `calendar`,
 `hmac`, `zlib` (checksums only), `zoneinfo`, `tokenize` with `token`,
 `xml.etree.ElementTree` (its own non-validating parser, not expat) and
-`email.utils` (the date functions only), plus `sys`, `math` and
+`email.utils` (the date functions only), plus `sys`, `math`, `importlib` and
 the builtins, which are always built. `complex` numbers and `cmath` are not
 supported. The engine's internal `_mm` is hidden: importing it raises
 `ModuleNotFoundError`.
@@ -1826,11 +1826,21 @@ micro-monty = { version = "0.0.5", features = ["mod-uuid", "mod-ast"] }
 
 To leave default modules out, turn off the default features and list the
 modules to keep; a module brings the modules it imports (`mod-datetime`
-brings `time` and `re`). A few functions import a
-module only when called and need it listed too: `time.strptime` needs
-`mod-datetime`, `Fraction.from_decimal` `mod-decimal`,
-`os.path.expandvars` `mod-re`, and `types.coroutine` on a plain function
-`mod-functools`. Without `mod-asyncio` (about 51 KB of `hello.wasm` \[M\]),
+brings `time` and `re`). Imports inside functions are different. Enable
+these features too if you use the corresponding paths:
+
+| Call or operation | Extra feature |
+|---|---|
+| `time.strptime` | `mod-datetime` |
+| `Fraction.from_decimal` | `mod-decimal` |
+| `os.path.expandvars` | `mod-re` |
+| `types.coroutine` on a plain function | `mod-functools` |
+| `email.utils.mktime_tz` with an explicit offset | `mod-calendar` |
+| `operator.methodcaller.__reduce__` with keyword arguments | `mod-functools` |
+| `shlex.shlex.sourcehook` importing `os.path` | `mod-os` |
+| Resolving `typing` aliases for collection ABCs, regexes or context managers | `mod-collections-abc`, `mod-re` or `mod-contextlib`, respectively |
+
+Without `mod-asyncio` (about 51 KB of `hello.wasm` \[M\]),
 `async def`, `await` and awaited host functions still work. Every module
 feature changes the build id.
 
@@ -1840,29 +1850,24 @@ micro-monty = { version = "0.0.5", default-features = false, features = ["mod-re
 
 ### Smaller module sets for code-mode agents
 
-A preset and two lists measured against 2,841 cells from real code-mode
+Choose among three presets (`codemode`, `codemode-shell`, `codemode-ptc`)
+or customize the two lists below. The workloads are 2,841 cells from real
 sessions (`conformance/codemode/real`) and 1,782 one-shot solutions to API
-and data tasks (`conformance/codemode`); take the one that fits. Each set
-holds every module its modules import, also inside functions: `typing`
-imports `contextlib` and `re` warns through `warnings` (asyncio's report of
-an unretrieved task exception falls back cleanly when `mod-traceback` is
-omitted). Leaving modules out
+and data tasks (`conformance/codemode`). Check the lazy imports above if
+you use more than the recorded workloads. Leaving modules out
 changes no speed \[M\], but a first import of a Python stdlib module runs
 0.3–0.6% more instructions in a smaller set (its strings are shared with
 fewer modules) \[M\].
 
-**The `codemode` preset** (27 features): the modules the recorded real
+**The `codemode` preset** (25 features): the modules the recorded real
 cells import, with the modules they import: `abc`, `asyncio`, `base64`,
-`binascii`, `bisect`, `collections`, `collections.abc`, `contextlib`, `contextvars`,
+`binascii`, `bisect`, `collections`, `contextlib`, `contextvars`,
 `fnmatch`, `functools`, `hashlib`, `heapq`, `io`, `itertools`, `json`,
 `operator`, `os`, `pathlib`, `random`, `re`, `struct`, `textwrap`,
-`tokenize`, `traceback`, `typing` and `warnings`, plus `sys` and `math`. Every recorded session replays on it
-exactly as on the default build \[M\]. It saves about 204 KB of
-`hello.wasm` and the guest (9%; 185 KB after brotli, 18%) and 208 KB of
-native `hello` \[M\]. On the default guest that is also 183 KB less data
-that V8 copies into each instance; the bundle guest keeps the stdlib out
-of its instances already. `cargo xtask size` ships the default guest built
-with it.
+`tokenize`, `typing` and `warnings`. It omits `mod-collections-abc` and
+`mod-traceback`: `typing` loads collection ABCs on demand, and `asyncio`
+can report unretrieved exceptions without `traceback`. At v0.0.5 the plain
+code-mode guest saves about 191 KB versus the default guest \[M\].
 
 ```toml
 micro-monty = { version = "0.0.5", default-features = false, features = ["codemode"] }
@@ -1870,8 +1875,8 @@ micro-monty = { version = "0.0.5", default-features = false, features = ["codemo
 
 **The `codemode-shell` preset** (12 features, zero transitive drag): the minimal
 shell/filesystem code-mode set (`asyncio`, `base64`, `binascii`, `collections`,
-`fnmatch`, `io`, `json`, `os`, `pathlib`, `re`, `textwrap`, `time`, plus `math`
-and `sys`). `collections` no longer pulls `collections.abc` (`mod-collections-abc`),
+`fnmatch`, `io`, `json`, `os`, `pathlib`, `re`, `textwrap`, `time`, plus `math`,
+`sys` and `importlib`). `collections` no longer pulls `collections.abc` (`mod-collections-abc`),
 `abc`, or `heapq`, and `os`/`time` use `_mm.index` when `operator` is absent.
 
 ```toml
@@ -1879,23 +1884,21 @@ micro-monty = { version = "0.0.5", default-features = false, features = ["codemo
 ```
 
 **The `codemode-ptc` preset** (27 root modules; 37 with transitive dependencies):
-passes all 1,793 synthetic programmatic-tool-calling solutions
-(`conformance/codemode`) while leaving out 20 unused default modules (
-`codecs`, `collections-abc`, `contextlib`, `copy`, `dataclasses`, `difflib`,
+covers the 1,782 census solutions (1,722 pass on CPython and all of those
+pass here \[M\]) plus 11 separate probes in `conformance/codemode`. It leaves
+out 20 default features: `codecs`, `collections-abc`, `contextlib`, `copy`,
+`dataclasses`, `difflib`,
 `fnmatch`, `gc`, `heapq`, `logging`, `pathlib`, `platform`, `posixpath`,
-`pprint`, `string`, `tempfile`, `tokenize`, `traceback`, `typing`, `warnings`).
+`pprint`, `string`, `tempfile`, `tokenize`, `traceback`, `typing` and `warnings`.
 
 ```toml
 micro-monty = { version = "0.0.5", default-features = false, features = ["codemode-ptc"] }
 ```
 
-**Code mode** (37 features): every module that at least 2% of either corpus
-imports, every module a recorded real cell imports, the modules those
-import, and `textwrap`, `hmac` and `zlib`. It saves about 90 KB of
-`hello.wasm` (4%), 93 KB of native `hello` and 90 KB of the guest \[M\].
-No real cell changes from the default build; 42 of the 1,782 synthetic
-solutions (2.4%) fail on an import (`zoneinfo` 21, `calendar` 9, `tomllib`
-9, `shlex` 3).
+**Code mode** (38 explicit features): a broader manual list, also called
+`core35` in the JS benchmarks. It adds modules for data work, including
+`datetime`, `csv`, `statistics` and `decimal`, as well as `collections.abc`
+and `traceback`. It still omits `zoneinfo`, `calendar`, `tomllib` and `shlex`.
 
 ```toml
 micro-monty = { version = "0.0.5", default-features = false, features = [
@@ -1906,23 +1909,21 @@ micro-monty = { version = "0.0.5", default-features = false, features = [
     "mod-fnmatch", "mod-csv", "mod-io", "mod-urllib", "mod-struct", "mod-html",
     "mod-warnings", "mod-decimal", "mod-numbers", "mod-contextvars",
     "mod-fractions", "mod-statistics", "mod-hmac", "mod-zlib", "mod-tokenize",
-    "mod-contextlib", "mod-traceback",
+    "mod-contextlib", "mod-traceback", "mod-collections-abc",
 ] }
 ```
 
-**Code review** (19 features): the
-smallest set that every recorded real cell still succeeds on. It saves
-about 220 KB of `hello.wasm` (10%), 230 KB of native `hello` and 220 KB of
-the guest \[E\], but 549 of the 1,782 synthetic solutions (31%) fail on an
-import, mostly `datetime`, `csv`, `statistics`, `html`, `urllib.parse` and
-`decimal`. Use it only for agents that read and search code.
+**Code review.** For agents that parse Python source, use
+`default-features = false, features = ["codemode", "mod-ast"]`. For agents
+that only read and search code, this smaller manual list (20 explicit
+features) omits `ast` and most data-processing modules:
 
 ```toml
 micro-monty = { version = "0.0.5", default-features = false, features = [
     "mod-json", "mod-re", "mod-collections", "mod-itertools", "mod-functools",
     "mod-random", "mod-asyncio", "mod-typing", "mod-base64", "mod-hashlib",
     "mod-operator", "mod-heapq", "mod-bisect", "mod-binascii", "mod-os",
-    "mod-pathlib", "mod-fnmatch", "mod-io", "mod-struct",
+    "mod-pathlib", "mod-fnmatch", "mod-io", "mod-struct", "mod-collections-abc",
 ] }
 ```
 
@@ -1933,6 +1934,13 @@ CPython 3.14 wherever a feature is supported: 510 of the 568 CPython-scored
 cases of Monty's test corpus pass \[M\] (`conformance/results/micro-monty.md`).
 Unsupported syntax fails at compile time with "micro-monty does not support
 X".
+
+Some earlier differences have been fixed. With `mod-abc`, `typing.Protocol`
+can share a class with ABC bases (`_ProtocolMeta` derives from `ABCMeta`).
+Slices order like tuples of their components, and `add_note` accepts `str`
+subclasses. As in CPython, `del obj.a` on a descriptor with `__set__` but
+no `__delete__` raises `AttributeError: __delete__`, and `__reversed__ = None`
+makes instances non-reversible.
 
 ### Left out by design
 
@@ -2012,8 +2020,11 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
   `def _(x: int)` raises `TypeError`); name it: `@f.register(int)`.
 - **`bytearray`** works (constructors, item and slice assignment, the
   list-like mutators, the bytes methods, `struct.pack_into`), but not its
-  subclasses, `bytearray % args`, bytearray host values, or bytearray
-  arguments to `hashlib`, `re` and `json`. Contiguous slice edits charge
+  subclasses, `bytearray % args` or bytearray host values. `hashlib` and
+  `json.loads` accept bytearrays, as does `re` for bytes-pattern subjects.
+  `Match.string` keeps the original buffer; groups are `bytes`. Avoid
+  resizing the subject during matching: do not rely on CPython's buffer
+  resize lock. Contiguous slice edits charge
   fuel for the incoming bytes and any tail moved in place, not for the
   untouched portion of the bytearray. `remove` also charges for the bytes
   it inspects, even when the value is absent.
@@ -2062,7 +2073,7 @@ These follow from the sandbox and the snapshot contract (spec §1, §4).
   `str.{swapcase,isnumeric,isprintable,istitle,format_map}`, unused
   text-formatting `bytes` methods (`capitalize`, `title`, `swapcase`,
   `center`, `rjust`, `zfill`, `rindex`, `splitlines`, `removeprefix`,
-  `removeprefix`, `removesuffix`, `maketrans`, `expandtabs`,
+  `removesuffix`, `maketrans`, `expandtabs`,
   `isspace`/`islower`/`isupper`/`istitle`), and rarely used `math` special
   functions (`cbrt`, `comb`, `expm1`, `log1p`, `sinh`, `tanh`, `asinh`,
   `acosh`, `atanh`, `erf`, `gamma`, `fma`, `dist`, `remainder`,
@@ -2324,24 +2335,15 @@ What differs:
 - **Special methods and builtins with other errors or results.** Loud
   where CPython is, with another type or text \[M, the 0.0.3 class and
   container generators and the 0.0.4 difffuzz blocks\]:
-  - `del obj.a` for a data descriptor with `__set__` and no `__delete__`
-    raises `AttributeError: 'K' object has no attribute 'a'` (CPython:
-    `AttributeError: __delete__`).
   - `len(o)` and `bool(o)` for a `__len__` that returns an int past 64
     bits raise `TypeError: 'int' object cannot be interpreted as an
     integer` (CPython: `OverflowError: cannot fit 'int' into an
     index-sized integer`), so an `except OverflowError` misses it.
-  - `reversed(o)` for a class with `__reversed__ = None` raises
-    `TypeError: 'NoneType' object is not callable` (CPython: `'C' object
-    is not reversible`).
   - A unary operator the class lacks, when it defines another unary
     dunder (`-o` with only `__abs__`), raises `TypeError: 'unary' not
     supported between instances of 'U' and 'U'` (CPython: `bad operand
     type for unary -: 'U'`); with no unary dunder at all the text is
     CPython's.
-  - `e.add_note(note)` of a `str` subclass instance raises CPython's
-    `TypeError` for a non-str (`add_note() argument must be str, not
-    S`), where CPython adds it; pass `str(note)`.
   - An `OrderedDict` changed while it is iterated raises `RuntimeError:
     dictionary changed size during iteration` (CPython: `OrderedDict
     mutated during iteration`), also where CPython goes on: when the
@@ -2362,26 +2364,6 @@ What differs:
     `object() takes no arguments`), and `filter(None)` `filter() missing 1
     required positional argument: 'iterable'` (CPython: `filter expected
     2 arguments, got 1`).
-  - In Monty's `args__macro_errors.py`, 28 calls to the bundled Python
-    wrappers in `bisect` and `datetime` raise `TypeError` on both engines
-    but get different messages \[M\]:
-    - `bisect_left`, `bisect_right`, `insort_left`, and `insort_right`
-      (20 calls): with neither required argument or only `a`, with five
-      positional arguments, or with `a` or `lo` passed twice, the Python
-      binder uses different missing, excess, or duplicate argument wording.
-    - `datetime.date` and `datetime.datetime` constructors (5 calls): a
-      non-integer `year` can lose to a missing `month` or duplicate `hour`,
-      and a non-integer `month` to a missing `day`. An unknown keyword can
-      win over a duplicate `year`, and the first duplicate in keyword
-      order can win over an earlier parameter in the signature. CPython
-      converts slots in parameter order as it binds them, so `__index__`
-      can run before a later duplicate or unknown keyword is rejected.
-      The bundled wrappers finish binding before converting, and check
-      leftover keywords in the order the caller supplied them.
-    - Bound `date.isoformat` (3 calls): an extra keyword, an extra
-      positional argument plus a keyword, or an extra positional argument
-      alone gets a Python argument error instead of the C method's `takes
-      no keyword arguments` or `takes no arguments` wording.
   - An unknown format code for a `bool` or an `int` subclass names
     `'int'`: `format(True, 's')` raises `Unknown format code 's' for
     object of type 'int'` (CPython: `'bool'`, or the subclass's name). A
@@ -2402,14 +2384,6 @@ What differs:
     `TypeError: not all arguments converted during string formatting`,
     where CPython takes it as a mapping with nothing to look up
     (`'3' % bytearray(b'q')` is `'3'`).
-  - `slice` objects do not order: `slice(1, 2) < slice(1, 3)` raises
-    `TypeError: '<' not supported between instances of 'slice' and
-    'slice'` (CPython compares them as tuples), so a `sorted()` of slices
-    raises.
-  - A `typing.Protocol` class and an ABC as bases of one class
-    (`class C(SizedProto, abc.ABC)`, or a `collections.abc` class) raise
-    `TypeError: metaclass conflict: ...`: CPython's protocol metaclass
-    derives from `ABCMeta`, micro-monty's from `type`.
 
   Five are silent:
   - `isinstance` against a `@runtime_checkable` protocol tests each

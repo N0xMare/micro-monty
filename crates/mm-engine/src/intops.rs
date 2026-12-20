@@ -1393,7 +1393,7 @@ pub fn parse_int_text(s: &str, base: u32, limit: usize) -> Result<Big, Option<us
 // ----------------------------------------------- int() text, in steps
 
 /// `int()` text, read a piece at a time (CPython's `long_from_string_base`
-/// over the ASCII `complex::wide_char` makes): whitespace, a sign, a base
+/// over the ASCII `numtext::wide_char` makes): whitespace, a sign, a base
 /// prefix, digits with single underscores between them, whitespace. It
 /// counts the digits and the significant ones, keeps the first nonzero
 /// one, and the byte range from the first digit to the last, which the
@@ -1463,7 +1463,7 @@ fn digit_of(c: u8, base: u8) -> Option<u8> {
 
 /// The ASCII digits of `text[*at..end]`, underscores skipped, into `out`
 /// (until it is full); returns how many, and what reading them counts
-/// towards `complex::TEXT_STEP`.
+/// towards `numtext::TEXT_STEP`.
 #[inline(never)]
 fn int_digits(
     text: &[u8],

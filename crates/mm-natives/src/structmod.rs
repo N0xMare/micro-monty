@@ -4,7 +4,7 @@
 //! `THIRD_PARTY.md`). `struct.py` holds the API. A function that fails with
 //! `struct.error` returns the message as a `str` for `struct.py` to raise;
 //! `_pack` returns `(ticket, i, kind)` when argument `i` needs conversion
-//! in Python (index, float, bool or complex). The ticket holds the bytes
+//! in Python (index, float or bool). The ticket holds the bytes
 //! already packed, so a callback cannot change how earlier fields pack.
 
 use alloc::{format, string::String};

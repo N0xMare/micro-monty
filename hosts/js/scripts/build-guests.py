@@ -11,7 +11,7 @@ Modes:
     `mm_wasm_guest_codemode_bundle.wasm`): built as shipped by
     `cargo xtask size --head`.
   - `core35` and `nostdlib`: the same shipped build with the facade's `default`
-    feature list replaced by docs/user-guide.md's code-mode list (37 features,
+    feature list replaced by docs/user-guide.md's code-mode list (38 features,
     "core35") or by nothing. Each builds in a detached git worktree under
     `--worktree-dir`, `$MM_GUEST_WORKTREE_DIR`, or
     `${XDG_CACHE_HOME:-~/.cache}/micro-monty-guests/<checkout>-<hash>/`, with
@@ -32,12 +32,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 UU = 'wasm32-unknown-unknown'
 
-# docs/user-guide.md, "Smaller module sets for code-mode agents", the code-mode list.
-CORE35 = ['json', 're', 'collections', 'itertools', 'functools', 'datetime', 'random',
-          'asyncio', 'typing', 'base64', 'hashlib', 'operator', 'heapq', 'bisect',
-          'textwrap', 'abc', 'binascii', 'time', 'os', 'pathlib', 'fnmatch', 'csv', 'io',
-          'urllib', 'struct', 'html', 'warnings', 'decimal', 'numbers', 'contextvars',
-          'fractions', 'statistics', 'hmac', 'zlib', 'tokenize', 'contextlib', 'traceback']
+# The manual code-mode list in docs/user-guide.md: the facade's codemode
+# plus selected codemode-ptc modules, collections.abc and traceback.
+CORE35 = ['abc', 'asyncio', 'base64', 'binascii', 'bisect', 'collections', 'contextlib',
+          'contextvars', 'fnmatch', 'functools', 'hashlib', 'heapq', 'io', 'itertools',
+          'json', 'operator', 'os', 'pathlib', 'random', 're', 'struct', 'textwrap',
+          'tokenize', 'typing', 'warnings',
+          'csv', 'datetime', 'decimal', 'fractions', 'hmac', 'html', 'numbers',
+          'statistics', 'time', 'urllib', 'zlib', 'collections-abc', 'traceback']
 VARIANTS = {'core35': ('wtc5', CORE35), 'nostdlib': ('wtns', [])}
 
 

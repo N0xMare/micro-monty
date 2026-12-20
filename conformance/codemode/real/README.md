@@ -161,7 +161,7 @@ plak resets them before each one. The probes move no recorded cell.
 
 **The carry** (`carry.py`, UPG-2) is the reference implementation. Before a cell, an export cell
 on the old build prints the globals as a tagged, id-numbered value graph (shared and cyclic
-containers, nan and inf as `float.hex`, big ints, bytes, ranges), in lines of at most 32 KiB and
+containers, floats as `struct.pack('>d', v).hex()`, big ints, bytes, ranges), in lines of at most 32 KiB and
 cells of at most 900 KB, with modules by name and functions and classes by the statement that
 bound them; it reports each global it could not carry and why. The host starts a worker of the
 new build, runs the bootstrap, sends the records as literals, re-runs the binding statements

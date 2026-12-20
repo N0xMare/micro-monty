@@ -54,24 +54,21 @@ DEFAULT_MODULES = {
     'bisect', 'string', 'textwrap', 'enum', 'abc', 'binascii', 'time', 'os', 'pathlib',
     'fnmatch', 'posixpath', 'csv', 'io', 'gc', 'types', 'contextlib', 'traceback',
     'logging', 'urllib', 'pprint', 'shlex', 'difflib', 'struct', 'html', 'warnings',
-    'codecs', 'platform', 'sys', 'xml', 'email',
+    'codecs', 'platform', 'sys', 'xml', 'email', 'tempfile', 'collections.abc',
+    'fractions', 'statistics', 'tomllib', 'decimal', 'numbers', 'contextvars',
+    'html.parser', 'zoneinfo', 'calendar', 'hmac', 'zlib', 'tokenize', 'token', 'importlib',
 }
-OPTIONAL_MODULES = {
-    'fractions', 'statistics', 'uuid', 'tomllib', 'decimal', 'numbers', 'contextvars',
-    'unicodedata',
-}
+OPTIONAL_MODULES = {'ast', 'uuid', 'unicodedata', 'html.entities'}
 
 
 def tier(module: str) -> str:
-    if module in ('html.entities',):
-        return 'optional'
-    if module in ('html.parser', 'urllib.request', 'urllib.error'):
+    if module in ('urllib.request', 'urllib.error'):
         return 'unsupported'
     top = module.split('.')[0]
-    if module in DEFAULT_MODULES or top in DEFAULT_MODULES and module not in ('collections.abc',):
-        return 'default'
-    if top in OPTIONAL_MODULES:
+    if module in OPTIONAL_MODULES or top in OPTIONAL_MODULES:
         return 'optional'
+    if module in DEFAULT_MODULES or top in DEFAULT_MODULES:
+        return 'default'
     return 'unsupported'
 
 

@@ -37,7 +37,7 @@ heap, and continue later in the same process or, from a snapshot, in another one
 - **Embedding:** a pure-Rust crate, usable in process (with two conditions,
   §10.3), as an mm-wasm guest, or behind a worker process; `mm-cell-worker`
   (§10.2) is an embedding example over an engine-neutral cell protocol.
-- **Size and speed:** a stripped `hello.wasm` of about 2.3 MB (§6) and
+- **Size and speed:** a stripped `hello.wasm` of about 2.07 MB (§6) and
   interpreter speed at or near QuickJS-ng on calls, closures and loops (§12),
   smaller and faster than Monty.
 
@@ -448,7 +448,7 @@ messages; copy wording where behaviour matches.
     elsewhere, has no `unsafe` blocks, and reads and writes its input and
     output buffers as safe `Vec<u8>`s. Pointers passed to imports are to
     live, owned buffers of the stated length. `crates/mm-wasm-host`, outside
-    the workspace, has one `unsafe` call (wasmtime's `Module::deserialize`
+    the workspace, has one `unsafe` call (wasmtime's `Module::deserialize_file`
     of a module it precompiled itself, cached under a content key); it is
     not part of the shipped engine.
   - **Wasm allocator** (temporary): `crates/mm-wasm-alloc` may implement
@@ -1161,27 +1161,30 @@ that park inside every chunked operation (clause 5).
 
 ## 6. Crates, size and the parser
 
+Line counts include Rust under `src/` and Python under `src/` or `python/`.
+
 | Crate | std? | Lines [M] | Contents |
 |---|---|---:|---|
-| `mm-core` | no_std | 5.0k | `Value`, arena (word and byte spaces), mark-sweep GC with side mark bitmap, incremental marking, write barrier, interning, shapes, FULL arena export/import |
-| `mm-compile` | no_std | 8.7k | Engine AST, symbol tables, bytecode, exception and position tables, IC slot allocation, constant folding, superinstructions, the packed-code encoding. Depends on no heap |
-| `mm-engine` | no_std | 75k Rust, 5.9k Python | Dispatch loop, frame stack, calls, exceptions, generators and coroutines, async scheduler, ICs, fuel, parking, host calls, builtin types and functions as tables, the native modules (`json`, `re`, `math`, `asyncio`, bigint, bytes, `datetime` parsers, `struct`, `ast`, `tokenize`, …), the prelude (`prelude.py`) |
-| `mm-stdlib` | no_std | 0.1k Rust, 43k Python | One `mod-*` feature per module; the bundled Python modules under `python/`, compiled at build time (§12), and the feature bitmask |
-| `mm-parse` | no_std | 7.9k | The own parser: indentation tokenizer and Pratt parser to the engine AST. The ruff front end survives only behind the `ruff-oracle` feature, the oracle of `cargo xtask parse-diff` |
-| `micro-monty` | std | 4.8k | The facade and Rust SDK: engine, sessions, limits, progress and resume, park, snapshots, host modules |
-| `mm-cli` | std, bin | 1.3k | The `mm` binary (`run`, `exec --json`, `resume`) the conformance, durability and bench gates drive; `publish = false` |
-| `mm-cell-worker` | std, lib + bin | 2.4k | An embedding example: a worker for one external cell protocol (`plakous-cell-protocol.v2`), used in local integration testing (§10.2); `publish = false` |
-| `mm-wasm-abi` | std | 1.6k | The `mm-wasm` guest interface: export and import names, codes, the binary encoding; `publish = false` |
-| `mm-wasm-guest` | std, cdylib | 0.7k | micro-monty as a wasm module speaking `mm-wasm`; `publish = false`; §5 exception |
+| `mm-core` | no_std | 9.5k | `Value`, arena (word and byte spaces), mark-sweep GC with side mark bitmap, incremental marking, write barrier, interning, shapes, FULL arena export/import |
+| `mm-compile` | no_std | 9.6k | Engine AST, symbol tables, bytecode, exception and position tables, IC slot allocation, constant folding, superinstructions, the packed-code encoding. Depends on no heap |
+| `mm-engine` | no_std | 75k Rust, 5.1k Python | Dispatch loop, frame stack, calls, exceptions, generators and coroutines, async scheduler, ICs, fuel, parking, host calls, builtins, `json`, `asyncio`, bigint, bytes and the prelude (`prelude.py`) |
+| `mm-natives` | no_std | 16.8k | Cold native operations and stdlib modules (`re`, `math`, `hashlib`, `random`, `datetime` parsers, `struct`, `ast`, `tokenize`, `unicodedata`, …) |
+| `mm-stdlib` | no_std | 0.1k Rust, 45.6k Python | One `mod-*` feature per module; the bundled Python modules under `python/`, compiled at build time (§12), and the feature bitmask |
+| `mm-parse` | no_std | 7.7k | The own parser: indentation tokenizer and Pratt parser to the engine AST. The ruff front end survives only behind the `ruff-oracle` feature, the oracle of `cargo xtask parse-diff` |
+| `micro-monty` | std | 8.3k | The facade and Rust SDK: engine, sessions, limits, progress and resume, park, snapshots, host modules |
+| `mm-cli` | std, bin | 1.6k Rust, 62 Python | The `mm` binary (`run`, `exec --json`, `resume`) the conformance, durability and bench gates drive; `publish = false` |
+| `mm-cell-worker` | std, lib + bin | 2.7k | An embedding example: a worker for one external cell protocol (`plakous-cell-protocol.v2`), used in local integration testing (§10.2); `publish = false` |
+| `mm-wasm-abi` | std | 2.7k | The `mm-wasm` guest interface: export and import names, codes, the binary encoding; `publish = false` |
+| `mm-wasm-guest` | std, cdylib | 0.2k | micro-monty as a wasm module speaking `mm-wasm`; `publish = false`; §5 exception |
 | `mm-wasm-alloc` | no_std | 0.1k | std's dlmalloc for `wasm32-unknown-unknown` without the per-site `validate_size` checks; registered by binaries only; `publish = false`; §5 exception (temporary) |
 | `xtask` | std, bin | — | Size budget, conformance, durability, bench and the other gates (§13) |
 
 Dependency direction: `mm-core` and `mm-compile` depend on nothing;
-`mm-parse` on `mm-compile`; `mm-engine` on `mm-core` and `mm-compile`, and
-on `mm-parse` only with its `ast` or `tokenize` feature (its build script
-uses `mm-parse` and `mm-compile` to compile the prelude); `mm-stdlib` on
-`mm-engine` (its build script compiles the bundled modules the same way);
-the facade on all five; `mm-cli` and the worker on the facade (the worker
+`mm-parse` on `mm-compile`; `mm-engine` on `mm-core`, `mm-compile` and
+`mm-parse` (its build script uses the compiler and parser to compile the
+prelude); `mm-natives` on all four; `mm-stdlib` on `mm-engine` and
+`mm-natives` (its build script compiles the bundled modules the same way);
+the facade on all six; `mm-cli` and the worker on the facade (the worker
 also on `plakous-cell`), and both, on musl only, on `mimalloc`, which
 they register as their global allocator there (musl's `malloc` maps and
 unmaps every block of 128 KiB or more; docs/user-guide.md, "musl"): C,
@@ -1193,8 +1196,8 @@ both and on `mm-wasm-alloc`. The wasmtime reference host,
 wasmtime never enters the root lockfile; `hosts/js` is a TypeScript host for
 the same guest (Node, workerd), outside cargo.
 
-`micro-monty` and the five crates it is built from are published; they pin
-each other with `=` requirements, as one engine, and the five internal
+Seven crates are published: `micro-monty` and its six internal crates.
+They pin each other with `=` requirements, as one engine. The internal
 crates have no API of their own to keep.
 
 **The `mm-wasm` interface.** A host checks `ABI_VERSION` (`mm-wasm-abi`,
@@ -1236,10 +1239,9 @@ closed: a decoder refuses a tag it does not know. The full-heap snapshot format
 is separate: images carry the engine's build id, and `op::BUILD_ID` tells a
 host which images a guest restores (§9.3).
 
-`plakous-cell`, plak's protocol crate, comes from a pinned git revision because
-it is not on crates.io. It brings tokio and nix (the host-side client; nix is
-used for `getrusage` in the worker's resource report). Only the unpublished
-worker depends on it.
+Only the unpublished worker depends on plak's protocol crate
+`plakous-cell`, pinned to `=0.0.4` on crates.io. On Linux the worker uses
+`libc::getrusage` for its resource report.
 
 **The parser.** The engine parses with its own `no_std` parser
 (`mm-parse`). `cargo xtask parse-diff` builds `mm-parse` with `ruff-oracle`
@@ -1292,12 +1294,7 @@ count the runs). A mark that slows only the wasm guests is native
 only (`cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), …)`),
 including one that slows a function it does not mark: `Vm::arg_o` gets the
 stack's fields instead of `&Vm` only while LLVM proves every caller's `&Vm`
-valid. A mark on for wasm only is written
-`cfg_attr(all(mm_shipped, any(target_arch = "wasm32", mm_size_wasm)),
-optimize(size))`, so the native replay worker `cargo xtask replay-ir`
-builds with `--cfg mm_size_wasm` runs it too; `cargo xtask size` fails on
-one written otherwise. Tests,
-clippy and every other build stay on plain stable; `cargo xtask wasm`
+valid. Tests, clippy and every other build stay on plain stable; `cargo xtask wasm`
 builds its examples as shipped too. Native binaries stay
 position-independent (the worker runs untrusted code). Shipped Linux
 executables pack relative relocations (RELR); the GNU builds require
@@ -1320,11 +1317,11 @@ measured slower than none, and `-O3` is within a few percent of `-Oz` and
 
 **Profiles.** `[profile.release]` is opt 3, fat LTO, one codegen unit,
 `panic = "abort"`, stripped. Off the dispatch path, `mm-parse` builds at
-`z`, `mm-compile` at `s`, `mm-wasm-abi` at `z`, and the facade at `z`
+`z`, `mm-compile` at `s`, `mm-natives` and `mm-wasm-abi` at `z`, and the facade at `z`
 (51.6 KB off the guest,
 16.2 KB off `hello.wasm`, bench Ir within +0.21% [M]); `mm-core` at `s`/`z`
-costs 3–22% Ir, and `mm-engine`, which holds the VM, builtins and native
-modules, stays at 3. `Vm::new` is kept out of line and the snapshot writer
+costs 3–22% Ir, and `mm-engine`, which holds the VM and hot builtins,
+stays at 3. `Vm::new` is kept out of line and the snapshot writer
 lives in the engine (`Vm::write_snapshot_sized`), so neither runs at `z`.
 Fat LTO optimizes the whole program at the root crate's level, so `cargo
 xtask size` builds `hello`, the facade's example, with its own crate at
@@ -1600,9 +1597,9 @@ restore replace the heap, and the table with it.
 - **Arena.** `ty::BYTEARRAY` objects have one value slot, the `ByteRef` of a
   capacity block in the byte space, and one raw slot, the length (≤ the
   block's length). Growth allocates a larger block and copies with
-  mm-core's `Heap::copy_bytes` (an overlapping, cross-segment copy that
-  is the write barrier for its destination, like `bytes_mut`); the slot and
-  the length change through `Heap::set`/`set_raw`. Capacity follows
+  mm-core's `Heap::copy_bytes` (which handles overlap and copies between
+  segments); the slot and length change through `Heap::set`/`set_raw`.
+  Capacity follows
   CPython: an append within 1.125× grows to `n + n/8 + (3 or 6)`, a larger
   jump to exactly `n`; a length under a quarter of a capacity above 64
   bytes reallocates to fit, so `clear()` and `del` give memory back.
@@ -1647,12 +1644,13 @@ restore replace the heap, and the table with it.
 - **Left out.** `memoryview` (views need exported-buffer pinning that
   blocks resizing), subclasses of `bytearray`, `__alloc__`,
   `bytes`/`bytearray` `%` formatting, `bytes.maketrans`, `bytes.expandtabs`,
-  and unused text-formatting `bytes` methods (`capitalize`, `title`,
+  unused text-formatting `bytes` methods (`capitalize`, `title`,
   `swapcase`, `center`, `rjust`, `zfill`, `rindex`, `splitlines`,
   `removeprefix`, `removesuffix`, `isspace`/`islower`/`isupper`/`istitle`),
-  bytearray host values (the host boundary carries `bytes`), and
-  bytearray arguments to modules that check for `bytes` (`hashlib`, `re`,
-  `json`; `binascii` and `base64` take them as bytes). The shared methods
+  and bytearray host values (the host boundary carries `bytes`).
+- **Interop.** `hashlib`, `json.loads`, `binascii`, `base64` and bytes-pattern `re`
+  operations accept bytearrays. A match retains its subject and returns
+  `bytes` for groups, without exported-buffer pinning. The shared methods
   keep `bytes` in descriptor names and argument errors (`bytes.find()`).
 
 ## 8. VM
@@ -1756,8 +1754,8 @@ restore replace the heap, and the table with it.
   that instruction, without the unset ones, which the compiler has
   allocated and no instruction has stored to yet (a call window's reserved
   `R[r+1]`, which the caller never stores to, the arguments and display
-  items still to come, a handler's registers before its first instruction,
-  an or-pattern's captures before each alternative). A collection step
+  items still to come, a handler's registers before its first instruction).
+  A collection step
   that takes roots (a full collection, the start, each rescan pass and the
   remark of an incremental mark; not a lazy-sweep slice or a mark slice)
   first clears the other registers of each frame, up to the frame above:
@@ -1793,7 +1791,7 @@ restore replace the heap, and the table with it.
   roots from an idle heap, and a coroutine's copy suspended by `send` only
   what its frame reads again (above); a mark already running keeps what a
   copy held when it began, as it keeps everything reachable then. A
-  suspended generator's copy (`GEN`, `AGEN`) is cleared before a
+  suspended generator's copy (`GEN`) is cleared before a
   collection takes roots from an idle heap: the VM keeps every generator
   in a registry (`Vm::gens`, weak: a collection's weak pass drops the
   unmarked ones; its capacity is charged to the memory budget and is a
@@ -2559,13 +2557,10 @@ vm       registers, fuel left, limits, seq / virtual clock, the
          charged outside the arena, frames,
          continuations, scheduler, tasks and run queue, globals, modules,
          pending host calls and their ids, park reason,
-         host modules (definition; for code the Engine shares, its 16-byte
-         key, code hash and recipe), before the
+         typed host module definitions (`HostModule` records), before the
          code table (Code::encode_into: the room each of a code's eleven
-         tables keeps past its length, then the code; bundled-module code, loaded
-         prelude units' code (by the unit's chunk and record offset) and
-         the shared code of host modules' current definitions referenced,
-         not stored)
+         tables keeps past its length, then the code; bundled-module code and
+         loaded prelude units' code are referenced, not stored)
 trailer  xxh64 of everything above
 ```
 
@@ -2612,11 +2607,11 @@ anything is read. It hashes:
   sections, mode flags and `Cont` encoders and decoders
   (`mm-engine/src/snapshot.rs`), the heap (`mm-core/src/snapshot.rs`) and
   compiled code (`mm-compile/src/encode.rs`);
-- every `const` and `#[repr]` item of mm-core, mm-compile and mm-engine
+- every `const` and `#[repr]` item of mm-core, mm-compile, mm-engine and mm-natives
   (test modules and `const fn` aside), which declare type ids, header
   flags, the value encoding, object, frame, iterator and continuation
-  slots, `Cont` stages, native-step ops, operand meanings (`BinOp`, match
-  kinds) and the regex matcher's programs and backtrack frames; each
+  slots, `Cont` stages, native-step ops, operand meanings (`BinOp`)
+  and the regex matcher's programs and backtrack frames; each
   crate's build script hashes them (`LAYOUT_HASH`), so a new layout module
   is covered without a list to keep, and a tuning constant changes the id
   too (the safe side);
@@ -2661,8 +2656,8 @@ build wrote. `cargo run -p micro-monty --example build_id` prints the id.
 Function-body edits in a native, the VM, the regex matcher, the compiler
 (same bytecode) and the facade keep the id and the golden images continue;
 a class-slot swap, a renumbered backtrack-frame tag, an epoch bump, a code
-edit in any of the four codecs, a tuning constant, a prelude edit that
-changes bytecode and a host-wrapper generator edit change it [M].
+edit in any of the four codecs, a tuning constant or a prelude edit that
+changes bytecode changes it [M].
 
 **Restore.** Order: magic, format version, checksum, `build_id`; a
 template's trusted read (§10.1) skips the checksum. Counts of records in
@@ -2693,8 +2688,8 @@ a checked restore needs no more room than a trusted one),
 continuation targets and registers, shape transitions, class size hints and
 bundled-module entries. Each code-table entry is the one the writer makes of
 its code: the trampoline at its index, every code of a loaded bundled
-module's range by that range, every code under a prelude unit's or a host
-program's source by that unit or program, and only other codes stored
+module's range by that range, every code under a prelude unit's source
+by that unit, and only other codes stored
 (`Corrupt("code table")`), so the session's next image reads the same
 codes. A generator's code is its function's in every state;
 a frame that runs for a generator or coroutine runs that object's code while
@@ -2778,8 +2773,8 @@ so later additions cannot overflow (a trusted restore checks them too),
 and its cumulative statistics saturate; char positions name strs of their length.
 Every arena access is also bounds- and start-bitmap-checked and fails with
 an error. In the engine's checked restore, a single pass validates every
-word-space object against a declarative schema table covering all 44 engine
-tags (`16..=59`, refusing any unknown tag), dict indexes and linear dict
+word-space object against a declarative schema table covering all 41 engine
+tags (`16..=56`, refusing any unknown tag), dict indexes and linear dict
 bounds, and awaitable waiters; a second pass dispatches each `NSTATE` to the
 validator registered beside its operation in `nstep::STEPS`.
 
@@ -3147,40 +3142,29 @@ Sessions own their arenas and the engine crates have no global or static
 state, so one process can run many sessions with independent limits. The one
 thing sessions share is immutable: the facade's `Engine` holds a cache of
 decoded bundled modules (their bytecode, as the prelude's is shared), the
-prelude's unpacked chunks, the bundled code's decoder tables and compiled
-host-module programs, filled on first
-use and capped at `DEFAULT_MODULE_CACHE` (8 MiB) unless
+prelude's unpacked chunks and the bundled code's decoder tables, filled on
+first use and capped at `DEFAULT_MODULE_CACHE` (8 MiB) unless
 `Engine::with_module_cache` sets another cap. It is charged once to the
 Engine, not to any session, and a session is charged and behaves the same
-with or without it. Every bundled module decoded is about 2.9 MB, host
-code about 0.67 MB per 100 typed functions; on json, asyncio, re,
+with or without it. With json, asyncio, re,
 collections and datetime a warm restore takes 9.95M instructions against
 23.75M uncached, and RSS per session with 40 held is 1.2 MB against
 1.85 MB [M]. For fully hostile code, process or wasm isolation
 remains the stronger boundary.
 
-On native targets the cache also keeps one new session. From an Engine's
-second `Session::new` on, the session it builds is kept, for the limits it
-was built with. A later session with those limits copies it
-(`Vm::fork_fresh`) instead of building the builtin types, modules and
-prelude bindings again. The copy is the built session byte for byte: the
-same heap segments, addresses, free lists, statistics and buffer
-capacities, so the same image, charge and fuel. It shares nothing mutable
-with the kept one, since each code object is copied too (code reclamation
-renumbers only the code a session owns alone). The kept session holds no
-module cache (the cache holds it), is 109,888 bytes [M], lies outside the
-cache's cap and `module_cache_bytes`, and goes with the Engine. An
-Engine's first session keeps nothing, so a process with one session pays
-nothing. An Engine without a module cache builds every session, and a
-build for other limits replaces the kept session, so engines that share a
-cache and alternate limits build each time. On a warm Engine,
-`Session::new` takes 2.1 µs and 56.5k instructions copied, against
-20.9 µs and 341k built; the second session, which makes the copy it
-keeps, about 90 against 60 µs [M]. wasm
-builds compile the copy out: it is about 12 KB of code, more than the
-size budget has left, and the wasm hosts put one session in each
-instance. The `fresh-copy` check stage runs Monty's corpus and every
-case's durability with every session copied (`MM_FRESH_COPY=1 mm exec`),
+On native targets the cache also keeps one fresh VM (`FreshVm`) from the
+Engine's second `Session::new`. Later sessions use `Vm::fork_idle` and
+`Vm::retarget_fresh` to apply their own memory, recursion and fuel limits.
+The same VM serves all `Limits` for which the fresh heap fits, including
+across engines sharing the cache through `Engine::with_limits`. If a copy
+cannot fit, the session takes the normal construction path. A copy shares
+no mutable state and has the same image, charge and fuel as a fresh build.
+The kept VM holds no reference back to the cache and lies outside the
+cache cap and `module_cache_bytes`. The first session keeps nothing. An
+Engine without a module cache builds every session, as do wasm builds,
+which omit this optimization. The `fresh-copy` check stage runs Monty's
+corpus and every case's durability with every session copied
+(`MM_FRESH_COPY=1 mm exec`),
 and `tests/golden.rs` compares copied and built sessions on every own
 case.
 
@@ -3189,9 +3173,9 @@ limits set separately for each session. An idle session can be captured
 as an instance-local template. Instantiation starts an independent session
 in that same instance, with the captured limits and fresh host-side settings;
 `reset_to` replaces Python state by the native facade's rules, retaining
-the destination's host-side settings and continuing its counters. An
-instance's templates can refer to its cached host code. Exported snapshots
-still carry compiled host code and restore on any guest of their build.
+the destination's host-side settings and continuing its counters.
+Exported snapshots carry native host definitions, not generated code,
+and restore on any guest of their build.
 The reference hosts reject a template from another instance as a mismatch.
 A trap invalidates all templates and sessions of its instance, but not
 snapshots already copied out. Dropping a template frees its saved state,
@@ -3307,7 +3291,7 @@ bound owned capacities, not an allocator's transient peak or process RSS.
   since the last reclamation (Session lifetime), as a count of the
   writer's bytes; a restore takes it from its own charge, all of it
   where the count is larger (a 64-bit target's image on wasm32). Host
-  signature code has its decode's capacities either way.
+  binding tables are heap objects, not compiled code.
 - **The kept stop.** The stop a session keeps for `Session::pending` is
   charged by its length while the host holds it, in the session that
   stopped and in one restored from its image alike, and its charge goes
@@ -3384,9 +3368,7 @@ name, which the restore builds (a str of the heap, so within the room the
 live call had); the call's name and its keyword keys are not charged;
 `TooLarge` past the budget), the decoded modules the Engine's cache shares, and the
 allocator's transient peaks. A host module's constants and spec are host
-definitions: their names are charged, as `define_host_module` counts them,
-and a module's recipe strings are charged while the lookup of its code
-holds them.
+definitions: their names are charged as `define_host_module` counts them.
 
 ### Admission: native work buffers
 
@@ -3632,7 +3614,10 @@ manifest allows imports cleanly. Imports inside functions are not part of
 the graph, so these need the second feature listed too: `time.strptime`
 needs `mod-datetime` (which itself needs `mod-time`, so declaring it would
 make a cycle), `Fraction.from_decimal` `mod-decimal`, `os.path.expandvars`
-`mod-re`, `types.coroutine` on a plain function `mod-functools`, `typing`'s
+`mod-re`, `types.coroutine` on a plain function `mod-functools`,
+`email.utils.mktime_tz` with an offset `mod-calendar`, the keyword case of
+`operator.methodcaller.__reduce__` `mod-functools`, `shlex`'s `sourcehook`
+`mod-os` for `os.path`, `typing`'s collection aliases `mod-collections-abc`, its
 `Pattern` and `Match` aliases subclassed or in `isinstance()` `mod-re` and
 its context-manager aliases `mod-contextlib` (`re`'s deprecation
 warnings, `urllib.parse`'s check of a non-ASCII netloc, and asyncio's
@@ -3663,7 +3648,7 @@ facade that opts out of `asyncio` and `json` and into `ast`.
 - A module moves from Python to Rust when a benchmark shows it hot.
 - **Exception: `datetime`'s parsers.** `datetime` is Python because its
   work is not data-proportional, but `date`/`time`/`datetime.fromisoformat`
-  and `strptime`'s matching are native (`mm-engine/src/datetimemod.rs`,
+  and `strptime`'s matching are native (`mm-natives/src/datetimemod.rs`,
   feature `datetime` from `mod-datetime`, as `_mm.dt_iso` and
   `_mm.dt_strptime`): agents parse timestamps in loops, and these were the
   slowest code-mode cells (per call, `fromisoformat` about 100–175× CPython
@@ -3756,7 +3741,14 @@ Targets [E], against reference numbers for the other engines [M]:
 Worth-switching bar: beat Monty on every row; ≤ 1.2× QuickJS-ng on fib, loop
 and closure.
 
-Measured [M, `cargo xtask bench`, median ms per process including startup,
+**v0.0.5** [M, pinned Core Ultra 7 265K, `bench/`]: micro-monty beat
+CPython 3.14.7 on median wall time in 12 of 17 benchmarks: `startup` 6.94×
+(0.81 ms), `aio` 3.07×, `loop` 2.92×, `json` 1.98×, `floats` 1.83×,
+`closure` 1.76×, `fib` 1.37×, `str` 1.33×, `dict` 1.29×, `generators` 1.05×,
+`sort` and `classes` 1.02× each. Sealed-setup minor GC cut worst-step
+latency with 24 MiB setup churn from 18.65 ms to 0.51 ms (36.6×).
+
+Earlier comparison [M, `cargo xtask bench`, median ms per process including startup,
 one untimed warm-up, AMD Ryzen 9 8945HS, pinned with `taskset -c 2`;
 `bench/results/2026-11-07-host1-ryzen-x86_64-linux-b01fd7d/`]. The first
 seven programs are the target rows; the other six (classes, generators,
@@ -3875,8 +3867,7 @@ rise; the pre-tag check then asks for `--write-floors` once more (N3).
 engine (one size change marked 261 functions; they ran 20 of them [M]),
 so the release gate also counts the 160 recorded real sessions: `cargo
 xtask replay-ir` replays them through `conformance/codemode/real/gate.py`
-on the `replay_worker` built as shipped plus `--cfg mm_size_wasm`, which
-turns the wasm-only `optimize(size)` marks on natively, under callgrind,
+on the `replay_worker` built as shipped, under callgrind,
 counting everything each worker runs from glibc's `start_thread` (the
 thread that serves) on, without `pthread_getattr_np`. From each
 replay's callgrind dump it reads three numbers. The total. The judged
@@ -3985,14 +3976,14 @@ opens a draft release.
   cases). `call-external` cases run with `mm exec --host-fixtures`, mm's
   emulation of the datatest's host functions; `mount-fs` cases are skipped.
   `--engine micro-monty` writes `conformance/results/micro-monty.jsonl` and
-  `.md` (currently `cpython` 546 of 568, `host` 62 of 81, `monty-specific`
+  `.md` (currently `cpython` 510 of 568, `host` 66 of 81, `monty-specific`
   2 of 8 [M]); `--check` fails on any change, a newly passing case included
   until it is recorded. The corpus also runs on `mm` built for
   `wasm32-wasip1` under wasmtime (`--target wasm32-wasip1 --check`), which
   must give the native results case for case: one engine, whatever the
   target.
 - **Own tests** (`conformance/own/`) for what Monty lacks: inheritance,
-  generators, async iteration, lazy genexprs, exception subclasses, parking,
+  generators, lazy genexprs, exception subclasses, parking,
   the stdlib modules, and a park inside every chunked operation (§5.1).
   `crates/mm-cli/tests/conformance_own.rs` runs them against CPython, also
   on a natively built shipped `mm`.

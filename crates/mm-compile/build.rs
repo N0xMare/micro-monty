@@ -1,7 +1,7 @@
 //! Hashes what an image's meaning rests on in this crate, for the snapshot
 //! build id (`micro_monty::build_id`, docs/spec.md §9.3): the code codec
 //! (`encode.rs`; images hold user code in its form), and every `const` and
-//! `#[repr]` item (operand meanings such as `BinOp` and the match kinds),
+//! `#[repr]` item (operand meanings such as `BinOp`),
 //! so edits to function bodies elsewhere, the compiler's included, keep
 //! images restorable. What the compiler makes of code is in the id through
 //! the prelude's and bundled modules' bytecode. Written to
