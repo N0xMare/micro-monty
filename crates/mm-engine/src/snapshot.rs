@@ -2693,8 +2693,6 @@ fn read_code_table(
             source,
             prelude: is_prelude,
             gslot,
-            reclaim_live: false,
-            reclaim_index: 0,
         }));
     }
     // The writer writes every code of a loaded bundled module's range,

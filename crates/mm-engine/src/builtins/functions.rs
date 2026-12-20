@@ -541,8 +541,12 @@ pub(super) fn bi_next(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 #[cfg_attr(mm_shipped, optimize(size))]
 pub(super) fn bi_reversed(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let v = vm.arg_o(&a, 0);
-    if let Some(r) = vm.dunder_call(v, Dn::Reversed, &[], Cont::None)? {
-        return Ok(r);
+    if let Some(method) = vm.dunder(v, Dn::Reversed) {
+        if method == Value::NONE {
+            return Err(not_reversible(vm, v));
+        }
+        let call = vm.call_dunder(method, v, &[], Cont::None)?;
+        return vm.next_request(call);
     }
     let b = vm.unbx(v);
     // A list or dict subclass inherits its base's `__reversed__`, which
@@ -600,11 +604,15 @@ fn reversed_of(vm: &mut Vm, v: Value) -> Result<Value, Raised> {
             let l = vm.new_list(&items)?;
             vm.get_iter(l)
         }
-        _ => Err(vm.err(
-            T::TypeError,
-            &format!("'{}' object is not reversible", vm.type_name(v)),
-        )),
+        _ => Err(not_reversible(vm, v)),
     }
+}
+
+fn not_reversible(vm: &mut Vm, v: Value) -> Raised {
+    vm.err(
+        T::TypeError,
+        &format!("'{}' object is not reversible", vm.type_name(v)),
+    )
 }
 
 /// `bin` (`shift` 1), `oct` (3) and `hex` (4): [`Vm::pow2_text`], a

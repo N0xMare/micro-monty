@@ -553,7 +553,7 @@ pub(crate) fn exc_add_note(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         own_self(vm, &a, &[ty::EXC], T::BaseException, "add_note")?,
         vm.arg_o(&a, 1),
     );
-    if !Vm::is_str(n) {
+    if !Vm::is_str(vm.unbx(n)) {
         let msg = format!(
             "add_note() argument must be str, not {}",
             if n == Value::NONE {

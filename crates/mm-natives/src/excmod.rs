@@ -151,11 +151,16 @@ fn default_hint(vm: &Vm, group: HintGroup) -> &'static str {
             }
         }
         G::Yaml if !has("tomllib") => "Use json",
-        G::HtmlParsing => match (has("html.parser"), has("xml.etree.ElementTree")) {
-            (true, true) => group.default_text(),
-            (true, false) => "Use html.parser, re and str methods, or a tool",
-            (false, true) => "Use xml.etree.ElementTree, re and str methods, or a tool",
-            (false, false) if has("re") => "Use re and str methods on the text, or a tool",
+        G::HtmlParsing => match (has("html.parser"), has("xml.etree.ElementTree"), has("re")) {
+            (true, true, true) => group.default_text(),
+            (true, true, false) => {
+                "Use html.parser, xml.etree.ElementTree and str methods, or a tool"
+            }
+            (true, false, true) => "Use html.parser, re and str methods, or a tool",
+            (true, false, false) => "Use html.parser and str methods, or a tool",
+            (false, true, true) => "Use xml.etree.ElementTree, re and str methods, or a tool",
+            (false, true, false) => "Use xml.etree.ElementTree and str methods, or a tool",
+            (false, false, true) => "Use re and str methods on the text, or a tool",
             _ => "Use str methods on the text, or a tool",
         },
         G::XmlEmail if !has("re") => "Use str methods on the text, or a tool",
@@ -514,10 +519,18 @@ fn name_hint_text(
     (!hint.is_empty()).then_some(hint)
 }
 
-/// Only suggest quoting a bare key at the failing position. Walk tokens back
-/// to the enclosing delimiter, skipping strings, comments and nested values.
-/// Bound the extra lexer work on this report-only path.
+/// Only suggest quoting a bare key at the failing position. Bound the
+/// extra lexer work on this report-only path.
 fn dict_key(vm: &Vm, exc: Value, name: &str) -> Option<()> {
+    enum Delim {
+        FString,
+        Field,
+        FSpec,
+        Dict,
+        Other,
+    }
+    use Delim::{Dict, FSpec, FString, Field, Other};
+
     let &(ci, pc) = vm.tb_entries(exc).first()?;
     let pos = vm.code_obj(ci)?.code.position(pc)?.pos;
     let src = &vm.source_of(ci)?.text;
@@ -533,34 +546,42 @@ fn dict_key(vm: &Vm, exc: Value, name: &str) -> Option<()> {
     }
     let at = start + col;
     let (tokens, _) = mm_parse::tokens(src);
-    let mut depth = 0;
-    let mut first = true;
-    // tokenize: COMMENT and NL are insignificant between a comma and key.
-    for (i, &(kind, a, b)) in tokens.iter().enumerate().rev() {
-        if a as usize >= at || matches!(kind, 65 | 66) {
+    let mut stack = Vec::new();
+    let mut key_start = false;
+    for (kind, a, b) in tokens {
+        if a as usize >= at {
+            break;
+        }
+        // tokenize: COMMENT and NL are insignificant between a comma and key.
+        if matches!(kind, 65 | 66) {
             continue;
         }
         let token = src.get(a as usize..b as usize)?;
-        if first && !matches!(token, "{" | ",") {
-            return None;
-        }
-        first = false;
-        match token {
-            ")" | "]" | "}" => depth += 1,
-            "(" | "[" | "{" if depth == 0 => {
-                // Replacement fields follow an f/t-string start, middle or
-                // previous field, not the start of a dict expression.
-                let field = tokens[..i].last().is_some_and(|&(k, s, e)| {
-                    matches!(k, 59 | 60 | 62 | 63) || src.get(s as usize..e as usize) == Some("}")
-                });
-                return (token == "{" && !field).then_some(());
+        key_start = matches!(token, "{" | ",");
+        match kind {
+            59 | 62 => stack.push(FString), // f/t-string start
+            60 | 63 => {}                   // literal text, including escaped braces
+            61 | 64 => {
+                stack.pop()?;
             }
-            "(" | "[" | "{" => depth -= 1,
-            "lambda" | "for" if depth == 0 => return None,
-            _ => {}
+            _ => match token {
+                "(" | "[" => stack.push(Other),
+                ")" | "]" | "}" => {
+                    stack.pop()?;
+                }
+                "{" if matches!(stack.last(), Some(FString | FSpec)) => stack.push(Field),
+                "{" => stack.push(Dict),
+                ":" if matches!(stack.last(), Some(Field)) => *stack.last_mut()? = FSpec,
+                // A comma in lambda parameters or a comprehension target
+                // does not introduce another key.
+                "lambda" | "for" if matches!(stack.last(), Some(Dict)) => {
+                    *stack.last_mut()? = Other;
+                }
+                _ => {}
+            },
         }
     }
-    None
+    (key_start && matches!(stack.last(), Some(Dict))).then_some(())
 }
 
 fn hint_of(vm: &mut Vm, exc: Value, with_tb: bool) -> Value {

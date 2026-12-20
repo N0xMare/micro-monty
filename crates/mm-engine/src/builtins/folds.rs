@@ -293,7 +293,8 @@ fn fold_run(
                         }
                         _ => false,
                     },
-                    stage::FLOAT => {
+                    // Unlike the integer stage, compensation takes exact ints, not bools.
+                    stage::FLOAT if x != Value::TRUE && x != Value::FALSE => {
                         let re = match vm.num_to_f64(x) {
                             Ok(f) => f,
                             Err(e) => {

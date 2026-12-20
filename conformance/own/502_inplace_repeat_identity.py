@@ -50,7 +50,7 @@ for v in (b'c', bytearray(b'c')):
     check(f'bytearray += {type(v).__name__}', bytearray(b'ab'), ('+', v))
 
 # A count on the left repeats the sequence, but not in place: only the left
-# operand's repetition is in place, so `n *= seq` is unsupported.
+# operand can be mutated by `*=`.
 for v in ([1], bytearray(b'a'), (1,), b'a', 'a'):
     for count in (N(), R()):
         w = v
@@ -94,9 +94,8 @@ k.append(99)
 print(x, k, type(k).__name__)
 
 
-# On the left of `*=`, an `__index__` object or an int subclass's instance
-# repeats a sequence only through the right operand's own `__mul__` or
-# `__rmul__`; an exact sequence or a subclass without them refuses.
+# An index object or int subclass on the left also repeats a sequence
+# subclass on the right, without calling its forward `__mul__`.
 class Sub(int):
     pass
 

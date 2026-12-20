@@ -171,23 +171,7 @@ impl Vm {
         let percent = fa.is_none()
             && BinOp::ALL.get((opb & 0x7f) as usize) == Some(&BinOp::Mod)
             && self.type_of(self.unbx(a)) == T::str;
-        // `x *= dq`: a deque repeats through its sequence slot, which
-        // CPython's in-place multiply reads only when `x`'s type has no
-        // sequence slots (a class defined in Python has them, empty).
-        let deque_repeat = opb == BinOp::Mul as u8 | 0x80
-            && self.type_name(b) == "collections.deque"
-            && (a.is_obj_kind(ty::INST as u8)
-                || matches!(
-                    self.type_of(a),
-                    T::range
-                        | T::dict
-                        | T::set
-                        | T::frozenset
-                        | T::dict_keys
-                        | T::dict_values
-                        | T::dict_items
-                ));
-        let fb = if ca == cb || percent && !self.subclass_of(cb, ca) || deque_repeat {
+        let fb = if ca == cb || percent && !self.subclass_of(cb, ca) {
             None
         } else {
             self.dunder(b, names[1])
@@ -277,7 +261,7 @@ impl Vm {
                     // an `__index__` count: the twin repeats its backing
                     // list in place and returns the instance itself. A
                     // sequence subclass's instance repeated by one on the
-                    // left goes as itself: only an exact sequence refuses.
+                    // left goes as itself for its reflected method.
                     // A dict subclass's instance beside a view goes as
                     // itself too: it is iterated, not presized from
                     // (`dictviews_to_set` presizes for an exact dict).
@@ -317,18 +301,17 @@ impl Vm {
             );
             return Err(self.err(T::TypeError, &msg));
         }
-        // Repetition takes bytes and bytearray too; an in-place one only
-        // the left operand's (`n *= seq` is unsupported, as in CPython).
+        // Only a sequence on the left can be repeated in place. Keep
+        // the operand order for the prelude's reflected repeat path.
         let rep = |t: T| seq(t) || matches!(t, T::bytes | T::bytearray);
-        if bop == BinOp::Mul && (rep(ta) || (rep(tb) && opb & 0x80 == 0)) {
+        if bop == BinOp::Mul && (rep(ta) || rep(tb)) {
             let n = if rep(ta) { b } else { a };
             if self.uflags(n) & f::INDEX != 0 {
-                let other = if rep(ta) { a } else { b };
                 return Ok(Next::Invoke(
                     self.prelude_fn("_op_binop")?,
                     Args::of(&[
-                        other,
-                        n,
+                        a,
+                        b,
                         Value::int(2).unwrap_or(Value::NONE),
                         Value::from_bool(opb & 0x80 != 0),
                     ]),

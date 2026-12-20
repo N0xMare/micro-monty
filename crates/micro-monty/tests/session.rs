@@ -2918,7 +2918,7 @@ fn percent_buffers_share_the_memory_budget() {
 }
 
 #[test]
-fn nonfinite_percent_precision_fits_a_small_fuel_budget() {
+fn nonfinite_percent_precision_and_limit_error_fit_a_small_fuel_budget() {
     let engine = Engine::new(EngineConfig::default());
     let code = engine
         .compile(

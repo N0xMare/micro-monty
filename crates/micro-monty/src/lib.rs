@@ -1840,6 +1840,32 @@ fn compile_error(e: &mm_compile::CompileError, source: &str, filename: &str) -> 
     }
 }
 
+/// End of an identifier or balanced destructuring pattern in a JS declaration.
+fn js_binding_end(binding: &[u8]) -> Option<usize> {
+    let &open = binding.first()?;
+    let close = match open {
+        b'{' => b'}',
+        b'[' => b']',
+        _ => {
+            return binding
+                .iter()
+                .position(|&c| !c.is_ascii_alphanumeric() && c != b'_' && c != b'$');
+        }
+    };
+    let mut depth = 0usize;
+    for (i, &c) in binding.iter().enumerate() {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i + 1);
+            }
+        }
+    }
+    None
+}
+
 /// Product-boundary heuristic for common JavaScript syntax accidentally
 /// emitted by an agent into a Python cell; appended only to
 /// `CompileError::rendered` so `mm-parse` and `CompileError::message` stay
@@ -1895,16 +1921,7 @@ fn js_syntax_hint(line: &str) -> Option<&'static str> {
                 .or_else(|| rest.strip_prefix(b"var "))
             {
                 let binding = after.trim_ascii_start();
-                let end = match binding.first() {
-                    Some(b'{' | b'[') => {
-                        let close = if binding[0] == b'{' { b'}' } else { b']' };
-                        binding.iter().position(|&c| c == close).map(|i| i + 1)
-                    }
-                    _ => binding
-                        .iter()
-                        .position(|&c| !c.is_ascii_alphanumeric() && c != b'_' && c != b'$'),
-                };
-                if let Some(i) = end
+                if let Some(i) = js_binding_end(binding)
                     && i > 0
                 {
                     let rest = binding[i..].trim_ascii_start();

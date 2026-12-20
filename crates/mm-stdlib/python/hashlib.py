@@ -98,15 +98,15 @@ def _data(data, string):
 def _buffer(data):
     if isinstance(data, str):
         raise TypeError('Strings must be encoded before hashing')
-    if not isinstance(data, bytes):
+    if not isinstance(data, (bytes, bytearray)):
         raise TypeError('object supporting the buffer API required')
     return data
 
 
 def _bytes_like(x):
-    if not isinstance(x, bytes):
+    if not isinstance(x, (bytes, bytearray)):
         raise TypeError(f"a bytes-like object is required, not '{type(x).__name__}'")
-    return x
+    return bytes(x) if isinstance(x, bytearray) else x
 
 
 def _no_kw(fname, kwargs):

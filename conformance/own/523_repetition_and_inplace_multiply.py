@@ -1,7 +1,6 @@
 # Item 13 and R1: repetition and in-place multiply over sequence kinds,
-# counts and forms. `x *= seq` repeats `seq` only when `x`'s type has no
-# sequence slots: an int subclass, an `__index__` class, a range, dict or
-# set on the left refuses, a deque on the right included. `dq *= R()`
+# counts and forms. `x *= seq` falls back to repeating the right operand
+# even for an int subclass or an `__index__` class. `dq *= R()`
 # runs `R.__rmul__`. A deque of two or more items times 2**62 raises
 # MemoryError, bounded or not, as CPython's size check does. (Not here:
 # the dunders as attributes, empty bytes' identity and float identity,

@@ -296,7 +296,8 @@ def _op_cmp(a, b, op, d=0):
     ta = type(a)
     tb = type(b)
     if ta is slice and tb is slice:
-        return _cmp1((a.start, a.stop, a.step), (b.start, b.stop, b.step), op)
+        # `_cmp1` uses a fresh operator dispatch, resetting the walk depth.
+        return _op_cmp((a.start, a.stop, a.step), (b.start, b.stop, b.step), op, d + 1)
     if (ta is list and tb is list) or (ta is tuple and tb is tuple):
         c = _ord(a, b, d)
         if c == 2:
@@ -901,12 +902,7 @@ def _op_binop(a, b, op, inplace):
             return a
         return a * n
     if op == 2 and _has_index(a):
-        # `n *= seq`: a class defined in Python has no repetition of its
-        # own, so an exact sequence refuses; a subclass's `__rmul__`
-        # repeats it into a new object.
-        tb = type(b)
-        if inplace and (tb is list or tb is tuple or tb is str or tb is bytes or tb is bytearray):
-            raise TypeError(f"unsupported operand type(s) for *=: '{_type_name(a)}' and '{_type_name(b)}'")
+        # A right-hand sequence always repeats into a new value.
         n = _index(a)
         if not -9223372036854775808 <= n <= 9223372036854775807:
             raise OverflowError(f"cannot fit '{_type_name(a)}' into an index-sized integer")
@@ -2293,7 +2289,7 @@ def _sum_rest(total, x, it, stage, lo):
                 t = type(x)
                 if t is float:
                     f = x
-                elif t is int or t is bool:
+                elif t is int:
                     f = float(x)
                 else:
                     total = (hi + lo if lo != 0.0 and lo - lo == 0.0 else hi) + x
@@ -3546,8 +3542,8 @@ def _json_py(o, st, level):
         if markers is not None:
             del markers[id(o)]
     elif isinstance(o, dict):
-        # CPython reads a subclass's stored size, then its `items()`.
-        if not _bx_value(o):
+        # A subclass may supply items even when its backing dict is empty.
+        if type(o) is dict and not o:
             out.append('{}')
             return
         _json_mark(markers, o)

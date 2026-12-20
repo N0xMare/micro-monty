@@ -1358,7 +1358,7 @@ class Pattern:
         if isinstance(string, str):
             if not isinstance(self.pattern, str):
                 raise TypeError("cannot use a bytes pattern on a string-like object")
-        elif isinstance(string, bytes):
+        elif isinstance(string, (bytes, bytearray)):
             if isinstance(self.pattern, str):
                 raise TypeError("cannot use a string pattern on a bytes-like object")
         else:
@@ -1438,11 +1438,13 @@ class Pattern:
     def split(self, string, maxsplit=0):
         maxsplit = _index(maxsplit)
         self._check(string)
+        n = self.groups
+        if n == 0 and maxsplit >= 0:
+            return self._run(string, 0, _MAXSIZE, 9, maxsplit)
+        if isinstance(string, bytearray):
+            string = bytes(string)
         if maxsplit < 0:
             return [string]
-        n = self.groups
-        if n == 0:
-            return self._run(string, 0, _MAXSIZE, 9, maxsplit)
         found = self._run(string, 0, _MAXSIZE, 1, maxsplit)
         out = []
         last = 0
@@ -1473,7 +1475,7 @@ class Pattern:
         self._check(string)
         count = _index(count)
         if count < 0:
-            return string, 0
+            return (bytes(string) if isinstance(string, bytearray) else string), 0
         if count > 4294967295:
             count = 0
         if func is None and len(tmpl) == 1:
@@ -1481,10 +1483,10 @@ class Pattern:
             return tmpl[0].join(segs), len(segs) - 1
         found = self._run(string, 0, _MAXSIZE, 1 if func is None else 13, count)
         if not found:
-            return string, 0
+            return (bytes(string) if isinstance(string, bytearray) else string), 0
         pieces = []
         last = 0
-        empty = string[:0]
+        empty = self.pattern[:0]
         for r in found:
             if func is not None:
                 start, end = r.span()
@@ -1627,7 +1629,7 @@ def _Match_expand(a):
     r = (m.lastindex,)
     for span in m.regs:
         r += span
-    return _expand(_compile_template(m.re, a[1]), m.string, r, m.string[:0])
+    return _expand(_compile_template(m.re, a[1]), m.string, r, m.re.pattern[:0])
 
 
 def _opt_arg(name, args, kwargs):

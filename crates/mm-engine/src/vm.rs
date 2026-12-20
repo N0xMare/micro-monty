@@ -675,11 +675,6 @@ pub struct CodeObj {
     /// Whose globals the code runs in: [`GSLOT_USER`], [`GSLOT_PRELUDE`],
     /// or `GSLOT_STD + i` for bundled module `i`.
     pub gslot: u32,
-    /// Between-cell compaction workspace, admitted with the code object.
-    /// Not execution state and not serialized.
-    pub reclaim_live: bool,
-    /// Compaction target code index.
-    pub reclaim_index: u32,
 }
 
 /// The user's globals (see [`CodeObj::gslot`]).
@@ -715,8 +710,6 @@ impl CodeObj {
             source: u32::MAX,
             prelude: true,
             gslot: GSLOT_PRELUDE,
-            reclaim_live: false,
-            reclaim_index: 0,
         }
     }
 }
@@ -3622,8 +3615,6 @@ impl Vm {
                     source: src,
                     prelude: gslot != GSLOT_USER,
                     gslot,
-                    reclaim_live: false,
-                    reclaim_index: 0,
                 }));
             }
             Ok(module_base + prog.entry)

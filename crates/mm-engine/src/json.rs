@@ -1409,19 +1409,18 @@ fn subclass_value(
         }
         return seq_value(vm, v, b, out);
     } else if b.is_obj_kind(ty::DICT as u8) && !enc.has(SORT_KEYS) {
+        // Only an exact dict can short-circuit to `{}`. A subclass may
+        // supply entries through `items` on the class or the instance.
+        let Some((items, slots)) = vm.dict_items_buf(b).filter(|_| vm.dict_len(b) != 0) else {
+            return Ok(Step::NeedPython);
+        };
         let key = vm.intern("items")?;
-        if vm
-            .class_lookup(vm.class_of(v), key)
-            .is_some_and(|m| m.as_native().is_none())
+        if vm.inst_get(v, key).is_some()
+            || vm.class_lookup(vm.class_of(v), key) != vm.class_lookup(vm.type_obj(T::dict), key)
         {
             return Ok(Step::NeedPython);
         }
-        match vm.dict_items_buf(b).filter(|_| vm.dict_len(b) != 0) {
-            Some((items, slots)) => {
-                return Ok(Step::Open(map_level(v, items, slots / 2)));
-            }
-            None => out.push(vm, "{}")?,
-        }
+        return Ok(Step::Open(map_level(v, items, slots / 2)));
     } else {
         return Ok(Step::NeedPython);
     }

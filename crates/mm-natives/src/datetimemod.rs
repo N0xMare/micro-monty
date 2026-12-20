@@ -127,7 +127,11 @@ fn parse_isoformat_date(b: &[u8], len: usize) -> Option<(i64, i64, i64)> {
             }
             day = parse_digits(b, &mut p, 1)?;
         }
-        return iso_to_ymd(year, week, day);
+        return if p == len {
+            iso_to_ymd(year, week, day)
+        } else {
+            None
+        };
     }
     let month = parse_digits(b, &mut p, 2)?;
     if sep {
@@ -136,7 +140,8 @@ fn parse_isoformat_date(b: &[u8], len: usize) -> Option<(i64, i64, i64)> {
             return None;
         }
     }
-    Some((year, month, parse_digits(b, &mut p, 2)?))
+    let day = parse_digits(b, &mut p, 2)?;
+    (p == len).then_some((year, month, day))
 }
 
 /// The first byte of `b` that `marks` marks, a word at a time: `marks`

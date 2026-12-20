@@ -101,8 +101,6 @@ impl Vm {
             source: u32::MAX,
             prelude: true,
             gslot: GSLOT_PRELUDE,
-            reclaim_live: false,
-            reclaim_index: 0,
         }));
         self.reserve_code(0)?;
         Ok(ci)
