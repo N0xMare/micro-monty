@@ -1653,10 +1653,12 @@ fn exec_slice(
         // fuel left: where slices end, and so what their steps and `_more`
         // safepoints charge, must not depend on where the host's fuel
         // slices end (docs/spec.md §5, guarantee 4); a slice past the fuel
-        // is overdraft, as any native step's is.
+        // is overdraft, as any native step's is. Cap both growth terms
+        // so even a deep backtracking stack cannot exhaust the overdraft.
         let budget = SLICE
             .max(run.stack.len() as u64 * 4)
-            .max(subj.len() as u64 / 64);
+            .max(subj.len() as u64 / 64)
+            .min(SLICE * 8);
         // The items a match can start with let a search skip ahead: to a
         // literal with `find_char`, else char by char.
         let firsts: Vec<(Item, usize)> = if mode == 1 {

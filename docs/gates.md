@@ -40,10 +40,10 @@ How micro-monty's local gates run and judge a change. AGENTS.md has the rules an
 - Dispatch, park state and the native operations with step rows (among them `walk.rs`, `exc.rs`, `hints.rs`, `astmod.rs`, `tokmod.rs`, `random.rs` and `host.rs`), the collector (`mm-core`'s `gc*` and `space.rs`), plus the copies and compares that take another path on musl (`mm-core`'s `heap.rs` and `string.rs`): the step oracle's fuel half (`steps-build`, `steps-fuel`).
 - The parser (`crates/mm-parse/`): `parse-diff`, the parity test against the ruff oracle, besides `memory-probes`.
 - The step rows and their floors (`tests/steps.rs`, `tests/steps_mimalloc.rs`, `xtask/ir-floors/step-ir.txt`): `step-ir-rows` (Linux) after `steps-build`. The shipped steps test lists its rows (`step_instructions` with `MM_STEP_LIST`), and `cargo xtask step-ir --rows <listing>` checks that every bounded row has a line under its key on glibc, musl and mimalloc (not the rows open on mimalloc only), by name and key alone: no plan pass, no callgrind. A line whose key differs only in its host part (glibc or CPU class, after the key's last `-`) is a note, not a missing line: floors are written on the release gate's step-ir host, and a lane on another host could not otherwise pass. A row without its lines would fail the release gate's step-ir on "a new count" after the push; this fails before it and prints `cargo xtask step-ir --write-floors`. It costs the shipped steps build (`steps-build`, which engine changes add anyway) and a second or so. It runs in the release gate too, in lane 0, minutes before step-ir would.
-- The Wasmtime Ir gate and its floors (`wasm-ir`), the glibc loader smoke test (`glibc-loader`, glibc hosts), the overflow gate (`overflow-wasip1`), the package gate (`package`), and the synthetic code-mode inputs (`codemode`, Linux).
+- The Wasmtime Ir gate and its floors (`wasm-ir`), the glibc loader smoke test (`glibc-loader`, glibc hosts), the overflow gate (`overflow-wasip1`), the package gate (`package`), and the synthetic code-mode inputs (`codemode`, including non-Linux hosts).
 - What copies a new session (the facade's `lib.rs`, `mm-engine`'s `vm.rs` and `lifecycle.rs`, `mm-core`'s heap, space, gc, string and `lib.rs`): `fresh-copy`, the corpus and every case's durability with every session copied (`MM_FRESH_COPY=1`).
 - A `crates/mm-wasm-*` crate: `wasm`, `wasm-host` and `js-host`.
-- The JS host (`hosts/js/`): `wasm-host` and `js-host`. The recorded real sessions (`conformance/codemode/real/`): `real-replay`. v8-ir, which hashes the host's JS, and replay-ir, which counts the same traces, judge them in the release gate after the push.
+- The JS host (`hosts/js/`): `wasm-host` and `js-host`. The recorded real sessions (`conformance/codemode/real/`): `real-replay` and the `idle-state` census (`python3.14 conformance/codemode/real/idle_state.py --check`, `results/idle-state.md`). v8-ir, which hashes the host's JS, and replay-ir, which counts the same traces, judge them in the release gate after the push.
 - `crates/mm-cell-worker/`: `musl` (Linux), where the worker's musl-only seccomp rules are built and tested.
 - Parser, compiler, core, engine and facade sources, the bundled prelude and stdlib inputs, and the probes themselves: `memory-probes` (compile, run, snapshot and restore heap bounds).
 
@@ -124,9 +124,8 @@ AGENTS.md has each gate's limits and the accept-line rule. The details of each c
 
 `cargo xtask restack` (`xtask/src/restack.rs`) cherry-picks a stack onto HEAD and blesses each commit whose images fail where the build id moved from HEAD's. It stops where blessing would keep HEAD's id (the commit changes what an image means, so a `SNAPSHOT_EPOCH` bump is missing; it brings a scenario blessed elsewhere; or it changes a scenario itself), and at a commit whose image moves while the build id does not; a person decides there between a bump and a re-bless, then runs `restack --resolved`. It copies each commit's author and committer, and its errors say what to mend.
 
-## Checks outside `check`
+## Carry gate outside `check`
 
-- The idle-state census: `python3.14 conformance/codemode/real/idle_state.py --check` (`results/idle-state.md`).
-- The cross-build carry gate: `python3.14 conformance/codemode/real/gate.py --carry --base v0.0.1 --check` (`results/carry.jsonl`).
+The cross-build carry gate: `python3.14 conformance/codemode/real/gate.py --carry --base v0.0.1 --check` (`results/carry.jsonl`).
 
-`conformance/codemode/real/README.md` describes both.
+`conformance/codemode/real/README.md` describes the carry gate and the idle-state census.

@@ -12,7 +12,7 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Barrier, Mutex},
 };
 
 use micro_monty::{
@@ -122,7 +122,7 @@ fn started(rt: &Runtime) -> (Session, Arc<Mutex<String>>, Progress) {
 
 #[test]
 fn old_snapshots_drain_on_the_old_build_beside_the_new_one() {
-    let rt = Arc::new(Runtime::new(&old_guest(), RuntimeConfig::default()).unwrap());
+    let rt = Runtime::new(&old_guest(), RuntimeConfig::default()).unwrap();
     let old = rt.current_build();
 
     // The old build, run through without parking: the reference.
@@ -153,11 +153,22 @@ fn old_snapshots_drain_on_the_old_build_beside_the_new_one() {
     }
 
     // The upgrade: the new build becomes current; the old stays loaded.
-    let loader = Arc::clone(&rt);
-    let new = std::thread::spawn(move || loader.load(&new_guest()))
-        .join()
-        .unwrap()
-        .unwrap();
+    let start = Barrier::new(3);
+    let new = std::thread::scope(|scope| {
+        let loader = scope.spawn(|| {
+            start.wait();
+            rt.load(&new_guest()).unwrap()
+        });
+        scope.spawn(|| {
+            start.wait();
+            let mut restored = rt.restore(&parked[0].0, &OPTIONS).unwrap();
+            assert_eq!(restored.build_id().unwrap(), old);
+        });
+        start.wait();
+        // The new build is either not published yet or current, never removable.
+        assert!(!rt.unload(micro_monty::build_id()));
+        loader.join().unwrap()
+    });
     assert_ne!(new, old, "the two guests must be different builds");
     assert_eq!(rt.current_build(), new);
     assert_eq!(rt.builds(), [old, new]);

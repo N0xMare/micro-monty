@@ -155,7 +155,8 @@ fn sweep_covers_every_prelude_class() {
         .filter_map(|line| line.strip_prefix("class "))
         .map(|line| line.split(['(', ':']).next().expect("class name"))
         .collect();
-    let (entries, _) = include_str!("../../../conformance/reset/sweep.py")
+    let sweep = include_str!("../../../conformance/reset/sweep.py");
+    let (entries, _) = sweep
         .split_once("\nPRELUDE = [")
         .expect("PRELUDE list")
         .1
@@ -171,4 +172,24 @@ fn sweep_covers_every_prelude_class() {
     classes.sort_unstable();
     swept.sort_unstable();
     assert_eq!(swept, classes);
+
+    // `_made` silently skips unavailable types. Require a real instance of
+    // each factory's class, including those without a public constructor.
+    let (setup, _) = sweep.split_once("\ndef call():").expect("sweep setup");
+    let source = format!(
+        "{setup}
+examples = {{
+    'JSONDecodeError': json.JSONDecodeError('bad', '', 0),
+    'JSONDecoder': json.JSONDecoder(), 'JSONEncoder': json.JSONEncoder(),
+    'Semaphore': asyncio.Semaphore(), 'Lock': asyncio.Lock(), 'Event': asyncio.Event(),
+    '_StructSeq': sys.version_info, 'GenericAlias': list[int], 'Union': int | str,
+    '_GlobalsView': globals(), 'coroutine_wrapper': _coro().__await__(), '_SysModules': sys.modules,
+}}
+for name, make in PRELUDE:
+    assert _made(name, make) == [type(examples[name])], name
+"
+    );
+    let out = Arc::new(Mutex::new(String::new()));
+    let (result, _) = probes::cell(new(&out).as_mut(), &out, &source);
+    assert_eq!(result, "None");
 }

@@ -190,6 +190,17 @@ struct Libc {
     test: &'static str,
 }
 
+fn check_seed(tag: bool, write: bool, only: Option<&str>) -> Result<(), String> {
+    if tag && write && only.is_some() {
+        return Err(
+            "step-ir: --write-floors with the base at a tag seeds the whole floor file, so it \
+             counts every libc: drop --libc"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "libcs, counts, floors and the verdict in order"
@@ -271,6 +282,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         ],
     )
     .is_ok();
+    check_seed(tag, write, only.as_deref())?;
     println!("step-ir: base = {base_rev} ({})", &base[..10]);
     let mut binaries = Vec::new();
     for libc in &libcs {
@@ -924,6 +936,15 @@ fn inclusive(dump: &str) -> BTreeMap<&'static str, u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_seeding_requires_every_libc() {
+        let only = Some("glibc");
+        assert!(check_seed(true, true, only).is_err());
+        assert!(check_seed(true, true, None).is_ok());
+        assert!(check_seed(true, false, only).is_ok());
+        assert!(check_seed(false, true, only).is_ok());
+    }
 
     #[test]
     fn a_target_s_count_is_its_own_lines_and_its_calls() {

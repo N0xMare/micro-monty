@@ -1221,8 +1221,10 @@ run without (a hint, a diagnostic) takes an ignorable tag; one that limits or
 changes behaviour (a limit, the clock, entropy, output, the text cut,
 `park_poll`, `direct_views`) takes a strict one.
 `mm_host.park_poll(session: u32) -> u32` polls cooperative park requests
-at bytecode safepoints and mid-step inside chunked native and regex
-operations without clearing the host flag; the host clears its flag only
+at bytecode safepoints and mid-step inside chunked native operations.
+Regex matching polls only between deterministic slices, never mid-slice;
+the step budget per slice is capped at 2^20. Polling does not clear the
+host flag; the host clears it only
 when `op::START`/`op::RESUME` returns `ParkReason::Requested`. `HostValue`
 uses canonical wire tags `0..=16` (`mm_wasm_abi::value_tag`) shared with
 snapshot images, plus boundary-only tags `STR_VIEW` (`17`), `BYTES_VIEW` (`18`)

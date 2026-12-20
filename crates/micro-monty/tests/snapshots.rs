@@ -2023,12 +2023,24 @@ fn malformed_snapshots_are_typed_errors() {
     assert_eq!(small.restore(&bytes).err(), Some(SnapshotError::TooLarge));
 }
 
+fn zone_bytes(key: &str) -> Option<Vec<u8>> {
+    let tzdir = std::env::var_os("TZDIR");
+    [
+        Some("/usr/share/zoneinfo".as_ref()),
+        tzdir.as_deref(),
+        Some("/etc/zoneinfo".as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|dir| std::fs::read(std::path::Path::new(dir).join(key)).ok())
+}
+
 /// A zone source over the system's tz database that counts its calls.
 fn system_zones(calls: &Arc<Mutex<Vec<String>>>) -> micro_monty::ZoneSource {
     let calls = Arc::clone(calls);
     Box::new(move |key: &str| {
         calls.lock().expect("calls lock").push(key.to_owned());
-        std::fs::read(std::path::Path::new("/usr/share/zoneinfo").join(key)).ok()
+        zone_bytes(key)
     })
 }
 
@@ -3488,9 +3500,7 @@ tool(iter(()))
         let mut s = Session::new_with(&engine, counting_settings(out)).expect("session");
         s.set_hint(HintGroup::DataLibraries, Some("the session's hint"))
             .expect("hint");
-        s.set_zone_source(Some(Box::new(|key: &str| {
-            std::fs::read(format!("/usr/share/zoneinfo/{key}")).ok()
-        })));
+        s.set_zone_source(Some(Box::new(zone_bytes)));
         s.set_host_args(HostArgs {
             lenient: true,
             ..HostArgs::default()
@@ -3600,9 +3610,7 @@ tool(iter(()))
         .define(&HostModule::untyped("", &["other", "tool"]))
         .expect("defines");
     let mut zoned = session(&out);
-    zoned.set_local_timezone(Some(
-        std::fs::read("/usr/share/zoneinfo/America/New_York").expect("zone"),
-    ));
+    zoned.set_local_timezone(Some(zone_bytes("America/New_York").expect("zone")));
     let mut stopped = session(&out);
     stopped.set_fuel(Some(1 << 40));
     assert!(matches!(

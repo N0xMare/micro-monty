@@ -1,5 +1,5 @@
 # random, from CPython 3.14's Lib/random.py (PSF license, see THIRD_PARTY.md).
-# The generator (CPython's C `_random.Random`) is MT19937 in mm-engine's
+# The generator (CPython's C `_random.Random`) is MT19937 in mm-natives'
 # random.rs; seeding without a seed draws from the host's entropy source
 # (docs/spec.md §10), as CPython draws from os.urandom.
 from math import log as _log, exp as _exp, pi as _pi, e as _e, ceil as _ceil

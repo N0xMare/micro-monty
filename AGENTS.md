@@ -1,4 +1,4 @@
-This repo is **micro-monty**, a small, fast, durable Python 3.14 subset engine in safe Rust for code mode: agents that call tools by writing Python cells. It has no ambient I/O; every effect is a host call, and memory, fuel, recursion and output are bounded per session. A cell can stop at any safepoint, at any call depth, and continue later in the same process or from a snapshot in another process or target (native, `wasm32-wasip1`, `wasm32-unknown-unknown`). The engine crates (`mm-core`, `mm-compile`, `mm-parse`, `mm-engine`, `mm-stdlib`) are `no_std` and published, pinned to each other, under the `micro-monty` facade; `mm-cli` (the `mm` binary), `mm-cell-worker`, the mm-wasm crates and `hosts/js` embed it. Conformance is checked against CPython 3.14.7 on Monty's corpus (`conformance/monty`, do not edit), own cases (`conformance/own`), code-mode workloads and recorded agent sessions.
+This repo is **micro-monty**, a small, fast, durable Python 3.14 subset engine in safe Rust for code mode: agents that call tools by writing Python cells. It has no ambient I/O; every effect is a host call, and memory, fuel, recursion and output are bounded per session. A cell can stop at any safepoint, at any call depth, and continue later in the same process or from a snapshot in another process or target (native, `wasm32-wasip1`, `wasm32-unknown-unknown`). The engine crates (`mm-core`, `mm-compile`, `mm-parse`, `mm-engine`, `mm-natives`, `mm-stdlib`) are `no_std` and published, pinned to each other, under the `micro-monty` facade; `mm-cli` (the `mm` binary), `mm-cell-worker`, the mm-wasm crates and `hosts/js` embed it. Conformance is checked against CPython 3.14.11 on Monty's corpus (`conformance/monty`, do not edit), own cases (`conformance/own`), code-mode workloads and recorded agent sessions.
 
 ## First reading
 
@@ -76,7 +76,7 @@ An intended rise says why in its commit, with the table, and carries an accept l
 - Results that move on purpose are rerun and committed: `conformance/results/` (`cargo xtask conformance`), and `conformance/codemode/real/results/gate.jsonl` with a `why`.
 - `conformance/durability-results.txt` is recorded once per push, on the stack's tip (`cargo xtask durability --record`, then `--cross-target --record`). A `report` or `fuel` difference is a bug and is not recorded. The cross-target modes may differ in `digest` in every case, so the file holds no digest entry for them.
 - The durability gate compares the head's results file and each case's unparked fuel with the base's: an entry a commit adds or widens needs `Durability-Accepted: <file> <mode> <columns> <reason>` in that commit, and every fuel move a `Fuel: <case> <base> <head> <cause>` line (docs/gates.md).
-- The idle-state census and the carry gate are not in `check`; docs/gates.md says how to run them.
+- The idle-state census runs in `check` for recorded-session changes. The carry gate is separate; docs/gates.md says how to run it.
 
 ## Working agreements
 
@@ -119,5 +119,5 @@ Always the owner's call:
 - One dispatch loop on the Rust stack: builtins that can reach user code hand off to prelude bytecode, never a nested `run`, so a cell can pause anywhere.
 - Every guest-reachable error is a Python exception, never a panic, and every Rust recursion is iterative or depth-counted (`RecursionError`).
 - Native steps are bounded: about 50 ms between safepoints at the default limits and with any fuel limit set (`tests/steps.rs`, timed on shipped codegen).
-- CPython 3.14 is the oracle.
+- CPython 3.14.11 is the oracle.
 - No serde or new engine dependency unless it wins on size.

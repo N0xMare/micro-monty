@@ -5,7 +5,7 @@
 # Lib/re/__init__.py (Secret Labs' Regular Expression Engine, Copyright (c)
 # 1998-2001 by Secret Labs AB; Python Software Foundation License, see
 # THIRD_PARTY.md). The code generator is micro-monty's own: it compiles the
-# parse tree to the program the native matcher (`_exec`, mm-engine's re.rs)
+# parse tree to the program the native matcher (`_exec`, mm-natives' re.rs)
 # runs, in slices, so that every loop iteration below is a safepoint.
 
 from _mm import index as _index
@@ -1387,7 +1387,7 @@ class Pattern:
         found = self._run(string, pos, endpos, mode | 12, 1)
         return found[0] if found else None
 
-    # `_match` (mm-engine's re.rs) runs these natively, and continues in
+    # `_match` (mm-natives' re.rs) runs these natively, and continues in
     # `_match_py` when it cannot.
     @__mm_clinic__
     def match(self, string, pos=0, endpos=_MAXSIZE):
@@ -1599,7 +1599,7 @@ def _match_py(code, p, string, pos, endpos, mode, st):
     return found[0] if found else None
 
 
-# `Match` is mm-engine's `re.Match` (re.rs); its methods continue here for
+# `Match` is mm-natives' `re.Match` (re.rs); its methods continue here for
 # group indices that may define `__index__`, and for `expand`.
 
 def _gindex(m, g):

@@ -1714,17 +1714,17 @@ impl Session {
         self.with(|inst, id| {
             let mut input = Vec::new();
             let mut used_reserve = false;
-            let stage = (|| {
+            let result = (|| {
                 inst.encode_resume_with_reserve(id, resume, &mut input, &mut used_reserve)?;
-                inst.write(&input)
+                inst.write(&input)?;
+                inst.parkable(op::RESUME, id)
             })();
-            if let Err(e) = stage {
-                if used_reserve && inst.dead.get().is_none() {
-                    let _ = inst.op_u32(op::RELEASE_RESERVED, id, 0, 0);
-                }
-                return Err(e);
+            // A rejected answer leaves handles live for raw-wire retries.
+            // Typed retries encode afresh and cannot reuse those handles.
+            if result.is_err() && used_reserve && inst.dead.get().is_none() {
+                let _ = inst.op_u32(op::RELEASE_RESERVED, id, 0, 0);
             }
-            inst.parkable(op::RESUME, id)
+            result
         })
     }
 

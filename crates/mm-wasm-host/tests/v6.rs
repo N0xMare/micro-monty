@@ -133,6 +133,51 @@ res = echo(big_ascii, big_uni, payload=big_bytes)
 }
 
 #[test]
+fn rejected_direct_and_batch_answers_release_automatic_handles_before_retry() {
+    let rt = Runtime::new(&guest(), RuntimeConfig::default()).unwrap();
+    let mut s = rt
+        .session(&SessionOptions::new().with_direct_views(true))
+        .unwrap();
+    s.define(&HostModule::untyped("", &["fetch"])).unwrap();
+    let Progress::HostCall { call, .. } = s
+        .start(
+            "import asyncio\nasync def main():\n    return len(await fetch())\nasyncio.run(main())",
+            "retry.py",
+        )
+        .unwrap()
+    else {
+        panic!("expected HostCall")
+    };
+    assert!(matches!(
+        s.resume(&Resume::Future),
+        Ok(Progress::Waiting { .. })
+    ));
+
+    let text = HostValue::Str("x".repeat(8192));
+    assert!(matches!(
+        s.resume(&Resume::Value(text.clone())),
+        Err(Error::Resume(ResumeError::Unexpected {
+            phase: Phase::Waiting
+        }))
+    ));
+    // Handles index the staging table. A successful retry alone would not
+    // detect leaked entries, since the guest clears them on success.
+    assert_eq!(s.reserve_bytes(b"probe").unwrap(), 0);
+    s.release_reserved().unwrap();
+    assert!(matches!(
+        s.resume(&Resume::Batch(vec![
+            (call, Ok(text.clone())),
+            (call + 1, Ok(HostValue::Bytes(vec![0; 8192]))),
+        ])),
+        Err(Error::Resume(ResumeError::UnknownCall { .. }))
+    ));
+    assert_eq!(s.reserve_bytes(b"probe").unwrap(), 0);
+    s.release_reserved().unwrap();
+    assert!(matches!(s.resume(&Resume::Batch(vec![(call, Ok(text))])),
+        Ok(Progress::Complete(Some(c))) if c.repr == "8192"));
+}
+
+#[test]
 fn inbound_reserve_batch_invalid_utf8_duplicate_handle_and_memory_error_fallback() {
     let rt = Runtime::new(&guest(), RuntimeConfig::default()).unwrap();
     let opts = SessionOptions::new()

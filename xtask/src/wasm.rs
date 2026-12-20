@@ -391,6 +391,20 @@ pub(crate) fn js_host() -> Result<(), String> {
             "cargo xtask size --head",
         ),
         (
+            "codemode",
+            root.join(format!(
+                "target/mm-wasm-codemode/{UU}/shipped/mm_wasm_guest_codemode.wasm"
+            )),
+            "cargo xtask size --head",
+        ),
+        (
+            "codemode-bundle",
+            root.join(format!(
+                "target/mm-wasm-codemode-bundle/{UU}/shipped/mm_wasm_guest_codemode_bundle.wasm"
+            )),
+            "cargo xtask size --head",
+        ),
+        (
             "old",
             root.join(format!(
                 "target/mm-wasm-alt/{UU}/shipped/mm_wasm_guest.wasm"
@@ -401,7 +415,6 @@ pub(crate) fn js_host() -> Result<(), String> {
     // The tests read `<name>.wasm` in one directory.
     let dir = root.join("target/js-host/guests");
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let mut suites = vec!["default", "bundle"];
     for (name, path, built_by) in &guests {
         let to = dir.join(format!("{name}.wasm"));
         fs::copy(path, &to).map_err(|e| {
@@ -411,19 +424,10 @@ pub(crate) fn js_host() -> Result<(), String> {
             )
         })?;
     }
-    for name in ["codemode", "codemode-bundle"] {
-        let file = format!("mm_wasm_guest_{}.wasm", name.replace('-', "_"));
-        let path = root.join(format!("target/mm-wasm-{name}/{UU}/shipped/{file}"));
-        if path
-            .try_exists()
-            .map_err(|e| format!("{}: {e}", path.display()))?
-        {
-            fs::copy(&path, dir.join(format!("{name}.wasm")))
-                .map_err(|e| format!("js-host: cannot copy {}: {e}", path.display()))?;
-            suites.push(name);
+    for (guest, _, _) in guests {
+        if guest == "old" {
+            continue;
         }
-    }
-    for guest in suites {
         let mut tests = Command::new(&node);
         tests.args(["--test", "--expose-gc"]);
         if guest.starts_with("codemode") {
