@@ -269,22 +269,29 @@ export type HostValue =
 
 /** A decoded value as plain JSON-like JavaScript: maps and records become objects, tuples arrays, floats numbers. */
 export function toJs(v: HostValue): unknown {
-	if (v === null || typeof v !== "object") return v;
-	if (v instanceof Float) return v.value;
-	if (Array.isArray(v)) return v.map(toJs);
-	if (v instanceof Tuple) return v.items.map(toJs);
-	if (v instanceof Map) return mapToObject(v);
-	if (v instanceof PyRecord || v instanceof PyObject) return mapToObject(v.fields);
-	if (v instanceof Uint8Array || v instanceof Unconverted) return v;
-	return v;
-}
-
-function mapToObject(m: Map<string, HostValue>): Record<string, unknown> {
-	const o: Record<string, unknown> = {};
-	for (const [k, x] of m) {
-		Object.defineProperty(o, k, { value: toJs(x), enumerable: true, writable: true, configurable: true });
+	const path = new Set<object>();
+	function convert(x: HostValue): unknown {
+		if (path.size > MAX_DEPTH + 1) throw new Bad("value nested too deep");
+		if (x === null || typeof x !== "object") return x;
+		if (x instanceof Float) return x.value;
+		if (x instanceof Uint8Array || x instanceof Unconverted) return x;
+		if (path.has(x)) throw new Bad("cyclic host value");
+		path.add(x);
+		let result: unknown;
+		if (Array.isArray(x) || x instanceof Tuple) {
+			result = (x instanceof Tuple ? x.items : x).map(convert);
+		} else {
+			const fields = x instanceof PyRecord || x instanceof PyObject ? x.fields : x;
+			const obj = {};
+			for (const [k, value] of fields instanceof Map ? fields : Object.entries(fields)) {
+				Object.defineProperty(obj, k, { value: convert(value), enumerable: true, writable: true, configurable: true });
+			}
+			result = obj;
+		}
+		path.delete(x);
+		return result;
 	}
-	return o;
+	return convert(v);
 }
 
 // ---------------------------------------------------------------- the writer
@@ -509,9 +516,9 @@ function putValueAt(w: Writer, v: HostValue, depth: number, reserve?: ValueReser
 	throw new Bad(`not a host value: ${proto?.constructor?.name ?? "object"}`);
 }
 
-function putOptValue(w: Writer, v: HostValue | undefined): void {
+function putOptValue(w: Writer, v: HostValue | undefined, reserve?: ValueReserver): void {
 	w.bool(v !== undefined);
-	if (v !== undefined) putValue(w, v);
+	if (v !== undefined) putValue(w, v, reserve);
 }
 
 // ---------------------------------------------------------------- the reader
@@ -860,7 +867,7 @@ export interface HostClass {
 export interface HostException {
 	name: string;
 	/** The base's `HostErrorKind` name, such as `RuntimeError`. */
-	base: string;
+	base: HostErrorKind;
 	doc?: string;
 }
 
@@ -976,7 +983,12 @@ export function getModule(r: Reader): HostModule {
 	const constants = [...getFields(r, 0)];
 	n = r.count(12);
 	const exceptions: HostException[] = [];
-	for (let i = 0; i < n; i++) exceptions.push({ name: r.string(), base: r.string(), doc: r.string() });
+	for (let i = 0; i < n; i++) {
+		const name = r.string();
+		const base = r.string();
+		if (!isHostErrorKind(base)) throw new Bad("unknown host exception base");
+		exceptions.push({ name, base, doc: r.string() });
+	}
 	return { name, functions, classes, constants, exceptions };
 }
 
@@ -1032,20 +1044,33 @@ export function getCallLog(r: Reader): HostCallRecord[] {
 
 // ------------------------------------------------------------ resume, progress
 
+// Python class names in mm-engine's HostErrorKind table.
+const HOST_ERROR_KINDS = [
+	"Exception", "ValueError", "TypeError", "KeyError", "IndexError", "LookupError",
+	"AttributeError", "RuntimeError", "NotImplementedError", "OSError", "TimeoutError",
+	"ZeroDivisionError", "NameError", "PermissionError", "FileNotFoundError", "FileExistsError",
+	"IsADirectoryError", "NotADirectoryError",
+] as const;
+export type HostErrorKind = typeof HOST_ERROR_KINDS[number];
+
+export function isHostErrorKind(value: unknown): value is HostErrorKind {
+	return HOST_ERROR_KINDS.some((kind) => kind === value);
+}
+
 /** A failed host call: raised as `kind(message)`, or as the host exception class `cls`. */
 export interface HostError {
 	/** A `HostErrorKind` name (`Exception`, `ValueError`, `RuntimeError`, ...). */
-	kind: string;
+	kind: HostErrorKind;
 	message: string;
 	data?: HostValue;
 	/** A host exception class by its registered name (`module.Name`). */
 	cls?: string;
 }
 
-export function putHostError(w: Writer, e: HostError): void {
+export function putHostError(w: Writer, e: HostError, reserve?: ValueReserver): void {
 	w.str(e.kind);
 	w.str(e.message);
-	putOptValue(w, e.data);
+	putOptValue(w, e.data, reserve);
 	w.optStr(e.cls);
 }
 
@@ -1067,7 +1092,7 @@ export function putResume(w: Writer, resume: Resume, reserve?: ValueReserver): v
 			return putValue(w, resume.value, reserve);
 		case "error":
 			w.u8(2);
-			return putHostError(w, resume.error);
+			return putHostError(w, resume.error, reserve);
 		case "future":
 			return w.u8(3);
 		case "batch":
@@ -1081,7 +1106,7 @@ export function putResume(w: Writer, resume: Resume, reserve?: ValueReserver): v
 					putValue(w, o.value, reserve);
 				} else {
 					w.u8(1);
-					putHostError(w, o.error);
+					putHostError(w, o.error, reserve);
 				}
 			}
 			return;

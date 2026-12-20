@@ -25,9 +25,9 @@
  *   {@link Session.fuelWanted} before granting more (as the reference host
  *   documents), and rely on the platform's own limit (a Node worker's
  *   `terminate()`, the Workers CPU limit) as the last resort.
- * - Deadlines read `performance.now()`. On Cloudflare Workers the clock does
- *   not advance while JavaScript (or wasm) runs synchronously, so a deadline
- *   only fires after the request did I/O; use fuel there.
+ * - Deadlines use `RuntimeConfig.now` (default `performance.now()`). On Cloudflare
+ *   Workers the clock does not advance while JavaScript (or wasm) runs synchronously,
+ *   so a deadline only fires after the request did I/O; use fuel there.
  * - No store memory limit: the session's `limits.memory` (the arena) is the
  *   cap; linear memory grows past it only by the engine's out-of-arena
  *   buffers. {@link Session.memoryBytes} reports it.
@@ -122,6 +122,11 @@ export class MmError extends Error {
 		this.detail = detail;
 	}
 }
+
+/** Keys accepted by `HintGroup::from_key`. */
+export type HintGroup =
+	| "data" | "network" | "processes" | "filesystem" | "timezone" | "validation"
+	| "yaml" | "html" | "xml" | "not_enabled" | "asyncio" | "os";
 
 export type Stream = "stdout" | "stderr";
 export type Output = (stream: Stream, text: string) => void;
@@ -400,6 +405,7 @@ export class Runtime {
 }
 
 const utf8 = new TextDecoder();
+const zoneDecoder = new TextDecoder("utf-8", { fatal: true });
 
 /**
  * The bundle guest's prelude and stdlib bytecode: the module's `mm.prelude` and
@@ -499,7 +505,7 @@ class Instance {
 				if (!s || key + keyLen > m.length) return -1n;
 				let name: string;
 				try {
-					name = new TextDecoder("utf-8", { fatal: true }).decode(m.subarray(key, key + keyLen));
+					name = zoneDecoder.decode(m.subarray(key, key + keyLen));
 				} catch {
 					return -1n;
 				}
@@ -729,6 +735,10 @@ export class SessionTemplate {
 		return this.id;
 	}
 
+	[Symbol.dispose](): void {
+		this.dispose();
+	}
+
 	dispose(): void {
 		const inst = this.inst;
 		if (!inst) return;
@@ -757,7 +767,7 @@ export class Session {
 	/** @internal */ readonly cellFuel: number | null;
 	/** @internal */ gcYield = false;
 	private disposed = false;
-	private driving = false;
+	private driving: "run" | "drive" | undefined;
 	private driverCall = false;
 	private readonly config: RuntimeConfig;
 	private zones: ZoneSource | undefined;
@@ -771,10 +781,16 @@ export class Session {
 		this.base = clockMs(config);
 	}
 
-	/** @internal Exclusively drives this idle session; only synchronous driver calls enter it. */
-	async runExclusive<T>(run: (call: <U>(op: () => U) => U) => Promise<T>): Promise<T> {
-		if (this.driving || this.phase() !== "idle") throw new MmError("abi", "run requires an idle, unowned session");
-		this.driving = true;
+	/** @internal The monotonic clock used by setDeadline. */
+	now(): number {
+		return clockMs(this.config);
+	}
+
+	/** @internal Only synchronous driver calls may enter the owned session. */
+	async runExclusive<T>(mode: "run" | "drive", run: (call: <U>(op: () => U) => U) => Promise<T>): Promise<T> {
+		if (this.driving) throw new MmError("abi", `${mode} requires an unowned session`);
+		if (mode === "run" && this.phase() !== "idle") throw new MmError("abi", "run requires an idle, unowned session");
+		this.driving = mode;
 		try {
 			return await run((op) => {
 				this.driverCall = true;
@@ -785,13 +801,13 @@ export class Session {
 				}
 			});
 		} finally {
-			this.driving = false;
+			this.driving = undefined;
 		}
 	}
 
 	private checkAccess(): void {
 		if (this.disposed) throw new MmError("abi", "the session was disposed");
-		if (this.driving && !this.driverCall) throw new MmError("abi", "the session is owned by run");
+		if (this.driving && !this.driverCall) throw new MmError("abi", `the session is owned by ${this.driving}`);
 	}
 
 	/** @internal The zone source's answer for `key`, cached for the last key. */
@@ -971,7 +987,6 @@ export class Session {
 	resume(resume: Resume): Progress {
 		const simple =
 			resume.kind === "continue" ||
-			resume.kind === "error" ||
 			resume.kind === "future" ||
 			(resume.kind === "value" &&
 				(resume.value === null ||
@@ -1059,7 +1074,7 @@ export class Session {
 	 * It does not collect or park. No host timeout should cover the write
 	 * (README, "Differences from the wasmtime host").
 	 */
-	snapshot(maxBytes?: number): Uint8Array {
+	snapshot(maxBytes?: number | bigint | null): Uint8Array {
 		const max = optionalU64(maxBytes === undefined ? null : maxBytes);
 		const code = this.opU32(op.SNAPSHOT, max);
 		if (code !== status.OK) throw this.failure(code);
@@ -1097,9 +1112,11 @@ export class Session {
 	}
 
 	/** `Session::fuel`; `null` is unlimited. */
-	fuel(): number | null {
+	fuel(): number | null;
+	/** @internal */ fuel(exact: true): bigint | null;
+	fuel(exact?: true): number | bigint | null {
 		const value = this.opU64(op.FUEL);
-		return value === U64_MAX ? null : safeNumber(value);
+		return value === U64_MAX ? null : exact ? value : safeNumber(value);
 	}
 
 	/**
@@ -1148,7 +1165,7 @@ export class Session {
 	}
 
 	/** `Session::set_hint`: `group` is a `HintGroup::key` (`network`, `data`, ...). */
-	setHint(group: string, text: string | null): void {
+	setHint(group: HintGroup, text: string | null): void {
 		this.input((w) => {
 			w.str(group);
 			w.optStr(text);
@@ -1279,6 +1296,10 @@ export class Session {
 		this.checkAccess();
 		const code = this.inst.opU32(op.TEST_PANIC, opKind);
 		if (code !== status.OK) throw this.failure(code);
+	}
+
+	[Symbol.dispose](): void {
+		this.dispose();
 	}
 
 	/**

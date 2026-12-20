@@ -270,7 +270,18 @@ function batch(open: [number, string, unknown, Answer][], calls: number[]): Extr
 		const a = o[3];
 		items.unshift([
 			o[0],
-			a.ok ? { ok: true, value: a.value as HostValue } : { ok: false, error: { kind: a.type, message: a.message } },
+			a.ok ? { ok: true, value: a.value as HostValue } : {
+				ok: false,
+				error: {
+					kind: ([
+						"Exception", "ValueError", "TypeError", "KeyError", "IndexError", "LookupError",
+						"AttributeError", "RuntimeError", "NotImplementedError", "OSError", "TimeoutError",
+						"ZeroDivisionError", "NameError", "PermissionError", "FileNotFoundError", "FileExistsError",
+						"IsADirectoryError", "NotADirectoryError",
+					] as const).find((kind) => kind === a.type) ?? "RuntimeError",
+					message: a.message,
+				},
+			},
 		]);
 		open.splice(i, 1);
 	}

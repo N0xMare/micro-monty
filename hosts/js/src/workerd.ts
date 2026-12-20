@@ -8,6 +8,11 @@ export * from "./core.ts";
  * guest (`mm_wasm_guest_codemode_bundle.wasm`), without runtime Wasm
  * compilation or `node:*` imports.
  */
-export function createRuntime(config?: RuntimeConfig): Runtime {
+export async function createRuntime(config?: RuntimeConfig): Promise<Runtime> {
+	return Runtime.fromModule(guest, config);
+}
+
+/** For synchronous initialization, e.g. in a Durable Object constructor. */
+export function createRuntimeSync(config?: RuntimeConfig): Runtime {
 	return Runtime.fromModule(guest, config);
 }

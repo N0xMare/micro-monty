@@ -11,16 +11,19 @@
 // `mod-uuid` build.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { run, SLEEP_TOOL, type YieldInfo } from "../src/driver.ts";
+import { drive, run, SLEEP_TOOL, type YieldInfo } from "../src/driver.ts";
 import {
 	Float,
+	type HostError,
 	type HostModule,
 	type HostValue,
 	MmError,
+	op,
 	option,
 	type Progress,
 	putOptions,
@@ -1622,5 +1625,203 @@ sink(s_view, b_view, matches)
 		assert.ok(done.kind === "complete" && done.completion?.repr === "42", JSON.stringify(done));
 	} finally {
 		s.dispose();
+	}
+});
+
+test("drive dispatches a restored host call with its stable function id", async () => {
+	const s = rt.session(options);
+	const [ref] = s.define(untypedModule("", ["lookup"]));
+	await assert.rejects(drive(s), /stopped session/);
+	assert.equal((await run(s, "1 + 1")).kind, "complete");
+	const p = s.start("lookup(21)");
+	assert.equal(p.kind, "host-call");
+	const restored = rt.restore(s.snapshot(64n << 20n), options);
+	s.dispose();
+	try {
+		const result = await drive(restored, {
+			tools: {
+				lookup: async (c) => {
+					assert.equal(c.function, ref!.id);
+					assert.equal(c.call, p.call);
+					await assert.rejects(drive(restored), /unowned session/);
+					return Number(c.args[0]) * 2;
+				},
+			},
+		});
+		assert.equal(result.kind, "complete");
+		assert.equal(result.progress.completion?.repr, "42");
+	} finally {
+		restored.dispose();
+	}
+});
+
+test("drive leaves external futures stopped until onStop answers them", async () => {
+	const s = rt.session(options);
+	s.define(untypedModule("", ["lookup"]));
+	assert.equal(s.start("await lookup()").kind, "host-call");
+	const waiting = s.resume({ kind: "future" });
+	assert.equal(waiting.kind, "waiting");
+	const restored = rt.restore(s.snapshot(null), options);
+	s.dispose();
+	try {
+		assert.equal((await drive(restored)).kind, "stopped");
+		assert.deepEqual(restored.pending(), waiting);
+		const result = await drive(restored, {
+			onStop: () => ({ kind: "batch", items: [[waiting.calls[0]!, { ok: true, value: 7 }]] }),
+		});
+		assert.equal(result.kind, "complete");
+		assert.equal(result.progress.completion?.repr, "7");
+	} finally {
+		restored.dispose();
+	}
+});
+
+test("drive preserves an unlimited grant when stopped before resuming", async () => {
+	const s = rt.session(options);
+	try {
+		s.requestPark();
+		assert.equal(s.start("for i in range(1000): pass").kind, "parked");
+		assert.equal(s.fuel(), null);
+		const result = await drive(s, { fuelBudget: 100 });
+		assert.equal(result.kind, "stopped");
+		assert.equal(s.fuel(), null);
+		assert.equal(result.slices, 0);
+	} finally {
+		s.dispose();
+	}
+});
+
+test("unsliced drive refills a fuel park from the remaining budget", async () => {
+	const s = rt.session(options);
+	try {
+		s.setFuel(1);
+		assert.deepEqual(s.start("for i in range(10): pass\ni"), { kind: "parked", reason: "fuel" });
+		let stops = 0;
+		const result = await drive(s, {
+			fuelBudget: 10_000,
+			onStop: () => {
+				assert.equal(++stops, 1, "resumed without fuel");
+				return { kind: "continue" };
+			},
+		});
+		assert.equal(result.kind, "complete");
+		assert.equal(result.progress.completion?.repr, "9");
+		assert.equal(result.slices, 1);
+		assert.ok(result.fuel > 0 && result.fuel <= 10_000);
+	} finally {
+		s.dispose();
+	}
+});
+
+test("drive handles requested and fuel parks, accounting only the new slices", async () => {
+	const s = rt.session(options);
+	try {
+		const source = "for i in range(1000): pass\ni";
+		s.requestPark();
+		assert.equal((await run(s, source)).kind, "stopped");
+		assert.equal((await drive(s)).kind, "stopped");
+		const result = await drive(s, {
+			fuelSlice: 100, yieldEvery: async () => {}, onStop: () => ({ kind: "continue" }),
+		});
+		assert.equal(result.kind, "complete");
+		assert.equal(result.progress.completion?.repr, "999");
+		assert.ok(result.slices > 1 && result.fuel > 100);
+		s.requestPark();
+		assert.equal(s.start(source).kind, "parked");
+		const unsliced = await drive(s, { fuelBudget: 100, onStop: () => ({ kind: "continue" }) });
+		assert.equal(unsliced.kind, "budget");
+		assert.equal(unsliced.fuel, 100);
+		s.setFuel(10);
+		assert.deepEqual(s.start(source), { kind: "parked", reason: "fuel" });
+		const limited = await drive(s, { fuelSlice: 100, fuelBudget: 150, yieldEvery: async () => {} });
+		assert.equal(limited.kind, "budget");
+		assert.equal(s.phase(), "idle");
+	} finally {
+		s.dispose();
+	}
+});
+
+test("driver yield windows use the runtime clock across tools and waits", async () => {
+	let now = 500;
+	const local = Runtime.fromModule(new WebAssembly.Module(guest(main)), { now: () => now });
+	const s = local.session(options);
+	s.define(untypedModule("", ["tick"]));
+	try {
+		const yields: YieldInfo[] = [];
+		const result = await run(s, "tick()\nfor i in range(10000): pass", {
+			tools: { tick: () => { now += 20000; } }, yieldTimeMs: 10000,
+			onYield: (info) => { yields.push(info); return "stop"; },
+		});
+		assert.equal(result.kind, "stopped");
+		assert.equal(yields[0]?.phase, "compute");
+		assert.equal(yields[0]?.elapsedMs, 20000);
+		s.cancel();
+		assert.equal(s.start("await tick()").kind, "host-call");
+		const wait = await drive(s, {
+			tools: { tick: { async: true, fn: () => new Promise(() => {}) } }, yieldTimeMs: 2,
+			onYield: (info) => { yields.push(info); return "stop"; },
+		});
+		assert.equal(wait.kind, "stopped");
+		assert.equal(yields[1]?.phase, "waiting");
+		assert.equal(yields[1]?.elapsedMs, 0);
+	} finally {
+		s.dispose();
+	}
+});
+
+test("Symbol.dispose releases sessions and templates idempotently", () => {
+	const s = rt.session(options);
+	const template = SessionTemplate.capture(s);
+	s[Symbol.dispose]();
+	s.dispose();
+	assert.throws(() => s.phase(), /disposed/);
+	template[Symbol.dispose]();
+	template.dispose();
+	assert.throws(() => template.instantiate(), /disposed/);
+});
+
+test("ABI v6 reserves large error data for direct and batched resumes", (t) => {
+	const s = rt.session(options);
+	s.define(untypedModule("", ["fail"]));
+	const ops = t.mock.method(s.inst, "opU64WhileBusy");
+	try {
+		for (const batch of [false, true]) {
+			const p = s.start(`try:\n    ${batch ? "await " : ""}fail()\nexcept ValueError as e:\n    result = (len(e.data[0]), len(e.data[1]))\nresult`);
+			assert.equal(p.kind, "host-call");
+			if (batch) assert.equal(s.resume({ kind: "future" }).kind, "waiting");
+			const error: HostError = {
+				kind: "ValueError", message: "failed",
+				data: ["é".repeat(2048), new Uint8Array(4096), "x".repeat(4095)],
+			};
+			ops.mock.resetCalls();
+			const end = s.resume(batch ? { kind: "batch", items: [[p.call, { ok: false, error }]] } : { kind: "error", error });
+			assert.equal(end.kind, "complete");
+			assert.equal(end.completion?.repr, "(2048, 4096)");
+			assert.deepEqual(ops.mock.calls.map((c) => c.arguments[0]), [op.RESERVE_STR, op.RESERVE_BYTES]);
+		}
+	} finally {
+		s.dispose();
+	}
+});
+
+test("workerd supports both async and synchronous runtime creation", async () => {
+	// Workers supply the static wasm import as a compiled module.
+	const hooks = registerHooks({
+		resolve(specifier, context, next) {
+			if (!specifier.endsWith("/mm_wasm_guest_codemode_bundle.wasm")) return next(specifier, context);
+			const path = JSON.stringify(join(dir, `${main}.wasm`));
+			const code = `import { readFileSync } from 'node:fs'; export default new WebAssembly.Module(readFileSync(${path}));`;
+			return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(code)}` };
+		},
+	});
+	try {
+		const workers = await import("../src/workerd.ts");
+		const creating: Promise<Runtime> = workers.createRuntime();
+		assert.ok(creating instanceof Promise);
+		assert.ok((await creating) instanceof Runtime);
+		assert.ok(workers.createRuntimeSync() instanceof Runtime);
+		assert.equal(workers.drive, drive);
+	} finally {
+		hooks.deregister();
 	}
 });
