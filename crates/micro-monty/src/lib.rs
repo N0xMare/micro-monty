@@ -1836,25 +1836,50 @@ fn compile_error(e: &mm_compile::CompileError, source: &str, filename: &str) -> 
 
 /// End of an identifier or balanced destructuring pattern in a JS declaration.
 fn js_binding_end(binding: &[u8]) -> Option<usize> {
-    let &open = binding.first()?;
-    let close = match open {
-        b'{' => b'}',
-        b'[' => b']',
-        _ => {
-            return binding
-                .iter()
-                .position(|&c| !c.is_ascii_alphanumeric() && c != b'_' && c != b'$');
-        }
-    };
-    let mut depth = 0usize;
-    for (i, &c) in binding.iter().enumerate() {
-        if c == open {
+    let ident = |c: u8| c.is_ascii_alphabetic() || matches!(c, b'_' | b'$');
+    let mut closes = [0; 32];
+    let mut depth = 0;
+    let mut rest = binding;
+    // Recognize binding lists, not arbitrary expressions inside brackets.
+    // A quoted object key is only valid with a following : target.
+    let mut target = true;
+    while let Some(&c) = rest.first() {
+        if c.is_ascii_whitespace() {
+            rest = rest.trim_ascii_start();
+        } else if target && matches!(c, b'[' | b'{') {
+            *closes.get_mut(depth)? = if c == b'[' { b']' } else { b'}' };
             depth += 1;
-        } else if c == close {
+            rest = &rest[1..];
+        } else if target && ident(c) {
+            let n = rest
+                .iter()
+                .take_while(|&&x| ident(x) || x.is_ascii_digit())
+                .count();
+            rest = &rest[n..];
+            target = false;
+        } else if depth == 0 {
+            return None;
+        } else if !target && c == closes[depth - 1] {
             depth -= 1;
-            if depth == 0 {
-                return Some(i + 1);
+            rest = &rest[1..];
+        } else if !target && (c == b',' || c == b':' && closes[depth - 1] == b'}') {
+            target = true;
+            rest = &rest[1..];
+        } else if target && closes[depth - 1] == b'}' && matches!(c, b'\'' | b'"') {
+            rest = &rest[1..];
+            loop {
+                let (&x, tail) = rest.split_first()?;
+                rest = if x == b'\\' { tail.get(1..)? } else { tail };
+                if x == c {
+                    break;
+                }
             }
+            rest = rest.trim_ascii_start().strip_prefix(b":")?;
+        } else {
+            return None;
+        }
+        if depth == 0 && !target {
+            return Some(binding.len() - rest.len());
         }
     }
     None

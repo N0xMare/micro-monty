@@ -366,25 +366,12 @@ pub(crate) fn mm_urandom(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     if n as u64 > mm_core::MAX_OBJECT_BYTES {
         return Err(vm.err(T::MemoryError, ""));
     }
-    let n = n as usize;
-    // fill_entropy borrows the whole VM, so the arena destination and
-    // the host's buffer must both fit before we consume any entropy.
-    let _scratch = vm.hx(vm.heap.reserve_scratch(n))?;
-    let mut buf = Vec::new();
-    let hint = (n as u64 + 64).min(mm_core::MAX_OBJECT_BYTES);
-    if !vm.heap.would_fit(hint) || buf.try_reserve_exact(n).is_err() {
-        return Err(vm.err(T::MemoryError, ""));
-    }
-    buf.resize(n, 0);
-    vm.bump_outside_reads();
-    if !vm.fill_entropy(&mut buf) {
-        return Err(vm.err(
+    vm.entropy_bytes(n as usize)?.ok_or_else(|| {
+        vm.err(
             T::RuntimeError,
             "this sandbox has no source of randomness: the host has not provided one",
-        ));
-    }
-    vm.burn(n as u64 / 64);
-    vm.new_bytes(&buf)
+        )
+    })
 }
 
 /// `_mm.os_function(name)`: the host function the embedder registered to

@@ -1416,6 +1416,7 @@ class Pattern:
         st = [None, [], False, 0, 0, self, pos, endpos]
         at = pos
         batch = 1
+        batch_limit = 1 if isinstance(string, bytearray) else 256
         while True:
             st[1] = []
             while not _exec(self._code, string, at, endpos, 13, batch, st):
@@ -1427,7 +1428,7 @@ class Pattern:
             m = found[-1]
             at = m.end()
             st[2] = m.start() == at
-            if batch < 256:
+            if batch < batch_limit:
                 batch *= 4
 
     @__mm_clinic__
@@ -1481,13 +1482,19 @@ class Pattern:
         if func is None and len(tmpl) == 1:
             segs = self._run(string, 0, _MAXSIZE, 9, count)
             return tmpl[0].join(segs), len(segs) - 1
-        found = self._run(string, 0, _MAXSIZE, 1 if func is None else 13, count)
+        if func is not None and isinstance(string, bytearray):
+            # A callback can change the subject before the next search.
+            found = self._iter(string, 0, _MAXSIZE)
+        else:
+            found = self._run(string, 0, _MAXSIZE, 1 if func is None else 13, count)
         if not found:
             return (bytes(string) if isinstance(string, bytearray) else string), 0
         pieces = []
         last = 0
         empty = self.pattern[:0]
+        replaced = 0
         for r in found:
+            replaced += 1
             if func is not None:
                 start, end = r.span()
                 if last != start:
@@ -1496,6 +1503,8 @@ class Pattern:
                 if piece is not None:
                     pieces.append(piece)
                 last = end
+                if replaced == count:
+                    break
                 continue
             pieces.append(string[last:r[1]])
             if len(tmpl) == 1:
@@ -1504,7 +1513,7 @@ class Pattern:
                 pieces.append(_expand(tmpl, string, r, empty))
             last = r[2]
         pieces.append(string[last:])
-        return empty.join(pieces), len(found)
+        return empty.join(pieces), replaced
 
     __class_getitem__ = classmethod(list.__class_getitem__.__func__)
 
@@ -1674,6 +1683,8 @@ def _compile(pattern, flags):
 
 
 def _compile_template(pattern, repl):
+    if isinstance(repl, bytearray):
+        repl = bytes(repl)
     key = (pattern, type(repl), repl)
     t = _tcache.get(key)
     if t is None:

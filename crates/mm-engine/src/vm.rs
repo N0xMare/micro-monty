@@ -5158,18 +5158,6 @@ impl Vm {
         self.host.zone_source.as_mut().map(|s| s(key))
     }
 
-    /// Fills `buf` from `HostState::entropy`, returning `false` if none is configured.
-    #[doc(hidden)]
-    pub fn fill_entropy(&mut self, buf: &mut [u8]) -> bool {
-        match &mut self.host.entropy {
-            Some(f) => {
-                f(buf);
-                true
-            }
-            None => false,
-        }
-    }
-
     /// Bridge to `Vm::ensure_stack` for `mm-natives`.
     #[doc(hidden)]
     #[inline]

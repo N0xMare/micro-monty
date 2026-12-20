@@ -175,8 +175,12 @@ impl Vm {
     ) -> Result<Option<Sorted>, Raised> {
         let mut left = SORT_CAP;
         let run = (n - i).min(1 << SORT_RUN_BITS);
-        let mut items = Vec::with_capacity(run);
-        let mut buf = alloc::vec![Value::NONE; run];
+        let _scratch = self.hx(self.heap.reserve_scratch(2 * run * size_of::<Value>()))?;
+        let (mut items, mut buf) = (Vec::new(), Vec::new());
+        if items.try_reserve_exact(run).is_err() || buf.try_reserve_exact(run).is_err() {
+            return Err(self.err(T::MemoryError, ""));
+        }
+        buf.resize(run, Value::NONE);
         // Runs of `1 << SORT_RUN_BITS` items sorted in place first, each in
         // one go: the merge passes over the arrays in the heap start from there.
         while i < n {

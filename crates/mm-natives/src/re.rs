@@ -120,6 +120,11 @@ mod bt {
     pub const LAZY: u32 = 6;
     /// `[capture_pos]`: a suspended GROUPREF, only at the top.
     pub const GROUPREF: u32 = 7;
+    /// Suspended inner loops, only at the top: count, or cursor and count.
+    pub const REP1: u32 = 8;
+    pub const LOOK: u32 = 9;
+    /// Resume unwinding rather than re-executing the failed opcode.
+    pub const RETRY: u32 = 10;
 }
 
 const ATOMIC_KIND: u32 = 4;
@@ -127,8 +132,8 @@ const ATOMIC_KIND: u32 = 4;
 /// Words of a frame with tag `t`, the tag included.
 fn frame_len(t: u32) -> usize {
     match t {
-        bt::GROUPREF => 2,
-        bt::ALT | bt::UNDO => 3,
+        bt::GROUPREF | bt::REP1 => 2,
+        bt::ALT | bt::UNDO | bt::LOOK => 3,
         bt::BARRIER => 4,
         bt::REPG | bt::REPL | bt::LAZY => 6,
         _ => 1,
@@ -312,7 +317,9 @@ enum Stop {
     Done,
     /// The step slice ran out; the state is saved.
     Sliced,
-    /// The backtrack stack outgrew the memory limit.
+    /// The next instruction needs more stack space.
+    Grow,
+    /// Scratch allocation failed.
     Memory,
     /// A malformed program.
     Bad,
@@ -340,8 +347,7 @@ struct Run {
     ngroups: usize,
     /// The end of the last match (segment output).
     last_end: usize,
-    /// `fold`'s undo records, and the registers it has kept one of.
-    keep: Vec<u32>,
+    /// Registers whose oldest undo record `fold` has kept.
     seen: Vec<bool>,
 }
 
@@ -401,8 +407,12 @@ impl Run {
 
     /// Pops frames until one resumes the attempt: `true` if it did,
     /// `false` if the attempt failed.
-    fn backtrack(&mut self, code: &[u32], s: &Subj<'_>, steps: &mut u64) -> bool {
+    fn backtrack(&mut self, code: &[u32], s: &Subj<'_>, steps: &mut u64, budget: u64) -> bool {
         loop {
+            if *steps >= budget {
+                self.push(&[bt::RETRY]);
+                return true;
+            }
             *steps += 1;
             let Some(&tag) = self.stack.last() else {
                 return false;
@@ -444,6 +454,10 @@ impl Run {
                         if lit == NONE || count <= min || s.next(pos).is_some_and(|(c, _)| c == lit)
                         {
                             break;
+                        }
+                        if *steps >= budget {
+                            self.push(&[next, min, count, pos as u32, lit, bt::REPG, bt::RETRY]);
+                            return true;
                         }
                     }
                     if lit != NONE && s.next(pos).is_none_or(|(c, _)| c != lit) {
@@ -501,80 +515,53 @@ impl Run {
         }
     }
 
-    /// Cuts the stack back to the innermost barrier, keeping the undo
-    /// records above it (their registers stay set); returns the barrier's
-    /// `(kind, pos, next)`.
-    fn cut(&mut self) -> Option<(u32, usize, u32)> {
+    /// Pack undo records against the end while walking backwards. This
+    /// preserves their order without overwriting any unread frame. Keep
+    /// the barrier for a fold; remove it for a cut.
+    fn compact(&mut self, fold: bool, steps: &mut u64) -> Option<usize> {
         let mut i = self.stack.len();
-        let mut keep: Vec<u32> = Vec::new();
+        let mut dst = i;
         while i > 0 {
             let tag = self.stack[i - 1];
-            let n = frame_len(tag);
-            let base = i.checked_sub(n)?;
+            let base = i.checked_sub(frame_len(tag))?;
+            *steps += 1;
             if tag == bt::BARRIER {
-                let (kind, pos, next) = (
-                    self.stack[base],
-                    self.stack[base + 1] as usize,
-                    self.stack[base + 2],
-                );
-                self.stack.truncate(base);
-                // Undo records go back in their original order.
-                let mut j = keep.len();
-                while j >= 3 {
-                    self.stack.extend_from_slice(&keep[j - 3..j]);
-                    j -= 3;
-                }
-                return Some((kind, pos, next));
+                let start = if fold { i } else { base };
+                self.stack.copy_within(dst.., start);
+                self.stack.truncate(start + (self.stack.len() - dst));
+                return Some(start);
             }
             if tag == bt::UNDO {
-                keep.extend_from_slice(&self.stack[base..i]);
+                dst -= 3;
+                self.stack.copy_within(base..i, dst);
             }
             i = base;
         }
         None
     }
 
-    /// Drops every frame above the innermost barrier but its undo records,
-    /// and of those keeps the oldest of each register: what unwinding past
-    /// the barrier must restore. The barrier stays; a step per frame.
-    fn fold(&mut self, steps: &mut u64) {
-        let mut i = self.stack.len();
-        self.keep.clear();
-        loop {
-            let Some(&tag) = self.stack.get(i.wrapping_sub(1)) else {
-                return;
-            };
-            let Some(base) = i.checked_sub(frame_len(tag)) else {
-                return;
-            };
-            *steps += 1;
-            if tag == bt::BARRIER {
-                break;
-            }
-            if tag == bt::UNDO {
-                self.keep
-                    .extend_from_slice(&[self.stack[base], self.stack[base + 1]]);
-            }
-            i = base;
-        }
-        self.stack.truncate(i);
+    /// Only the oldest undo per register can matter below the barrier.
+    fn fold(&mut self, steps: &mut u64, heap: &Heap, charge: &mut Scratch) -> Result<(), Stop> {
+        let start = self.compact(true, steps).ok_or(Stop::Bad)?;
         if self.seen.is_empty() {
-            self.seen = vec![false; self.regs.len()];
+            reserve(heap, charge, &mut self.seen, self.regs.len()).map_err(|_| Stop::Memory)?;
+            self.seen.resize(self.regs.len(), false);
         }
-        // Oldest first; a register's later records are dropped.
-        for k in self.keep.as_chunks::<2>().0.iter().rev() {
-            if let Some(s) = self.seen.get_mut(k[0] as usize)
+        let mut dst = start;
+        for i in (start..self.stack.len()).step_by(3) {
+            if let Some(s) = self.seen.get_mut(self.stack[i] as usize)
                 && !*s
             {
                 *s = true;
-                self.stack.extend_from_slice(&[k[0], k[1], bt::UNDO]);
+                self.stack.copy_within(i..i + 3, dst);
+                dst += 3;
             }
         }
-        for k in self.stack[i..].as_chunks::<3>().0 {
-            if let Some(s) = self.seen.get_mut(k[0] as usize) {
-                *s = false;
-            }
+        self.stack.truncate(dst);
+        for k in self.stack[start..].as_chunks::<3>().0 {
+            self.seen[k[0] as usize] = false;
         }
+        Ok(())
     }
 
     /// Unwinds to (and drops) the innermost barrier, applying undo records.
@@ -608,35 +595,29 @@ impl Run {
         s: &Subj<'_>,
         steps: &mut u64,
         budget: u64,
-        vm: &Vm,
-        next_poll: &mut u64,
+        heap: &Heap,
+        charge: &mut Scratch,
     ) -> Result<Option<bool>, Stop> {
         macro_rules! fail {
             () => {{
-                if self.backtrack(code, s, steps) {
+                if self.backtrack(code, s, steps, budget) {
                     continue;
                 }
                 return Ok(Some(false));
             }};
         }
         let w = |i: usize| code.get(i).copied().ok_or(Stop::Bad);
-        let mut pause = |steps: u64| {
-            if steps >= budget {
-                return true;
-            }
-            if steps < *next_poll {
-                return false;
-            }
-            *next_poll = steps.saturating_add(1 << 14);
-            vm.poll_park()
-        };
         loop {
             *steps += 1;
-            if pause(*steps) {
+            if *steps >= budget {
                 return Ok(None);
             }
             if self.stack.len() >= self.check_at {
-                return Err(Stop::Memory);
+                return Err(Stop::Grow);
+            }
+            if self.stack.last() == Some(&bt::RETRY) {
+                self.stack.pop();
+                fail!();
             }
             let pc = self.pc;
             match w(pc)? {
@@ -695,13 +676,23 @@ impl Run {
                 op::REP1 => {
                     let (kind, min, max, next) = (w(pc + 1)?, w(pc + 2)?, w(pc + 3)?, w(pc + 4)?);
                     let item = pc + 5;
-                    let mut count = 0u32;
+                    let mut count = if self.stack.last() == Some(&bt::REP1) {
+                        self.stack.pop();
+                        self.stack.pop().ok_or(Stop::Bad)?
+                    } else {
+                        0
+                    };
                     let mut pos = self.pos;
                     // The mandatory part, then (greedy, possessive) as many
                     // more as match.
                     let want = if kind == 1 { min } else { max };
                     let it = Item::of(code, item);
                     while count < want {
+                        if *steps >= budget {
+                            self.pos = pos;
+                            self.push(&[count, bt::REP1]);
+                            return Ok(None);
+                        }
                         let Some((c, p)) = s.next(pos) else { break };
                         if !it.test(code, item, c, steps) {
                             break;
@@ -767,7 +758,7 @@ impl Run {
                     // ones before `min` fold here; from the `min`-th on an
                     // exit frame lies under the next (`FOLD_EVERY`).
                     if kind == 2 && (count < min || (count != 0 && count % FOLD_EVERY == 0)) {
-                        self.fold(steps);
+                        self.fold(steps, heap, charge)?;
                     }
                     if count < min {
                         self.set_reg(base, count);
@@ -788,7 +779,7 @@ impl Run {
                                 q += 2;
                             }
                             if code.get(q) == Some(&op::END) {
-                                self.fold(steps);
+                                self.fold(steps, heap, charge)?;
                             }
                         }
                         self.push(&[next as u32, self.pos as u32, bt::ALT]);
@@ -808,7 +799,19 @@ impl Run {
                     let mut from = self.pos;
                     let mut ok = true;
                     if kind & 2 != 0 {
-                        for _ in 0..wid {
+                        let done = if self.stack.last() == Some(&bt::LOOK) {
+                            self.stack.pop();
+                            let done = self.stack.pop().ok_or(Stop::Bad)?;
+                            from = self.stack.pop().ok_or(Stop::Bad)? as usize;
+                            done
+                        } else {
+                            0
+                        };
+                        for n in done..wid {
+                            if *steps >= budget {
+                                self.push(&[from as u32, n, bt::LOOK]);
+                                return Ok(None);
+                            }
                             *steps += 1;
                             let Some((_, p)) = s.prev(from) else {
                                 ok = false;
@@ -831,10 +834,10 @@ impl Run {
                 op::END => {
                     let (kind, pos, next) = self.peek_barrier().ok_or(Stop::Bad)?;
                     if kind == ATOMIC_KIND {
-                        self.cut();
+                        self.compact(false, steps).ok_or(Stop::Bad)?;
                         self.pc = pc + 1;
                     } else if kind & 1 == 0 {
-                        self.cut();
+                        self.compact(false, steps).ok_or(Stop::Bad)?;
                         self.pos = pos;
                         self.pc = next as usize;
                     } else {
@@ -868,7 +871,7 @@ impl Run {
                         end: s.b.len(),
                     };
                     while q < b as usize {
-                        if pause(*steps) {
+                        if *steps >= budget {
                             self.pos = p;
                             self.push(&[q as u32, bt::GROUPREF]);
                             return Ok(None);
@@ -956,12 +959,20 @@ impl Run {
             let Some(base) = i.checked_sub(frame_len(tag)) else {
                 return false;
             };
+            let suspended = i == self.stack.len() && self.active;
             let ok = match (tag, self.stack.get(base..i - 1).unwrap_or(&[])) {
+                (bt::RETRY, &[]) => suspended,
+                (bt::REP1, &[n]) => {
+                    suspended && code.get(self.pc) == Some(&op::REP1) && n as usize <= b.len()
+                }
+                (bt::LOOK, &[from, n]) => {
+                    suspended
+                        && code.get(self.pc) == Some(&op::LOOK)
+                        && at(from)
+                        && n as usize <= b.len()
+                }
                 (bt::GROUPREF, &[q]) => {
-                    i == self.stack.len()
-                        && self.active
-                        && code.get(self.pc) == Some(&op::GROUPREF)
-                        && at(q)
+                    suspended && code.get(self.pc) == Some(&op::GROUPREF) && at(q)
                 }
                 (bt::ALT, &[to, pos]) => pc(to) && at(pos),
                 (bt::UNDO, &[slot, old]) => reg(slot, old),
@@ -1135,7 +1146,7 @@ fn width(code: &[u32], pc: usize) -> Option<usize> {
 /// instruction. `_exec` and `_match` take whatever `bytes` a guest passes
 /// them, so a program is checked before it runs; the matcher then never
 /// meets a bad register or a set it does not charge for.
-fn check_program(code: &[u32]) -> Result<(Vec<u64>, usize), T> {
+fn check_program(heap: &Heap, charge: &mut Scratch, code: &[u32]) -> Result<(Vec<u64>, usize), T> {
     let [MAGIC, groups, repeats, 0..=1, _, ..] = *code else {
         return Err(T::SystemError);
     };
@@ -1152,16 +1163,33 @@ fn check_program(code: &[u32]) -> Result<(Vec<u64>, usize), T> {
     if (4 * captures + 9 * repeats) as usize > code.len() - HDR - 1 {
         return Err(T::MemoryError);
     }
-    let starts =
-        check_instructions(code, groups as usize, repeats as usize).ok_or(T::SystemError)?;
+    let mut starts = Vec::new();
+    let mut targets = Vec::new();
+    let mut temporary = heap.reserve_scratch(0).map_err(|_| T::MemoryError)?;
+    let n = code.len().div_ceil(64);
+    reserve(heap, charge, &mut starts, n).map_err(|_| T::MemoryError)?;
+    reserve(heap, &mut temporary, &mut targets, n).map_err(|_| T::MemoryError)?;
+    starts.resize(n, 0);
+    targets.resize(n, 0);
+    check_instructions(
+        code,
+        groups as usize,
+        repeats as usize,
+        &mut starts,
+        &mut targets,
+    )
+    .ok_or(T::SystemError)?;
     Ok((starts, nregs as usize))
 }
 
-fn check_instructions(code: &[u32], ngroups: usize, nrep: usize) -> Option<Vec<u64>> {
+fn check_instructions(
+    code: &[u32],
+    ngroups: usize,
+    nrep: usize,
+    starts: &mut [u64],
+    targets: &mut [u64],
+) -> Option<()> {
     let w = |i: usize| code.get(i).copied();
-    // Instruction starts, and the words jumps go to.
-    let mut starts = vec![0u64; code.len().div_ceil(64)];
-    let mut targets = starts.clone();
     let mut jump = |t: u32| {
         let t = t as usize;
         targets.get_mut(t / 64).map(|b| *b |= 1 << (t % 64))
@@ -1233,8 +1261,8 @@ fn check_instructions(code: &[u32], ngroups: usize, nrep: usize) -> Option<Vec<u
         };
         pc = pc.checked_add(len).filter(|&p| p <= code.len())?;
     }
-    let landed = starts.iter().zip(&targets).all(|(s, t)| t & !s == 0);
-    landed.then_some(starts)
+    let landed = starts.iter().zip(targets.iter()).all(|(s, t)| t & !s == 0);
+    landed.then_some(())
 }
 
 /// Does an instruction start at `pc`?
@@ -1326,16 +1354,43 @@ fn at(kind: u32, s: &Subj<'_>, pos: usize) -> bool {
 /// Char indices of byte offsets in a `str`, from a moving anchor.
 struct Chars<'a> {
     b: &'a [u8],
-    ascii: bool,
     anchor: (usize, usize),
 }
 
 impl Chars<'_> {
+    /// Each output row holds lastindex, then byte spans. Captures can
+    /// nest or overlap. Visit offsets in order on either side of the
+    /// hint, crossing each byte once. Return the number of bytes walked.
+    fn convert(
+        &mut self,
+        heap: &Heap,
+        charge: &mut Scratch,
+        out: &mut [i64],
+        stride: usize,
+    ) -> Result<usize, mm_core::Error> {
+        let mut order = Vec::new();
+        reserve(heap, charge, &mut order, out.len())?;
+        for (slot, &b) in out.iter().enumerate() {
+            if slot % stride != 0 && b >= 0 {
+                order.push((b as u32, slot as u32));
+            }
+        }
+        order.sort_unstable();
+        let anchor = self.anchor;
+        let split = order.partition_point(|&(b, _)| (b as usize) < anchor.0);
+        for &(b, slot) in order[..split].iter().rev() {
+            out[slot as usize] = self.index(b as usize) as i64;
+        }
+        let low = self.anchor.0;
+        self.anchor = anchor;
+        for &(b, slot) in &order[split..] {
+            out[slot as usize] = self.index(b as usize) as i64;
+        }
+        Ok(self.anchor.0 - low)
+    }
+
     /// The char index of byte offset `b`.
     fn index(&mut self, b: usize) -> usize {
-        if self.ascii {
-            return b;
-        }
         let (ab, ac) = self.anchor;
         let cont = |x: &u8| x & 0xC0 != 0x80;
         // Saturating: a guest can pass `_exec` an anchor whose char index
@@ -1444,6 +1499,23 @@ fn run_slice(
     )
 }
 
+/// The input reservation in `run_slice` covers these decoded words.
+fn decode_words(vm: &mut Vm, v: Value) -> Result<Vec<u32>, Raised> {
+    let mut words = Vec::new();
+    let n = vm.bytes_data(v).len() / 4;
+    words
+        .try_reserve_exact(n)
+        .map_err(|_| vm.err(T::MemoryError, ""))?;
+    words.extend(
+        vm.bytes_data(v)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c)),
+    );
+    Ok(words)
+}
+
 /// Runs program `code_v` over `subj_v` from char `span.0` to `span.1` for
 /// one step slice. `mode_arg`: the mode in its low 2 bits, the output kind
 /// above; `saved`, `must_advance` and `hint` continue an earlier slice.
@@ -1463,25 +1535,13 @@ fn exec_slice(
 ) -> Result<Slice, Raised> {
     let text = Vm::is_str(subj_v);
     let (mode, out_kind) = (mode_arg & 3, mode_arg >> 2);
-    let code: Vec<u32> = vm
-        .bytes_data(code_v)
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
-    let (starts, nregs) =
-        check_program(&code).map_err(|kind| vm.err(kind, "re: corrupt program"))?;
+    let mut bitmap = vm.hx(vm.heap.reserve_scratch(0))?;
+    let code = decode_words(vm, code_v)?;
+    let (starts, nregs) = check_program(&vm.heap, &mut bitmap, &code)
+        .map_err(|kind| vm.err(kind, "re: corrupt program"))?;
     let ngroups = code[1] as usize;
-    let saved_words: Option<Vec<u32>> = if Vm::is_bytes(saved) {
-        Some(
-            vm.bytes_data(saved)
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| u32::from_le_bytes(*c))
-                .collect(),
-        )
+    let saved_words = if Vm::is_bytes(saved) {
+        Some(decode_words(vm, saved)?)
     } else {
         None
     };
@@ -1520,7 +1580,6 @@ fn exec_slice(
         };
         let mut chars = Chars {
             b: subj,
-            ascii,
             anchor: (start, pos_c),
         };
         if let (Some(hb), Some(hc)) = hint
@@ -1549,7 +1608,6 @@ fn exec_slice(
             check_at: 0,
             ngroups,
             last_end: 0,
-            keep: Vec::new(),
             seen: Vec::new(),
         };
         if let Some(sw) = &saved_words {
@@ -1620,7 +1678,6 @@ fn exec_slice(
             .iter()
             .map(|(it, _)| if matches!(it, Item::Other) { 3 } else { 1 })
             .sum();
-        let mut next_poll: u64 = 1 << 14;
         let mut stop = loop {
             if !run.active {
                 if run.limit == 0 || run.search > end {
@@ -1632,32 +1689,25 @@ fn exec_slice(
                 {
                     // The skip is byte work: one step per 2 bytes, so
                     // one fuel unit per 64 (docs/spec.md §5).
-                    let base_steps = steps;
-                    let from = at;
-                    loop {
-                        // End each window on a character boundary, so a
-                        // multi-byte literal never straddles two windows.
-                        let window = (budget.saturating_sub(steps).min(1 << 14) as usize) * 2;
-                        let mut until = at.saturating_add(window).min(s.end);
-                        while s.text && until < s.end && s.b[until] & 0xc0 == 0x80 {
-                            until += 1;
-                        }
-                        let hit = find_char(&s, at, until, l);
-                        let next = hit.unwrap_or(until);
-                        steps = base_steps + ((next - from) / 2) as u64;
-                        if next != at {
-                            run.must_advance = false;
-                            run.search = next;
-                            at = next;
-                        }
-                        if hit.is_some() || at == s.end || steps >= budget || vm.poll_park() {
-                            break;
-                        }
+                    // End on a character boundary so a multi-byte literal
+                    // cannot straddle slices. Host polls never shorten it.
+                    let window =
+                        usize::try_from(budget.saturating_sub(steps) * 2).unwrap_or(usize::MAX);
+                    let mut until = at.saturating_add(window).min(s.end);
+                    while s.text && until < s.end && s.b[until] & 0xc0 == 0x80 {
+                        until += 1;
+                    }
+                    let next = find_char(&s, at, until, l).unwrap_or(until);
+                    steps += ((next - at) / 2) as u64;
+                    if next != at {
+                        run.must_advance = false;
+                        run.search = next;
+                        at = next;
                     }
                     if at == s.end {
                         break Stop::Done;
                     }
-                    if steps >= budget || vm.park_requested() {
+                    if steps >= budget {
                         break Stop::Sliced;
                     }
                 } else if run.mode == 1 && !firsts.is_empty() {
@@ -1674,12 +1724,6 @@ fn exec_slice(
                         if steps >= budget {
                             break;
                         }
-                        if steps >= next_poll {
-                            next_poll = steps.saturating_add(1 << 14);
-                            if vm.poll_park() {
-                                break;
-                            }
-                        }
                     }
                     if at != run.search {
                         run.must_advance = false;
@@ -1689,7 +1733,7 @@ fn exec_slice(
                     if s.next(at).is_none() {
                         break Stop::Done;
                     }
-                    if steps >= budget || vm.park_requested() {
+                    if steps >= budget {
                         break Stop::Sliced;
                     }
                 }
@@ -1697,7 +1741,7 @@ fn exec_slice(
                 // Clearing the group registers: a step per 16.
                 steps += (run.regs.len() / 16) as u64;
             }
-            match run.attempt(&code, &s, &mut steps, budget, vm, &mut next_poll) {
+            match run.attempt(&code, &s, &mut steps, budget, &vm.heap, &mut registers) {
                 Ok(None) => break Stop::Sliced,
                 Ok(Some(true)) => {
                     run.active = false;
@@ -1744,7 +1788,7 @@ fn exec_slice(
                         None => break Stop::Done,
                     }
                 }
-                Err(Stop::Memory) => {
+                Err(Stop::Grow) => {
                     let len = run.stack.len();
                     if run.grow_stack(&vm.heap, &mut charge, len).is_err() {
                         break Stop::Memory;
@@ -1753,7 +1797,7 @@ fn exec_slice(
                 }
                 Err(e) => break e,
             }
-            if steps >= budget || vm.park_requested() {
+            if steps >= budget {
                 break Stop::Sliced;
             }
         };
@@ -1793,12 +1837,16 @@ fn exec_slice(
                 for row in found.chunks_exact(stride) {
                     let li = row[stride - 1];
                     out.push(if li == NONE { -1 } else { i64::from(li) });
-                    for &b in &row[..stride - 1] {
-                        out.push(if b == NONE {
-                            -1
-                        } else {
-                            i64::try_from(chars.index(b as usize)).unwrap_or(-1)
-                        });
+                    out.extend(
+                        row[..stride - 1]
+                            .iter()
+                            .map(|&b| if b == NONE { -1 } else { i64::from(b) }),
+                    );
+                }
+                if !ascii {
+                    match chars.convert(&vm.heap, &mut registers, &mut out, stride) {
+                        Ok(bytes) => steps += (bytes / 2) as u64,
+                        Err(_) => stop = Stop::Memory,
                     }
                 }
             }
@@ -1810,12 +1858,9 @@ fn exec_slice(
     if matches!(stop, Stop::Done | Stop::Sliced) {
         vm.burn_bytes(found.len() * 4 + out.len() * 8);
     }
-    if matches!(stop, Stop::Sliced) && vm.park_requested() {
-        vm.force_check();
-    }
     match stop {
         Stop::Bad => Err(vm.err(T::SystemError, "re: corrupt program")),
-        Stop::Memory => Err(vm.err(T::MemoryError, "")),
+        Stop::Grow | Stop::Memory => Err(vm.err(T::MemoryError, "")),
         _ => Ok(Slice {
             charge: outputs,
             out,
@@ -1963,11 +2008,14 @@ fn piece(vm: &mut Vm, subj: Value, text: bool, a: usize, b: usize) -> Result<Val
             Ok(())
         })
     } else {
-        if a > b || b > vm.bytes_data(subj).len() {
-            return vm.new_bytes(&[]);
-        }
+        let len = vm.bytes_data(subj).len();
         if Vm::is_bytearray(subj) {
+            let a = a.min(len);
+            let b = b.min(len).max(a);
             return vm.build_kind(false, b - a, &[mm_engine::bytes::Part::Copy(subj, a, b)]);
+        }
+        if a > b || b > len {
+            return vm.new_bytes(&[]);
         }
         vm.bytes_slice(subj, a, b)
     }

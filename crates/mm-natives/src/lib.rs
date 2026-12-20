@@ -439,6 +439,8 @@ const fn build_funcs() -> [NativeFn; NATIVE_COUNT] {
     #[cfg(feature = "random")]
     patch!(None, Some("random"), "_mt_seed", random::mt_seed);
     #[cfg(feature = "random")]
+    patch!(None, Some("random"), "_mt_chunk", random::mt_chunk);
+    #[cfg(feature = "random")]
     patch!(None, Some("random"), "_mt_random", random::mt_random);
     #[cfg(feature = "random")]
     patch!(None, Some("random"), "_mt_bits", random::mt_bits);

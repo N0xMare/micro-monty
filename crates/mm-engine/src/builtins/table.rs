@@ -1149,6 +1149,8 @@ pub(super) const DEFS: &[Def] = &[
     #[cfg(feature = "random")]
     cm!("random", "_mt_seed", 2, 2, NO, NO),
     #[cfg(feature = "random")]
+    cm!("random", "_mt_chunk", 5, 5, NO, NO),
+    #[cfg(feature = "random")]
     cm!("random", "_mt_random", 1, 1, NO, NO),
     #[cfg(feature = "random")]
     cm!("random", "_mt_bits", 2, 2, NO, NO),

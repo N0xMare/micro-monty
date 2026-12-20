@@ -26,6 +26,8 @@ fn bare_key_hint_is_at_the_failing_name_only() {
     let hint = "If you meant a string dict key, quote it: 'cmd'";
     for src in [
         "{cmd: 1}",
+        "{'f': lambda: 1, cmd: 2}",
+        "{'f': lambda x, y: x, cmd: 2}",
         "f'{ {cmd: 1} }'",
         "{cmd: 'echo'}",
         "{cmd: {'cmd': 1}}",
@@ -75,6 +77,7 @@ fn destructuring_hints_only_on_syntax_errors() {
     let engine = Engine::new(EngineConfig::default());
     for src in [
         "const {a, b} = obj",
+        r#"const {"a\"}": x} = obj"#,
         "const {a: {b}} = obj",
         "let [[x]] = ;",
         "let [x, y] = ;",
@@ -88,6 +91,15 @@ fn destructuring_hints_only_on_syntax_errors() {
         );
         assert!(!e.message.contains("JavaScript"));
     }
+    for src in [
+        "let [0] = ;",
+        "let ['x'] = ;",
+        "let [x + y] = ;",
+        "const {a: 0} = obj",
+    ] {
+        let e = engine.compile(src, "cell.py").expect_err(src);
+        assert!(!e.rendered.contains("JavaScript"), "{}", e.rendered);
+    }
     // A subscript assignment is legal Python.
     succeeds("const = {}\nconst [1, 2] = 3\nassert const[1, 2] == 3");
 }
@@ -95,6 +107,7 @@ fn destructuring_hints_only_on_syntax_errors() {
 #[test]
 fn redirects_only_point_to_importable_modules() {
     for (missing, module) in [
+        ("numpy", "math"),
         ("numpy", "statistics"),
         ("numpy", "csv"),
         ("numpy", "json"),
@@ -109,14 +122,12 @@ fn redirects_only_point_to_importable_modules() {
     ] {
         let e = error(&format!("import {missing}"));
         let enabled = matches!(run(&format!("import {module}")), Progress::Complete(_));
-        if !enabled || missing != "numpy" || module == "json" {
-            let suggested = if module == "re" {
-                e.traceback.contains(" re and ")
-            } else {
-                e.traceback.contains(module)
-            };
-            assert_eq!(suggested, enabled, "{module}: {}", e.traceback);
-        }
+        let suggested = if module == "re" {
+            e.traceback.contains(" re and ")
+        } else {
+            e.traceback.contains(module)
+        };
+        assert_eq!(suggested, enabled, "{module}: {}", e.traceback);
     }
 }
 
@@ -319,5 +330,30 @@ for f in (copy.copy, copy.deepcopy):
         assert 'file stream' in str(e)
     else:
         assert False",
+    );
+}
+
+#[cfg(feature = "mod-re")]
+#[test]
+fn bytearray_matches_observe_mutations_between_python_calls() {
+    succeeds(
+        r"import re
+s = bytearray(b'abc')
+m = re.match(b'(abc)', s)
+assert m.expand(bytearray(br'\1')) == b'abc'
+s.pop()
+assert m.span() == (0, 3) and m.group() == m[1] == b'ab'
+assert re.sub(b'b', bytearray(b'X'), b'abc') == b'aXc'
+s = bytearray(b'aaaa')
+it = re.finditer(b'a', s)
+assert next(it).start() == 0 and next(it).start() == 1
+s[2] = 98
+assert [m.start() for m in it] == [3]
+def repl(m):
+    s[1] = 98
+    return b'X'
+assert re.subn(b'a', repl, s) == (b'XbbX', 2)
+s[1] = 97
+assert re.sub(b'a', repl, s, count=1) == b'Xbba'",
     );
 }

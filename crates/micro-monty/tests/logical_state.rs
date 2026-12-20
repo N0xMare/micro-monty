@@ -785,6 +785,31 @@ fs = frozenset([k1, k2])
 }
 
 #[test]
+fn graph_validation_budgets_the_active_path() {
+    const LIMIT: usize = 1 << 20;
+    let (_, mut session) = new_session(LIMIT as u64);
+    // A chain ending in a bytes leaf. Its reconstruction table fits, but
+    // validation needs a color and a pair of DFS cursors per node.
+    let count = 900u32;
+    let mut body = count.to_le_bytes().to_vec();
+    for child in 1..count {
+        body.push(12); // TUPLE
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.extend_from_slice(&child.to_le_bytes());
+    }
+    body.push(7); // BYTES
+    let node = size_of::<(u8, &[u8])>() + size_of::<mm_core::Value>();
+    let tuple = size_of::<u32>() + size_of::<mm_core::Value>();
+    let payload = LIMIT - count as usize * node - (count as usize - 1) * tuple;
+    put_len_bytes(&mut body, &vec![0; payload]);
+    body.extend_from_slice(&0u32.to_le_bytes());
+    assert!(matches!(
+        session.import_state(&forge_state(&body)),
+        Err(StateError::TooLarge)
+    ));
+}
+
+#[test]
 fn none_flood_exceeds_decode_budget_before_reconstruction() {
     const LIMIT: usize = 1 << 20;
     let (_, mut session) = new_session(LIMIT as u64);

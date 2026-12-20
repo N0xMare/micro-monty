@@ -937,9 +937,15 @@ fn scan_state(bytes: &[u8], memory_limit: u64) -> Result<ScannedState<'_>, State
     let mut budget = memory_limit;
     let inner = (|| -> Result<ScannedState<'_>, u8> {
         let n_nodes = r.count(1).ok_or(E_MALFORMED)?;
-        // Validation drops its u8 colors before reconstruction allocates Values.
-        let per_node = size_of::<(u8, &[u8])>() + size_of::<Value>().max(size_of::<u8>());
-        charge_u8(&mut budget, n_nodes as u64 * per_node as u64)?;
+        // Validation drops its colors and DFS stack before reconstruction
+        // allocates Values. Charge the larger of these two live sets.
+        let stack = n_nodes.min(MAX_STATE_DEPTH) * size_of::<(usize, usize)>();
+        let validation = n_nodes as u64 + stack as u64;
+        let values = n_nodes as u64 * size_of::<Value>() as u64;
+        charge_u8(
+            &mut budget,
+            n_nodes as u64 * size_of::<(u8, &[u8])>() as u64 + validation.max(values),
+        )?;
         let mut spans = decode_vec(n_nodes)?;
         for _ in 0..n_nodes {
             let t = r.u8().ok_or(E_MALFORMED)?;
@@ -1091,7 +1097,8 @@ fn validate_graph(
     let mut color = decode_vec(n)?;
     color.resize(n, 0);
     let mut order = decode_vec(imm_count)?;
-    let mut stack = Vec::new();
+    // Each active node is distinct and dfs_graph checks depth before pushing.
+    let mut stack = decode_vec(n.min(MAX_STATE_DEPTH))?;
     for start in 0..n {
         if matches!(spans[start].0, tag::TUPLE | tag::FROZENSET | tag::SLICE) {
             dfs_graph(spans, start, &mut color, &mut stack, false, &mut order)?;

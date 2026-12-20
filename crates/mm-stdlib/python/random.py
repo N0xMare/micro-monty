@@ -43,6 +43,17 @@ def _u64(k):
     return k
 
 
+def _seed_large(state, key):
+    work = _mt_new()
+    # A negative length means another window of padding may remain.
+    length = -((len(key) + 3) // 4)
+    while length < 0:
+        length = _mt_chunk(state, key, work, None, -length)
+    at = 0
+    while at is not None:
+        at = _mt_chunk(state, key, work, at, length)
+
+
 class _BaseRandom:
     # CPython's `_random.Random`.
 

@@ -125,13 +125,6 @@ fn default_hint(vm: &Vm, group: HintGroup) -> &'static str {
     use HintGroup as G;
     let has = |name| importable(vm, name);
     match group {
-        G::DataLibraries if !(has("statistics") && has("csv") && has("json")) => {
-            if has("json") {
-                "Use lists, dicts, math and json, or a tool"
-            } else {
-                "Use lists, dicts and math, or a tool"
-            }
-        }
         G::Processes if !has("asyncio") => {
             "There are no processes or threads in this sandbox; run commands with a tool"
         }
@@ -171,9 +164,30 @@ fn default_hint(vm: &Vm, group: HintGroup) -> &'static str {
 
 /// Group `group`'s sentence for `module`, or empty when blanked.
 fn hint_text(vm: &Vm, group: HintGroup, module: &str) -> String {
-    let text = vm
-        .hint_override(group)
-        .unwrap_or_else(|| String::from(default_hint(vm, group)));
+    let text = vm.hint_override(group).unwrap_or_else(|| {
+        if group == HintGroup::DataLibraries {
+            let modules = ["math", "statistics", "csv", "json"];
+            let enabled: Vec<_> = modules
+                .iter()
+                .copied()
+                .filter(|m| importable(vm, m))
+                .collect();
+            if enabled.len() != modules.len() {
+                let mut text = String::from("Use lists, dicts");
+                for (i, name) in enabled.iter().enumerate() {
+                    text.push_str(if i + 1 == enabled.len() {
+                        " and "
+                    } else {
+                        ", "
+                    });
+                    text.push_str(name);
+                }
+                text.push_str(", or a tool");
+                return text;
+            }
+        }
+        String::from(default_hint(vm, group))
+    });
     let mut text = text.replace("{module}", module);
     if text.contains("{names}") {
         text = text.replace("{names}", &asyncio_names());
@@ -527,9 +541,10 @@ fn dict_key(vm: &Vm, exc: Value, name: &str) -> Option<()> {
         Field,
         FSpec,
         Dict,
+        Lambda,
         Other,
     }
-    use Delim::{Dict, FSpec, FString, Field, Other};
+    use Delim::{Dict, FSpec, FString, Field, Lambda, Other};
 
     let &(ci, pc) = vm.tb_entries(exc).first()?;
     let pos = vm.code_obj(ci)?.code.position(pc)?.pos;
@@ -574,7 +589,11 @@ fn dict_key(vm: &Vm, exc: Value, name: &str) -> Option<()> {
                 ":" if matches!(stack.last(), Some(Field)) => *stack.last_mut()? = FSpec,
                 // A comma in lambda parameters or a comprehension target
                 // does not introduce another key.
-                "lambda" | "for" if matches!(stack.last(), Some(Dict)) => {
+                "lambda" if matches!(stack.last(), Some(Dict | Lambda)) => stack.push(Lambda),
+                ":" if matches!(stack.last(), Some(Lambda)) => {
+                    stack.pop();
+                }
+                "for" if matches!(stack.last(), Some(Dict)) => {
                     *stack.last_mut()? = Other;
                 }
                 _ => {}

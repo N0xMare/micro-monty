@@ -12,6 +12,26 @@ use mm_engine::vm::{CallArgs, Raised, Vm};
 
 const N: usize = 624;
 const M: usize = 397;
+const SEED_WORDS: usize = 1 << 16;
+
+/// The magnitude is little-endian, with a possibly short high word.
+fn key_word(key: &[u8], j: usize) -> u32 {
+    let (words, tail) = key.as_chunks::<4>();
+    if let Some(&word) = words.get(j) {
+        return u32::from_le_bytes(word);
+    }
+    let mut word = [0; 4];
+    word[..tail.len()].copy_from_slice(tail);
+    u32::from_le_bytes(word)
+}
+
+fn trim_key(key: &[u8], mut end: usize) -> usize {
+    let floor = end.saturating_sub(SEED_WORDS).max(1);
+    while end > floor && key_word(key, end - 1) == 0 {
+        end -= 1;
+    }
+    end
+}
 /// Bytes of a state: the words and the index.
 const STATE_BYTES: usize = (N + 1) * 4;
 
@@ -57,20 +77,18 @@ impl Mt {
         self.index = N;
     }
 
-    fn init_by_array(&mut self, key: &[u32], vm: &Vm) {
-        self.init_genrand(19_650_218);
-        let (mut i, mut j) = (1usize, 0usize);
-        let len = key.len().max(1);
-        // _mt_seed is atomic: latch requests during a long mix and
-        // finish the bounded key before publishing the state. Neither a
-        // park nor a fuel boundary may expose a partially seeded MT.
-        for k in 0..N.max(len) {
-            if k & 0x3fff == 0x3fff {
-                let _ = vm.poll_park();
-            }
+    /// One window of init_by_array. Only the first loop can be long;
+    /// i wraps every N-1 iterations, j every len iterations.
+    fn mix(&mut self, key: &[u8], len: usize, start: usize, end: usize) {
+        if start == 0 {
+            self.init_genrand(19_650_218);
+        }
+        let mut i = 1 + start % (N - 1);
+        let mut j = start;
+        for _ in start..end {
             let p = self.mt[i - 1];
             self.mt[i] = (self.mt[i] ^ (p ^ (p >> 30)).wrapping_mul(1_664_525))
-                .wrapping_add(key.get(j).copied().unwrap_or(0))
+                .wrapping_add(key_word(key, j))
                 .wrapping_add(j as u32);
             i += 1;
             j += 1;
@@ -81,6 +99,9 @@ impl Mt {
             if j >= len {
                 j = 0;
             }
+        }
+        if end < len {
+            return;
         }
         for _ in 0..N - 1 {
             let p = self.mt[i - 1];
@@ -169,7 +190,7 @@ pub(crate) fn mt_new(vm: &mut Vm, _a: CallArgs) -> Result<Value, Raised> {
         index: N,
     };
     mt.init_genrand(5489);
-    let mut b = alloc::vec![0u8; STATE_BYTES];
+    let mut b = [0u8; STATE_BYTES];
     mt.store(&mut b);
     vm.new_bytes(&b)
 }
@@ -182,34 +203,64 @@ pub(crate) fn mt_seed(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
         return Err(vm.err(T::TypeError, "random: the key must be bytes"));
     }
     let count = vm.bytes_data(key_v).len().div_ceil(4).max(1);
-    let _scratch = vm.hx(vm.heap.reserve_scratch(count * 4))?;
-    let mut key = Vec::new();
-    if key.try_reserve_exact(count).is_err() {
-        return Err(vm.err(T::MemoryError, ""));
+    let st = vm.arg_o(&a, 0);
+    if count > SEED_WORDS {
+        let Some(f) = vm.std_global("random", "_seed_large")? else {
+            return Err(vm.err(T::SystemError, "random: missing seed driver"));
+        };
+        return Ok(vm.request_call(f, alloc::vec![st, key_v], mm_engine::cont::Cont::None));
     }
-    // Decoding costs the full input, even for a padded zero key.
     vm.burn(count as u64 / 16);
-    let data = vm.bytes_data(key_v);
-    // Whole words as fixed-size reads, the tail apart: a slice copy of a
-    // run-time length is a `memcpy` call per word.
-    let (words, tail) = data.as_chunks::<4>();
-    key.extend(words.iter().map(|c| u32::from_le_bytes(*c)));
-    if !tail.is_empty() {
-        let mut w = [0u8; 4];
-        w[..tail.len()].copy_from_slice(tail);
-        key.push(u32::from_le_bytes(w));
+    let len = trim_key(vm.bytes_data(key_v), count);
+    vm.burn(len.saturating_sub(N) as u64 / 8);
+    with_state(vm, st, |mt, vm| {
+        mt.mix(vm.bytes_data(key_v), len, 0, len.max(N));
+    })?;
+    Ok(Value::NONE)
+}
+
+/// `_seed_large` keeps the private work state and cursors across safepoints.
+/// Trim high zero words from the end first, then mix low to high. Only
+/// the final call writes the live generator, after all fallible work.
+pub(crate) fn mt_chunk(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
+    let (st, key, work) = (vm.arg_o(&a, 0), vm.arg_o(&a, 1), vm.arg_o(&a, 2));
+    let at = vm.arg_o(&a, 3);
+    let len = vm
+        .arg_o(&a, 4)
+        .as_int()
+        .and_then(|x| usize::try_from(x).ok());
+    let Some(len) =
+        len.filter(|&n| Vm::is_bytes(key) && n > 0 && n <= vm.bytes_data(key).len().div_ceil(4))
+    else {
+        return Err(vm.err(T::ValueError, "random: invalid seed length"));
+    };
+    if at == Value::NONE {
+        let end = trim_key(vm.bytes_data(key), len);
+        let more = end > 1 && key_word(vm.bytes_data(key), end - 1) == 0;
+        vm.burn((len / 16 - end / 16) as u64);
+        return vm.new_int(if more { -(end as i64) } else { end as i64 });
     }
-    while key.len() > 1 && key.last() == Some(&0) {
-        key.pop();
+    let Some(start) = at
+        .as_int()
+        .and_then(|x| usize::try_from(x).ok())
+        .filter(|&x| x < len)
+    else {
+        return Err(vm.err(T::ValueError, "random: invalid seed offset"));
+    };
+    let end = (start + SEED_WORDS).min(len.max(N));
+    let cost = |n: usize| n / 16 + n.saturating_sub(N) / 8;
+    vm.burn((cost(end.min(len)) - cost(start)) as u64);
+    with_state(vm, work, |mt, vm| {
+        mt.mix(vm.bytes_data(key), len, start, end);
+    })?;
+    if end < len {
+        return vm.new_int(end as i64);
     }
-    if key.is_empty() {
-        key.push(0);
-    }
-    vm.burn(key.len().saturating_sub(N) as u64 / 8);
-    with_state(vm, vm.arg_o(&a, 0), |mt, vm| mt.init_by_array(&key, vm))?;
-    if vm.park_requested() {
-        vm.force_check();
-    }
+    let seeded = with_state(vm, work, |mt, _| mt.mt)?;
+    with_state(vm, st, |mt, _| {
+        mt.mt = seeded;
+        mt.index = N;
+    })?;
     Ok(Value::NONE)
 }
 
