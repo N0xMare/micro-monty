@@ -757,6 +757,52 @@ fs = frozenset([k1, k2])
 }
 
 #[test]
+fn none_flood_exceeds_decode_budget_before_reconstruction() {
+    const LIMIT: usize = 1 << 20;
+    let (_, mut session) = new_session(LIMIT as u64);
+    let per_node = size_of::<(u8, &[u8])>() + size_of::<mm_core::Value>();
+    let flood = |count: usize| {
+        let mut body = u32::try_from(count).unwrap().to_le_bytes().to_vec();
+        body.resize(body.len() + count, 0); // tag::NONE
+        body.extend_from_slice(&0u32.to_le_bytes()); // no roots
+        forge_state(&body)
+    };
+    let fits = LIMIT / per_node;
+    session.import_state(&flood(fits)).unwrap();
+    assert!(matches!(
+        session.import_state(&flood(fits + 1)),
+        Err(StateError::TooLarge)
+    ));
+}
+
+#[cfg(feature = "mod-datetime")]
+#[test]
+fn reset_discards_modules_and_heap_after_failed_import() {
+    const LIMIT: u32 = 4 << 20;
+    let (engine, mut session) = new_session(u64::from(LIMIT));
+    let mut fresh = Session::new(&engine).unwrap();
+    let initial = micro_monty::test_hooks::code_state(&fresh);
+    // The graph fits the scan budget, but after loading datetime the
+    // magnitude cannot fit in the remaining guest heap.
+    let mut body = vec![2, 0, 0, 0, 17]; // two nodes, tag::DATE
+    body.extend_from_slice(&2026u16.to_le_bytes());
+    body.extend_from_slice(&[1, 1, 4, 0]); // Jan 1, tag::BIGINT, positive
+    let len = LIMIT - 1024;
+    body.extend_from_slice(&len.to_le_bytes());
+    body.resize(body.len() + len as usize, 0xff);
+    body.extend_from_slice(&2u32.to_le_bytes());
+    put_root(&mut body, "date", 0);
+    put_root(&mut body, "big", 1);
+    assert!(
+        matches!(session.import_state(&forge_state(&body)), Err(StateError::Py(e)) if e.type_name == "MemoryError")
+    );
+    assert!(micro_monty::test_hooks::code_state(&session).0 > initial.0);
+    session.reset().unwrap();
+    assert_eq!(micro_monty::test_hooks::code_state(&session), initial);
+    assert!(session.snapshot().unwrap() == fresh.snapshot().unwrap());
+}
+
+#[test]
 fn unnormalized_decimal_and_oversized_payload_rejected() {
     let (_e, mut s) = new_session(1 << 20);
     let forge_dec = |kind: u8, digits: &[u8], tail: &[u8]| {

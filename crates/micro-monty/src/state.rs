@@ -10,7 +10,11 @@
 use std::fmt;
 
 use mm_core::{Reader, Value};
-use mm_engine::{Raised, Vm, bigint::Big, types::ty};
+use mm_engine::{
+    Raised, Vm,
+    bigint::Big,
+    types::{T, ty},
+};
 
 use crate::{Engine, Phase, PyException, Session, Since, cold_vm};
 
@@ -853,9 +857,15 @@ fn scan_one(r: &mut Reader<'_>, t: u8, budget: &mut u64, max_obj: u64) -> Result
         }
         tag::LIST | tag::TUPLE | tag::SET | tag::FROZENSET | tag::DICT => {
             let stride = if t == tag::DICT { 8 } else { 4 };
-            let bytes = r.count(stride).ok_or(E_MALFORMED)? * stride;
-            charge_u8(budget, bytes as u64)?;
-            r.take(bytes).map(|_| ()).ok_or(E_MALFORMED)
+            let count = r.count(stride).ok_or(E_MALFORMED)?;
+            // Tuples and slow hash inserts stage one Value per item.
+            let item_bytes = if t == tag::LIST {
+                stride
+            } else {
+                size_of::<Value>()
+            };
+            charge_u8(budget, count as u64 * item_bytes as u64)?;
+            r.take(count * stride).map(|_| ()).ok_or(E_MALFORMED)
         }
         tag::TIMEDELTA | tag::TIMEZONE => {
             let d = read_i32(r).ok_or(E_MALFORMED)?;
@@ -897,6 +907,12 @@ fn scan_one(r: &mut Reader<'_>, t: u8, budget: &mut u64, max_obj: u64) -> Result
     }
 }
 
+fn decode_vec<T>(len: usize) -> Result<Vec<T>, u8> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).map_err(|_| E_TOO_LARGE)?;
+    Ok(v)
+}
+
 type ScannedState<'a> = (Vec<(u8, &'a [u8])>, Vec<(&'a str, u32)>);
 
 /// Zero-copy structural validation pass: checks magic, version, checksum,
@@ -918,20 +934,27 @@ fn scan_state(bytes: &[u8], memory_limit: u64) -> Result<ScannedState<'_>, State
         return Err(corrupt("checksum"));
     }
     let max_obj = mm_core::MAX_OBJECT_BYTES.min(memory_limit);
-    let mut budget = memory_limit.saturating_mul(2).max(64 << 10);
+    let mut budget = memory_limit;
     let inner = (|| -> Result<ScannedState<'_>, u8> {
         let n_nodes = r.count(1).ok_or(E_MALFORMED)?;
-        charge_u8(&mut budget, n_nodes as u64 * 16)?;
-        let mut spans = Vec::with_capacity(n_nodes);
+        // Validation drops its u8 colors before reconstruction allocates Values.
+        let per_node = size_of::<(u8, &[u8])>() + size_of::<Value>().max(size_of::<u8>());
+        charge_u8(&mut budget, n_nodes as u64 * per_node as u64)?;
+        let mut spans = decode_vec(n_nodes)?;
         for _ in 0..n_nodes {
             let t = r.u8().ok_or(E_MALFORMED)?;
             let before = *r.rest_mut();
             scan_one(&mut r, t, &mut budget, max_obj)?;
+            if matches!(t, tag::TUPLE | tag::FROZENSET | tag::SLICE) {
+                charge_u8(&mut budget, size_of::<u32>() as u64)?; // topological order
+            }
             spans.push((t, &before[..before.len() - r.remaining()]));
         }
         let n_roots = r.count(8).ok_or(E_MALFORMED)?;
-        charge_u8(&mut budget, n_roots as u64 * 16)?;
-        let mut roots = Vec::with_capacity(n_roots);
+        // Root names and the undo log coexist during the commit.
+        let per_root = size_of::<(&str, u32)>() + size_of::<(Value, Option<Value>)>();
+        charge_u8(&mut budget, n_roots as u64 * per_root as u64)?;
+        let mut roots = decode_vec(n_roots)?;
         for _ in 0..n_roots {
             let name = core::str::from_utf8(scan_bytes(&mut r, &mut budget, max_obj, true)?)
                 .map_err(|_| E_MALFORMED)?;
@@ -1032,6 +1055,7 @@ fn validate_graph(
     roots: &[(&str, u32)],
 ) -> Result<(Vec<u32>, bool, bool), u8> {
     let n = spans.len();
+    let mut imm_count = 0;
     let mut needs_dt = false;
     let mut needs_dec = false;
     for &(t, p) in spans {
@@ -1047,6 +1071,7 @@ fn validate_graph(
             }
             tag::DECIMAL => needs_dec = true,
             _ => {
+                imm_count += usize::from(matches!(t, tag::TUPLE | tag::FROZENSET | tag::SLICE));
                 let mut i = 0;
                 while let Some(cid) = span_child(t, p, i) {
                     if cid as usize >= n {
@@ -1063,8 +1088,9 @@ fn validate_graph(
         }
     }
 
-    let mut color = vec![0u8; n];
-    let mut order = Vec::new();
+    let mut color = decode_vec(n)?;
+    color.resize(n, 0);
+    let mut order = decode_vec(imm_count)?;
     let mut stack = Vec::new();
     for start in 0..n {
         if matches!(spans[start].0, tag::TUPLE | tag::FROZENSET | tag::SLICE) {
@@ -1113,7 +1139,17 @@ impl Session {
         policy: StatePolicy,
         max_bytes: u64,
     ) -> Result<StateExport, StateError> {
+        self.guarded(|s| s.export_state_unguarded(policy, max_bytes))
+            .map_err(StateError::Py)?
+    }
+
+    fn export_state_unguarded(
+        &mut self,
+        policy: StatePolicy,
+        max_bytes: u64,
+    ) -> Result<StateExport, StateError> {
         self.check_idle_state()?;
+        crate::test_hooks::point("export_state");
         let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
         let mut exp = Exporter::new(&self.vm, cap);
         if exp.est_bytes > cap {
@@ -1179,7 +1215,10 @@ impl Session {
     /// Imports a build-independent logical state snapshot (`MMSTATE\0\x01`)
     /// into this idle session's `__main__` globals.
     ///
-    /// On any error, the session's globals are left unchanged.
+    /// In a clean session, a failed commit rolls back its root bindings.
+    /// Imports can still load modules and allocate heap objects. In a modified
+    /// session, side effects of user-defined `__hash__` or `__eq__` during
+    /// container reconstruction are not rolled back.
     ///
     /// # Errors
     ///
@@ -1192,10 +1231,18 @@ impl Session {
     /// a poisoned session.
     #[inline(never)]
     pub fn import_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.guarded(|s| s.import_state_unguarded(bytes))
+            .map_err(StateError::Py)?
+    }
+
+    fn import_state_unguarded(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         self.check_idle_state()?;
         let (spans, roots) = scan_state(bytes, self.vm.heap.memory_limit())?;
         let (imm_order, needs_dt, needs_dec) =
             validate_graph(&spans, &roots).map_err(code_to_err)?;
+        // Even a failed import can leave loaded modules or heap allocations.
+        self.since = Since::More;
+        crate::test_hooks::point("import_state");
         if needs_dt {
             self.ensure_stdlib_loaded("datetime")?;
         }
@@ -1215,10 +1262,7 @@ impl Session {
             }
         }
         match self.import_py(&std, &spans, &imm_order, &roots) {
-            Ok(()) => {
-                self.since = Since::More;
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(E_PY) => Err(self.state_py_err()),
             Err(code) => Err(code_to_err(code)),
         }
@@ -1234,7 +1278,8 @@ impl Session {
         imm_order: &[u32],
         roots: &[(&str, u32)],
     ) -> Result<(), u8> {
-        let mut vals = vec![Value::NONE; spans.len()];
+        let mut vals = decode_vec(spans.len())?;
+        vals.resize(spans.len(), Value::NONE);
         // Pass 1 (leaves, mutable shells, non-tz stdlib) and 1b (`time`/`datetime`).
         for pass in 0..2 {
             for (i, &(t, p)) in spans.iter().enumerate() {
@@ -1256,7 +1301,7 @@ impl Session {
             vals[i] = match t {
                 tag::TUPLE => {
                     let len = u32_at(p, 0) as usize;
-                    let mut items = Vec::with_capacity(len);
+                    let mut items = decode_vec(len)?;
                     for j in 0..len {
                         items.push(vals[u32_at(p, 4 + j * 4) as usize]);
                     }
@@ -1299,7 +1344,7 @@ impl Session {
         }
         // Pass 4: atomically commit root bindings into `__main__` globals.
         let globals = self.vm.globals_val();
-        let mut prev_roots = Vec::with_capacity(roots.len());
+        let mut prev_roots = decode_vec(roots.len())?;
         for &(name, _) in roots {
             let k = cold_vm::new_str(&mut self.vm, name).map_err(|_| E_PY)?;
             prev_roots.push((k, self.vm.dict_get_str(globals, k)));
@@ -1321,9 +1366,6 @@ impl Session {
 
     #[inline(never)]
     fn check_idle_state(&mut self) -> Result<(), StateError> {
-        if let Some(e) = self.poisoned_exc() {
-            return Err(StateError::Py(e));
-        }
         if self.phase() != Phase::Idle {
             return Err(StateError::Busy);
         }
@@ -1367,8 +1409,27 @@ impl Session {
     }
 
     fn decode_big(&mut self, p: &[u8]) -> Result<Value, Raised> {
-        let b = sign_mag_to_big(p[0] != 0, &p[5..]);
-        cold_vm::new_big(&mut self.vm, &b)
+        let neg = p[0] != 0;
+        let mag = &p[5..];
+        let len = mag.len().next_multiple_of(size_of::<u32>());
+        if len as u64 > self.vm.heap.available_bytes() {
+            return Err(self.vm.err(T::MemoryError, ""));
+        }
+        if len <= 16 {
+            return cold_vm::new_big(&mut self.vm, &sign_mag_to_big(neg, mag));
+        }
+        // Build large magnitudes directly in the charged heap. int_of_block
+        // takes whole little-endian limbs and reuses a normalized block.
+        let block = self
+            .vm
+            .heap
+            .alloc_bytes_zeroed(len)
+            .map_err(|_| self.vm.err(T::MemoryError, ""))?;
+        let Ok(dst) = self.vm.heap.bytes_mut(block) else {
+            return Err(self.vm.err(T::SystemError, "invalid integer block"));
+        };
+        dst[..mag.len()].copy_from_slice(mag);
+        self.vm.int_of_block(neg, block)
     }
 
     /// Allocates one leaf, empty mutable container, or stdlib object directly
@@ -1606,17 +1667,18 @@ impl Session {
             Err(_) => Err(E_MALFORMED),
         };
 
-        if let Some(v) = saved {
-            let _ = cold_vm::dict_set(&mut self.vm, globals, k, v);
+        let restored = if let Some(v) = saved {
+            cold_vm::dict_set(&mut self.vm, globals, k, v)
         } else {
-            let _ = self.vm.dict_del_val(globals, k);
-        }
+            self.vm.dict_del_val(globals, k)
+        };
         self.vm.set_gc_yield(saved_gc_yield);
         self.vm.set_fuel(saved_fuel);
         self.next_fuel = saved_next_fuel;
         self.fuel_total = saved_fuel_total;
         self.returns_last_expr = saved_ret;
         self.want_value = saved_want;
+        restored.map_err(|_| E_PY)?;
         outcome
     }
 
@@ -1653,7 +1715,7 @@ impl Session {
         vals: &[Value],
         is_dict: bool,
     ) -> Result<(), u8> {
-        let mut items_vec = Vec::with_capacity(len - from);
+        let mut items_vec = decode_vec(len - from)?;
         for i in from..len {
             let item = if is_dict {
                 let k = vals[u32_at(p, 4 + i * 8) as usize];

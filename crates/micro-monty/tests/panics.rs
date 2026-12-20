@@ -6,8 +6,8 @@
 #![allow(clippy::expect_used, clippy::panic, reason = "tests")]
 
 use micro_monty::{
-    Engine, EngineConfig, HostModule, HostValue, Progress, Resume, Session, SessionTemplate,
-    SnapshotError, test_hooks,
+    Engine, EngineConfig, HostModule, HostValue, Progress, PyException, ReserveErr, Resume,
+    Session, SessionTemplate, SnapshotError, StateError, StatePolicy, test_hooks,
 };
 
 fn engine() -> Engine {
@@ -27,16 +27,42 @@ fn stopped(engine: &Engine) -> Session {
     session
 }
 
-fn is_internal_error(progress: &Progress) -> bool {
-    matches!(progress, Progress::Error(e) if e.type_name == "SystemError"
+fn is_poison_error(e: &PyException) -> bool {
+    e.type_name == "SystemError"
         && e.message.contains("injected panic")
-        && e.message.contains("poisoned"))
+        && e.message.contains("poisoned")
 }
 
-/// Every operation of a poisoned session fails with a typed error and
-/// never reaches the heap again.
+fn is_internal_error(progress: &Progress) -> bool {
+    matches!(progress, Progress::Error(e) if is_poison_error(e))
+}
+
+fn assert_wire_error(event: u32, out: &[u8]) {
+    assert_eq!(event, 4); // EV_ERROR
+    assert!(out.starts_with(b"\x0b\0\0\0SystemError"));
+    let text = String::from_utf8_lossy(out);
+    assert!(text.contains("injected panic") && text.contains("poisoned"));
+}
+
+fn assert_resume_wire_error(session: &mut Session) {
+    let mut out = Vec::new();
+    // Resume::Value(None)
+    let Ok(event) = session.resume_wire(&[1, 0], &mut out) else {
+        panic!("invalid resume");
+    };
+    assert_wire_error(event, &out);
+}
+
+fn assert_state_error<T>(result: Result<T, StateError>) {
+    assert!(matches!(result, Err(StateError::Py(e)) if is_poison_error(&e)));
+}
+
+/// A poisoned session cannot resume execution or expose a pending call.
 fn assert_poisoned(engine: &Engine, session: &mut Session) {
     assert!(session.is_poisoned());
+    let mut out = Vec::new();
+    assert_eq!(session.pending_to_wire(&mut out), 0); // Complete(None)
+    assert_eq!(out, [0]);
     let code = engine.compile("1", "t.py").expect("compiles");
     assert!(is_internal_error(&session.start(&code)));
     assert!(is_internal_error(
@@ -47,6 +73,16 @@ fn assert_poisoned(engine: &Engine, session: &mut Session) {
             .resume(Resume::Value(HostValue::Int(1)))
             .expect("typed error")
     ));
+    assert_state_error(session.export_state(StatePolicy::Skip, 1024));
+    assert_state_error(session.import_state(&[]));
+    out.clear();
+    assert_wire_error(session.start_to_wire(&code, &mut out), &out);
+    assert_resume_wire_error(session);
+    assert!(
+        matches!(session.reserve_buf(1, false), Err(ReserveErr::Poisoned(e)) if is_poison_error(&e))
+    );
+    session.setup_done();
+    assert!(session.is_poisoned());
     assert_eq!(session.snapshot(), Err(SnapshotError::Poisoned));
     assert_eq!(
         SessionTemplate::capture(engine, session).err(),
@@ -84,15 +120,37 @@ fn a_panic_in_any_session_operation_poisons_only_that_session() {
     // Keep the injected panics' messages off the test output.
     let quiet = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    for op in ["start", "resume", "snapshot", "reset", "cancel"] {
+    let image = Session::new(&engine)
+        .expect("session")
+        .export_state(StatePolicy::Strict, 1024)
+        .expect("state")
+        .bytes;
+    for op in [
+        "start",
+        "resume",
+        "snapshot",
+        "reset",
+        "cancel",
+        "export_state",
+        "import_state",
+        "start_to_wire",
+        "resume_wire",
+    ] {
         // A healthy neighbour, mid-cell when the panic hits.
         let mut neighbour = stopped(&engine);
-        let mut session = if op == "start" {
+        let mut session = if matches!(
+            op,
+            "start" | "start_to_wire" | "export_state" | "import_state"
+        ) {
             Session::new(&engine).expect("session")
         } else {
             stopped(&engine)
         };
-        test_hooks::panic_next(op);
+        test_hooks::panic_next(match op {
+            "start_to_wire" => "start",
+            "resume_wire" => "resume",
+            _ => op,
+        });
         match op {
             "start" => {
                 let code = engine.compile("x = [1, 2]\nx", "t.py").expect("compiles");
@@ -104,6 +162,14 @@ fn a_panic_in_any_session_operation_poisons_only_that_session() {
                     .expect("typed error");
                 assert!(is_internal_error(&progress), "{op}");
             }
+            "export_state" => assert_state_error(session.export_state(StatePolicy::Strict, 1024)),
+            "import_state" => assert_state_error(session.import_state(&image)),
+            "start_to_wire" => {
+                let code = engine.compile("42", "t.py").expect("compiles");
+                let mut out = Vec::new();
+                assert_wire_error(session.start_to_wire(&code, &mut out), &out);
+            }
+            "resume_wire" => assert_resume_wire_error(&mut session),
             "snapshot" => assert_eq!(session.snapshot(), Err(SnapshotError::Poisoned)),
             "reset" => assert!(session.reset().is_err()),
             "cancel" => assert!(!session.cancel()),
