@@ -389,7 +389,7 @@ mod tests {
     fn a_lane_with_another_tool_refuses_the_plan() {
         let build = |node: &str| {
             json!({"cargo": "c", "rustc": "r", "config_hash": "h",
-                   "tools": {"node": node, "cpython": "CPython 3.14.7"}})
+                   "tools": {"node": node, "cpython": "CPython 3.14.11"}})
         };
         let plan = json!({ "build": build("v24.1.0") });
         assert!(require_build(&plan, &build("v24.1.0")).is_ok());

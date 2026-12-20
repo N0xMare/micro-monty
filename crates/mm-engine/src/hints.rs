@@ -1,7 +1,8 @@
 //! Redirect hints: a sentence after CPython's message for code that reaches
 //! past the sandbox, such as `import numpy` or `asyncio.create_task`, that
 //! names the alternative (docs/user-guide.md, "Redirect messages"). The engine
-//! ships one default per group; the host replaces or blanks it per group
+//! ships full-build defaults, narrowed at render time to the available
+//! modules. The host replaces or blanks a sentence per group
 //! ([`Vm::set_hint`]). Overrides live in the prelude's globals, so they
 //! survive `reset` and snapshots.
 
@@ -52,7 +53,7 @@ filesystem\0shutil,glob,zipfile,tarfile,gzip,bz2,lzma,sqlite3,pickle,shelve,file
 timezone\0dateutil,pytz,tzdata\0Use zoneinfo.ZoneInfo, or datetime with timezone.utc or fixed timedelta offsets\n\
 validation\0pydantic,attrs,attr,marshmallow\0Use dataclasses\n\
 yaml\0yaml,ruamel\0Use json, or tomllib for TOML\n\
-html\0bs4,lxml,html5lib\0Use re and str methods on the text, or a tool\n\
+html\0bs4,lxml,html5lib\0Try html.parser or xml.etree.ElementTree. Use re and str methods on the text, or a tool\n\
 xml\0\0micro-monty does not bundle '{module}'; use re and str methods on the text, or a tool\n\
 not_enabled\0\0'{module}' is not enabled in this build of micro-monty\n\
 asyncio\0\0micro-monty's asyncio has {names}; pass coroutines to asyncio.gather\n\
@@ -127,7 +128,7 @@ impl HintGroup {
         self.row().1.split(',').filter(|s| !s.is_empty())
     }
 
-    /// The default sentence, with its `{module}`/`{names}` placeholders.
+    /// The full-build default sentence, with its `{module}`/`{names}` placeholders.
     #[must_use]
     #[cfg_attr(mm_shipped, optimize(size))]
     pub fn default_text(self) -> &'static str {

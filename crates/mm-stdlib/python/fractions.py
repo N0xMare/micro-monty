@@ -182,19 +182,12 @@ _FLOAT_FORMAT_SPECIFICATION_MATCHER = re.compile(r"""
 """, re.DOTALL | re.VERBOSE).fullmatch
 
 
-_COMPLEX = ()
-
-
 def _isrational(x):
     return isinstance(x, (int, Fraction))
 
 
 def _isreal(x):
     return isinstance(x, (int, float, Fraction))
-
-
-def _iscomplex(x):
-    return isinstance(x, (int, float, Fraction) + _COMPLEX)
 
 
 class Fraction:
@@ -642,8 +635,7 @@ class Fraction:
             f"for object of type {type(self).__name__!r}"
         )
 
-    def _operator_fallbacks(monomorphic_operator, fallback_operator,
-                            handle_complex=True):
+    def _operator_fallbacks(monomorphic_operator, fallback_operator):
         """Generates forward and reverse operators given a purely-rational
         operator and a function from the operator module.
 
@@ -730,8 +722,6 @@ class Fraction:
                 return monomorphic_operator(a, Fraction(b))
             elif isinstance(b, float):
                 return fallback_operator(float(a), b)
-            elif handle_complex and isinstance(b, _COMPLEX):
-                return fallback_operator(float(a), b)
             else:
                 return NotImplemented
         forward.__name__ = '__' + fallback_operator.__name__ + '__'
@@ -743,8 +733,6 @@ class Fraction:
                 return monomorphic_operator(Fraction(a), b)
             elif _isreal(a):
                 return fallback_operator(float(a), float(b))
-            elif handle_complex and _iscomplex(a):
-                return fallback_operator(complex(a), float(b))
             else:
                 return NotImplemented
         reverse.__name__ = '__r' + fallback_operator.__name__ + '__'
@@ -894,7 +882,7 @@ class Fraction:
         """a // b"""
         return (a.numerator * b.denominator) // (a.denominator * b.numerator)
 
-    __floordiv__, __rfloordiv__ = _operator_fallbacks(_floordiv, operator.floordiv, False)
+    __floordiv__, __rfloordiv__ = _operator_fallbacks(_floordiv, operator.floordiv)
 
     def _divmod(a, b):
         """(a // b, a % b)"""
@@ -902,14 +890,14 @@ class Fraction:
         div, n_mod = divmod(a.numerator * db, da * b.numerator)
         return div, Fraction(n_mod, da * db)
 
-    __divmod__, __rdivmod__ = _operator_fallbacks(_divmod, divmod, False)
+    __divmod__, __rdivmod__ = _operator_fallbacks(_divmod, divmod)
 
     def _mod(a, b):
         """a % b"""
         da, db = a.denominator, b.denominator
         return Fraction((a.numerator * db) % (b.numerator * da), da * db)
 
-    __mod__, __rmod__ = _operator_fallbacks(_mod, operator.mod, False)
+    __mod__, __rmod__ = _operator_fallbacks(_mod, operator.mod)
 
     def __pow__(a, b, modulo=None):
         """a ** b
@@ -939,7 +927,7 @@ class Fraction:
                 # A fractional power will generally produce an
                 # irrational number.
                 return float(a) ** float(b)
-        elif isinstance(b, (float,) + _COMPLEX):
+        elif isinstance(b, float):
             return float(a) ** b
         else:
             return NotImplemented
@@ -1032,8 +1020,6 @@ class Fraction:
         if _isrational(b):
             return (a._numerator == b.numerator and
                     a._denominator == b.denominator)
-        if _iscomplex(b) and b.imag == 0:
-            b = b.real
         if isinstance(b, float):
             if math.isnan(b) or math.isinf(b):
                 # comparisons with an infinity or nan should behave in

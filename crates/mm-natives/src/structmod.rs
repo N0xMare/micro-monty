@@ -612,10 +612,6 @@ impl StructVm for Vm {
         Ok(None)
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "advance the cursor and emit each kind of field"
-    )]
     #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn struct_emit(
         &mut self,

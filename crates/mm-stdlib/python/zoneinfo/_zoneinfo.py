@@ -104,9 +104,6 @@ class ZoneInfo(tzinfo):
         obj._load_file(file_obj)
         obj._file_repr = repr(file_obj)
 
-        # Disable pickling for objects created from files
-        obj.__reduce__ = obj._file_reduce
-
         return obj
 
     @classmethod
@@ -233,14 +230,10 @@ class ZoneInfo(tzinfo):
             return f"{name}.from_file({self._file_repr})"
 
     def __reduce__(self):
+        # copy looks up the reducer on the class, not on the instance.
+        if hasattr(self, '_file_repr'):
+            raise TypeError("Cannot pickle a ZoneInfo file created from a file stream.")
         return (self.__class__._unpickle, (self._key, self._from_cache))
-
-    def _file_reduce(self):
-        import pickle
-
-        raise pickle.PicklingError(
-            "Cannot pickle a ZoneInfo file created from a file stream."
-        )
 
     @classmethod
     def _unpickle(cls, key, from_cache, /):

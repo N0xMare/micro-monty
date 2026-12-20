@@ -72,7 +72,7 @@ time cargo fetch --locked
 
 step "CPython 3.14 (conformance oracle)"
 # Pinned: the gates check committed oracle results, and patch releases change error text.
-time uv python install 3.14.7
+time uv python install 3.14.11
 
 step "native profiling (software instruction counts)"
 if [ "$(uname -s)" = Darwin ]; then

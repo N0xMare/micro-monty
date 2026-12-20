@@ -93,15 +93,11 @@ default = [
     "mod-xml",
     "mod-email",
 ]
-# The code-mode preset, for use with `default-features = false`: the modules
-# the 2,841 recorded code-mode cells import (conformance/codemode/real), with
-# every module those import, also inside functions (`re` warns through
-# `warnings`, `typing` imports `contextlib`; asyncio's unretrieved-exception
-# report falls back cleanly without `traceback`);
-# mm-stdlib's graph check covers only imports at import time. Every recorded
-# session replays on it as on the
-# default set, and the guest is about 204 KB smaller [M] (docs/user-guide.md,
-# "Smaller module sets for code-mode agents").
+# Code-mode preset for recorded agent sessions (default-features = false).
+# Keep heapq and operator, but omit collections.abc and traceback: typing
+# loads collection ABCs only on demand and asyncio can report unretrieved
+# exceptions without traceback. Include function-local dependencies such
+# as warnings for re and contextlib for typing, outside the graph check.
 codemode = [
     "mod-abc",
     "mod-asyncio",
@@ -109,7 +105,6 @@ codemode = [
     "mod-binascii",
     "mod-bisect",
     "mod-collections",
-    "mod-collections-abc",
     "mod-contextlib",
     "mod-contextvars",
     "mod-fnmatch",
@@ -127,7 +122,6 @@ codemode = [
     "mod-struct",
     "mod-textwrap",
     "mod-tokenize",
-    "mod-traceback",
     "mod-typing",
     "mod-warnings",
 ]

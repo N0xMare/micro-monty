@@ -295,6 +295,8 @@ _SYMS = {29: '<', 30: '<=', 31: '>', 32: '>='}
 def _op_cmp(a, b, op, d=0):
     ta = type(a)
     tb = type(b)
+    if ta is slice and tb is slice:
+        return _cmp1((a.start, a.stop, a.step), (b.start, b.stop, b.step), op)
     if (ta is list and tb is list) or (ta is tuple and tb is tuple):
         c = _ord(a, b, d)
         if c == 2:
@@ -3612,7 +3614,7 @@ def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, pa
         if s.startswith('\ufeff'):
             raise JSONDecodeError('Unexpected UTF-8 BOM (decode using utf-8-sig)', s, 0)
     else:
-        if not isinstance(s, bytes):
+        if not isinstance(s, (bytes, bytearray)):
             raise TypeError(f'the JSON object must be str, bytes or bytearray, not {type(s).__name__}')
         if s.startswith(b'\xef\xbb\xbf'):
             s = s[3:]
@@ -4166,7 +4168,7 @@ class _StructSeq:
 
 _StructSeq.__name__ = 'structseq'
 _version_info = _StructSeq('sys.version_info', ('major', 'minor', 'micro', 'releaselevel', 'serial'),
-                           (3, 14, 7, 'final', 0))
+                           (3, 14, 11, 'final', 0))
 _float_info = _StructSeq(
     'sys.float_info',
     ('max', 'max_exp', 'max_10_exp', 'min', 'min_exp', 'min_10_exp', 'dig', 'mant_dig', 'epsilon',

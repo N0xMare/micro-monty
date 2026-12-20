@@ -1207,6 +1207,9 @@ impl Vm {
             return Err(self.err(T::TypeError, &msg));
         };
         let mut p = prec.unwrap_or(6);
+        if p > crate::text::MAX_FLOAT_PRECISION as u64 {
+            return Err(self.err(T::ValueError, "precision too big"));
+        }
         let alt = flags & 8 != 0;
         if matches!(conv, b'g' | b'G') && !alt {
             // Digits past a double's exact expansion are zeros the `g`

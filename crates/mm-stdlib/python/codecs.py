@@ -236,8 +236,14 @@ _errors = {
     'replace': replace_errors,
     'backslashreplace': backslashreplace_errors,
     'xmlcharrefreplace': xmlcharrefreplace_errors,
-    'namereplace': namereplace_errors,
 }
+
+try:
+    import unicodedata as _unicodedata
+except ImportError:
+    pass
+else:
+    _errors['namereplace'] = namereplace_errors
 
 
 def register_error(name, handler):

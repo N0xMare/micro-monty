@@ -15,6 +15,9 @@ use alloc::{
 use core::fmt::Write;
 use mm_core::{Error, Heap, Ref, Scratch, Value};
 
+// CPython reserves exponent headroom even for nonfinite inputs.
+pub(crate) const MAX_FLOAT_PRECISION: usize = i32::MAX as usize - 1024;
+
 /// `s` in double quotes for error messages, as Rust's `{:?}` writes most
 /// strings, without core's `Debug` escaping and its printable tables
 /// (about 5 KB \[M\]): `"`, `\`, `\t`, `\r`, `\n` and `\0` escaped, other
@@ -546,7 +549,6 @@ pub(crate) fn i64_digits(i: i64, buf: &mut [u8; 20]) -> usize {
     let mut k = buf.len();
     loop {
         k -= 1;
-        #[allow(clippy::cast_possible_truncation, reason = "a digit")]
         if let Some(b) = buf.get_mut(k) {
             *b = b'0' + (n % 10) as u8;
         }
@@ -1037,7 +1039,6 @@ impl Vm {
     /// `budget` fuel units of work: `None` once it would do more (before a
     /// long text, or a big int whose conversion would pass it), its visits
     /// charged.
-    #[allow(clippy::too_many_lines, reason = "one arm per type")]
     pub(crate) fn repr_walk(
         &mut self,
         v: Value,
@@ -1434,7 +1435,6 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
-    #[allow(clippy::too_many_lines, reason = "one arm per cold built-in type")]
     fn repr_cold_type(
         &mut self,
         t: T,
@@ -2251,7 +2251,7 @@ impl Vm {
 
     pub(crate) fn format_float(&mut self, f: f64, s: &Spec) -> Result<NativeText, Raised> {
         let p = s.precision.unwrap_or(0);
-        if p > i32::MAX as usize {
+        if p > MAX_FLOAT_PRECISION {
             return Err(self.err(T::ValueError, "precision too big"));
         }
         let pads = f.is_finite() && (matches!(s.ty, Some('f' | 'F' | '%' | 'e' | 'E')) || s.alt);

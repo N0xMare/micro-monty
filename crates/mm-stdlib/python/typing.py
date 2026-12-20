@@ -441,9 +441,14 @@ class Generic:
         return _GenericAlias(cls, _args_tuple(params))
 
 
-class _ProtocolMeta(type):
-    # CPython's runtime check: nominal, else every member present. On
-    # `type`, not ABCMeta, so `import typing` loads no `abc`.
+try:
+    from abc import ABCMeta as _ABCMeta
+except ImportError:
+    _ABCMeta = type
+
+
+class _ProtocolMeta(_ABCMeta):
+    # CPython's runtime check: nominal, else every member present.
     def __instancecheck__(cls, obj):
         if cls is Protocol or not cls._is_protocol:
             return issubclass(type(obj), cls)

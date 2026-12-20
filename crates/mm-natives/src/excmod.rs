@@ -116,11 +116,59 @@ pub fn asyncio_names() -> String {
     out
 }
 
+fn importable(vm: &Vm, name: &str) -> bool {
+    BUNDLED.contains(&name) || vm.stdlib_modules().iter().any(|m| m.name == name)
+}
+
+/// Keep host overrides verbatim. The packed defaults describe the full build.
+fn default_hint(vm: &Vm, group: HintGroup) -> &'static str {
+    use HintGroup as G;
+    let has = |name| importable(vm, name);
+    match group {
+        G::DataLibraries if !(has("statistics") && has("csv") && has("json")) => {
+            if has("json") {
+                "Use lists, dicts, math and json, or a tool"
+            } else {
+                "Use lists, dicts and math, or a tool"
+            }
+        }
+        G::Processes if !has("asyncio") => {
+            "There are no processes or threads in this sandbox; run commands with a tool"
+        }
+        G::Timezone if !has("zoneinfo") => {
+            if has("datetime") {
+                "Use datetime with timezone.utc or fixed timedelta offsets"
+            } else {
+                "Use a tool for time zone conversions"
+            }
+        }
+        G::Validation if !has("dataclasses") => "Use classes or dicts",
+        G::Yaml if !has("json") => {
+            if has("tomllib") {
+                "Use tomllib for TOML"
+            } else {
+                "Use a tool to parse YAML"
+            }
+        }
+        G::Yaml if !has("tomllib") => "Use json",
+        G::HtmlParsing => match (has("html.parser"), has("xml.etree.ElementTree")) {
+            (true, true) => group.default_text(),
+            (true, false) => "Use html.parser, re and str methods, or a tool",
+            (false, true) => "Use xml.etree.ElementTree, re and str methods, or a tool",
+            (false, false) if has("re") => "Use re and str methods on the text, or a tool",
+            _ => "Use str methods on the text, or a tool",
+        },
+        G::XmlEmail if !has("re") => "Use str methods on the text, or a tool",
+        G::Asyncio if !has("asyncio") => "",
+        _ => group.default_text(),
+    }
+}
+
 /// Group `group`'s sentence for `module`, or empty when blanked.
-fn hint_text(vm: &mut Vm, group: HintGroup, module: &str) -> String {
+fn hint_text(vm: &Vm, group: HintGroup, module: &str) -> String {
     let text = vm
         .hint_override(group)
-        .unwrap_or_else(|| String::from(group.default_text()));
+        .unwrap_or_else(|| String::from(default_hint(vm, group)));
     let mut text = text.replace("{module}", module);
     if text.contains("{names}") {
         text = text.replace("{names}", &asyncio_names());
@@ -368,7 +416,12 @@ fn attr_hint_text(vm: &mut Vm, obj: Value, name: Value) -> Option<String> {
     hint
 }
 
-fn name_hint_text(vm: &mut Vm, name: Value, frame: Option<(Value, Value)>) -> Option<String> {
+fn name_hint_text(
+    vm: &mut Vm,
+    name: Value,
+    frame: Option<(Value, Value)>,
+    traceback: Option<Value>,
+) -> Option<String> {
     let mut hint = String::new();
     let mut s = None;
     if let Some((globals, locals)) = frame {
@@ -421,8 +474,7 @@ fn name_hint_text(vm: &mut Vm, name: Value, frame: Option<(Value, Value)>) -> Op
         }
     }
     let name = vm.str_ref(name);
-    let importable = BUNDLED.contains(&name) || vm.stdlib_modules().iter().any(|m| m.name == name);
-    if importable {
+    if importable(vm, name) {
         if s.is_some() {
             let _ = write!(hint, " Or did you forget to import '{name}'?");
         } else {
@@ -444,14 +496,71 @@ fn name_hint_text(vm: &mut Vm, name: Value, frame: Option<(Value, Value)>) -> Op
         let js = match name {
             "null" | "undefined" => Some("'None'"),
             "console" => Some("'print(...)'"),
-            "JSON" => Some("'import json'"),
+            "JSON" if importable(vm, "json") => Some("'import json'"),
             _ => None,
         };
         if let Some(use_it) = js {
             let _ = write!(hint, ". This is Python, not JavaScript; use {use_it}.");
         }
     }
+    if let Some(exc) = traceback
+        && dict_key(vm, exc, name).is_some()
+    {
+        if !hint.ends_with(['?', '.']) {
+            hint.push('.');
+        }
+        let _ = write!(hint, " If you meant a string dict key, quote it: '{name}'");
+    }
     (!hint.is_empty()).then_some(hint)
+}
+
+/// Only suggest quoting a bare key at the failing position. Walk tokens back
+/// to the enclosing delimiter, skipping strings, comments and nested values.
+/// Bound the extra lexer work on this report-only path.
+fn dict_key(vm: &Vm, exc: Value, name: &str) -> Option<()> {
+    let &(ci, pc) = vm.tb_entries(exc).first()?;
+    let pos = vm.code_obj(ci)?.code.position(pc)?.pos;
+    let src = &vm.source_of(ci)?.text;
+    if src.len() > 4096 || pos.line == 0 || pos.line != pos.end_line || !src.contains(':') {
+        return None;
+    }
+    let &(start, end) = mm_compile::source_line_ranges(src).get(pos.line as usize - 1)?;
+    let line = src.get(start..end)?;
+    let (col, _) = line.char_indices().nth(pos.col as usize)?;
+    let tail = line.get(col..)?.strip_prefix(name)?.trim_start();
+    if !tail.starts_with(':') || tail.starts_with(":=") {
+        return None;
+    }
+    let at = start + col;
+    let (tokens, _) = mm_parse::tokens(src);
+    let mut depth = 0;
+    let mut first = true;
+    // tokenize: COMMENT and NL are insignificant between a comma and key.
+    for (i, &(kind, a, b)) in tokens.iter().enumerate().rev() {
+        if a as usize >= at || matches!(kind, 65 | 66) {
+            continue;
+        }
+        let token = src.get(a as usize..b as usize)?;
+        if first && !matches!(token, "{" | ",") {
+            return None;
+        }
+        first = false;
+        match token {
+            ")" | "]" | "}" => depth += 1,
+            "(" | "[" | "{" if depth == 0 => {
+                // Replacement fields follow an f/t-string start, middle or
+                // previous field, not the start of a dict expression.
+                let field = tokens[..i].last().is_some_and(|&(k, s, e)| {
+                    matches!(k, 59 | 60 | 62 | 63) || src.get(s as usize..e as usize) == Some("}")
+                });
+                return (token == "{" && !field).then_some(());
+            }
+            "(" | "[" | "{" => depth -= 1,
+            "lambda" | "for" if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn hint_of(vm: &mut Vm, exc: Value, with_tb: bool) -> Value {
@@ -474,7 +583,7 @@ fn hint_of(vm: &mut Vm, exc: Value, with_tb: bool) -> Value {
     let text = match p[0].as_int() {
         Some(PENDING_NAME) => {
             let frame = (with_tb && data != Value::NONE).then_some((data, locals));
-            name_hint_text(vm, name, frame)
+            name_hint_text(vm, name, frame, with_tb.then_some(exc))
         }
         Some(PENDING_ATTR) if data.is_obj_kind(ty::MODULE as u8) => {
             module_attr_hint_text(vm, data, name)
@@ -953,7 +1062,7 @@ fn final_line(vm: &mut Vm, exc: Value, room: usize) -> (String, bool) {
         && let Some(notes) = vm.inst_get(exc, k)
     {
         'notes: for &w in vm.seq_words(notes) {
-            let n = Value::from_bits(w).unwrap_or(Value::UNDEFINED);
+            let n = vm.unbx(Value::from_bits(w).unwrap_or(Value::UNDEFINED));
             if !Vm::is_str(n) {
                 continue;
             }

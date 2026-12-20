@@ -1176,7 +1176,7 @@ pub fn build_id() -> &'static [u8; 32] {
         let mut out = mm_core::Sink::Buf(&mut ingredients);
         mm_core::put_u32(&mut out, u32::from(SNAPSHOT_FORMAT));
         mm_core::put_u64(&mut out, LAYOUT_HASH);
-        mm_core::put_u64(&mut out, mm_stdlib::FEATURES);
+        out.put(&mm_stdlib::FEATURES.to_le_bytes());
         // Restored sessions find bundled modules' code by index: their
         // code and the packing it unpacks with, hashed at build time, as
         // the prelude is, so a build that links no stdlib bytes has the
@@ -1894,21 +1894,21 @@ fn js_syntax_hint(line: &str) -> Option<&'static str> {
                 .or_else(|| rest.strip_prefix(b"let "))
                 .or_else(|| rest.strip_prefix(b"var "))
             {
-                let mut j = 0;
-                while j < after.len() && after[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                let start_id = j;
-                while j < after.len()
-                    && (after[j].is_ascii_alphanumeric() || after[j] == b'_' || after[j] == b'$')
-                {
-                    j += 1;
-                }
-                if j > start_id {
-                    while j < after.len() && after[j].is_ascii_whitespace() {
-                        j += 1;
+                let binding = after.trim_ascii_start();
+                let end = match binding.first() {
+                    Some(b'{' | b'[') => {
+                        let close = if binding[0] == b'{' { b'}' } else { b']' };
+                        binding.iter().position(|&c| c == close).map(|i| i + 1)
                     }
-                    if after.get(j) == Some(&b'=') && after.get(j + 1) != Some(&b'=') {
+                    _ => binding
+                        .iter()
+                        .position(|&c| !c.is_ascii_alphanumeric() && c != b'_' && c != b'$'),
+                };
+                if let Some(i) = end
+                    && i > 0
+                {
+                    let rest = binding[i..].trim_ascii_start();
+                    if rest.starts_with(b"=") && !rest.starts_with(b"==") {
                         return Some("assign variables without 'const'/'let'/'var'.");
                     }
                 }

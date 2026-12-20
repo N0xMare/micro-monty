@@ -1423,7 +1423,7 @@ fn run_slice(
     if !Vm::is_bytes(code_v) {
         return Err(vm.err(T::TypeError, "re: bad _exec arguments"));
     }
-    if !Vm::is_str(subj_v) && !Vm::is_bytes(subj_v) {
+    if !Vm::is_str(subj_v) && !Vm::is_bytes_like(subj_v) {
         return Err(vm.err(T::TypeError, "re: bad _exec subject"));
     }
     let saved_len = vm.bytes_like(saved).map_or(0, <[u8]>::len);
@@ -1462,12 +1462,6 @@ fn exec_slice(
     hint: (Option<i64>, Option<i64>),
 ) -> Result<Slice, Raised> {
     let text = Vm::is_str(subj_v);
-    if !Vm::is_bytes(code_v) {
-        return Err(vm.err(T::TypeError, "re: bad _exec arguments"));
-    }
-    if !text && !Vm::is_bytes(subj_v) {
-        return Err(vm.err(T::TypeError, "re: bad _exec subject"));
-    }
     let (mode, out_kind) = (mode_arg & 3, mode_arg >> 2);
     let code: Vec<u32> = vm
         .bytes_data(code_v)
@@ -1972,6 +1966,9 @@ fn piece(vm: &mut Vm, subj: Value, text: bool, a: usize, b: usize) -> Result<Val
         if a > b || b > vm.bytes_data(subj).len() {
             return vm.new_bytes(&[]);
         }
+        if Vm::is_bytearray(subj) {
+            return vm.build_kind(false, b - a, &[mm_engine::bytes::Part::Copy(subj, a, b)]);
+        }
         vm.bytes_slice(subj, a, b)
     }
 }
@@ -2085,7 +2082,7 @@ pub(crate) fn re_match(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let text = Vm::is_bytes(code).then(|| vm.bytes_data(code).get(12..16) == Some(&[1, 0, 0, 0]));
     let own = match text {
         Some(true) => Vm::is_str(subj),
-        Some(false) => Vm::is_bytes(subj),
+        Some(false) => Vm::is_bytes_like(subj),
         None => false,
     };
     let (Some(pos), Some(endpos), Some(mode @ 0..=2), true) = (pos, endpos, mode, own) else {

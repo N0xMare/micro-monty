@@ -380,9 +380,8 @@ pub(crate) enum Got {
 impl Vm {
     // --------------------------------------------------------- basics
 
-    /// Is `v` a user class?
-    #[inline]
     /// Is `v` a user-defined class (`ty::CLASS`)?
+    #[inline]
     #[doc(hidden)]
     pub fn is_class(v: Value) -> bool {
         v.is_obj_kind(ty::CLASS as u8)
@@ -2384,11 +2383,15 @@ impl Vm {
         }
         if let Some(d) = d
             && self.uflags(d) & f::DESCR != 0
-            && let Some(del) = self.user_method(d, Dn::Delete)
         {
-            let n = self.call_dunder(del, d, &[obj], Cont::Discard)?;
-            self.next_request(n)?;
-            return Ok(());
+            if let Some(del) = self.user_method(d, Dn::Delete) {
+                let n = self.call_dunder(del, d, &[obj], Cont::Discard)?;
+                self.next_request(n)?;
+                return Ok(());
+            }
+            if self.user_method(d, Dn::Set).is_some() {
+                return Err(self.err(T::AttributeError, "__delete__"));
+            }
         }
         if self.str_ref(name) == "__class__" {
             return self.assign_class(obj, Value::UNDEFINED);

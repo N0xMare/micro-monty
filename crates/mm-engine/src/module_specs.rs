@@ -111,7 +111,7 @@ const SYS_UNITS: &[&str] = &[
 ];
 const SYS_TEXT: &[(&str, &str)] = &[
     ("platform", "linux"),
-    ("version", "3.14.7 (micro-monty)"),
+    ("version", "3.14.11 (micro-monty)"),
     ("byteorder", "little"),
     ("float_repr_style", "short"),
     (

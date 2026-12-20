@@ -330,7 +330,6 @@ impl Build<'_> {
         }
     }
 
-    #[allow(clippy::too_many_lines, reason = "one arm per statement kind")]
     fn stmt(&mut self, s: &Stmt) -> R {
         let p = Some(s.pos);
         let no = Value::NONE;
@@ -840,7 +839,6 @@ impl Build<'_> {
 
     /// One node, with its chain operand (`expr`'s `link`) already built
     /// when `chained` is given.
-    #[allow(clippy::too_many_lines, reason = "one arm per expression kind")]
     fn one(&mut self, e: &Expr, ctx: Ctx, chained: Option<Value>) -> R {
         let p = Some(e.pos);
         let load = Ctx::Load;

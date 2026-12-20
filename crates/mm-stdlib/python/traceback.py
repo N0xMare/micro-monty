@@ -378,7 +378,10 @@ class TracebackException:
 
     @property
     def exc_type(self):
-        import warnings
+        try:
+            import warnings
+        except ImportError:
+            return self._exc_type
         warnings.warn('Deprecated in 3.13. Use exc_type_str instead.',
                       DeprecationWarning, stacklevel=2)
         return self._exc_type

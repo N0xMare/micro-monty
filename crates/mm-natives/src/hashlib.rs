@@ -816,13 +816,13 @@ pub(crate) fn h_new(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     new_state(vm, &st)
 }
 
-/// `_h_update(state, data)`: feeds `data` (bytes).
+/// `_h_update(state, data)`: feeds `data` (bytes or bytearray).
 pub(crate) fn h_update(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let sv = vm.arg_o(&a, 0);
     // A bad state fails before any work.
     load(vm, sv)?;
     let dv = vm.arg_o(&a, 1);
-    if !Vm::is_bytes(dv) {
+    if !Vm::is_bytes_like(dv) {
         return Err(vm.err(T::TypeError, "object supporting the buffer API required"));
     }
     let n = vm.bytes_data(dv).len();

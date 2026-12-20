@@ -92,11 +92,6 @@ pub fn fract(x: f64) -> f64 {
     if x.abs() >= 4_503_599_627_370_496.0 {
         return 0.0;
     }
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        reason = "|x| < 2^52"
-    )]
     let t = x as i64 as f64;
     x - t
 }
@@ -107,11 +102,6 @@ pub fn floor(x: f64) -> f64 {
     if !x.is_finite() || x.abs() >= 4_503_599_627_370_496.0 {
         return x;
     }
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        reason = "|x| < 2^52"
-    )]
     let t = x as i64 as f64;
     if t > x { t - 1.0 } else { t }
 }
@@ -149,7 +139,6 @@ pub fn sqrt(x: f64) -> f64 {
     e -= 60;
     let (root, rem) = isqrt(m);
     let r = (root << 1) | u128::from(rem != 0);
-    #[allow(clippy::cast_precision_loss, reason = "rounds to nearest, as intended")]
     let rf = r as f64;
     // root * 2^(e/2) = (r / 2) * 2^(e/2); |e/2 - 1| < 1022, so the scale is a
     // normal power of two and the product exact.
@@ -980,7 +969,6 @@ impl Vm {
                     let f = self.big_truediv(&Big::from_i64(x), &Big::from_i64(y))?;
                     return Ok(Value::float(f));
                 }
-                #[allow(clippy::cast_precision_loss, reason = "true division")]
                 Ok(Value::float(x as f64 / y as f64))
             }
             BinOp::FloorDiv | BinOp::Mod => {
@@ -1002,7 +990,6 @@ impl Vm {
                     if x == 0 {
                         return Err(self.err(T::ZeroDivisionError, "zero to a negative power"));
                     }
-                    #[allow(clippy::cast_precision_loss, reason = "float power")]
                     return Ok(Value::float(self.powf(x as f64, y as f64)));
                 }
                 let mut acc: i64 = 1;
@@ -1184,6 +1171,11 @@ impl Vm {
                 T::RecursionError,
                 "maximum recursion depth exceeded in comparison",
             ),
+            OrdErr::Types(x, y)
+                if x.is_obj_kind(ty::SLICE as u8) && y.is_obj_kind(ty::SLICE as u8) =>
+            {
+                self.need_py()
+            }
             OrdErr::Types(x, y) => {
                 let msg = format!(
                     "'{sym}' not supported between instances of '{}' and '{}'",
@@ -4344,7 +4336,6 @@ pub(crate) fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
         return Some(Ordering::Greater);
     }
     let fl = floor(f);
-    #[allow(clippy::cast_possible_truncation, reason = "in range")]
     let fi = fl as i64;
     match i.cmp(&fi) {
         Ordering::Equal => {

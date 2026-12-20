@@ -506,7 +506,6 @@ fn number(vm: &mut Vm, a: &CallArgs, func: &str) -> Result<Value, Raised> {
         _ => numeric_of(c),
     };
     match v {
-        #[allow(clippy::cast_possible_truncation, reason = "digits are 0..=9")]
         Some(x) if func != "numeric" => vm.new_int(x as i64),
         Some(x) => Ok(Value::float(x)),
         None => {
