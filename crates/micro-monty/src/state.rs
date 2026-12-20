@@ -1378,6 +1378,7 @@ impl Session {
     fn state_py_err(&mut self) -> StateError {
         let e = self.exception();
         self.vm.clear_exc();
+        let _ = self.vm.heap.take_refused();
         StateError::Py(e)
     }
 
@@ -1412,19 +1413,13 @@ impl Session {
         let neg = p[0] != 0;
         let mag = &p[5..];
         let len = mag.len().next_multiple_of(size_of::<u32>());
-        if len as u64 > self.vm.heap.available_bytes() {
-            return Err(self.vm.err(T::MemoryError, ""));
-        }
         if len <= 16 {
             return cold_vm::new_big(&mut self.vm, &sign_mag_to_big(neg, mag));
         }
         // Build large magnitudes directly in the charged heap. int_of_block
         // takes whole little-endian limbs and reuses a normalized block.
-        let block = self
-            .vm
-            .heap
-            .alloc_bytes_zeroed(len)
-            .map_err(|_| self.vm.err(T::MemoryError, ""))?;
+        let block = self.vm.heap.alloc_bytes_zeroed(len);
+        let block = self.vm.hx(block)?;
         let Ok(dst) = self.vm.heap.bytes_mut(block) else {
             return Err(self.vm.err(T::SystemError, "invalid integer block"));
         };

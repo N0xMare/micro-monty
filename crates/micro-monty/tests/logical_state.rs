@@ -471,6 +471,34 @@ fn busy_too_large_and_corrupt_inputs() {
 }
 
 #[test]
+fn bigint_import_reuses_committed_space_after_gc() {
+    const LIMIT: u64 = 8 << 20;
+    let (engine, mut source) = new_session(LIMIT);
+    run_ok(&engine, &mut source, "x = 2**64");
+    let state = source.export_state(StatePolicy::Strict, 1024).unwrap();
+
+    let mut target = Session::new(&engine).unwrap();
+    target.set_gc_stress(true);
+    run_ok(&engine, &mut target, "x = 2**65\nx = None\nlen([])");
+    assert!(target.gc_collections() > 0);
+    // Restore at exactly the retained charge, leaving only reusable arena space.
+    let image = target.snapshot().unwrap();
+    let restored = engine.restore(&image).unwrap();
+    let charged = LIMIT - micro_monty::test_hooks::code_state(&restored).1;
+    let tight = engine.with_limits(engine.limits().with_memory(charged));
+    let mut target = tight.restore(&image).unwrap();
+    assert_eq!(micro_monty::test_hooks::code_state(&target).1, 0);
+    target.import_state(&state.bytes).unwrap();
+    assert_eq!(
+        target
+            .export_state(StatePolicy::Strict, 1024)
+            .unwrap()
+            .bytes,
+        state.bytes
+    );
+}
+
+#[test]
 fn memory_limit_enforced_leaves_globals_unchanged() {
     let (e1, mut s1) = new_session(64 << 20);
     run_ok(&e1, &mut s1, "big = 'x' * (4 * 1024 * 1024)");

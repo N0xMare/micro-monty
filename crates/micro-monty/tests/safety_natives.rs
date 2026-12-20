@@ -128,6 +128,16 @@ fn large_seed_must_fit_alongside_the_key() {
 }
 
 #[test]
+fn urandom_rejects_sizes_beyond_the_object_limit() {
+    let (engine, mut s) = session(8 << 20);
+    let result = start(&engine, &mut s, "import os\nos.urandom(1 << 40)");
+    assert!(
+        matches!(&result, Progress::Error(e) if e.type_name == "MemoryError"),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn entropy_is_not_consumed_for_an_unaffordable_copy() {
     let (engine, mut s) = session(12 << 20);
     s.set_entropy(Some(Box::new(|buf| {

@@ -360,17 +360,19 @@ pub(crate) fn mm_tzif(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
 /// `_mm.urandom(n)`: `n` bytes from the host's entropy source.
 pub(crate) fn mm_urandom(vm: &mut Vm, a: CallArgs) -> Result<Value, Raised> {
     let n = vm.int_arg(vm.arg_o(&a, 0), "")?;
-    let Ok(n) = usize::try_from(n) else {
+    if n < 0 {
         return Err(vm.err(T::ValueError, "negative argument not allowed"));
-    };
-    // fill_entropy borrows the whole VM, so the arena destination and
-    // the host's buffer must both fit before we consume any entropy.
+    }
     if n as u64 > mm_core::MAX_OBJECT_BYTES {
         return Err(vm.err(T::MemoryError, ""));
     }
+    let n = n as usize;
+    // fill_entropy borrows the whole VM, so the arena destination and
+    // the host's buffer must both fit before we consume any entropy.
     let _scratch = vm.hx(vm.heap.reserve_scratch(n))?;
     let mut buf = Vec::new();
-    if !vm.heap.would_fit(n as u64 + 64) || buf.try_reserve_exact(n).is_err() {
+    let hint = (n as u64 + 64).min(mm_core::MAX_OBJECT_BYTES);
+    if !vm.heap.would_fit(hint) || buf.try_reserve_exact(n).is_err() {
         return Err(vm.err(T::MemoryError, ""));
     }
     buf.resize(n, 0);

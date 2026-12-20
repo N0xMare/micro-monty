@@ -1368,13 +1368,16 @@ fn reserve<X>(
     capacity: usize,
 ) -> Result<(), mm_core::Error> {
     if capacity > buf.capacity() {
+        let previous = charge.bytes();
         let bytes = (capacity - buf.capacity())
             .checked_mul(size_of::<X>())
-            .and_then(|extra| charge.bytes().checked_add(extra))
+            .and_then(|extra| previous.checked_add(extra))
             .ok_or(mm_core::Error::OutOfMemory)?;
         charge.resize(heap, bytes)?;
-        buf.try_reserve_exact(capacity - buf.len())
-            .map_err(|_| mm_core::Error::OutOfMemory)?;
+        if buf.try_reserve_exact(capacity - buf.len()).is_err() {
+            charge.resize(heap, previous)?;
+            return Err(mm_core::Error::OutOfMemory);
+        }
     }
     Ok(())
 }
@@ -1624,7 +1627,7 @@ fn exec_slice(
             .map(|(it, _)| if matches!(it, Item::Other) { 3 } else { 1 })
             .sum();
         let mut next_poll: u64 = 1 << 14;
-        let stop = loop {
+        let mut stop = loop {
             if !run.active {
                 if run.limit == 0 || run.search > end {
                     break Stop::Done;
@@ -1641,7 +1644,7 @@ fn exec_slice(
                         // End each window on a character boundary, so a
                         // multi-byte literal never straddles two windows.
                         let window = (budget.saturating_sub(steps).min(1 << 14) as usize) * 2;
-                        let mut until = (at + window).min(s.end);
+                        let mut until = at.saturating_add(window).min(s.end);
                         while s.text && until < s.end && s.b[until] & 0xc0 == 0x80 {
                             until += 1;
                         }
@@ -1763,9 +1766,10 @@ fn exec_slice(
         if out_kind == 2 && matches!(stop, Stop::Done) {
             let cap = segs.len() + 1;
             if reserve(&vm.heap, &mut outputs, &mut segs, cap).is_err() {
-                return Err(vm.err(T::MemoryError, ""));
+                stop = Stop::Memory;
+            } else {
+                segs.push((run.last_end, subj.len()));
             }
-            segs.push((run.last_end, subj.len()));
         }
         let saved_out = if matches!(stop, Stop::Sliced) {
             let mut words = Vec::new();
@@ -1777,28 +1781,31 @@ fn exec_slice(
             )
             .is_err()
             {
-                return Err(vm.err(T::MemoryError, ""));
+                stop = Stop::Memory;
+                None
+            } else {
+                run.save(&mut words);
+                Some(words)
             }
-            run.save(&mut words);
-            Some(words)
         } else {
             None
         };
         // Spans as char offsets.
         let mut out = Vec::new();
-        if out_kind == 0 || out_kind == 3 {
+        if matches!(stop, Stop::Done | Stop::Sliced) && (out_kind == 0 || out_kind == 3) {
             if reserve(&vm.heap, &mut outputs, &mut out, found.len()).is_err() {
-                return Err(vm.err(T::MemoryError, ""));
-            }
-            for row in found.chunks_exact(stride) {
-                let li = row[stride - 1];
-                out.push(if li == NONE { -1 } else { i64::from(li) });
-                for &b in &row[..stride - 1] {
-                    out.push(if b == NONE {
-                        -1
-                    } else {
-                        i64::try_from(chars.index(b as usize)).unwrap_or(-1)
-                    });
+                stop = Stop::Memory;
+            } else {
+                for row in found.chunks_exact(stride) {
+                    let li = row[stride - 1];
+                    out.push(if li == NONE { -1 } else { i64::from(li) });
+                    for &b in &row[..stride - 1] {
+                        out.push(if b == NONE {
+                            -1
+                        } else {
+                            i64::try_from(chars.index(b as usize)).unwrap_or(-1)
+                        });
+                    }
                 }
             }
         }
@@ -1806,7 +1813,9 @@ fn exec_slice(
     };
     vm.burn(steps / STEPS_PER_FUEL);
     // The arena result has its own charge (alloc_tuple / build_match).
-    vm.burn_bytes(found.len() * 4 + out.len() * 8);
+    if matches!(stop, Stop::Done | Stop::Sliced) {
+        vm.burn_bytes(found.len() * 4 + out.len() * 8);
+    }
     if matches!(stop, Stop::Sliced) && vm.park_requested() {
         vm.force_check();
     }
