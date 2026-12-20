@@ -68,6 +68,7 @@ pub enum StatePolicy {
 
 /// The result of [`Session::export_state`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StateExport {
     /// Binary `MMSTATE\0\x01` payload with trailing `xxh64` checksum.
     pub bytes: Vec<u8>,

@@ -686,10 +686,10 @@ fn canonical_value_tags_and_required_exports_match_v6() {
     );
 
     // State export and error codecs.
-    let exp = StateExport {
-        bytes: b"MMSTATE\0\x01payload".to_vec(),
-        skipped: vec![("fn_a".into(), "unsupported type 'function'".into())],
-    };
+    let exp = StateExport::new(
+        b"MMSTATE\0\x01payload".to_vec(),
+        vec![("fn_a".into(), "unsupported type 'function'".into())],
+    );
     let mut out = Vec::new();
     put_state_export(&mut out, &exp);
     assert_eq!(get_state_export(&mut Reader::new(&out)).unwrap(), exp);
