@@ -2,7 +2,7 @@
 //! against the default guest (bench/evidence/host-bundle/README.md at
 //! da1c21b5).
 //!
-//! cargo run --release --example bundle_mem -- GUEST.wasm [SESSIONS]
+//! `cargo run --release --example bundle_mem -- GUEST.wasm [SESSIONS]`
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -38,14 +38,14 @@ fn main() {
     let guest = PathBuf::from(args.next().unwrap());
     let n: usize = args.next().map_or(100, |a| a.parse().unwrap());
     let rt = Runtime::new(&guest, RuntimeConfig::default()).unwrap();
-    let o = SessionOptions::default();
+    let options = SessionOptions::default();
     println!("load {:.1} ms", rt.load_time.as_secs_f64() * 1e3);
 
     // Warm the process (allocator, code pages) with one session.
-    run(&mut rt.session(&o).unwrap(), "import json, re, collections");
+    run(&mut rt.session(&options).unwrap(), "import json, re, collections");
 
     let before = rss();
-    let mut idle: Vec<_> = (0..n).map(|_| rt.session(&o).unwrap()).collect();
+    let mut idle: Vec<_> = (0..n).map(|_| rt.session(&options).unwrap()).collect();
     let after_idle = rss();
     let lin_idle = idle[0].memory_bytes();
     for s in &mut idle {
@@ -82,7 +82,7 @@ fn main() {
     let mut first = Vec::new();
     for _ in 0..reps {
         let t = Instant::now();
-        let mut s = rt.session(&o).unwrap();
+        let mut s = rt.session(&options).unwrap();
         new.push(t.elapsed().as_secs_f64() * 1e6);
         let t = Instant::now();
         run(&mut s, "x = 1");
@@ -93,15 +93,15 @@ fn main() {
         median(new),
         median(first)
     );
-    for m in ["json", "re", "collections", "datetime"] {
-        let mut v = Vec::new();
+    for module in ["json", "re", "collections", "datetime"] {
+        let mut timings = Vec::new();
         for _ in 0..reps {
-            let mut s = rt.session(&o).unwrap();
+            let mut s = rt.session(&options).unwrap();
             run(&mut s, "x = 1");
             let t = Instant::now();
-            run(&mut s, &format!("import {m}"));
-            v.push(t.elapsed().as_secs_f64() * 1e6);
+            run(&mut s, &format!("import {module}"));
+            timings.push(t.elapsed().as_secs_f64() * 1e6);
         }
-        println!("first import {m}: {:.0} us", median(v));
+        println!("first import {module}: {:.0} us", median(timings));
     }
 }

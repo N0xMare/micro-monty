@@ -1855,6 +1855,7 @@ pub fn state_policy_code(p: StatePolicy) -> u32 {
     match p {
         StatePolicy::Skip => state_policy::SKIP,
         StatePolicy::Strict => state_policy::STRICT,
+        _ => u32::from(RESERVED),
     }
 }
 
@@ -1896,7 +1897,7 @@ pub fn get_state_export(r: &mut Reader<'_>) -> Result<StateExport, Bad> {
         let reason = r.string()?;
         skipped.push((name, reason));
     }
-    Ok(StateExport { bytes, skipped })
+    Ok(StateExport::new(bytes, skipped))
 }
 
 /// Appends a [`StateError`]: 0 busy, 1 unsupported `(name, reason)`, 2 too
@@ -1922,6 +1923,7 @@ pub fn put_state_error(out: &mut Vec<u8>, e: &StateError) {
             put_u8(out, 5);
             put_exception(out, exc);
         }
+        _ => put_u8(out, RESERVED),
     }
 }
 

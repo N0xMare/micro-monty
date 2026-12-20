@@ -56,6 +56,7 @@ const E_FUEL: u8 = 7;
 /// How [`Session::export_state`] handles a global whose value graph contains
 /// an unsupported object (a function, class, module, generator, user object, …).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatePolicy {
     /// Skip globals that cannot be exported and record `(name, reason)` in
     /// [`StateExport::skipped`].
@@ -74,8 +75,17 @@ pub struct StateExport {
     pub skipped: Vec<(String, String)>,
 }
 
+impl StateExport {
+    /// A state export, for hosts that decode one (a wasm host).
+    #[must_use]
+    pub fn new(bytes: Vec<u8>, skipped: Vec<(String, String)>) -> Self {
+        Self { bytes, skipped }
+    }
+}
+
 /// Why [`Session::export_state`] or [`Session::import_state`] failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StateError {
     /// The session is stopped mid-cell (`phase() != Phase::Idle`).
     Busy,

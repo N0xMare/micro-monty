@@ -72,9 +72,12 @@ impl Vm {
     /// Allocate both the block and wrapper before making an irreversible host read.
     #[doc(hidden)]
     pub fn entropy_bytes(&mut self, len: usize) -> Result<Option<Value>, Raised> {
+        self.bump_outside_reads();
+        if self.host.entropy.is_none() {
+            return Ok(None);
+        }
         let block = self.job_block(len)?;
         let value = self.job_wrap(&Job::new(0, Value::NONE, 0, 0, R_BYTES), block, 0)?;
-        self.bump_outside_reads();
         let Some(fill) = &mut self.host.entropy else {
             return Ok(None);
         };
@@ -82,7 +85,6 @@ impl Vm {
             return Err(self.bad_step());
         };
         fill(dest);
-        self.burn(len as u64 / 64);
         Ok(Some(value))
     }
 

@@ -164,6 +164,19 @@ fn urandom_rejects_sizes_beyond_the_object_limit() {
 
 #[cfg(feature = "mod-os")]
 #[test]
+fn missing_entropy_is_reported_before_destination_allocation() {
+    let (engine, mut s) = session(1 << 20);
+    s.set_entropy(None);
+    let result = start(&engine, &mut s, "import os\nos.urandom(1 << 20)");
+    assert!(
+        matches!(&result, Progress::Error(e) if e.type_name == "RuntimeError"
+            && e.message.starts_with("this sandbox has no source of randomness")),
+        "{result:?}"
+    );
+}
+
+#[cfg(feature = "mod-os")]
+#[test]
 fn entropy_is_only_consumed_after_destination_allocation() {
     let (engine, mut s) = session(12 << 20);
     let calls = std::sync::Arc::new(AtomicUsize::new(0));
