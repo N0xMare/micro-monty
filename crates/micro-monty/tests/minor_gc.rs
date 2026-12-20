@@ -486,3 +486,56 @@ fn cell_boundary_collects_young_garbage_without_unsealing_setup() {
         Ok(Progress::Complete(_))
     ));
 }
+
+#[test]
+fn shape_only_reclamation_invalidates_inline_caches() {
+    let engine = Engine::new(EngineConfig::default());
+    let mut s = Session::new(&engine).expect("session");
+    // Pad retained source past the between-cell reclamation threshold. Live
+    // functions keep the entire module, but only `shadow` keeps its shape:
+    // [method] takes the old id of [x] after compaction.
+    let mut setup = String::from("#");
+    setup.push_str(&"a".repeat(128 * 1024));
+    setup.push_str(
+        r"
+class Box:
+    x = 0
+    def method(self):
+        return 1
+
+def write(obj, value):
+    obj.x = value
+
+def read(obj):
+    return obj.x
+
+def call(obj):
+    return obj.method()
+
+tmp = Box()
+write(tmp, 42)
+assert read(tmp) == 42
+assert call(tmp) == 1
+del tmp
+shadow = Box()
+shadow.method = lambda: 2
+",
+    );
+    run_ok(&mut s, &engine, &setup);
+    let before = s.gc_collections();
+    run_ok(
+        &mut s,
+        &engine,
+        r"
+value = read(shadow)
+result = call(shadow)
+fresh = Box()
+write(fresh, 99)
+assert value == 0
+assert result == 2
+assert fresh.x == 99
+assert call(fresh) == 1
+",
+    );
+    assert!(s.gc_collections() > before);
+}

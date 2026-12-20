@@ -4754,15 +4754,20 @@ impl Vm {
                     }
                     op::FORMAT => {
                         let conv = u8::try_from(wa!()).unwrap_or(u8::MAX);
-                        // `op_result!` evaluates the prelude arguments only on a miss.
+                        // Only the prelude needs a spec. Interning on a real error
+                        // could replace the pending exception with MemoryError.
                         op_result!(
                             self.format_op(acc, conv),
                             2,
                             Cont::None,
-                            (
-                                "_op_fmt",
-                                &[acc, smi(conv as usize), tri!(self.intern_hot(""))]
-                            )
+                            if self.exec.slow {
+                                (
+                                    "_op_fmt",
+                                    &[acc, smi(conv as usize), tri!(self.intern_hot(""))],
+                                )
+                            } else {
+                                ("_op_fmt", &[])
+                            }
                         );
                     }
                     op::FORMAT_SPEC => {

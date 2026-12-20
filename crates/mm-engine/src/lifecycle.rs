@@ -782,6 +782,9 @@ impl Vm {
     /// Instances have been remapped. Compact their shape table in place.
     #[cfg_attr(mm_shipped, optimize(size))]
     fn compact_shapes(&mut self) {
+        // Cached guards and transition targets use old shape ids even when
+        // all code survives and reclamation skips rebuilding the IC table.
+        self.code.ics.fill(Ic::Empty);
         // Rewrite transitions before retaining shapes, while old indices
         // still address the complete mapping.
         for i in 0..self.code.shapes.len() {
