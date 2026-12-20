@@ -323,20 +323,17 @@ impl Vm {
         if !exc.is_obj_kind(ty::EXC as u8) {
             return;
         }
-        let mut tb = self.slot_hot(r, exc_slot::TRACEBACK);
-        if !tb.is_obj_kind(ty::LIST as u8) {
-            match self.new_list(&[]) {
-                Ok(l) => {
-                    tb = l;
-                    self.set_slot_hot(r, exc_slot::TRACEBACK, l);
-                }
-                Err(Raised) => return self.drop_tb_refusal(),
-            }
-        }
         let entry = (i64::from(ci) << 28) | i64::from(pc & 0x0FFF_FFFF);
         if let Some(v) = Value::int(entry) {
             let saved = self.exec.exc;
-            if self.list_push(tb, v).is_err() {
+            let tb = self.slot_hot(r, exc_slot::TRACEBACK);
+            let result = if tb.is_obj_kind(ty::LIST as u8) {
+                self.list_push(tb, v)
+            } else {
+                self.new_list(&[v])
+                    .map(|l| self.set_slot_hot(r, exc_slot::TRACEBACK, l))
+            };
+            if result.is_err() {
                 self.drop_tb_refusal();
             }
             self.exec.exc = saved;

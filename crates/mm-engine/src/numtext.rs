@@ -77,10 +77,7 @@ pub(crate) trait TextFeed {
 
 /// Reads the chars of `text` from `*at` into `sc` for at most `budget`
 /// (see [`TEXT_STEP`]), stopping early once it is done.
-#[cfg_attr(
-    all(mm_shipped, any(target_arch = "wasm32", mm_size_wasm)),
-    optimize(size)
-)]
+#[cfg_attr(mm_shipped, optimize(size))]
 pub(crate) fn scan_text<S: TextFeed>(
     sc: &mut S,
     text: &[u8],

@@ -24,6 +24,57 @@ use mm_compile::bytecode::DEFERRED;
 use mm_compile::bytecode::{Code, instr_len, op, operand};
 use mm_core::Value;
 
+/// The two sources of parameter names. Only a binding error needs the
+/// callable's display name or a contiguous list of candidates.
+pub(crate) enum BindNames<'a> {
+    Python(Value, &'a [Arc<str>]),
+    Host(&'a str, &'a [String]),
+}
+
+impl<'a, S: AsRef<str> + ?Sized> From<(&'a S, &'a [String])> for BindNames<'a> {
+    fn from((name, names): (&'a S, &'a [String])) -> Self {
+        Self::Host(name.as_ref(), names)
+    }
+}
+
+impl<'a> From<(Value, &'a [Arc<str>])> for BindNames<'a> {
+    fn from((func, names): (Value, &'a [Arc<str>])) -> Self {
+        Self::Python(func, names)
+    }
+}
+
+impl BindNames<'_> {
+    fn name<'a>(&'a self, vm: &'a Vm) -> &'a str {
+        match self {
+            Self::Python(func, _) => vm.func_qualname(*func),
+            Self::Host(name, _) => name,
+        }
+    }
+
+    fn param(&self, i: usize) -> &str {
+        match self {
+            Self::Python(_, names) => &names[i],
+            Self::Host(_, names) => &names[i],
+        }
+    }
+}
+
+/// Copy a call window before the callee can reuse it, including any receiver.
+fn positional(prefix: &[Value], args: &[Value]) -> Args {
+    let n = prefix.len() + args.len();
+    if n <= 4 {
+        let mut small = [Value::NONE; 4];
+        small[..prefix.len()].copy_from_slice(prefix);
+        small[prefix.len()..n].copy_from_slice(args);
+        Args::Inline(n as u8, small)
+    } else {
+        let mut all = Vec::with_capacity(n);
+        all.extend_from_slice(prefix);
+        all.extend_from_slice(args);
+        Args::Heap(all)
+    }
+}
+
 /// Why the dispatch loop returned.
 enum Flow {
     /// The task's bottom frame returned.
@@ -926,7 +977,7 @@ impl Vm {
         for v in &mut self.exec.stack[..nregs] {
             *v = Value::UNDEFINED;
         }
-        self.bind_args(func, &code, args, &[], 0, None)?;
+        self.bind_function(func, &code, args, &[], 0, None)?;
         Ok(State {
             pc: 0,
             base: 0,
@@ -1243,6 +1294,7 @@ impl Vm {
         let shared_chars = &mut self.render.shared_chars;
         let mut weak = |t: &mut mm_core::Tracer<'_>| {
             Vm::sweep_fresh(fresh, t);
+            Ic::sweep(&mut self.code.ics, t);
             let prev_clean = (*gens_dirty_from).min(gens.len());
             let mut w = 0usize;
             for r in 0..gens.len() {
@@ -1300,7 +1352,6 @@ impl Vm {
             });
             task.stack[top..].fill(Value::UNDEFINED);
         }
-        self.code.ics.fill(Ic::Empty);
     }
 
     /// Forces a collection now (tests and the facade's explicit GC).
@@ -1408,9 +1459,9 @@ impl Vm {
         {
             return Err(self.err(T::RecursionError, "maximum recursion depth exceeded"));
         }
-        let Some(code) = self.code.codes.get(cidx as usize).cloned() else {
+        if cidx as usize >= self.code.codes.len() {
             return Err(self.err(T::SystemError, "bad code index"));
-        };
+        }
         // The callee's header may overlay the caller's call window.
         if new_base < st.base + HDR
             || new_base > st.base + self.code.codes[st.ci as usize].code.nregs as usize + HDR
@@ -1450,9 +1501,10 @@ impl Vm {
         self.exec.stack[new_base - 2] = st.func;
         self.exec.stack[new_base - 1] = lk;
         self.exec.depth += 1;
-        if !code.code.freevars.is_empty() {
+        let freevars = &self.code.codes[cidx as usize].code.freevars;
+        if !freevars.is_empty() {
             let closure = self.vslot_hot(func, fn_slot::CLOSURE);
-            for (k, &r) in code.code.freevars.iter().enumerate() {
+            for (k, &r) in freevars.iter().enumerate() {
                 let cell = self.vslot_hot(closure, u32::try_from(k).unwrap_or(0));
                 self.exec.stack[new_base + r as usize] = cell;
             }
@@ -1534,6 +1586,26 @@ impl Vm {
         let result = self.exec.specials.try_reserve_exact(extra);
         self.reserve_execution(0)?;
         result.map_err(|_| self.err(T::MemoryError, "frame allocation failed"))
+    }
+
+    fn call_keywords<'a>(
+        &self,
+        start: usize,
+        names: Value,
+        n: usize,
+        small: &'a mut [(Value, Value); 4],
+        large: &'a mut Vec<(Value, Value)>,
+    ) -> &'a [(Value, Value)] {
+        let pair = |i: usize| (self.vslot(names, i as u32), self.exec.stack[start + i]);
+        if n <= small.len() {
+            for (i, slot) in small[..n].iter_mut().enumerate() {
+                *slot = pair(i);
+            }
+            &small[..n]
+        } else {
+            large.extend((0..n).map(pair));
+            large
+        }
     }
 
     /// Calls `callee` with `npos` positional values from stack index `args`
@@ -1630,18 +1702,11 @@ impl Vm {
                 }
             } else {
                 let code = self.code.codes[cidx as usize].clone();
-                let pos: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
-                let kws: Vec<(Value, Value)> = if nkw == 0 {
-                    Vec::new()
-                } else {
-                    let names = self.tuple_items(kwnames);
-                    names
-                        .into_iter()
-                        .enumerate()
-                        .map(|(k, n)| (n, self.exec.stack[args + npos + k]))
-                        .collect()
-                };
-                self.bind_args(callee, &code, &pos, &kws, top, None)?;
+                let pos = Args::of(&self.exec.stack[args..args + npos]);
+                let mut small = [(Value::NONE, Value::NONE); 4];
+                let mut large = Vec::new();
+                let kws = self.call_keywords(args + npos, kwnames, nkw, &mut small, &mut large);
+                self.bind_function(callee, &code, &pos, kws, top, None)?;
             }
             for v in &mut self.exec.stack[top + total.min(nregs)..top + nregs] {
                 *v = Value::UNDEFINED;
@@ -1658,53 +1723,36 @@ impl Vm {
         if let Some(kind) = callee.obj_kind().map(u16::from)
             && matches!(kind, ty::METHOD | ty::CLASS | ty::INST | ty::STATICMETHOD)
         {
-            let pos: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
-            let kws: Vec<(Value, Value)> = if nkw == 0 {
-                Vec::new()
-            } else {
-                self.tuple_items(kwnames)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(k, n)| (n, self.exec.stack[args + npos + k]))
-                    .collect()
-            };
-            return match kind {
-                ty::METHOD => {
-                    let mut all = Vec::with_capacity(pos.len() + 1);
-                    all.push(self.vslot_hot(callee, 0));
-                    all.extend(pos);
-                    let f = self.vslot_hot(callee, 1);
-                    self.call_vec(st, f, &all, &kws, call_pc, ret_pc, cont)
-                }
-                ty::STATICMETHOD => {
-                    let f = self.vslot_hot(callee, 0);
-                    self.call_vec(st, f, &pos, &kws, call_pc, ret_pc, cont)
-                }
-                ty::CLASS => self.call_class(st, callee, &pos, &kws, call_pc, ret_pc, cont),
+            let mut small = [(Value::NONE, Value::NONE); 4];
+            let mut large = Vec::new();
+            let kws = self.call_keywords(args + npos, kwnames, nkw, &mut small, &mut large);
+            let (f, prefix): (Value, &[Value]) = match kind {
+                ty::METHOD => (self.vslot_hot(callee, 1), &[self.vslot_hot(callee, 0)]),
+                ty::STATICMETHOD => (self.vslot_hot(callee, 0), &[]),
+                ty::CLASS => (callee, &[]),
                 _ => {
                     let Some(m) = self.dunder(callee, Dn::Call) else {
                         let msg = format!("'{}' object is not callable", self.type_name(callee));
                         return Err(self.err(T::TypeError, &msg));
                     };
-                    let (f, all) = if m.is_obj_kind(ty::FUNC as u8) {
-                        let mut all = Vec::with_capacity(pos.len() + 1);
-                        all.push(callee);
-                        all.extend(pos);
-                        (m, all)
+                    if m.is_obj_kind(ty::FUNC as u8) {
+                        (m, &[callee])
                     } else if m.is_obj_kind(ty::INST as u8)
                         && self.user_method(m, Dn::Get).is_some()
                     {
                         // As `Vm::call_dunder`: a descriptor in Python.
-                        let mut all = Vec::with_capacity(pos.len() + 2);
-                        all.extend_from_slice(&[m, callee]);
-                        all.extend(pos);
-                        (self.prelude_fn("_descr_call")?, all)
+                        (self.prelude_fn("_descr_call")?, &[m, callee])
                     } else {
                         let c = self.class_of(callee);
-                        (self.bind_attr(m, callee, c)?, pos)
-                    };
-                    self.call_vec(st, f, &all, &kws, call_pc, ret_pc, cont)
+                        (self.bind_attr(m, callee, c)?, &[])
+                    }
                 }
+            };
+            let pos = positional(prefix, &self.exec.stack[args..args + npos]);
+            return if kind == ty::CLASS {
+                self.call_class(st, f, &pos, kws, call_pc, ret_pc, cont)
+            } else {
+                self.call_vec(st, f, &pos, kws, call_pc, ret_pc, cont)
             };
         }
         if callee.is_obj_kind(ty::HOSTFN as u8) {
@@ -1737,10 +1785,10 @@ impl Vm {
                 if nkw > 0 {
                     return self.exc_with_kwargs(t, args, npos, kwnames).map(Some);
                 }
-                let items: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
+                let items = Args::of(&self.exec.stack[args..args + npos]);
                 // `OSError(errno, strerror, ...)` makes the subclass that
                 // stands for `errno`, as CPython's `OSError.__new__`.
-                let t = match (t, items.as_slice()) {
+                let t = match (t, &*items) {
                     (T::OSError, [no, _, ..]) if npos <= 5 => os_error_class(*no),
                     _ => t,
                 };
@@ -1839,8 +1887,18 @@ impl Vm {
         let kwnames = if kws.is_empty() {
             Value::NONE
         } else {
-            let names: Vec<Value> = kws.iter().map(|(k, _)| *k).collect();
-            self.alloc_tuple_hot(&names)?
+            let mut small = [Value::NONE; 4];
+            let mut large;
+            let names = if kws.len() <= small.len() {
+                &mut small[..kws.len()]
+            } else {
+                large = alloc::vec![Value::NONE; kws.len()];
+                &mut large[..]
+            };
+            for (slot, &(name, _)) in names.iter_mut().zip(kws) {
+                *slot = name;
+            }
+            self.alloc_tuple_hot(names)?
         };
         self.call_value_at(
             st,
@@ -2701,8 +2759,8 @@ impl Vm {
         v.as_obj().map_or(0, |r| self.raw_hot(r, i))
     }
 
-    fn func_qualname(&self, func: Value) -> String {
-        String::from(self.str_ref(self.vslot(func, fn_slot::QUALNAME)))
+    fn func_qualname(&self, func: Value) -> &str {
+        self.str_ref(self.vslot(func, fn_slot::QUALNAME))
     }
 
     /// CPython's `positional_only_passed_as_keyword`, raised at the first
@@ -2712,13 +2770,13 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn posonly_as_keyword(
-        &mut self,
+        &self,
         name: &str,
-        posonly: &[String],
+        posonly: &[&str],
         kws: &[(Value, Value)],
     ) -> Option<String> {
         let mut list = String::new();
-        for n in posonly {
+        for &n in posonly {
             if kws.iter().any(|&(k, _)| self.str_ref(k) == n) {
                 if !list.is_empty() {
                     list.push_str(", ");
@@ -2738,44 +2796,36 @@ impl Vm {
     /// keywords, defaults, `*args`, `**kwargs`, keyword-only (CPython's
     /// rules and messages). Writes the parameters from `base`. `rest`, when
     /// given, is `*args` already built from the arguments past `pos`.
-    fn bind_args(
+    fn bind_function(
         &mut self,
         func: Value,
-        code: &Arc<CodeObj>,
+        code: &CodeObj,
         pos: &[Value],
         kws: &[(Value, Value)],
         base: usize,
         rest: Option<Value>,
     ) -> Result<(), Raised> {
-        let p = code.code.params.clone();
-        let names: Vec<String> = code
-            .code
-            .varnames
-            .iter()
-            .take((p.argcount + p.kwonly) as usize)
-            .map(|s| String::from(&**s))
-            .collect();
-        let name = self.func_qualname(func);
-        let defaults = self.vslot_hot(func, fn_slot::DEFAULTS);
-        let kwdefaults = self.vslot_hot(func, fn_slot::KWDEFAULTS);
+        let defaults = self.vslot(func, fn_slot::DEFAULTS);
+        let kwdefaults = self.vslot(func, fn_slot::KWDEFAULTS);
         self.bind_params(
-            &name, &names, &p, defaults, kwdefaults, pos, kws, base, rest,
+            func,
+            &code.code.varnames,
+            &code.code.params,
+            defaults,
+            kwdefaults,
+            pos,
+            kws,
+            base,
+            rest,
         )
     }
 
-    /// [`Vm::bind_args`] for parameters `names` (`p`) of a callable shown
-    /// as `name`, with `defaults` (a tuple, else none) and `kwdefaults` (a
-    /// dict, else none): the one binder of Python functions and typed host
-    /// functions ([`Vm::host_bind`]).
-    #[allow(
-        clippy::too_many_lines,
-        clippy::too_many_arguments,
-        reason = "CPython's binding algorithm in one place"
-    )]
-    pub(crate) fn bind_params(
+    /// Populate the positional and variadic slots before binding keywords.
+    #[allow(clippy::too_many_arguments, reason = "signature and call window")]
+    pub(crate) fn bind_params<'a, N, S>(
         &mut self,
-        name: &str,
-        names: &[String],
+        name: N,
+        names: &'a [S],
         p: &mm_compile::bytecode::ParamSpec,
         defaults: Value,
         kwdefaults: Value,
@@ -2783,33 +2833,54 @@ impl Vm {
         kws: &[(Value, Value)],
         base: usize,
         rest: Option<Value>,
-    ) -> Result<(), Raised> {
-        let p = p.clone();
+    ) -> Result<(), Raised>
+    where
+        (N, &'a [S]): Into<BindNames<'a>>,
+    {
         let argc = p.argcount as usize;
-        let nkwonly = p.kwonly as usize;
-        let total = p.total() as usize;
-        for v in &mut self.exec.stack[base..base + total] {
-            *v = Value::UNDEFINED;
-        }
-        // Positional.
+        self.exec.stack[base..base + p.total() as usize].fill(Value::UNDEFINED);
         let n = pos.len().min(argc);
         self.exec.stack[base..base + n].copy_from_slice(&pos[..n]);
+        if p.varargs {
+            self.exec.stack[base + argc + p.kwonly as usize] = match rest {
+                Some(t) => t,
+                None => self.alloc_tuple_hot(&pos[n..])?,
+            };
+        }
+        self.bind_args(
+            &(name, names).into(),
+            p,
+            defaults,
+            kwdefaults,
+            pos.len(),
+            kws,
+            base,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "CPython's binding algorithm in one place"
+    )]
+    fn bind_args(
+        &mut self,
+        names: &BindNames<'_>,
+        p: &mm_compile::bytecode::ParamSpec,
+        defaults: Value,
+        kwdefaults: Value,
+        npos: usize,
+        kws: &[(Value, Value)],
+        base: usize,
+    ) -> Result<(), Raised> {
+        let argc = p.argcount as usize;
+        let nkwonly = p.kwonly as usize;
         let vararg_slot = argc + nkwonly;
         let kwarg_slot = vararg_slot + usize::from(p.varargs);
         let mut overflow: Option<String> = None;
         // A `TypeError`'s message breaks out; `?` returns a `MemoryError`.
         let msg = 'fail: {
-            if p.varargs {
-                let extra = if pos.len() > argc {
-                    &pos[argc..]
-                } else {
-                    &[][..]
-                };
-                self.exec.stack[base + vararg_slot] = match rest {
-                    Some(t) => t,
-                    None => self.alloc_tuple_hot(extra)?,
-                };
-            } else if pos.len() > argc {
+            if !p.varargs && npos > argc {
                 let ndef = if defaults.is_obj_kind(ty::TUPLE as u8) {
                     self.tuple_len(defaults)
                 } else {
@@ -2819,7 +2890,7 @@ impl Vm {
                     .iter()
                     .filter(|(k, _)| {
                         let k = self.str_ref_hot(*k);
-                        names[argc..].iter().any(|n| n == k)
+                        (argc..vararg_slot).any(|i| names.param(i) == k)
                     })
                     .count();
                 let plural = |n: usize| if n == 1 { "" } else { "s" };
@@ -2834,18 +2905,15 @@ impl Vm {
                 let given = if kw_given > 0 {
                     format!(
                         "{} positional argument{} (and {kw_given} keyword-only argument{}) were given",
-                        pos.len(),
-                        plural(pos.len()),
+                        npos,
+                        plural(npos),
                         plural(kw_given)
                     )
                 } else {
-                    format!(
-                        "{} {} given",
-                        pos.len(),
-                        if pos.len() == 1 { "was" } else { "were" }
-                    )
+                    format!("{} {} given", npos, if npos == 1 { "was" } else { "were" })
                 };
                 // Reported after the keywords, as CPython does.
+                let name = names.name(self);
                 overflow = Some(format!("{name}() takes {takes} but {given}"));
             }
             let kwdict = if p.varkw {
@@ -2857,11 +2925,12 @@ impl Vm {
             };
             // Keywords.
             for &(k, v) in kws {
-                let key = String::from(self.str_ref_hot(k));
-                let found = names.iter().position(|n| *n == key);
+                let key = self.str_ref_hot(k);
+                let found = (0..vararg_slot).find(|&i| names.param(i) == key);
                 match found {
                     Some(i) if i >= p.posonly as usize => {
                         if self.exec.stack[base + i] != Value::UNDEFINED {
+                            let name = names.name(self);
                             break 'fail format!(
                                 "{name}() got multiple values for argument '{key}'"
                             );
@@ -2871,19 +2940,22 @@ impl Vm {
                     _ => {
                         if let Some(d) = kwdict {
                             if self.dict_get(d, k)?.is_some() {
+                                let name = names.name(self);
+                                let key = self.str_ref_hot(k);
                                 break 'fail format!(
                                     "{name}() got multiple values for keyword argument '{key}'"
                                 );
                             }
                             self.dict_set(d, k, v)?;
                         } else {
+                            let name = names.name(self);
+                            let cands: Vec<_> = (0..vararg_slot).map(|i| names.param(i)).collect();
                             if let Some(m) =
-                                self.posonly_as_keyword(name, &names[..p.posonly as usize], kws)
+                                self.posonly_as_keyword(name, &cands[..p.posonly as usize], kws)
                             {
                                 break 'fail m;
                             }
-                            let cands: Vec<&str> = names.iter().map(String::as_str).collect();
-                            break 'fail unexpected_keyword(name, &cands, &key);
+                            break 'fail unexpected_keyword(name, &cands, key);
                         }
                     }
                 }
@@ -2901,23 +2973,24 @@ impl Vm {
             // the last `argc` are read, without copying the rest.
             let skip = nd.saturating_sub(argc);
             let first_default = argc - (nd - skip);
-            let mut missing: Vec<String> = Vec::new();
+            let mut missing = Vec::new();
             for i in 0..argc {
                 if self.exec.stack[base + i] == Value::UNDEFINED {
                     if i >= first_default {
                         let k = skip + i - first_default;
                         self.exec.stack[base + i] = self.vslot_hot(defaults, k as u32);
                     } else {
-                        missing.push(names[i].clone());
+                        missing.push(names.param(i));
                     }
                 }
             }
             if !missing.is_empty() {
-                break 'fail Self::missing(name, &missing, "positional");
+                break 'fail Self::missing(names.name(self), &missing, "positional");
             }
             // Keyword-only defaults.
-            for (i, pname) in names.iter().enumerate().take(argc + nkwonly).skip(argc) {
+            for i in argc..vararg_slot {
                 if self.exec.stack[base + i] == Value::UNDEFINED {
+                    let pname = names.param(i);
                     let mut filled = false;
                     if kwdefaults.is_obj_kind(ty::DICT as u8) {
                         let k = self.intern_hot(pname)?;
@@ -2927,18 +3000,19 @@ impl Vm {
                         }
                     }
                     if !filled {
-                        missing.push(pname.clone());
+                        missing.push(pname);
                     }
                 }
             }
             if !missing.is_empty() {
-                break 'fail Self::missing(name, &missing, "keyword-only");
+                break 'fail Self::missing(names.name(self), &missing, "keyword-only");
             }
             return Ok(());
         };
         // A stand-in for a C function reports what its C parser does.
         let msg = if p.clinic {
-            self.clinic_msg(name, names, &p, defaults, kwdefaults, pos.len(), kws)
+            let cands: Vec<_> = (0..vararg_slot).map(|i| names.param(i)).collect();
+            self.clinic_msg(names.name(self), &cands, p, defaults, kwdefaults, npos, kws)
                 .unwrap_or(msg)
         } else {
             msg
@@ -2971,7 +3045,7 @@ impl Vm {
     fn clinic_msg(
         &self,
         name: &str,
-        names: &[String],
+        names: &[&str],
         p: &mm_compile::bytecode::ParamSpec,
         defaults: Value,
         kwdefaults: Value,
@@ -3068,7 +3142,7 @@ impl Vm {
         let mut left = keys.len();
         for i in nargs.max(posonly)..maxargs {
             let pname = &names[i];
-            if left > 0 && keys.contains(&pname.as_str()) {
+            if left > 0 && keys.contains(pname) {
                 left -= 1;
             } else if left == 0 && i >= reqlimit {
                 break;
@@ -3082,16 +3156,16 @@ impl Vm {
         // A parameter given by name and position, the earliest; then the first
         // keyword no parameter takes.
         for i in posonly..nargs {
-            if keys.contains(&names[i].as_str()) {
-                return Some(conflict_msg(name, &names[i], i + 1));
+            if keys.contains(&names[i]) {
+                return Some(conflict_msg(name, names[i], i + 1));
             }
         }
-        let takes: Vec<&str> = names[posonly..maxargs].iter().map(String::as_str).collect();
+        let takes = &names[posonly..maxargs];
         let key = keys.iter().find(|k| !takes.contains(k))?;
-        Some(unexpected_keyword(name, &takes, key))
+        Some(unexpected_keyword(name, takes, key))
     }
 
-    fn missing(name: &str, missing: &[String], kind: &str) -> String {
+    fn missing(name: &str, missing: &[&str], kind: &str) -> String {
         let quoted: Vec<String> = missing.iter().map(|m| format!("'{m}'")).collect();
         let list = match quoted.len() {
             1 => quoted[0].clone(),
@@ -3222,7 +3296,7 @@ impl Vm {
         npos: usize,
         kwnames: Value,
     ) -> Result<Value, Raised> {
-        let items: Vec<Value> = self.exec.stack[args..args + npos].to_vec();
+        let items = Args::of(&self.exec.stack[args..args + npos]);
         let e = self.new_exception(t, &items)?;
         let kws: Vec<(Value, Value)> = self
             .tuple_items(kwnames)
@@ -4680,45 +4754,26 @@ impl Vm {
                     }
                     op::FORMAT => {
                         let conv = u8::try_from(wa!()).unwrap_or(u8::MAX);
-                        #[cfg(target_arch = "wasm32")]
-                        {
-                            let r = self.format_op(acc, conv);
-                            match r {
-                                Ok(v) if v != Value::UNDEFINED => {
-                                    acc = v;
-                                    pc += 1;
-                                }
-                                r => {
-                                    let empty = tri!(self.intern_hot(""));
-                                    op_result!(
-                                        r,
-                                        2,
-                                        Cont::None,
-                                        ("_op_fmt", &[acc, smi(conv as usize), empty])
-                                    );
-                                }
-                            }
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        {
-                            let r = self.convert(acc, conv).and_then(|v| {
-                                if Vm::is_str(v) {
-                                    Ok(v)
-                                } else if let Some(i) = v.as_int() {
-                                    self.int_str(i)
-                                } else {
-                                    let s = self.format(v, FormatSpec::Text(""))?;
-                                    self.new_str(&s)
-                                }
-                            });
-                            let empty = tri!(self.intern_hot(""));
-                            op_result!(
-                                r,
-                                2,
-                                Cont::None,
-                                ("_op_fmt", &[acc, smi(conv as usize), empty])
-                            );
-                        }
+                        // `op_result!` evaluates the prelude arguments only on a miss.
+                        op_result!(
+                            self.format_op(acc, conv),
+                            2,
+                            Cont::None,
+                            (
+                                "_op_fmt",
+                                &[acc, smi(conv as usize), tri!(self.intern_hot(""))]
+                            )
+                        );
+                    }
+                    op::FORMAT_SPEC => {
+                        let v = reg!(wa!());
+                        let conv = u8::try_from(wb!()).unwrap_or(u8::MAX);
+                        op_result!(
+                            self.format_spec_op(v, conv, acc),
+                            3,
+                            Cont::None,
+                            ("_op_fmt", &[v, smi(conv as usize), acc])
+                        );
                     }
                     op::GET_ATTR => {
                         let slot = icb + (wx!() & 0xffff);
@@ -5131,10 +5186,9 @@ impl Vm {
         Ok(())
     }
 
-    /// Body of `op::FORMAT`, kept out of [`Self::dispatch`] on wasm32 so its
+    /// Body of `op::FORMAT`, kept out of [`Self::dispatch`] so its
     /// temporary `String` does not push the dispatch frame over Cranelift's
     /// register-pressure threshold.
-    #[cfg(target_arch = "wasm32")]
     #[inline(never)]
     fn format_op(&mut self, acc: Value, conv: u8) -> Result<Value, Raised> {
         let v = self.convert(acc, conv)?;
@@ -5146,6 +5200,12 @@ impl Vm {
             let s = self.format(v, FormatSpec::Text(""))?;
             self.new_str(&s)
         }
+    }
+
+    #[inline(never)]
+    fn format_spec_op(&mut self, v: Value, conv: u8, spec: Value) -> Result<Value, Raised> {
+        let v = self.convert(v, conv)?;
+        self.format_str(v, FormatSpec::Value(spec))
     }
 
     /// The rarely executed opcodes, kept out of [`Self::dispatch`] so its
@@ -5557,20 +5617,6 @@ impl Vm {
                         .copy_from_slice(&items[items.len() - after..]);
                     pc += ilen!();
                 }
-            }
-            op::FORMAT_SPEC => {
-                let v = reg!(opd!(0));
-                let conv = u8::try_from(opd!(1)).unwrap_or(u8::MAX);
-                let spec_v = acc;
-                let r = self
-                    .convert(v, conv)
-                    .and_then(|v| self.format_str(v, FormatSpec::Value(spec_v)));
-                op_result!(
-                    r,
-                    3,
-                    Cont::None,
-                    ("_op_fmt", &[v, smi(conv as usize), spec_v])
-                );
             }
             op::DEL_ATTR => {
                 let name = code.names[opd!(0)];
@@ -6081,7 +6127,7 @@ impl Vm {
                 (self.values_of(sr, npos), None)
             };
             let kws: Vec<(Value, Value)> = names.into_iter().zip(vals).collect();
-            self.bind_args(callee, &code, &pos, &kws, top, rest)?;
+            self.bind_function(callee, &code, &pos, &kws, top, rest)?;
             let total = code.code.params.total() as usize;
             for v in &mut self.exec.stack[top + total.min(nregs)..top + nregs] {
                 *v = Value::UNDEFINED;

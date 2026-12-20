@@ -77,7 +77,6 @@ impl Out {
         vm.hx(res)
     }
 
-    #[cfg_attr(mm_shipped, optimize(size))]
     fn push(&mut self, vm: &mut Vm, s: &str) -> Result<(), Raised> {
         self.reserve(vm, s.len())?;
         self.buf.push_str(s);

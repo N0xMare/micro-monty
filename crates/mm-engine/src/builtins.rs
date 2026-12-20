@@ -4185,6 +4185,32 @@ fn sort_key(keys: Option<&[u64]>, v: Value) -> Value {
         .unwrap_or(Value::NONE)
 }
 
+/// Use the same comparator type for short sorts and long-sort runs so
+/// `merge_sort` has one instantiation, with no indirect comparison calls.
+fn sort_comparator<'a>(
+    vm: &'a Vm,
+    kind: i64,
+    keys: Option<&'a [u64]>,
+    visits: &'a mut u64,
+    left: &'a mut u32,
+    failure: &'a mut Option<crate::ops::OrdErr>,
+) -> impl FnMut(&Value, &Value) -> bool + 'a {
+    move |x, y| {
+        // After a failure the sort only finishes its passes.
+        if failure.is_some() {
+            return false;
+        }
+        let (x, y) = (sort_key(keys, *x), sort_key(keys, *y));
+        match sort_lt(vm, kind, x, y, visits, left) {
+            Ok(b) => b,
+            Err(e) => {
+                *failure = Some(e);
+                false
+            }
+        }
+    }
+}
+
 /// Sorts builtin-typed values with `<`, stably; `TypeError` if unorderable.
 /// One native step: callers sort at most [`SORT_SLICE`] visits' worth this
 /// way, a `capped` one at most [`SORT_CAP`] visits comparing them (past
@@ -4201,21 +4227,8 @@ pub(crate) fn sort_values(
     {
         let res = NativeValues::copy(&mut vm.heap, items);
         let mut buf = vm.hx_hot(res)?;
-        let vmr: &Vm = vm;
         let kind = sort_kind(&items.iter().copied());
-        let mut lt = |x: &Value, y: &Value| -> bool {
-            // After a failure the sort only finishes its passes.
-            if failure.is_some() {
-                return false;
-            }
-            match sort_lt(vmr, kind, *x, *y, &mut visits, &mut left) {
-                Ok(b) => b,
-                Err(e) => {
-                    failure = Some(e);
-                    false
-                }
-            }
-        };
+        let mut lt = sort_comparator(vm, kind, None, &mut visits, &mut left, &mut failure);
         merge_sort(items, &mut buf, reverse, &mut lt);
     }
     vm.burn(visits + vm.limits.text_over.take());
@@ -4500,6 +4513,9 @@ impl Vm {
         visits: &mut u64,
     ) -> Result<Option<Sorted>, Raised> {
         let mut left = SORT_CAP;
+        let run = (n - i).min(1 << SORT_RUN_BITS);
+        let mut items = Vec::with_capacity(run);
+        let mut buf = alloc::vec![Value::NONE; run];
         // Runs of `1 << SORT_RUN_BITS` items sorted in place first, each in
         // one go: the merge passes over the arrays in the heap start from there.
         while i < n {
@@ -4515,39 +4531,22 @@ impl Vm {
             // reverse again (equal items keep their original order);
             // the first reversal is in where each run reads from.
             let at = |p: usize| if rev { n - 1 - p } else { p };
-            let mut items: Vec<Value> = if keyed {
-                (i..hi)
-                    .map(|p| Value::int(at(p) as i64).unwrap_or(Value::NONE))
-                    .collect()
+            items.clear();
+            if keyed {
+                items.extend((i..hi).map(|p| Value::int(at(p) as i64).unwrap_or(Value::NONE)));
             } else {
                 let xw = self.seq_words(xs);
-                (i..hi)
-                    .map(|p| {
-                        xw.get(at(p))
-                            .and_then(|&w| Value::from_bits(w))
-                            .unwrap_or(Value::NONE)
-                    })
-                    .collect()
-            };
-            let mut buf = items.clone();
+                items.extend((i..hi).map(|p| {
+                    xw.get(at(p))
+                        .and_then(|&w| Value::from_bits(w))
+                        .unwrap_or(Value::NONE)
+                }));
+            }
             let mut failure = None;
             {
-                let vm: &Vm = self;
-                let kw = keyed.then_some(vm.seq_words(keys));
-                let mut lt = |x: &Value, y: &Value| {
-                    if failure.is_some() {
-                        return false;
-                    }
-                    let (x, y) = (sort_key(kw, *x), sort_key(kw, *y));
-                    match sort_lt(vm, kind, x, y, visits, &mut left) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            failure = Some(e);
-                            false
-                        }
-                    }
-                };
-                merge_sort(&mut items, &mut buf, false, &mut lt);
+                let kw = keyed.then(|| self.seq_words(keys));
+                let mut lt = sort_comparator(self, kind, kw, visits, &mut left, &mut failure);
+                merge_sort(&mut items, &mut buf[..hi - i], false, &mut lt);
             }
             *visits += self.limits.text_over.take();
             if let Some(e) = failure {
@@ -4881,16 +4880,17 @@ impl Skips {
 
 /// Stable merge sort calling only `lt`, as CPython's sort does; with
 /// `reverse` the order is reversed while keeping stability.
-fn merge_sort(
-    items: &mut [Value],
-    buf: &mut [Value],
+fn merge_sort<'a, F: FnMut(&Value, &Value) -> bool>(
+    mut items: &'a mut [Value],
+    mut buf: &'a mut [Value],
     reverse: bool,
-    lt: &mut dyn FnMut(&Value, &Value) -> bool,
+    lt: &mut F,
 ) {
     if reverse {
         items.reverse();
     }
     let n = items.len();
+    let mut swapped = false;
     let mut width = 1;
     while width < n {
         let mut i = 0;
@@ -4929,11 +4929,15 @@ fn merge_sort(
             }
             i += 2 * width;
         }
-        items.copy_from_slice(buf);
+        core::mem::swap(&mut items, &mut buf);
+        swapped = !swapped;
         width *= 2;
     }
     if reverse {
         items.reverse();
+    }
+    if swapped {
+        buf.copy_from_slice(items);
     }
 }
 

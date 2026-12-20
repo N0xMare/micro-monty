@@ -111,7 +111,14 @@ impl Tracer<'_> {
     pub fn values(&mut self, vs: &[Value]) {
         if self.minor {
             for &v in vs {
-                self.value(v);
+                mark_value_minor(
+                    &self.words.segs,
+                    &mut self.words.marks,
+                    &self.bytes.segs,
+                    &mut self.bytes.marks,
+                    self.stack,
+                    v.0,
+                );
             }
         } else {
             for &v in vs {

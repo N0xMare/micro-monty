@@ -429,8 +429,8 @@ impl Vm {
                     if let Some(r) = self.int128_pow(x, y) {
                         return r;
                     }
-                } else if let Some(r) = Vm::int128_binop(op, x, y) {
-                    return self.new_int128(r);
+                } else if let Some(r) = self.int128_binop(op, x, y) {
+                    return r;
                 }
             }
             let (x, y) = (

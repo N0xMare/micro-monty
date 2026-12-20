@@ -875,6 +875,26 @@ pub(crate) enum Ic {
     },
 }
 
+impl Ic {
+    /// Caches are weak. Check the buffer itself even for version-guarded
+    /// globals: the dict may have grown or died. `marked` includes sealed
+    /// objects during a minor collection.
+    pub(crate) fn sweep(ics: &mut [Self], t: &mm_core::Tracer<'_>) {
+        for ic in ics {
+            let v = match *ic {
+                Self::Empty | Self::Attr { .. } | Self::SetAttr { .. } => continue,
+                Self::Global { entries, .. } => Value::from_ref(entries, ty::BUF as u8),
+                Self::Builtin { value, .. } | Self::Method { value, .. } => value,
+                Self::Call { func, .. } | Self::UMethod { func, .. } => func,
+                Self::New { init, .. } => init,
+            };
+            if !t.marked(v) {
+                *ic = Self::Empty;
+            }
+        }
+    }
+}
+
 // Every call site's cache is one `Ic`; the dispatch loop indexes them on
 // every global, attribute and call (see `Ic::New`).
 const _: () = assert!(size_of::<Ic>() == 24);
@@ -5547,6 +5567,87 @@ impl Vm {
 mod tests {
     #![allow(clippy::expect_used, reason = "tests")]
     use super::*;
+
+    #[test]
+    fn weak_inline_caches_follow_minor_and_major_marks() {
+        let mut heap = Heap::new(HeapConfig::default());
+        heap.set_incremental(1024, 4 << 20);
+        let buffer = |heap: &mut Heap| heap.alloc(ty::BUF, 0, 2, 0).expect("entries");
+        let old = buffer(&mut heap);
+        let value = |r| Value::from_ref(r, ty::BUF as u8);
+        let setup = Value::from_byte_ref(heap.alloc_bytes_zeroed(3 << 20).expect("setup"));
+        heap.request_seal();
+        heap.collect(&mut |t| t.values(&[value(old), setup]));
+        assert!(heap.sealed_segment_count().0 > 0);
+
+        let live = buffer(&mut heap);
+        let dead = buffer(&mut heap);
+        let dead_bytes = Value::from_byte_ref(heap.alloc_bytes_zeroed(1 << 20).expect("young"));
+        let global = |entries| Ic::Global {
+            version: 1,
+            entries,
+            idx: 0,
+        };
+        let mut ics = [
+            Ic::Attr {
+                version: 1,
+                shape: 0,
+                idx: 0,
+            },
+            Ic::SetAttr {
+                version: 1,
+                shape: 0,
+                to: 1,
+                idx: 0,
+            },
+            Ic::Method {
+                tid: 1,
+                value: Value::native(1),
+            },
+            global(live),
+            global(old),
+            Ic::Call {
+                func: value(old),
+                code: 0,
+            },
+            global(dead),
+            Ic::Builtin {
+                version: 1,
+                value: dead_bytes,
+            },
+            Ic::Method {
+                tid: 1,
+                value: value(dead),
+            },
+            Ic::Call {
+                func: value(dead),
+                code: 0,
+            },
+            Ic::New {
+                version: 1,
+                init: value(dead),
+                code: 0,
+            },
+            Ic::UMethod {
+                version: 1,
+                shape: 0,
+                func: value(dead),
+            },
+        ];
+        let before = ics;
+        assert!(heap.request_minor_if_due());
+        heap.collect_weak(&mut |t| t.values(&[value(live)]), &mut |t| {
+            Ic::sweep(&mut ics, t);
+        });
+        assert!(heap.minor_runs() > 0);
+        assert!(ics[..6] == before[..6]);
+        assert!(ics[6..].iter().all(|ic| *ic == Ic::Empty));
+        heap.collect_weak(&mut |t| t.value(value(live)), &mut |t| {
+            Ic::sweep(&mut ics, t);
+        });
+        assert!(ics[..4] == before[..4]);
+        assert!(ics[4..].iter().all(|ic| *ic == Ic::Empty));
+    }
 
     /// `LIST_EXTEND` grows its list once, before it writes any item: a
     /// long list or tuple through a rebuild, anything else collected and

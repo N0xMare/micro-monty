@@ -802,14 +802,52 @@ impl Vm {
         Ok(())
     }
 
-    /// `a <op> b` for ints that fit `i128`, when the result does too and
-    /// [`Vm::big_binop`] would charge nothing for it (at most four limbs,
-    /// left shifts below 96); `None` otherwise: products, divisions and
-    /// powers go to it.
-    pub(crate) fn int128_binop(op: BinOp, x: i128, y: i128) -> Option<i128> {
-        match op {
+    /// Operations whose inputs and result fit `i128`. Preserve the Big
+    /// path's step work and product admission. Fuel is zero: division of
+    /// at most four limbs costs <8 limb steps, and a product with eight
+    /// limb pairs (at least 2 by 4 limbs) would not fit.
+    pub(crate) fn int128_binop(
+        &mut self,
+        op: BinOp,
+        x: i128,
+        y: i128,
+    ) -> Option<Result<Value, Raised>> {
+        let r = match op {
             BinOp::Add => x.checked_add(y),
             BinOp::Sub => x.checked_sub(y),
+            BinOp::Mul | BinOp::FloorDiv | BinOp::Mod => {
+                let r = if op == BinOp::Mul {
+                    x.checked_mul(y)?
+                } else {
+                    if y == 0 {
+                        return Some(Err(self.err(T::ZeroDivisionError, "division by zero")));
+                    }
+                    // MIN / -1 needs Big. Otherwise move a nonzero remainder
+                    // to the divisor's side of zero, rounding the quotient down.
+                    let q = x.checked_div(y)?;
+                    let m = x % y;
+                    let adjust = m != 0 && (m < 0) != (y < 0);
+                    if op == BinOp::FloorDiv {
+                        q - i128::from(adjust)
+                    } else if adjust {
+                        m + y
+                    } else {
+                        m
+                    }
+                };
+                let bits = |v: i128| u64::from(128 - v.unsigned_abs().leading_zeros());
+                let (a, b) = (bits(x), bits(y));
+                let limbs = a.div_ceil(32) + b.div_ceil(32);
+                self.limits
+                    .work
+                    .set(self.limits.work.get().wrapping_add(limbs));
+                if op == BinOp::Mul
+                    && let Err(e) = self.big_room(a + b)
+                {
+                    return Some(Err(e));
+                }
+                Some(r)
+            }
             BinOp::BitAnd => Some(x & y),
             BinOp::BitOr => Some(x | y),
             BinOp::BitXor => Some(x ^ y),
@@ -819,7 +857,8 @@ impl Vm {
             }
             BinOp::RShift if y >= 0 => Some(x >> y.min(127)),
             _ => None,
-        }
+        }?;
+        Some(self.new_int128(r))
     }
 
     /// `a <op> b` for ints of any size.
