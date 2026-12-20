@@ -192,14 +192,23 @@ async function driveLoop(
 	}
 	// Without a slice, the guest must choose the initial grant: only it knows the
 	// queued next-cell override. Its total then both authorizes and meters work.
-	const meter = slice === undefined ? cap : METER;
-	const replaceTotal = meter !== original;
+	let meter = slice === undefined ? cap : METER;
 	const yieldMs = o.yieldTimeMs;
 	const sleepOpt = o.sleep === true ? {} : o.sleep && typeof o.sleep === "object" ? o.sleep : null;
 	let used = 0n;
 	// A pending fuel park gets its first grant in the loop, after checking fuelWanted.
 	const needsGrant = pending?.kind === "parked" && pending.reason === "fuel" && slice !== undefined;
-	const originalGrant = pending ? call(() => session.fuel(true)) : undefined;
+	let savedGrant: { fuel: bigint | null; used: bigint } | undefined;
+	const overrideGrant = (grant: bigint, current?: bigint | null) => {
+		// A refill may be the first override, after work on the guest's own grant.
+		if (pending && !savedGrant && current === undefined) current = call(() => session.fuel(true));
+		if (meter === null) {
+			call(() => session.setFuelTotal(METER));
+			meter = METER;
+		}
+		call(() => session.setFuel(grant));
+		if (current !== undefined) savedGrant = { fuel: current, used };
+	};
 	let slices = entry.kind === "run" ? 1 : 0;
 	let gcYield = false;
 	let queuedSlice = false;
@@ -221,20 +230,21 @@ async function driveLoop(
 		return call(() => session.resume(r));
 	};
 	try {
-		if (replaceTotal) call(() => session.setFuelTotal(meter));
+		if (meter !== original) call(() => session.setFuelTotal(meter));
 		if (slice !== undefined) {
 			if (!session.gcYield) {
 				call(() => session.setGcYield(true));
 				gcYield = true;
 			}
 			if (!needsGrant) {
-				call(() => session.setFuel(cap === null ? slice : min(slice, cap)));
+				overrideGrant(cap === null ? slice : min(slice, cap));
 				queuedSlice = !pending;
 			}
-		} else if (originalGrant !== undefined && cap !== null) {
+		} else if (pending && cap !== null) {
 			// Only start clamps the cell grant to the total. An already stopped
 			// cell may still have an unlimited grant, which would not meter at all.
-			if (originalGrant === null || originalGrant > cap) call(() => session.setFuel(cap));
+			const grant = call(() => session.fuel(true));
+			if (grant === null || grant > cap) overrideGrant(cap, grant);
 		}
 		if (yieldMs !== undefined) resetWindow();
 		const filename = o.filename ?? "cell.py";
@@ -411,14 +421,14 @@ async function driveLoop(
 						const r = await o.onStop?.(p);
 						if (!r) return { kind: "stopped", progress: p, slices, fuel };
 						if (p.reason === "fuel" && r.kind === "continue") {
-							call(() => session.setFuel(cap === null ? null : left));
+							overrideGrant(left);
 							slices++;
 						}
 						p = resume(r);
 						break;
 					}
 					await (o.yieldEvery ?? macrotask)();
-					call(() => session.setFuel(min(slice > wanted ? slice : wanted, left)));
+					overrideGrant(min(slice > wanted ? slice : wanted, left));
 					slices++;
 					p = resume({ kind: "continue" });
 					break;
@@ -437,7 +447,7 @@ async function driveLoop(
 			if (yieldMs !== undefined && !session.isDead) call(() => session.setDeadline(null));
 		} finally {
 			try {
-				if (replaceTotal && !session.isDead) {
+				if (meter !== original && !session.isDead) {
 					// A saturated temporary cap hides any excess charge. Do not authorize
 					// later cells against a session balance we can no longer account for.
 					const rest = original === null ? null : used === meter ? 0n : original - min(original, used);
@@ -445,8 +455,10 @@ async function driveLoop(
 				}
 			} finally {
 				try {
-					if (originalGrant !== undefined && !session.isDead && call(() => session.phase()) !== "idle") {
-						const rest = originalGrant === null ? null : originalGrant > used ? originalGrant - used : 0n;
+					if (savedGrant && !session.isDead && call(() => session.phase()) !== "idle") {
+						const originalGrant = savedGrant.fuel;
+						const spent = used - savedGrant.used;
+						const rest = originalGrant === null ? null : originalGrant - min(originalGrant, spent);
 						call(() => session.setFuel(rest));
 					}
 					if (queuedSlice && !session.isDead) call(() => session.setFuel(session.cellFuel));

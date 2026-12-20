@@ -1011,6 +1011,7 @@ export class Session {
 				);
 			});
 			this.inst.write(w.bytes());
+			return this.runStep(() => this.opU32(op.RESUME));
 		} catch (e) {
 			if (reservedAny && !this.disposed && !this.isDead) {
 				try {
@@ -1021,7 +1022,6 @@ export class Session {
 			}
 			throw e;
 		}
-		return this.runStep(() => this.opU32(op.RESUME));
 	}
 
 	/** Releases any unconsumed reserved staging handles on this session (`OP_RELEASE_RESERVED`). */

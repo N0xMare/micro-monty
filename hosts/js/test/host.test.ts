@@ -1676,6 +1676,37 @@ test("drive leaves external futures stopped until onStop answers them", async ()
 	}
 });
 
+for (const [name, grant, reason, refill] of [
+	["unmetered drive leaves consumed fuel spent at a fuel park", 100n, "fuel", false],
+	["unmetered drive leaves consumed fuel spent at a requested park", 10_000n, "requested", false],
+	["unsliced drive meters a refill after spending the initial grant", 100n, "requested", true],
+] as const) {
+	test(name, async (t) => {
+		const s = rt.session(options);
+		try {
+			s.define(untypedModule("", ["begin", "tick"]));
+			const source = "begin()\nfor i in range(1000): pass\ntick()\nfor i in range(1000): pass";
+			assert.equal(s.start(source).kind, "host-call");
+			s.setFuel(grant);
+			const sets = t.mock.method(s, "setFuel");
+			const result = await drive(s, {
+				tools: { begin: () => null, tick: () => { s.requestPark(); return null; } },
+				onStop: (p) => refill && p.kind === "parked" && p.reason === "fuel" ? { kind: "continue" } : undefined,
+			});
+			assert.equal(result.kind, "stopped");
+			assert.deepEqual(result.progress, { kind: "parked", reason });
+			const left = s.fuel(true)!;
+			if (reason === "fuel" || refill) assert.equal(left, 0n);
+			else assert.ok(left > 0n && left < grant);
+			if (refill) assert.ok(result.fuel > 0);
+			else assert.equal(sets.mock.callCount(), 0);
+			assert.equal(s.fuelTotal(), null);
+		} finally {
+			s.dispose();
+		}
+	});
+}
+
 test("drive preserves an unlimited grant when stopped before resuming", async () => {
 	const s = rt.session(options);
 	try {
@@ -1779,6 +1810,30 @@ test("Symbol.dispose releases sessions and templates idempotently", () => {
 	template.dispose();
 	assert.throws(() => template.instantiate(), /disposed/);
 });
+
+for (const batch of [false, true]) {
+	test(`rejected ${batch ? "batched" : "direct"} resume releases automatic reservations before retry`, (t) => {
+		const s = rt.session(options);
+		try {
+			s.define(untypedModule("", ["fetch"]));
+			const p = s.start("len(await fetch())");
+			assert.equal(p.kind, "host-call");
+			assert.equal(s.resume({ kind: "future" }).kind, "waiting");
+			const ops = t.mock.method(s.inst, "opU32");
+			const value = "x".repeat(4096);
+			const error: HostError = { kind: "ValueError", message: "failed", data: new Uint8Array(4096) };
+			assert.throws(() => s.resume(batch
+				? { kind: "batch", items: [[p.call + 1, { ok: false, error }]] }
+				: { kind: "value", value }), { kind: "resume" });
+			assert.deepEqual(ops.mock.calls.map((c) => c.arguments[0]), [op.RESUME, op.RELEASE_RESERVED]);
+			const end = s.resume({ kind: "batch", items: [[p.call, { ok: true, value }]] });
+			assert.equal(end.kind, "complete");
+			assert.equal(end.completion?.repr, "4096");
+		} finally {
+			s.dispose();
+		}
+	});
+}
 
 test("ABI v6 reserves large error data for direct and batched resumes", (t) => {
 	const s = rt.session(options);
