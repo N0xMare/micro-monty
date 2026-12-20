@@ -43,10 +43,11 @@ use std::{
 };
 
 pub use micro_monty::{
-    CompileError, DefineError, HintGroup, HostCallRecord, HostFunctionRef, HostModule, HostValue,
-    Limits, ParkReason, Phase, Progress, PyException, Resume, ResumeError, STATE_FORMAT,
-    SnapshotError, StateError, StateExport, StatePolicy, Stream, TextCut, ZoneSource,
-    image_build_id,
+    CallStatus, CompileError, DefineError, HintGroup, HostArgs, HostCallRecord, HostClass,
+    HostError, HostErrorKind, HostException, HostFunctionRef, HostModule, HostParam, HostSignature,
+    HostValue, Limits, ParamKind, ParkReason, Phase, Progress, PyException, Resume, ResumeError,
+    STATE_FORMAT, SnapshotError, StateError, StateExport, StatePolicy, Stream, TextCut,
+    Unconverted, ZoneSource, image_build_id,
 };
 pub use mm_wasm_abi::SessionOptions;
 use mm_wasm_abi::{
@@ -66,6 +67,7 @@ use wasmtime_wasi::{WasiCtxBuilder, p1::WasiP1Ctx};
 
 /// Why a call failed.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Error {
     /// The instance trapped (stack exhaustion, an engine panic, a failed
     /// allocation at the store limit, an epoch interrupt). The session is
@@ -105,7 +107,12 @@ pub enum Error {
 pub type BuildId = [u8; 32];
 
 fn hex(id: &BuildId) -> String {
-    id.iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write;
+    let mut out = String::with_capacity(id.len() * 2);
+    for byte in id {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 impl std::fmt::Display for Error {
@@ -141,9 +148,19 @@ fn abi(e: impl std::fmt::Display) -> Error {
     Error::Abi(e.to_string())
 }
 
+/// Fills an entropy request from any session on this runtime.
+pub type Entropy = Arc<dyn Fn(&mut [u8]) + Send + Sync>;
+
 /// How the runtime configures wasmtime.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
+#[non_exhaustive]
 pub struct RuntimeConfig {
+    /// Unix seconds for Python wall time, shared by all sessions. Defaults to
+    /// [`SystemTime::now`]. Deadlines and park grace use a separate monotonic clock.
+    pub wall_clock: Option<Arc<dyn Fn() -> f64 + Send + Sync>>,
+    /// Fill every byte requested by Python. Defaults to a per-store
+    /// [`RandomState`], not a cryptographically secure random source.
+    pub entropy: Option<Entropy>,
     /// `Config::max_wasm_stack` (wasmtime's default, 512 KiB, is too small
     /// for some native recursion).
     pub max_wasm_stack: u64,
@@ -216,9 +233,30 @@ pub struct RuntimeConfig {
     pub pool_keep_resident: u64,
 }
 
+impl std::fmt::Debug for RuntimeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeConfig")
+            .field("wall_clock", &self.wall_clock.is_some())
+            .field("entropy", &self.entropy.is_some())
+            .field("max_wasm_stack", &self.max_wasm_stack)
+            .field("memory_limit", &self.memory_limit)
+            .field("epoch_tick", &self.epoch_tick)
+            .field("park_grace", &self.park_grace)
+            .field("park_grace_per_mib", &self.park_grace_per_mib)
+            .field("call_budget", &self.call_budget)
+            .field("precompiled", &self.precompiled)
+            .field("paint_stack", &self.paint_stack)
+            .field("pool_instances", &self.pool_instances)
+            .field("pool_keep_resident", &self.pool_keep_resident)
+            .finish()
+    }
+}
+
 impl Default for RuntimeConfig {
     fn default() -> Self {
         RuntimeConfig {
+            wall_clock: None,
+            entropy: None,
             max_wasm_stack: 4 << 20,
             memory_limit: 784 << 20,
             epoch_tick: Duration::from_millis(10),
@@ -453,7 +491,9 @@ fn guest(data: &[u8], ptr: u32, len: u32) -> Option<&[u8]> {
 const MAX_CLOCK_NS: u64 = i64::MAX.cast_unsigned();
 
 fn deadline_ns(elapsed: Duration, after: Duration) -> u64 {
-    (elapsed.as_nanos() + after.as_nanos()).min(u128::from(MAX_CLOCK_NS)) as u64
+    u64::try_from(elapsed.as_nanos() + after.as_nanos())
+        .unwrap_or(MAX_CLOCK_NS)
+        .min(MAX_CLOCK_NS)
 }
 
 fn transfer_len(payload: usize, overhead: usize) -> Result<u32, Error> {
@@ -465,6 +505,7 @@ fn transfer_len(payload: usize, overhead: usize) -> Result<u32, Error> {
 
 /// One loaded guest module.
 struct Guest {
+    load_time: Duration,
     pre: InstancePre<Ctx>,
     build_id: BuildId,
     bundle: Bundle,
@@ -479,11 +520,10 @@ struct Guest {
 pub struct Runtime {
     engine: Engine,
     /// Loaded guests, the current one last.
-    guests: Vec<Guest>,
+    guests: Mutex<Vec<Arc<Guest>>>,
     config: RuntimeConfig,
     ticker_stop: Arc<AtomicBool>,
-    /// The last [`Runtime::load`]'s module load time (compile, or
-    /// deserialize when precompiled).
+    /// Initial module load time. For hot loads see [`Runtime::current_load_time`].
     pub load_time: Duration,
 }
 
@@ -493,12 +533,7 @@ impl Drop for Runtime {
     }
 }
 
-fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
-    let mut l: Linker<Ctx> = Linker::new(engine);
-    // wasm32-wasip1 guests import WASI for std's start-up. A default context
-    // grants no files, environment or stdio (it still has clocks and
-    // randomness, which the guest replaces with `mm_host` imports).
-    wasmtime_wasi::p1::add_to_linker_sync(&mut l, |c: &mut Ctx| &mut c.wasi).map_err(abi)?;
+fn link_sources(l: &mut Linker<Ctx>, config: &RuntimeConfig) -> Result<(), Error> {
     let m = mm_wasm_abi::IMPORT_MODULE;
     l.func_wrap(m, import::NOW_NS, |c: Caller<'_, Ctx>, _s: u32| -> i64 {
         deadline_ns(c.data().active.park.0.base.elapsed(), Duration::ZERO).cast_signed()
@@ -518,10 +553,15 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
         },
     )
     .map_err(abi)?;
+    let wall_clock = config.wall_clock.clone();
+    let entropy = config.entropy.clone();
     l.func_wrap(
         m,
         import::WALL_CLOCK,
-        |_: Caller<'_, Ctx>, _s: u32| -> f64 {
+        move |_: Caller<'_, Ctx>, _s: u32| -> f64 {
+            if let Some(clock) = &wall_clock {
+                return clock();
+            }
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64())
@@ -531,8 +571,11 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
     l.func_wrap(
         m,
         import::ENTROPY,
-        |mut c: Caller<'_, Ctx>, _s: u32, ptr: u32, len: u32| {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+        move |mut c: Caller<'_, Ctx>, _s: u32, ptr: u32, len: u32| {
+            let Some(mem) = c
+                .get_export("memory")
+                .and_then(wasmtime::Extern::into_memory)
+            else {
                 return;
             };
             let (data, ctx) = mem.data_and_store_mut(&mut c);
@@ -540,6 +583,10 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
             else {
                 return;
             };
+            if let Some(fill) = &entropy {
+                fill(buf);
+                return;
+            }
             for chunk in buf.chunks_mut(8) {
                 ctx.rng.1 += 1;
                 let mut h = ctx.rng.0.build_hasher();
@@ -549,11 +596,25 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
         },
     )
     .map_err(abi)?;
+    Ok(())
+}
+
+fn linker(engine: &Engine, config: &RuntimeConfig) -> Result<Linker<Ctx>, Error> {
+    let mut l: Linker<Ctx> = Linker::new(engine);
+    // wasm32-wasip1 guests import WASI for std's start-up. A default context
+    // grants no files, environment or stdio (it still has clocks and
+    // randomness, which the guest replaces with `mm_host` imports).
+    wasmtime_wasi::p1::add_to_linker_sync(&mut l, |c: &mut Ctx| &mut c.wasi).map_err(abi)?;
+    let m = mm_wasm_abi::IMPORT_MODULE;
+    link_sources(&mut l, config)?;
     l.func_wrap(
         m,
         import::BUNDLE_READ,
         |mut c: Caller<'_, Ctx>, region: u32, offset: u32, ptr: u32, len: u32| -> u32 {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+            let Some(mem) = c
+                .get_export("memory")
+                .and_then(wasmtime::Extern::into_memory)
+            else {
                 return 0;
             };
             let (data, ctx) = mem.data_and_store_mut(&mut c);
@@ -576,7 +637,10 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
         m,
         import::OUTPUT,
         |mut c: Caller<'_, Ctx>, _s: u32, stream: u32, ptr: u32, len: u32| {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+            let Some(mem) = c
+                .get_export("memory")
+                .and_then(wasmtime::Extern::into_memory)
+            else {
                 return;
             };
             let (data, ctx) = mem.data_and_store_mut(&mut c);
@@ -600,7 +664,10 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
         m,
         import::ZONE,
         |mut c: Caller<'_, Ctx>, _s: u32, key: u32, key_len: u32, buf: u32, cap: u32| -> i64 {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+            let Some(mem) = c
+                .get_export("memory")
+                .and_then(wasmtime::Extern::into_memory)
+            else {
                 return -1;
             };
             let (data, ctx) = mem.data_and_store_mut(&mut c);
@@ -609,13 +676,12 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
                 return -1;
             };
             let cached = ctx.active.zone_cache.as_ref().filter(|(k, _)| k == key);
-            let tzif = match cached {
-                Some((_, tzif)) => tzif.clone(),
-                None => {
-                    let tzif = ctx.active.zones.as_mut().and_then(|source| source(key));
-                    ctx.active.zone_cache = Some((key.to_owned(), tzif.clone()));
-                    tzif
-                }
+            let tzif = if let Some((_, tzif)) = cached {
+                tzif.clone()
+            } else {
+                let tzif = ctx.active.zones.as_mut().and_then(|source| source(key));
+                ctx.active.zone_cache = Some((key.to_owned(), tzif.clone()));
+                tzif
             };
             let Some(tzif) = tzif else {
                 return -1;
@@ -636,6 +702,10 @@ fn linker(engine: &Engine) -> Result<Linker<Ctx>, Error> {
 impl Runtime {
     /// A runtime with the guest module at `wasm` (either target) as its
     /// current module.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the engine cannot be configured or the initial guest cannot load.
     pub fn new(wasm: &Path, config: RuntimeConfig) -> Result<Runtime, Error> {
         let mut c = Config::new();
         c.epoch_interruption(true);
@@ -668,12 +738,12 @@ impl Runtime {
         }
         let mut runtime = Runtime {
             engine,
-            guests: Vec::new(),
+            guests: Mutex::default(),
             config,
             ticker_stop,
             load_time: Duration::ZERO,
         };
-        runtime.load(wasm)?;
+        runtime.load_time = runtime.load_guest(wasm)?.load_time;
         Ok(runtime)
     }
 
@@ -682,7 +752,24 @@ impl Runtime {
     /// Modules loaded earlier stay loaded for [`Runtime::restore`]. Returns
     /// its build id; loading a build that is already loaded replaces that
     /// module.
-    pub fn load(&mut self, wasm: &Path) -> Result<BuildId, Error> {
+    ///
+    /// # Errors
+    ///
+    /// Fails on I/O, compilation, linking or guest validation errors.
+    /// A failed load leaves the current build unchanged.
+    pub fn load(&self, wasm: &Path) -> Result<BuildId, Error> {
+        Ok(self.load_guest(wasm)?.build_id)
+    }
+
+    // Only publication and lookup hold the lock. An in-flight restore keeps
+    // its module alive even if another thread unloads that build.
+    fn guests(&self) -> MutexGuard<'_, Vec<Arc<Guest>>> {
+        self.guests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn load_guest(&self, wasm: &Path) -> Result<Arc<Guest>, Error> {
         let (pre, load_time) = self.compile(wasm)?;
         // The bundle guest's bytecode, read once; a bundle guest without
         // both sections is refused here, not at its first import.
@@ -710,41 +797,53 @@ impl Runtime {
         let build_id: BuildId = id
             .try_into()
             .map_err(|_| abi("OP_BUILD_ID is not 32 bytes"))?;
-        self.guests.retain(|g| g.build_id != build_id);
-        self.guests.push(Guest {
+        let guest = Arc::new(Guest {
+            load_time,
             pre,
             build_id,
             bundle,
         });
-        self.load_time = load_time;
-        Ok(build_id)
+        let mut guests = self.guests();
+        guests.retain(|g| g.build_id != build_id);
+        guests.push(Arc::clone(&guest));
+        Ok(guest)
     }
 
     /// Unloads build `id` once its snapshots have drained. The current
     /// build stays (load another first); returns whether `id` was unloaded.
-    pub fn unload(&mut self, id: &BuildId) -> bool {
-        if self.current_build() == *id {
+    pub fn unload(&self, id: &BuildId) -> bool {
+        let mut guests = self.guests();
+        if guests.last().is_some_and(|g| g.build_id == *id) {
             return false;
         }
-        let before = self.guests.len();
-        self.guests.retain(|g| g.build_id != *id);
-        self.guests.len() < before
+        let before = guests.len();
+        guests.retain(|g| g.build_id != *id);
+        guests.len() < before
+    }
+
+    /// Compile or deserialize time of the current module.
+    #[must_use]
+    pub fn current_load_time(&self) -> Duration {
+        self.guests().last().map_or(Duration::ZERO, |g| g.load_time)
     }
 
     /// The build new sessions run on.
     #[must_use]
     pub fn current_build(&self) -> BuildId {
-        self.guests.last().map_or([0; 32], |g| g.build_id)
+        self.guests().last().map_or([0; 32], |g| g.build_id)
     }
 
     /// Every loaded build, the current one last.
     #[must_use]
     pub fn builds(&self) -> Vec<BuildId> {
-        self.guests.iter().map(|g| g.build_id).collect()
+        self.guests().iter().map(|g| g.build_id).collect()
     }
 
-    fn current(&self) -> Result<&Guest, Error> {
-        self.guests.last().ok_or_else(|| abi("no module loaded"))
+    fn current(&self) -> Result<Arc<Guest>, Error> {
+        self.guests()
+            .last()
+            .cloned()
+            .ok_or_else(|| abi("no module loaded"))
     }
 
     fn compile(&self, wasm: &Path) -> Result<(InstancePre<Ctx>, Duration), Error> {
@@ -759,7 +858,7 @@ impl Runtime {
             // resident under allocators that keep freed memory (macOS's),
             // about +2.4 MiB per runtime [M].
             struct Sha(Sha256);
-            impl std::hash::Hasher for Sha {
+            impl Hasher for Sha {
                 fn write(&mut self, b: &[u8]) {
                     self.0.update(b);
                 }
@@ -788,7 +887,7 @@ impl Runtime {
             }
             std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut sha);
             let key: [u8; 32] = sha.0.finalize().into();
-            let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+            let hex = hex(&key);
             let cwasm = wasm.with_extension(format!("{hex}.mmw.cwasm"));
             // Loaded from the file, not from bytes: wasmtime then maps the
             // file and builds each instance's linear memory copy-on-write
@@ -808,20 +907,19 @@ impl Runtime {
             let load = |p: &Path| unsafe { Module::deserialize_file(engine, p) };
             let start = Instant::now();
             // A missing or unreadable cache is compiled again.
-            let m = match load(&cwasm) {
-                Ok(m) => m,
-                Err(_) => {
-                    let bytes = std::fs::read(wasm).map_err(abi)?;
-                    let compiled = engine.precompile_module(&bytes).map_err(abi)?;
-                    // Written beside it and renamed, so a concurrent loader
-                    // never reads a partial file.
-                    static TMP: AtomicU64 = AtomicU64::new(0);
-                    let n = TMP.fetch_add(1, Ordering::Relaxed);
-                    let tmp = cwasm.with_extension(format!("{}.{n}.tmp", std::process::id()));
-                    std::fs::write(&tmp, &compiled).map_err(abi)?;
-                    std::fs::rename(&tmp, &cwasm).map_err(abi)?;
-                    load(&cwasm).map_err(abi)?
-                }
+            let m = if let Ok(m) = load(&cwasm) {
+                m
+            } else {
+                static TMP: AtomicU64 = AtomicU64::new(0);
+                let bytes = std::fs::read(wasm).map_err(abi)?;
+                let compiled = engine.precompile_module(&bytes).map_err(abi)?;
+                // Written beside it and renamed, so a concurrent loader
+                // never reads a partial file.
+                let n = TMP.fetch_add(1, Ordering::Relaxed);
+                let tmp = cwasm.with_extension(format!("{}.{n}.tmp", std::process::id()));
+                std::fs::write(&tmp, &compiled).map_err(abi)?;
+                std::fs::rename(&tmp, &cwasm).map_err(abi)?;
+                load(&cwasm).map_err(abi)?
             };
             (m, start.elapsed())
         } else {
@@ -838,11 +936,17 @@ impl Runtime {
                 )));
             }
         }
-        let pre = linker(engine)?.instantiate_pre(&module).map_err(abi)?;
+        let pre = linker(engine, &self.config)?
+            .instantiate_pre(&module)
+            .map_err(abi)?;
         Ok((pre, load_time))
     }
 
     /// A new session in a new instance of the current module.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance cannot start or the guest rejects the settings.
     pub fn session(&self, options: &SessionOptions) -> Result<Session, Error> {
         let g = self.current()?;
         let mut s = self.instance(&g.pre, &g.bundle, options.limits.memory)?;
@@ -859,12 +963,17 @@ impl Runtime {
     /// when that build is not loaded. The limits and host-side settings of
     /// `options` apply; the text limit, the last expression's value and
     /// host-call conversion come from the image.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the image cannot be restored under the supplied limits.
     pub fn restore(&self, image: &[u8], options: &SessionOptions) -> Result<Session, Error> {
         let guest = match image_build_id(image) {
             Some(id) => self
-                .guests
+                .guests()
                 .iter()
                 .find(|g| g.build_id == id)
+                .cloned()
                 .ok_or(Error::UnknownBuild(id))?,
             // Not an image: the current module reports it as corrupt.
             None => self.current()?,
@@ -1319,6 +1428,25 @@ impl Instance {
         }
     }
 
+    fn encode_error_with_reserve(
+        &mut self,
+        id: u32,
+        error: &HostError,
+        out: &mut Vec<u8>,
+        used_reserve: &mut bool,
+    ) -> Result<bool, Error> {
+        put_str(out, error.kind.name());
+        put_str(out, &error.message);
+        put_bool(out, error.data.is_some());
+        if let Some(data) = &error.data
+            && !self.encode_value_with_reserve(id, data, out, used_reserve, 0)?
+        {
+            return Ok(false);
+        }
+        put_opt_str(out, error.class.as_deref());
+        Ok(true)
+    }
+
     fn encode_resume_with_reserve(
         &mut self,
         id: u32,
@@ -1331,42 +1459,23 @@ impl Instance {
                 put_u8(out, 1);
                 self.encode_value_with_reserve(id, v, out, used_reserve, 0)?
             }
+            Resume::Error(e) => {
+                put_u8(out, 2);
+                self.encode_error_with_reserve(id, e, out, used_reserve)?
+            }
             Resume::Batch(items) => {
                 put_u8(out, 4);
                 put_len(out, items.len());
                 let mut all_ok = true;
                 for (call, res) in items {
                     put_u64(out, *call);
-                    match res {
-                        Ok(v) => {
-                            put_bool(out, false);
-                            if !self.encode_value_with_reserve(id, v, out, used_reserve, 0)? {
-                                all_ok = false;
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            put_bool(out, true);
-                            put_str(out, e.kind.name());
-                            put_str(out, &e.message);
-                            match &e.data {
-                                Some(d) => {
-                                    put_bool(out, true);
-                                    if !self.encode_value_with_reserve(
-                                        id,
-                                        d,
-                                        out,
-                                        used_reserve,
-                                        0,
-                                    )? {
-                                        all_ok = false;
-                                        break;
-                                    }
-                                }
-                                None => put_bool(out, false),
-                            }
-                            put_opt_str(out, e.class.as_deref());
-                        }
+                    put_bool(out, res.is_err());
+                    all_ok = match res {
+                        Ok(v) => self.encode_value_with_reserve(id, v, out, used_reserve, 0)?,
+                        Err(e) => self.encode_error_with_reserve(id, e, out, used_reserve)?,
+                    };
+                    if !all_ok {
+                        break;
                     }
                 }
                 all_ok
@@ -1457,6 +1566,10 @@ pub struct SessionTemplate {
 
 impl SessionTemplate {
     /// Captures the session's state between cells (otherwise `SnapshotError::Busy`).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the session cannot be captured or its instance is busy.
     pub fn capture(session: &mut Session) -> Result<Self, Error> {
         let id = session.with(|inst, sid| {
             let id = inst.op_i32(op::TEMPLATE_CAPTURE, sid, 0, 0)?;
@@ -1470,12 +1583,20 @@ impl SessionTemplate {
     }
 
     /// Instantiates with default host settings, keeping the template's limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::instantiate_with`].
     pub fn instantiate(&self) -> Result<Session, Error> {
         self.instantiate_with(&SessionOptions::new())
     }
 
     /// Instantiates with the host-side settings of `options`; limits and Python
-    /// state come from the template. Call `setup_done` before the first cell.
+    /// state, including `setup_done`, come from the template.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy or the guest cannot create the session.
     pub fn instantiate_with(&self, options: &SessionOptions) -> Result<Session, Error> {
         let mut inst = self.shared.lock()?;
         let mut input = Vec::new();
@@ -1532,6 +1653,10 @@ impl Session {
     }
 
     /// The guest's snapshot build id.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn build_id(&mut self) -> Result<Vec<u8>, Error> {
         self.shared.lock()?.build_id()
     }
@@ -1543,6 +1668,10 @@ impl Session {
     }
 
     /// `Session::define`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Define`] for a refused definition or a guest call error.
     pub fn define(&mut self, module: &HostModule) -> Result<Vec<HostFunctionRef>, Error> {
         self.with(|inst, id| {
             let mut input = Vec::new();
@@ -1559,6 +1688,11 @@ impl Session {
     }
 
     /// Compiles `source` in the guest and starts it (compile + `start`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Compile`] for invalid source or a guest call error.
+    /// Python exceptions during execution are reported in [`Progress`].
     pub fn start(&mut self, source: &str, filename: &str) -> Result<Progress, Error> {
         self.with(|inst, id| {
             let header = transfer_len(filename.len(), 8)? as usize;
@@ -1572,6 +1706,10 @@ impl Session {
 
     /// `Session::resume` (automatically uses `OP_RESERVE_STR`/`OP_RESERVE_BYTES`
     /// for `>= 4 KiB` strings and byte buffers, falling back cleanly if refused).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Resume`] for an invalid answer or a guest call error.
     pub fn resume(&mut self, resume: &Resume) -> Result<Progress, Error> {
         self.with(|inst, id| {
             let mut input = Vec::new();
@@ -1592,6 +1730,10 @@ impl Session {
 
     /// Reserves a `str` staging block in the guest heap and copies `raw_utf8`
     /// into it (`OP_RESERVE_STR`), returning its handle for [`value_tag::RESERVED_HANDLE`].
+    ///
+    /// # Errors
+    ///
+    /// Fails outside a host stop or if the guest cannot reserve the bytes.
     pub fn reserve_str_raw(&mut self, raw_utf8: &[u8]) -> Result<u32, Error> {
         self.with(|inst, id| inst.reserve_write_at(id, raw_utf8, true).map(|(h, _)| h))
     }
@@ -1620,11 +1762,19 @@ impl Session {
 
     /// Reserves a `bytes` staging block in the guest heap and copies `data`
     /// into it (`OP_RESERVE_BYTES`), returning its handle for [`value_tag::RESERVED_HANDLE`].
+    ///
+    /// # Errors
+    ///
+    /// Fails outside a host stop or if the guest cannot reserve the bytes.
     pub fn reserve_bytes(&mut self, data: &[u8]) -> Result<u32, Error> {
         self.with(|inst, id| inst.reserve_write_at(id, data, false).map(|(h, _)| h))
     }
 
     /// Releases all unconsumed reserved staging handles (`OP_RELEASE_RESERVED`).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn release_reserved(&mut self) -> Result<(), Error> {
         self.with(|inst, id| {
             let code = inst.op_u32(op::RELEASE_RESERVED, id, 0, 0)?;
@@ -1633,6 +1783,10 @@ impl Session {
     }
 
     /// Resumes the stopped session using raw encoded `Resume` wire bytes.
+    ///
+    /// # Errors
+    ///
+    /// Fails for invalid wire bytes, an unexpected answer or a guest call error.
     pub fn resume_raw(&mut self, wire_bytes: &[u8]) -> Result<Progress, Error> {
         self.with(|inst, id| {
             inst.write(wire_bytes)?;
@@ -1642,6 +1796,10 @@ impl Session {
 
     /// Calls `mm_input(len)` directly and returns the guest pointer or
     /// `Error::OutOfMemory` when `mm_input` returns `0`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the guest traps or cannot allocate the requested input.
     pub fn alloc_input_bytes(&mut self, len: u32) -> Result<u32, Error> {
         self.with(|inst, _| {
             let at = inst.call(|s| s.f.input.call(&mut s.store, len))?;
@@ -1658,6 +1816,13 @@ impl Session {
     }
 
     /// Exports idle logical state (`MMSTATE\0\x01`, `OP_EXPORT_STATE`).
+    /// `None` (or `Some(u64::MAX)`) uses the session's [`Limits::memory`],
+    /// not the store's linear-memory ceiling.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::State`] for a rejected export, including
+    /// [`StateError::TooLarge`] if the image exceeds the cap.
     pub fn export_state(
         &mut self,
         policy: StatePolicy,
@@ -1677,6 +1842,10 @@ impl Session {
     }
 
     /// Imports idle logical state (`MMSTATE\0\x01`, `OP_IMPORT_STATE`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::State`] for invalid input or a rejected import.
     pub fn import_state(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.with(|inst, id| {
             inst.write(bytes)?;
@@ -1686,6 +1855,10 @@ impl Session {
     }
 
     /// `Session::cancel`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn cancel(&mut self) -> Result<bool, Error> {
         self.with(|inst, id| match inst.op_u32(op::CANCEL, id, 0, 0)? {
             0 => Ok(false),
@@ -1695,6 +1868,10 @@ impl Session {
     }
 
     /// `Session::reset`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn reset(&mut self) -> Result<(), Error> {
         self.with(|inst, id| match inst.op_u32(op::RESET, id, 0, 0)? {
             status::OK => Ok(()),
@@ -1704,6 +1881,10 @@ impl Session {
 
     /// Resets Python state to `template`, keeping this session's host settings.
     /// A template from another instance is a `SnapshotError::Mismatch`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the template belongs to another instance or the reset fails.
     pub fn reset_to(&mut self, template: &SessionTemplate) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.shared, &template.shared) {
             return Err(Error::Snapshot(SnapshotError::Mismatch));
@@ -1719,6 +1900,10 @@ impl Session {
     /// Drops this session, then restores a same-build image in its instance.
     /// The old session is lost even on error. A successful restore starts
     /// with new host settings and a new park handle, as `Runtime::restore` does.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the image cannot be restored under the supplied limits.
     pub fn restore(self, image: &[u8], options: &SessionOptions) -> Result<Self, Error> {
         let shared = Arc::clone(&self.shared);
         drop(self);
@@ -1735,6 +1920,10 @@ impl Session {
     /// setup and before the first cell, and after a setup run again
     /// following [`Session::reset`]. The mark is in an image: a
     /// [`Runtime::restore`] of an image taken after the call needs none.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn setup_done(&mut self) -> Result<(), Error> {
         self.with(|inst, id| {
             let code = inst.op_u32(op::SETUP_DONE, id, 0, 0)?;
@@ -1743,6 +1932,10 @@ impl Session {
     }
 
     /// `Session::snapshot` (`max_bytes` `None`: capped at the memory limit).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Snapshot`] if the image cannot be saved within the cap.
     pub fn snapshot(&mut self, max_bytes: Option<u64>) -> Result<Vec<u8>, Error> {
         self.with(|inst, sid| {
             let max = max_bytes.unwrap_or(u64::MAX);
@@ -1756,6 +1949,10 @@ impl Session {
     }
 
     /// `Session::set_fuel`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn set_fuel(&mut self, fuel: Option<u64>) -> Result<(), Error> {
         self.with(|inst, sid| {
             let f = fuel.unwrap_or(u64::MAX);
@@ -1765,6 +1962,10 @@ impl Session {
     }
 
     /// `Session::fuel`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn fuel(&mut self) -> Result<Option<u64>, Error> {
         self.with(|inst, id| Ok(Some(inst.op(op::FUEL, id, 0, 0)?).filter(|f| *f != u64::MAX)))
     }
@@ -1773,11 +1974,19 @@ impl Session {
     /// the next native operation will charge when that is more than was
     /// left (0 after an ordinary fuel park). Check it before granting
     /// another fuel slice.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn fuel_wanted(&mut self) -> Result<u64, Error> {
         self.with(|inst, id| inst.op(op::FUEL_WANTED, id, 0, 0))
     }
 
     /// `Session::set_fuel_total`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn set_fuel_total(&mut self, total: Option<u64>) -> Result<(), Error> {
         self.with(|inst, sid| {
             let t = total.unwrap_or(u64::MAX);
@@ -1787,6 +1996,10 @@ impl Session {
     }
 
     /// `Session::fuel_total`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn fuel_total(&mut self) -> Result<Option<u64>, Error> {
         self.with(
             |inst, id| Ok(Some(inst.op(op::FUEL_TOTAL, id, 0, 0)?).filter(|t| *t != u64::MAX)),
@@ -1795,6 +2008,10 @@ impl Session {
 
     /// `Session::pending`: the stop the session is at, as it was reported
     /// (a restored session's too).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn pending(&mut self) -> Result<Option<Progress>, Error> {
         self.with(|inst, id| {
             let code = inst.op_u32(op::PENDING, id, 0, 0)?;
@@ -1806,6 +2023,10 @@ impl Session {
     }
 
     /// `Session::phase`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn phase(&mut self) -> Result<Phase, Error> {
         self.with(|inst, id| {
             let code = inst.op_u32(op::PHASE, id, 0, 0)?;
@@ -1814,6 +2035,10 @@ impl Session {
     }
 
     /// `Session::set_hint`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the guest rejects the hint or the call fails.
     pub fn set_hint(&mut self, group: HintGroup, text: Option<&str>) -> Result<(), Error> {
         self.with(|inst, id| {
             let mut input = Vec::new();
@@ -1828,6 +2053,10 @@ impl Session {
     }
 
     /// `Session::set_text_cut`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn set_text_cut(&mut self, cut: TextCut) -> Result<(), Error> {
         self.with(|inst, sid| {
             let cut = u64::from(text_cut_code(cut));
@@ -1837,6 +2066,10 @@ impl Session {
     }
 
     /// `Session::set_local_timezone` (session state: snapshots carry it).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the guest rejects the zone data or the call fails.
     pub fn set_local_timezone(&mut self, tzif: Option<&[u8]>) -> Result<(), Error> {
         self.with(|inst, id| {
             if let Some(bytes) = tzif {
@@ -1858,6 +2091,10 @@ impl Session {
     }
 
     /// `Session::call_log`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn call_log(&mut self) -> Result<Vec<HostCallRecord>, Error> {
         self.with(|inst, id| {
             let code = inst.op_u32(op::CALL_LOG, id, 0, 0)?;
@@ -1868,6 +2105,10 @@ impl Session {
     }
 
     /// `Session::environment`: this session's limits and fuel total.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn environment(&mut self) -> Result<String, Error> {
         self.with(|inst, id| {
             let code = inst.op_u32(op::ENVIRONMENT, id, 0, 0)?;
@@ -1878,6 +2119,10 @@ impl Session {
     }
 
     /// `Session::stubs`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn stubs(&mut self) -> Result<Vec<(String, String)>, Error> {
         self.with(|inst, id| {
             let code = inst.op_u32(op::STUBS, id, 0, 0)?;
@@ -1888,6 +2133,10 @@ impl Session {
     }
 
     /// `Session::host_modules`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn host_modules(&mut self) -> Result<Vec<HostModule>, Error> {
         self.with(|inst, id| {
             let code = inst.op_u32(op::HOST_MODULES, id, 0, 0)?;
@@ -1898,6 +2147,10 @@ impl Session {
     }
 
     /// `Session::set_module_dunders`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the guest rejects the module settings or the call fails.
     pub fn set_module_dunders(
         &mut self,
         name: Option<&str>,
@@ -1916,6 +2169,10 @@ impl Session {
     }
 
     /// `Session::set_int_bits_text`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn set_int_bits_text(&mut self, on: bool) -> Result<(), Error> {
         self.with(|inst, sid| {
             let code = inst.op_u32(op::SET_INT_BITS_TEXT, sid, u64::from(on), 0)?;
@@ -1924,6 +2181,10 @@ impl Session {
     }
 
     /// `Session::set_gc_stress` (engine testing; very slow).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn set_gc_stress(&mut self, on: bool) -> Result<(), Error> {
         self.with(|inst, sid| {
             let code = inst.op_u32(op::SET_GC_STRESS, sid, u64::from(on), 0)?;
@@ -1932,6 +2193,10 @@ impl Session {
     }
 
     /// `Session::set_gc_yield`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn set_gc_yield(&mut self, on: bool) -> Result<(), Error> {
         self.with(|inst, sid| {
             let code = inst.op_u32(op::SET_GC_YIELD, sid, u64::from(on), 0)?;
@@ -1942,6 +2207,10 @@ impl Session {
     /// Parks with `Deadline` at the first safepoint `after` from now
     /// (`None` clears it). Delays beyond the clock range clamp to its last
     /// finite tick. One-shot, as `Session::set_deadline`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the instance is busy, traps or returns an invalid response.
     pub fn set_deadline(&mut self, after: Option<Duration>) -> Result<(), Error> {
         self.with(|inst, id| {
             let at = after.map_or(u64::MAX, |d| {
@@ -1956,6 +2225,11 @@ impl Session {
     #[must_use]
     pub fn park_handle(&self) -> ParkHandle {
         self.host.park.clone()
+    }
+
+    /// Requests a cooperative park at the next safepoint.
+    pub fn request_park(&self) {
+        self.park_handle().request();
     }
 
     /// The deepest shadow-stack use since the instance started and the
@@ -1980,6 +2254,7 @@ impl Session {
     }
 
     /// Fault injection, when the guest was built with `test-hooks`.
+    #[doc(hidden)]
     pub fn test_panic(&mut self, op_kind: u32) -> Result<(), Error> {
         self.with(|inst, _| {
             let code = inst.op_u32(op::TEST_PANIC, op_kind, 0, 0)?;
@@ -1994,6 +2269,33 @@ mod tests {
         Duration, Error, Grace, MAX_CLOCK_NS, ParkClock, ParkReason, Progress, Resume, Runtime,
         RuntimeConfig, SessionOptions, TextCut, deadline_ns, transfer_len,
     };
+
+    #[test]
+    fn standalone_error_uses_handles_instead_of_inline_payloads() -> Result<(), Error> {
+        use super::{HostError, HostErrorKind, HostModule, HostValue, RESERVE_THRESHOLD};
+        let Some(path) = std::env::var_os("MM_WASM_GUEST") else {
+            return Ok(());
+        };
+        let rt = Runtime::new(std::path::Path::new(&path), RuntimeConfig::default())?;
+        let mut session = rt.session(&SessionOptions::new())?;
+        session.define(&HostModule::untyped("", &["fetch"]))?;
+        assert!(matches!(
+            session.start("fetch()", "error.py")?,
+            Progress::HostCall { .. }
+        ));
+        let mut error = HostError::new(HostErrorKind::ValueError, "failed");
+        error.data = Some(HostValue::Tuple(vec![
+            HostValue::Str("x".repeat(RESERVE_THRESHOLD)),
+            HostValue::Bytes(vec![0; RESERVE_THRESHOLD]),
+        ]));
+        session.with(|inst, id| {
+            let mut wire = Vec::new();
+            let mut reserved = false;
+            inst.encode_resume_with_reserve(id, &Resume::Error(error), &mut wire, &mut reserved)?;
+            assert!(reserved && wire.len() < RESERVE_THRESHOLD);
+            Ok(())
+        })
+    }
 
     #[test]
     fn deadline_addition_and_clock_saturate_to_the_same_finite_tick() {

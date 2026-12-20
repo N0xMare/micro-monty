@@ -10,8 +10,13 @@
 //! build for wasm32-unknown-unknown
 //! (`cargo build --release -p mm-wasm-guest --target wasm32-unknown-unknown`).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
+#![allow(
+    clippy::many_single_char_names,
+    reason = "paired native (n) and wasm (w) sessions and their results (a, b)"
+)]
 
 use std::{
+    fmt::Write as _,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -217,10 +222,8 @@ fn template_resets_match_native_and_a_fresh_session() {
 
 #[test]
 fn a_trap_invalidates_templates_and_siblings_in_that_instance() {
-    let config = RuntimeConfig {
-        call_budget: Some(std::time::Duration::from_millis(250)),
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.call_budget = Some(std::time::Duration::from_millis(250));
     let rt = Runtime::new(&guest(), config).unwrap();
     let options = SessionOptions::new().with_limits(LIMITS);
     let mut wasm = rt.session(&options).unwrap();
@@ -241,6 +244,10 @@ fn a_trap_invalidates_templates_and_siblings_in_that_instance() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one transcript across native, wasm and both restore directions"
+)]
 fn the_guest_matches_the_native_facade() {
     // Native.
     let engine = Engine::new(EngineConfig::new().with_limits(LIMITS));
@@ -390,10 +397,8 @@ fn the_guest_matches_the_native_facade() {
 
 #[test]
 fn parked_restore_reuses_the_previous_sessions_instance() {
-    let config = RuntimeConfig {
-        pool_instances: Some(1),
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.pool_instances = Some(1);
     let rt = Runtime::new(&guest(), config).unwrap();
     let options = SessionOptions::new().with_limits(LIMITS);
     let mut s = rt.session(&options).unwrap();
@@ -523,6 +528,8 @@ print(len(a[0][0]), b[2]['x'][0])
 /// `SnapshotError`, natively and on the guest.
 #[test]
 fn fuel_total_phase_and_typed_errors_match_the_native_facade() {
+    const CUT: &str =
+        "fs = 'f'\nfor _ in range(22):\n    fs = frozenset([fs, (fs, 1)])\n{0: 1}[fs]\n";
     const LOOP: &str = "t = 0\nfor i in range(5000):\n    t += i\nt";
     let engine = Engine::new(EngineConfig::new().with_limits(LIMITS));
     let mut n = micro_monty::Session::new(&engine).unwrap();
@@ -588,8 +595,6 @@ fn fuel_total_phase_and_typed_errors_match_the_native_facade() {
     );
 
     // A report cut at the text limit, and its flag, cross the boundary.
-    const CUT: &str =
-        "fs = 'f'\nfor _ in range(22):\n    fs = frozenset([fs, (fs, 1)])\n{0: 1}[fs]\n";
     let mut n = micro_monty::Session::new(&engine).unwrap();
     n.set_text_limit(4096);
     let mut wide = options;
@@ -685,10 +690,8 @@ asyncio.run(main())
 ";
     let engine = Engine::new(EngineConfig::new().with_limits(LIMITS));
     // Pooled with two slots, so each restore reuses the slot the last freed.
-    let config = RuntimeConfig {
-        pool_instances: Some(2),
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.pool_instances = Some(2);
     let rt = Runtime::new(&guest(), config).unwrap();
     let options = SessionOptions::new().with_limits(LIMITS);
     let functions = HostModule::untyped("", &["fetch", "slow"]);
@@ -734,11 +737,9 @@ asyncio.run(main())
 /// 2 ticks, one run in a loaded `cargo xtask check` did [M]).
 #[test]
 fn time_the_guest_does_not_run_does_not_trap_a_requested_park() {
-    let config = RuntimeConfig {
-        park_grace: std::time::Duration::from_millis(100),
-        park_grace_per_mib: std::time::Duration::ZERO,
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.park_grace = std::time::Duration::from_millis(100);
+    config.park_grace_per_mib = std::time::Duration::ZERO;
     let rt = Runtime::new(&guest(), config).unwrap();
     let options = SessionOptions::new().with_limits(LIMITS);
     let mut w = rt.session(&options).unwrap();
@@ -892,11 +893,9 @@ fn a_park_request_during_a_long_collection_does_not_trap() {
 /// cell completed in 9 of 60 runs [M].
 #[test]
 fn a_guest_running_past_the_grace_is_still_interrupted() {
-    let config = RuntimeConfig {
-        park_grace: std::time::Duration::from_millis(1),
-        park_grace_per_mib: std::time::Duration::ZERO,
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.park_grace = std::time::Duration::from_millis(1);
+    config.park_grace_per_mib = std::time::Duration::ZERO;
     let rt = Runtime::new(&guest(), config).expect("guest");
     // Disable `park_poll` so the guest ignores the cooperative park flag and
     // exercises wasmtime's epoch-grace last-resort interrupt.
@@ -929,10 +928,8 @@ fn a_guest_running_past_the_grace_is_still_interrupted() {
 /// cell (each call restarts the park clock, `Session::call`).
 #[test]
 fn the_call_budget_counts_from_the_call_not_the_session() {
-    let config = RuntimeConfig {
-        call_budget: Some(std::time::Duration::from_millis(500)),
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.call_budget = Some(std::time::Duration::from_millis(500));
     let rt = Runtime::new(&guest(), config).unwrap();
     let mut s = rt
         .session(&SessionOptions::new().with_limits(LIMITS))
@@ -952,12 +949,10 @@ fn the_call_budget_counts_from_the_call_not_the_session() {
 /// trapped every time.
 #[test]
 fn a_park_request_pending_during_a_snapshot_does_not_trap() {
-    let config = RuntimeConfig {
-        epoch_tick: std::time::Duration::ZERO,
-        park_grace: std::time::Duration::ZERO,
-        park_grace_per_mib: std::time::Duration::ZERO,
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.epoch_tick = std::time::Duration::ZERO;
+    config.park_grace = std::time::Duration::ZERO;
+    config.park_grace_per_mib = std::time::Duration::ZERO;
     let rt = Runtime::new(&guest(), config).expect("guest");
     let mut s = rt.session(&SessionOptions::default()).expect("session");
     let fill = "big = [[i, i + 1] for i in range(1_000)]";
@@ -1016,12 +1011,10 @@ fn a_park_request_pending_during_a_snapshot_does_not_trap() {
 /// it, or, with no grace, the instance traps first.
 #[test]
 fn a_park_request_pending_outside_start_and_resume_does_not_trap() {
-    let config = RuntimeConfig {
-        epoch_tick: std::time::Duration::ZERO,
-        park_grace: std::time::Duration::ZERO,
-        park_grace_per_mib: std::time::Duration::ZERO,
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.epoch_tick = std::time::Duration::ZERO;
+    config.park_grace = std::time::Duration::ZERO;
+    config.park_grace_per_mib = std::time::Duration::ZERO;
     let rt = Runtime::new(&guest(), config).expect("guest");
     let mut s = rt
         .session(&SessionOptions::new().with_limits(LIMITS))
@@ -1073,15 +1066,17 @@ fn the_precompiled_cache_follows_the_module_content_not_its_mtime() {
         let mut v: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.ends_with(".cwasm"))
+            .filter(|n| {
+                std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|ext| ext == "cwasm")
+            })
             .collect();
         v.sort();
         v
     };
-    let config = RuntimeConfig {
-        precompiled: true,
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.precompiled = true;
     drop(Runtime::new(&wasm, config.clone()).expect("guest"));
     let first = caches();
     assert_eq!(first.len(), 1, "{first:?}");
@@ -1123,7 +1118,7 @@ fn the_precompiled_cache_follows_the_module_content_not_its_mtime() {
 /// the mark and so holds the unmarked count.
 #[test]
 fn setup_done_matches_the_native_facade() {
-    use std::fmt::Write as _;
+    const CELL: &str = "tool_3(1, 2, 3)[0]";
     let extra = format!(
         "def extra(x):\n    '''{}'''\n    return x\n",
         "x".repeat(8192)
@@ -1142,7 +1137,6 @@ fn setup_done_matches_the_native_facade() {
         .unwrap();
     }
     tools.push_str("del extra\n");
-    const CELL: &str = "tool_3(1, 2, 3)[0]";
 
     let engine = Engine::new(EngineConfig::new().with_limits(LIMITS));
     let rt = Runtime::new(&guest(), RuntimeConfig::default()).unwrap();
@@ -1150,16 +1144,15 @@ fn setup_done_matches_the_native_facade() {
 
     // (the cell's result, the setup's image, the image after the cell)
     let native = |mark: bool, from: Option<&[u8]>| {
-        let mut s = match from {
-            Some(image) => engine.restore(image).unwrap(),
-            None => {
-                let mut s = micro_monty::Session::new(&engine).unwrap();
-                for src in [&extra, &tools] {
-                    let p = s.start(&engine.compile(src, "setup.py").unwrap());
-                    assert_eq!(p, Progress::Complete(None));
-                }
-                s
+        let mut s = if let Some(image) = from {
+            engine.restore(image).unwrap()
+        } else {
+            let mut s = micro_monty::Session::new(&engine).unwrap();
+            for src in [&extra, &tools] {
+                let p = s.start(&engine.compile(src, "setup.py").unwrap());
+                assert_eq!(p, Progress::Complete(None));
             }
+            s
         };
         let setup = s.snapshot().unwrap();
         if mark {
@@ -1169,15 +1162,14 @@ fn setup_done_matches_the_native_facade() {
         (format!("{p:?}"), setup, s.snapshot().unwrap().len())
     };
     let wasm = |mark: bool, from: Option<&[u8]>| {
-        let mut s = match from {
-            Some(image) => rt.restore(image, &options).unwrap(),
-            None => {
-                let mut s = rt.session(&options).unwrap();
-                for src in [&extra, &tools] {
-                    assert_eq!(s.start(src, "setup.py").unwrap(), Progress::Complete(None));
-                }
-                s
+        let mut s = if let Some(image) = from {
+            rt.restore(image, &options).unwrap()
+        } else {
+            let mut s = rt.session(&options).unwrap();
+            for src in [&extra, &tools] {
+                assert_eq!(s.start(src, "setup.py").unwrap(), Progress::Complete(None));
             }
+            s
         };
         let setup = s.snapshot(None).unwrap();
         if mark {
@@ -1235,22 +1227,28 @@ fn setup_done_matches_the_native_facade() {
 #[test]
 fn a_session_restored_on_the_other_width_goes_on_as_one_that_ran_there() {
     fn defs(tag: &str, n: usize) -> String {
-        (0..n)
-            .map(|i| {
-                format!(
-                    "def {tag}{i}(x, y=1):\n    z = x + y * {i}\n    return [z, '{tag}{i}', (x, y)]\n"
-                )
-            })
-            .collect()
+        let mut src = String::new();
+        for i in 0..n {
+            writeln!(
+                src,
+                "def {tag}{i}(x, y=1):\n    z = x + y * {i}\n    return [z, '{tag}{i}', (x, y)]"
+            )
+            .unwrap();
+        }
+        src
     }
     fn cell(round: usize) -> String {
-        format!(
-            "{}\nr{round} = json.dumps([t{round}0(1), kept{round}(2)])\n{}r{round}",
-            defs(&format!("t{round}"), 30),
-            (0..30)
-                .map(|i| format!("del t{round}{i}\n"))
-                .collect::<String>(),
+        let mut src = defs(&format!("t{round}"), 30);
+        writeln!(
+            src,
+            "\nr{round} = json.dumps([t{round}0(1), kept{round}(2)])"
         )
+        .unwrap();
+        for i in 0..30 {
+            writeln!(src, "del t{round}{i}").unwrap();
+        }
+        write!(src, "r{round}").unwrap();
+        src
     }
     const TOTAL: u64 = 1 << 40;
     let engine = Engine::new(EngineConfig::new().with_limits(LIMITS));
@@ -1311,11 +1309,9 @@ fn a_session_restored_on_the_other_width_goes_on_as_one_that_ran_there() {
 /// trapping, and the parked state snapshots and resumes to the exact result.
 #[test]
 fn park_poll_interrupts_mid_native_regex_and_resumes() {
-    let config = RuntimeConfig {
-        park_grace: std::time::Duration::from_millis(200),
-        park_grace_per_mib: std::time::Duration::ZERO,
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.park_grace = std::time::Duration::from_millis(200);
+    config.park_grace_per_mib = std::time::Duration::ZERO;
     let rt = Runtime::new(&guest(), config).expect("guest");
     let options = SessionOptions::new().with_limits(LIMITS);
     let mut w = rt.session(&options).expect("session");
@@ -1398,11 +1394,9 @@ fn park_poll_interrupts_mid_native_regex_and_resumes() {
 /// cleanly mid-step, and resuming across a snapshot produces the exact result.
 #[test]
 fn park_poll_interrupts_mid_native_bytes_and_str_and_resumes() {
-    let config = RuntimeConfig {
-        park_grace: std::time::Duration::from_millis(200),
-        park_grace_per_mib: std::time::Duration::ZERO,
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.park_grace = std::time::Duration::from_millis(200);
+    config.park_grace_per_mib = std::time::Duration::ZERO;
     let rt = Runtime::new(&guest(), config).expect("guest");
     let options = SessionOptions::default();
     let mut s = rt.session(&options).expect("session");

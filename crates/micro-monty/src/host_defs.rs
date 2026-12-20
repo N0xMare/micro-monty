@@ -321,6 +321,7 @@ impl Callable<'_> {
 /// A host function [`Session::define`] defined: its call name (what
 /// [`crate::Progress::HostCall`] reports as `name`) and its id (`function`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct HostFunctionRef {
     /// `function`, `module.function` or `module.Class.method`.
     pub name: String,

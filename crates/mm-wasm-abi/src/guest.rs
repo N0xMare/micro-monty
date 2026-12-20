@@ -611,7 +611,12 @@ fn session_op(
             else {
                 return bad("state policy");
             };
-            match session.export_state(policy, b) {
+            let cap = if b == u64::MAX {
+                session.limits().memory
+            } else {
+                b
+            };
+            match session.export_state(policy, cap) {
                 Ok(exp) => {
                     output(|o| put_state_export(o, &exp));
                     status::OK

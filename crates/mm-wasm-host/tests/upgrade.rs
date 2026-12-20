@@ -122,7 +122,7 @@ fn started(rt: &Runtime) -> (Session, Arc<Mutex<String>>, Progress) {
 
 #[test]
 fn old_snapshots_drain_on_the_old_build_beside_the_new_one() {
-    let mut rt = Runtime::new(&old_guest(), RuntimeConfig::default()).unwrap();
+    let rt = Arc::new(Runtime::new(&old_guest(), RuntimeConfig::default()).unwrap());
     let old = rt.current_build();
 
     // The old build, run through without parking: the reference.
@@ -153,7 +153,11 @@ fn old_snapshots_drain_on_the_old_build_beside_the_new_one() {
     }
 
     // The upgrade: the new build becomes current; the old stays loaded.
-    let new = rt.load(&new_guest()).unwrap();
+    let loader = Arc::clone(&rt);
+    let new = std::thread::spawn(move || loader.load(&new_guest()))
+        .join()
+        .unwrap()
+        .unwrap();
     assert_ne!(new, old, "the two guests must be different builds");
     assert_eq!(rt.current_build(), new);
     assert_eq!(rt.builds(), [old, new]);
@@ -258,8 +262,10 @@ fn bundle_and_plain_guests_share_a_build_and_snapshots() {
             .unwrap(),
             Progress::Complete(_)
         ));
-        let mut r = to.restore(&s.snapshot(None).unwrap(), &OPTIONS).unwrap();
-        let done = r.start("x + re.sub('a', 'b', 'aa')", "c.py").unwrap();
+        let mut restored = to.restore(&s.snapshot(None).unwrap(), &OPTIONS).unwrap();
+        let done = restored
+            .start("x + re.sub('a', 'b', 'aa')", "c.py")
+            .unwrap();
         assert!(
             matches!(done, Progress::Complete(Some(ref c)) if c.repr == "'{\"a\": 2, \"b\": 1, \"c\": 1}bb'"),
             "{done:?}"

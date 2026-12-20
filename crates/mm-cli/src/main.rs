@@ -95,8 +95,9 @@ use std::{
 };
 
 const USAGE: &str = "usage: mm run FILE
-       mm version
-       mm exec --json [--recursion-limit N] [--host-fixtures] [--report-fuel]
+       mm version | mm --version
+       mm exec --json [--recursion-limit N] [--host-fixtures] [--dataclass-fixtures]
+                      [--report-fuel]
                       [--main-module] [--as PATH] [--digest]
                       [--snapshot-every N (--snapshot-dir DIR | --restore-in-process)]
                       [--park-every N [--snapshot-continue]] FILE
@@ -1246,9 +1247,7 @@ fn fixture(name: &str, args: &[HostValue], kwargs: &[(String, HostValue)]) -> An
         "async_fail" => Answer::Later(Err(host_error(&text(&arg(0)), &text(&arg(1))))),
         _ => Answer::Now(Err(HostError {
             kind: HostErrorKind::NotImplementedError,
-            message: format!(
-                "mm's host fixtures do not provide host objects ({name}) until classes land (M4)"
-            ),
+            message: format!("mm's host fixtures do not provide host objects ({name})"),
             data: None,
             class: None,
         })),

@@ -1716,12 +1716,6 @@ impl Engine {
                 filename,
             ));
         }
-        Engine::compile_source(source, filename)
-    }
-
-    /// [`Engine::compile_unguarded`] without the source size limit, for
-    /// code the host generates.
-    fn compile_source(source: &str, filename: &str) -> Result<Code, CompileError> {
         let module = mm_parse::parse(source).map_err(|e| compile_error(&e, source, filename))?;
         test_hooks::point("compile");
         let program = mm_compile::compile(

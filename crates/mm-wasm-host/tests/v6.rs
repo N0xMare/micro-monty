@@ -17,14 +17,13 @@
 
 use std::path::PathBuf;
 
-use micro_monty::{
-    HostArgs, HostModule, HostValue, Limits, Phase, Progress, Resume, ResumeError, StateError,
-    StatePolicy, Unconverted,
-};
 use mm_wasm_abi::{
     ABI_VERSION, export, op, put_reserved_handle, put_u8, put_u32, put_u64, status, value_tag,
 };
-use mm_wasm_host::{Error, Runtime, RuntimeConfig, SessionOptions};
+use mm_wasm_host::{
+    Error, HostArgs, HostModule, HostValue, Limits, Phase, Progress, Resume, ResumeError, Runtime,
+    RuntimeConfig, SessionOptions, StateError, StatePolicy, Unconverted,
+};
 
 fn guest() -> PathBuf {
     std::env::var_os("MM_WASM_GUEST").map_or_else(
@@ -249,10 +248,8 @@ asyncio.run(main())
 
 #[test]
 fn fallible_mm_input_oom_without_trap() {
-    let cfg = RuntimeConfig {
-        memory_limit: 16 << 20,
-        ..RuntimeConfig::default()
-    };
+    let mut cfg = RuntimeConfig::default();
+    cfg.memory_limit = 16 << 20;
     let rt = Runtime::new(&guest(), cfg).unwrap();
     let opts = SessionOptions::new().with_limits(Limits::new().with_memory(2 << 20));
     let mut s = rt.session(&opts).unwrap();
@@ -551,4 +548,81 @@ fn reserved_str_revalidates_after_failed_resume_and_linear_memory_mutation() {
     s.release_reserved().unwrap();
     let done = s.resume(&Resume::Value(HostValue::Int(99))).unwrap();
     assert!(matches!(done, Progress::Complete(Some(c)) if c.repr == "99"));
+}
+
+#[test]
+fn runtime_sources_and_session_park() {
+    let mut config = RuntimeConfig::default();
+    config.wall_clock = Some(std::sync::Arc::new(|| 123.5));
+    config.entropy = Some(std::sync::Arc::new(|buf| buf.fill(b'X')));
+    let rt = Runtime::new(&guest(), config).unwrap();
+    let opts = SessionOptions::new();
+    let mut s = rt.session(&opts).unwrap();
+    s.request_park();
+    // The code-mode preset omits `time`.
+    let (source, expected) = if cfg!(feature = "codemode") {
+        ("import os\nos.urandom(5)", "b'XXXXX'")
+    } else {
+        (
+            "import time, os\n(time.time(), os.urandom(5))",
+            "(123.5, b'XXXXX')",
+        )
+    };
+    assert!(matches!(
+        s.start(source, "sources.py").unwrap(),
+        Progress::Parked {
+            reason: mm_wasm_host::ParkReason::Requested
+        }
+    ));
+    let image = s.snapshot(None).unwrap();
+    for mut session in [s, rt.restore(&image, &opts).unwrap()] {
+        let result = session.resume(&Resume::Continue).unwrap();
+        assert!(
+            matches!(&result, Progress::Complete(Some(c)) if c.repr == expected),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn omitted_export_cap_uses_session_memory() {
+    let rt = Runtime::new(&guest(), RuntimeConfig::default()).unwrap();
+    let limit = 4 << 20;
+    let opts = SessionOptions::new().with_limits(Limits::new().with_memory(limit));
+    let mut s = rt.session(&opts).unwrap();
+    // Each distinct integer fits in one list slot but needs an ID and a
+    // tagged 64-bit integer in the logical image.
+    let result = s.start("items = list(range(350000))", "state.py").unwrap();
+    assert!(matches!(result, Progress::Complete(_)), "{result:?}");
+    assert_eq!(
+        s.export_state(StatePolicy::Strict, None),
+        Err(Error::State(StateError::TooLarge))
+    );
+    let export = s
+        .export_state(StatePolicy::Strict, Some(2 * limit))
+        .unwrap();
+    assert!(export.bytes.len() as u64 > limit);
+}
+
+#[test]
+fn standalone_error_with_reserved_data() {
+    use mm_wasm_host::{HostError, HostErrorKind};
+    let rt = Runtime::new(&guest(), RuntimeConfig::default()).unwrap();
+    let mut s = rt.session(&SessionOptions::new()).unwrap();
+    s.define(&HostModule::untyped("", &["fetch"])).unwrap();
+    let source = "try:\n    fetch()\nexcept ValueError as e:\n    text, raw = e.data\n(len(text), text[-1], len(raw), raw[0])";
+    assert!(matches!(
+        s.start(source, "error.py").unwrap(),
+        Progress::HostCall { .. }
+    ));
+    let mut error = HostError::new(HostErrorKind::ValueError, "failed");
+    error.data = Some(HostValue::Tuple(vec![
+        HostValue::Str("é".repeat(2048)),
+        HostValue::Bytes(vec![42; 8192]),
+    ]));
+    let result = s.resume(&Resume::Error(error)).unwrap();
+    assert!(
+        matches!(&result, Progress::Complete(Some(c)) if c.repr == "(2048, 'é', 8192, 42)"),
+        "{result:?}"
+    );
 }

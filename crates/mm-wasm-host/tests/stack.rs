@@ -16,7 +16,7 @@
     reason = "tests"
 )]
 
-use std::path::PathBuf;
+use std::{fmt::Write, path::PathBuf};
 
 use micro_monty::{Limits, Progress};
 use mm_wasm_host::{Runtime, RuntimeConfig, SessionOptions};
@@ -40,15 +40,15 @@ fn nest(wrap: &str, core: &str, n: usize) -> String {
 fn blocks(head: &str, n: usize) -> String {
     let mut s = String::new();
     for i in 0..n {
-        s += &format!("{:i$}{head}\n", "");
+        writeln!(s, "{:i$}{head}", "").unwrap();
     }
-    s + &format!("{:n$}pass\n", "")
+    writeln!(s, "{:n$}pass", "").unwrap();
+    s
 }
 
-#[test]
-fn the_deepest_legal_inputs_leave_a_tenth_of_the_stack() {
+fn cases() -> Vec<(&'static str, String, &'static str)> {
     // (what, source, how it ends: "" for completion, else the type name).
-    let cases: Vec<(&str, String, &str)> = vec![
+    vec![
         // The deepest on the stack [M]: a lambda per level, each in the
         // parentheses of the previous one's default (about 3.4 KB a level).
         (
@@ -130,9 +130,13 @@ fn the_deepest_legal_inputs_leave_a_tenth_of_the_stack() {
                 .to_owned(),
             "",
         ),
-    ];
+    ]
+}
+
+#[test]
+fn the_deepest_legal_inputs_leave_a_tenth_of_the_stack() {
     // The `codemode` preset has no `copy`.
-    let cases = cases.into_iter().map(|(what, src, want)| {
+    let cases = cases().into_iter().map(|(what, src, want)| {
         let src = if cfg!(feature = "codemode") {
             src.replace(" copy.deepcopy,", "").replace(", copy", "")
         } else {
@@ -140,10 +144,8 @@ fn the_deepest_legal_inputs_leave_a_tenth_of_the_stack() {
         };
         (what, src, want)
     });
-    let config = RuntimeConfig {
-        paint_stack: true,
-        ..RuntimeConfig::default()
-    };
+    let mut config = RuntimeConfig::default();
+    config.paint_stack = true;
     let rt = Runtime::new(&guest(), config).expect("guest");
     let options = SessionOptions::new().with_limits(Limits::new().with_recursion_depth(1000));
     let mut worst = 0;

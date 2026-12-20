@@ -31,6 +31,7 @@ test-hooks = ["micro-monty/test-hooks", "mm-wasm-abi/test-hooks"]
 # are part of the build id, so a guest built with one restores only its own
 # snapshots; `cargo xtask wasm-host` builds one with `mod-uuid` as the
 # second build of the upgrade test (crates/mm-wasm-host/tests/upgrade.rs).
+mod-ast = ["micro-monty/mod-ast"]
 mod-uuid = ["micro-monty/mod-uuid"]
 mod-unicodedata = ["micro-monty/mod-unicodedata"]
 mod-html-entities = ["micro-monty/mod-html-entities"]
@@ -53,6 +54,8 @@ rust_2018_idioms = { level = "deny", priority = -1 }
 unsafe_code = "deny"
 unused_lifetimes = "deny"
 unused_qualifications = "warn"
+# `mm_shipped`: set by xtask for shipped builds (docs/spec.md §6).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mm_shipped)"] }
 
 [lints.rustdoc]
 broken_intra_doc_links = "deny"
