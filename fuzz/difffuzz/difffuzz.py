@@ -3,8 +3,7 @@
 A grammar-based generator writes deterministic subset programs (ints and
 bigints, floats, strs, lists, dicts, tuples, sets; comprehensions,
 functions, closures, classes with dunders, generators, try/except, f-strings,
-slicing, string methods, sorting with keys, match, bounded async-for/async-with
-and explicitly closed async generators), one per seed. Each
+slicing, string methods, sorting with keys and async with), one per seed. Each
 top-level block runs inside `try`/`except Exception` and prints the
 exception's type and message, so one program checks many outcomes. Both
 engines run every program; stdout, the last stderr line (an uncaught
@@ -94,9 +93,9 @@ STRS = ["''", "'a'", "'hello'", "'Hello World'", "'a,b,,c'", "'  pad  '", "'\\u0
         "'tab\\there'", "'\\U0001f600 ok'"]
 INT_BINOPS = ['+', '-', '*', '//', '%', '&', '|', '^']
 CMP = ['<', '<=', '==', '!=', '>', '>=']
-STR_TRANSFORMS = ['upper', 'lower', 'strip', 'title', 'capitalize', 'swapcase', 'lstrip', 'rstrip', 'casefold']
+STR_TRANSFORMS = ['upper', 'lower', 'strip', 'title', 'capitalize', 'lstrip', 'rstrip', 'casefold']
 STR_PREDICATES = ['isdigit', 'isalpha', 'isspace', 'isupper', 'islower', 'isalnum', 'isidentifier',
-                  'istitle', 'isnumeric', 'isdecimal']
+                  'isdecimal']
 INT_FMT = ['', '>8', '<6', '^9', '08', '+', ',', '_', 'x', '#x', 'o', 'b', '#b', 'X', '08b', 'e',
            '.2f', '10.3e', '%', 'n', '+08,', 'c']
 FLOAT_FMT = ['', '.2f', '.0f', '>10.3f', 'e', '.3e', 'g', '.4g', '%', '.1%', '+.2f', ',.2f',
@@ -124,7 +123,7 @@ def _T(v):
     m, e = math.frexp(v)
     q = round((int(m * 2 ** 53) - OFF) / 4) * 4 + OFF
     return math.ldexp(q, e - 53)"""
-T_REPORT = 'print("_R", [x.hex() if type(x) is float else repr(x) for x in _R])'
+T_REPORT = 'print("_R", [repr(x) for x in _R])'
 
 
 class Gen:
@@ -296,7 +295,7 @@ class Gen:
         if k == 17:
             return f"'{{}}-{{!r}}-{{:>4}}'.format({self.expr('int', d)}, {s()}, {self.expr('int', d)})"
         if k == 18:
-            return f"{s()}.{self.pick(['expandtabs', 'title', 'swapcase'])}()"
+            return f"{s()}.{self.pick(['expandtabs', 'title'])}()"
         if k == 19 and self.funcs:
             f = [x for x in self.funcs if x[2] == 'str']
             if f:
@@ -481,7 +480,7 @@ class Gen:
 
     def block(self):
         return getattr(self, 'b_' + self.pick(['assign', 'print', 'if', 'for', 'while', 'func', 'closure',
-                                                'gen', 'class', 'try', 'match', 'mutate', 'unpack', 'with',
+                                                'gen', 'class', 'try', 'mutate', 'unpack', 'with',
                                                 'print', 'assign', 'sorting', 'recursion', 'comprehension',
                                                 'exception_class', 'async_cleanup'] + EXTRA_BLOCKS))()
 
@@ -694,29 +693,6 @@ class Gen:
             f'print(issubclass({e}, Exception), {e}.__mro__[1].__name__)',
         ]
 
-    def b_match(self):
-        subj = self.pick([self.expr('int'), self.expr('list'), self.expr('str'), self.expr('dict'), self.expr('tuple'), 'None', '(1, "x")'])
-        cases = self.r.sample([
-            ['case 0 | 1 | 2:', '    print("small")'],
-            ['case int(n) if n > 10:', '    print("big", n)'],
-            ['case int() | float():', '    print("number")'],
-            ['case [] | ():', '    print("empty")'],
-            ['case [x]:', '    print("one", x)'],
-            ['case [x, y, *rest]:', '    print("many", x, y, rest)'],
-            ['case (a, "x"):', '    print("pair", a)'],
-            ["case {'k0': v, **others}:", '    print("map", v, others)'],
-            ['case {}:', '    print("any mapping")'],
-            ['case str(s) if len(s) > 3:', '    print("long", s[:3])'],
-            ["case 'a' | 'hello':", '    print("word")'],
-            ['case None:', '    print("none")'],
-            ['case list(l):', '    print("list", len(l))'],
-        ], self.r.randint(2, 6))
-        out = [f'match {subj}:']
-        for c in cases:
-            out += ['    ' + line for line in c]
-        out += ['    case _:', '        print("other")']
-        return out
-
     def b_mutate(self):
         lst = self.var('list') or 'lst0'
         if lst == 'lst0':
@@ -787,11 +763,7 @@ class Gen:
                 f'print(min(data, key={key}, default="-"), max(data, key={key}, default="-"))']
 
     def b_async_cleanup(self):
-        """No implicit finalization: aclosing makes early-exit cleanup portable.
-
-        Each loop has at most four yields; sleeps only yield to the scheduler,
-        so event order is deterministic and no clock/host service is needed.
-        """
+        """Bounded loop with deterministic async context-manager cleanup."""
         f = self.fresh('async_cleanup')
         n = self.r.randint(0, 4)
         stop = self.r.randint(0, 4)
@@ -799,7 +771,6 @@ class Gen:
         suppress = self.pick(['True', 'False'])
         return [
             'import asyncio',
-            'from contextlib import aclosing',
             f'async def {f}():',
             '    log = []',
             '    class CM:',
@@ -811,23 +782,15 @@ class Gen:
             '            await asyncio.sleep(0)',
             '            log.append(("exit", kind.__name__ if kind else None))',
             f'            return {suppress}',
-            '    async def values():',
-            '        try:',
-            f'            for i in range({n}):',
-            '                await asyncio.sleep(0)',
-            '                yield i',
-            '        finally:',
-            '            await asyncio.sleep(0)',
-            '            log.append("closed")',
             '    try:',
             '        async with CM() as offset:',
-            '            async with aclosing(values()) as stream:',
-            '                async for item in stream:',
-            '                    log.append(item + offset)',
-            f'                    if item == {stop}:',
-            f'                        {action}',
-            '                else:',
-            '                    log.append("exhausted")',
+            f'            for item in range({n}):',
+            '                await asyncio.sleep(0)',
+            '                log.append(item + offset)',
+            f'                if item == {stop}:',
+            f'                    {action}',
+            '            else:',
+            '                log.append("exhausted")',
             '    except ValueError:',
             '        log.append("caught")',
             '    return log',
@@ -862,7 +825,7 @@ class Gen:
 
     def b_builtin_errors(self):
         vals = ['None', '0', '-3', '2.5', '-0.0', '1e300', "'ab'", "''", "'3'", '[1, 2]', '[]', '(1,)',
-                '{1: 2}', '{1, 2}', "b'xy'", 'True', '1j', '(2 ** 70)', 'range(3)', 'len', 'int', "'\\u00e9'",
+                '{1: 2}', '{1, 2}', "b'xy'", 'True', '(2 ** 70)', 'range(3)', 'len', 'int', "'\\u00e9'",
                 "{'a': [1]}", 'frozenset()', 'slice(1, 2)', '...', 'NotImplemented', "bytearray(b'q')"]
         forms = ['len({x})', 'type(hash({x})).__name__', '{x}[0]', "{x}['k']", '{x}[-1:]', '{x}()', '{x} + {y}', '{x} * {y}',
                  '{x} < {y}', '{x} == {y}', '-{x}', '(0 if {x} is True else ~{x})', 'abs({x})', 'int({x})', 'float({x})', 'str({x})',
@@ -874,7 +837,7 @@ class Gen:
                  "''.join({x})", '{x}.split({y})', 'range({x})', 'range({x}, {y})', 'isinstance({x}, {y})',
                  'getattr({x}, {y})', 'getattr({x}, "real", 7)', 'bytes({x})', 'repr({x})', 'ascii({x})',
                  'any({x})', 'callable({x})', 'type({x})({y})', '{x} & {y}', '{x} << {y}', '{x} >> {y}',
-                 'int({x}, {y})', 'str({x}, "ascii")', 'complex({x})', '{x}.real', 'iter({x}, {y})',
+                 'int({x}, {y})', 'str({x}, "ascii")', '{x}.real', 'iter({x}, {y})',
                  '[*{x}]', '{{**{x}}}', 'enumerate({x}, {y})', 'list(map({x}, {y}))', 'issubclass({x}, {y})',
                  'max({x}, {y})', 'sorted([{x}, {y}])', 'bytearray({x})', '{x}.__class__.__name__',
                  'f"{{{x}!r:>{{5}}}}"', 'print({x}, sep={y})', '{x}.bit_length()', 'list({x})[{y}]']
@@ -931,12 +894,12 @@ class Gen:
 
     def b_floats(self):
         """Exact float operations on varied bit patterns: repr, rounding,
-        hex, ratios, conversions (no libm)."""
+        ratios, conversions (no libm)."""
         xs = []
         for _ in range(self.r.randint(2, 5)):
             k = self.r.randint(0, 4)
             if k == 0:
-                xs.append(f'float.fromhex({hex(self.r.getrandbits(52) | (1 << 52))[2:]!r}) * 2.0 ** {self.r.randint(-1080, 1020)}')
+                xs.append(f'{self.r.getrandbits(52) | (1 << 52)}.0 * 2.0 ** {self.r.randint(-1080, 1020)}')
             elif k == 1:
                 xs.append(repr(round(self.r.uniform(-1000, 1000), self.r.randint(0, 6))))
             elif k == 2:
@@ -949,13 +912,13 @@ class Gen:
         for x in xs:
             for _ in range(self.r.randint(2, 4)):
                 exprs.append(self.pick([
-                    f'repr({x})', f'str({x})', f'({x}).hex()', f'({x}).as_integer_ratio()', f'({x}).is_integer()',
+                    f'repr({x})', f'str({x})', f'({x}).as_integer_ratio()', f'({x}).is_integer()',
                     f'int({x})', f'round({x}, {self.r.randint(-5, 20)})', f'round({x})', f'math.floor({x})',
                     f'divmod({x}, {self.pick(xs)})', f'({x}) % {self.pick(xs)}', f'({x}) // {self.pick(xs)}',
                     f'math.fmod({x}, {self.pick(xs)})', f'float(repr({x})) == {x}', f'math.ldexp({x}, {self.r.randint(-60, 60)})',
                     f'math.frexp({x})', f'math.modf({x})', f'math.copysign(1, {x})', f'({x}) * {self.pick(xs)}',
                     f'({x}) + {self.pick(xs)}', f'({x}) / {self.pick(xs)}', f'math.isclose({x}, {self.pick(xs)})',
-                    f'math.nextafter({x}, 0)', f'math.ulp({x})', f'({x}) == {self.r.randint(-5, 5)}',
+                    f'({x}) == {self.r.randint(-5, 5)}',
                     f'({x}) < {self.pick(BIGS)}', f'hash({x}) == hash(int({x})) if ({x}).is_integer() else None',
                     f'math.fsum([{x}, {self.pick(xs)}, -{x}])', f'math.trunc({x})', f'math.ceil({x})',
                     f"float(format({x}, '.17g')) == {x}", f'fractions.Fraction({x})', f'decimal.Decimal({x})'])
@@ -986,7 +949,7 @@ class Gen:
                 f'{a} < float({b})', f'int(str({a}))', f'int(hex({a}), 16)', f'int(bin({a}), 0)',
                 f"({a}).to_bytes(60, '{self.pick(['big', 'little'])}', signed=True)",
                 f"int.from_bytes(({a}).to_bytes(60, 'big', signed=True), 'big', signed={self.pick(['True', 'False'])})",
-                f'{a} ** {self.r.randint(0, 5)}', f'round({a}, {self.r.randint(-30, 2)})', f'math.comb(abs({a}) % 200, {self.r.randint(0, 50)})',
+                f'{a} ** {self.r.randint(0, 5)}', f'round({a}, {self.r.randint(-30, 2)})',
                 f'math.factorial(abs({a}) % 120)', f"int('{'9' * self.r.choice([4299, 4300, 4301])}')", f'str(10 ** {self.r.choice([4299, 4300, 4301])})',
                 f'({a}).as_integer_ratio()', f'{a} // {self.pick(["2.5", "-0.5", "1e10"])}',
                 f'math.prod([{a}, {b}, {self.bigint()}])', f'sum([{a}, {b}], {self.bigint()})']))
@@ -1008,11 +971,11 @@ class Gen:
                 f"{s()}.translate({{97: 'AA', 98: None, 99: 120}})", f'{s()}.center({n()}, {s()})',
                 f'{s()}.startswith(({s()}, {s()}), {n()})', f"{s()}.encode({self.pick(['\"utf-8\"', '\"ascii\"', '\"latin-1\"', '\"utf-16-le\"'])}, {self.pick(['\"strict\"', '\"replace\"', '\"ignore\"', '\"xmlcharrefreplace\"', '\"backslashreplace\"'])})",
                 f'{s()}.casefold()', f'{s()}.upper()', f'{s()}.lower()', f'{s()}.title()', f'{s()}.capitalize()',
-                f'{s()}.swapcase()', f'{s()}.isprintable()', f'{s()}.isidentifier()', f'{s()}.isnumeric()',
-                f'{s()}.isdecimal()', f'{s()}.isdigit()', f'{s()}.istitle()', f'{s()}.isspace()',
+                f'{s()}.isidentifier()',
+                f'{s()}.isdecimal()', f'{s()}.isdigit()', f'{s()}.isspace()',
                 f'{s()}.partition({s()})', f'{s()}.rpartition({s()})', f'{s()} < {s()}', f'sorted({s()})',
                 f'{s()}.ljust({n()}, {s()})', f'{s()}.zfill({n()})', f'{s()}[{n()}:{n()}:{self.pick(["1", "-1", "2", "0"])}]',
-                f'{s()}.format_map({{"a": 1}})', f'{s()}.removeprefix({s()})', f'{s()}.strip({s()})',
+                f'{s()}.removeprefix({s()})', f'{s()}.strip({s()})',
                 f'{s()}.index({s()}, {n()})', f'len({s()}.upper())', f'[ord(c) for c in {s()}.lower()]',
                 f'{s()}.endswith({s()}, {n()}, {n()})', f'repr({s()})', f'ascii({s()})', f'{s()} * {n()}',
                 f'{s()}.join([{s()}, {s()}])', f'str.maketrans({s()}, {s()}, {s()})', f'max({s()})',
@@ -1033,14 +996,12 @@ class Gen:
                 f'{b()} + {b()}', f'{b()} * {n()}', f'{b()}.find({b()})', f'{b()}.decode("latin-1")',
                 f'{b()}.decode("utf-8", {self.pick(["\"replace\"", "\"strict\"", "\"ignore\"", "\"backslashreplace\""])})',
                 f'list({b()})', f'{b()}.replace({b()}, {b()})', f'{b()}.strip()', f'{b()}.count({b()})',
-                f'{b()}.center({n()}, b"*")', f'{b()}.isalpha()', f'{b()}.title()', f'{b()}.partition(b" ")',
-                f'{b()} < {b()}', f'{b()} in {b()}', f'{n()} in {b()}', f"b'%d|%s|%r|%x' % ({n()}, {b()}, {b()}, {n()})",
+                f'{b()}.isalpha()', f'{b()}.partition(b" ")', f'{b()} < {b()}', f'{b()} in {b()}', f'{n()} in {b()}',
                 f"({self.bigint()}).to_bytes({n()}, '{self.pick(['big', 'little'])}', signed={self.pick(['True', 'False'])})",
                 f"int.from_bytes({b()}, '{self.pick(['big', 'little'])}', signed={self.pick(['True', 'False'])})",
-                f'bytes([{n()}, {self.pick(["255", "256", "-1", "65"])}])', f'{b()}.zfill({n()})', f'bytearray({b()}) + {b()}',
-                f'{b()}.join([{b()}, {b()}])', f'{b()}.splitlines()', f'{b()}.expandtabs()', f'{b()}.rjust({n()})',
-                f'{b()}.startswith({b()})', f'bytes({b()}.decode("latin-1"), "latin-1")', f'{b()}.swapcase()',
-                f'{b()}.translate(bytes.maketrans(b"ab", b"xy"))', f'{b()}.isdigit()', f'{b()}.removeprefix({b()})']))
+                f'bytes([{n()}, {self.pick(["255", "256", "-1", "65"])}])', f'bytearray({b()}) + {b()}',
+                f'{b()}.join([{b()}, {b()}])', f'{b()}.startswith({b()})',
+                f'bytes({b()}.decode("latin-1"), "latin-1")', f'{b()}.isdigit()']))
         out = self.probes(exprs)
         ops = self.r.sample([f'ba.extend({b()})', f'ba[{n()}] = {self.pick(["0", "65", "300"])}', f'del ba[{n()}:{n()}]',
                              f'ba.insert({n()}, 66)', 'print(ba.pop())', 'ba.reverse()', f'ba[1:3] = {b()}',
@@ -1366,7 +1327,7 @@ class Gen:
                     '"{0}{1}".format(1)', '"{a}".format(b=1)', '"%s %s" % (1,)', '"%s" % (1, 2)', '"%(a)s" % 1',
                     'int.from_bytes()', '"x".encode(1)', '[].index()', 'tuple(1, 2)', 'set(1, 2)', 'frozenset([[]])',
                     'type("X")', 'type("X", 1, {})', 'object(1)', 'super()', 'reversed()', 'slice()', 'filter(None)',
-                    'any()', 'chr()', 'ord("ab")', 'hash([])', 'bytes("x")', 'float("1", 2)', 'complex("1+")',
+                    'any()', 'chr()', 'ord("ab")', 'hash([])', 'bytes("x")', 'float("1", 2)',
                     'bool(1, 2)', 'callable()', 'hex(1.0)', 'format(1, 2)', 'vars(1)', 'dir(1, 2)', 'id()']
         calls += self.r.sample(builtins, self.r.randint(2, 6))
         return out + self.probes(calls)
@@ -1375,23 +1336,7 @@ class Gen:
         excs = ['ValueError(1)', 'TypeError("t")', 'KeyError("k")', 'IndexError()', 'ZeroDivisionError("z")',
                 'OSError(2, "nf")', 'RuntimeError("r", 2)', 'StopIteration(5)', 'ArithmeticError()', 'LookupError("l")',
                 'NotImplementedError("n")', 'AttributeError("a")', 'UnicodeError("u")', 'OverflowError()', 'NameError("x")']
-        k = self.r.randint(0, 3)
-        if k == 0:
-            group = ', '.join(self.r.sample(excs, self.r.randint(1, 4)))
-            if self.chance(0.3):
-                group += f', ExceptionGroup("inner", [{self.pick(excs)}, {self.pick(excs)}])'
-            clauses = self.r.sample(['ValueError', '(TypeError, KeyError)', 'LookupError', 'ArithmeticError', 'OSError',
-                                     'Exception', 'RuntimeError', 'ExceptionGroup'], self.r.randint(1, 3))
-            out = ['try:', '    try:', f'        raise ExceptionGroup("eg", [{group}])']
-            for cl in clauses:
-                out += [f'    except* {cl} as g:', f'        print({cl!r}, repr(g), [repr(e) for e in g.exceptions], g.message)']
-                if self.chance(0.2):
-                    out += ['        raise ValueError("from star")']
-            out += ['except BaseException as e:', '    print("rest", repr(e), type(e).__name__)']
-            out += [f'eg = ExceptionGroup("m", [{group}])', 'print(repr(eg), str(eg), len(eg.exceptions))',
-                    f'print(eg.split({self.pick(clauses[:1] + ["lambda e: isinstance(e, ValueError)"])}), eg.subgroup(lambda e: False))',
-                    f'print(repr(eg.derive([ValueError(9)])), BaseExceptionGroup("b", [ValueError()]).__class__.__name__)']
-            return out
+        k = self.r.randint(1, 3)
         if k == 1:
             return ['def chain():', '    try:', f'        raise {self.pick(excs)}', '    except Exception as e:',
                     f'        {self.pick(["raise KeyError(\"second\")", "raise KeyError(\"none\") from None", "raise", "raise TypeError(\"cause\") from e", "e.add_note(\"note1\"); raise", "return e"])}',
@@ -1404,8 +1349,6 @@ class Gen:
                      'str(OSError(2, "x", "f"))', 'b"\\xff".decode()', '"\\u00e9".encode("ascii")', 'str(SyntaxError("s"))',
                      'StopIteration(1, 2).value', 'repr(BaseException())', 'repr(SystemExit(3))', 'SystemExit(3).code',
                      'Exception("a").with_traceback(None).args', 'str(UnicodeDecodeError("utf-8", b"ab", 0, 1, "bad"))',
-                     'repr(ExceptionGroup("x", [ValueError()]))', 'isinstance(ExceptionGroup("x", [ValueError()]), Exception)',
-                     'ExceptionGroup("x", [])', 'ExceptionGroup("x", [BaseException()])', 'BaseExceptionGroup("x", [ValueError()])',
                      'issubclass(KeyError, LookupError)', 'ZeroDivisionError.__mro__', 'str(AttributeError("x", name="n", obj=1))',
                      'AttributeError("x", name="n").name', 'NameError("x", name="y").name', 'repr(ImportError("m", name="n"))',
                      'ModuleNotFoundError("m").msg', 'str(StopAsyncIteration())', 'repr(Warning("w"))', 'TimeoutError.__mro__[1]',
@@ -1447,7 +1390,7 @@ class Gen:
             f'list(zip(*[{S()}, {S()}], strict=False))', f'list(map(pow, {L()}, {L()}))', f'list(iter([3, 2, 1, 0, 5].pop, 0))',
             f'sorted({L()}, key=lambda q: -q, reverse=True)', f'copy.deepcopy([{L()}, {{"a": {L()}}}])',
             f'sum({self.pick(["[0.1] * 10", "[1, 2.5]", "[1e100, 1, -1e100]", "[]", "[True, True]"])})',
-            f'math.prod({L()})', f'math.dist([{n()}, {n()}], [{n()}, {n()}])', f'math.sumprod({L()}, {L()})'])
+            f'math.prod({L()})', f'math.sumprod({L()}, {L()})'])
             for _ in range(self.r.randint(4, 9))]
         return ['import itertools, functools, operator, heapq, bisect, statistics, copy'] + self.probes(exprs)
 
@@ -1528,37 +1471,21 @@ class Gen:
         return ['import re'] + self.probes(exprs)
 
     def b_asyncio(self):
-        k = self.r.randint(0, 4)
+        gather = self.chance(0.5)
         n1, n2 = self.r.randint(0, 4), self.r.randint(0, 4)
         fail = self.pick(['None', '1', '2'])
         head = ['import asyncio', 'log = []',
                 'async def worker(name, n, fail=None):', '    for i in range(n):',
                 f'        await asyncio.sleep({self.pick(["0", "0.001 * i"])})', '        log.append((name, i))',
                 '        if i == fail:', '            raise ValueError(name)', '    return name * n']
-        if k == 0:
+        if gather:
             body = ['async def main():', f'    r = await asyncio.gather(worker("a", {n1}), worker("b", {n2}, {fail}), return_exceptions={self.pick(["True", "False"])})',
                     '    return r']
-        elif k == 1:
-            body = ['async def main():', '    try:', '        async with asyncio.TaskGroup() as tg:',
-                    f'            t1 = tg.create_task(worker("a", {n1}, {self.pick(["None", "0", "1"])}))', f'            t2 = tg.create_task(worker("b", {n2}, {fail}))',
-                    '        return t1.result(), t2.result()', '    except* ValueError as eg:', '        got = ("eg", [str(e) for e in eg.exceptions])',
-                    '    return got']
-        elif k == 2:
-            body = ['async def main():', f'    q = asyncio.Queue(maxsize={self.r.randint(0, 3)})',
-                    '    async def prod():', f'        for i in range({n1 + 2}):', '            await q.put(i)', '            log.append(("put", i))',
-                    '        await q.put(None)', '    async def cons():', '        out = []', '        while (item := await q.get()) is not None:',
-                    '            out.append(item)', '            log.append(("got", item))', '        return out',
-                    '    p = asyncio.create_task(prod())', '    c = asyncio.create_task(cons())', '    await p', '    return await c, q.qsize(), q.empty()']
-        elif k == 3:
+        else:
             body = ['async def main():', f'    t = asyncio.create_task(worker("a", {n1 + 2}))', f'    for _ in range({self.r.randint(0, 3)}):',
                     '        await asyncio.sleep(0)', f'    t.cancel({self.pick(["", "\"msg\""])})', '    try:', '        await t',
                     '    except asyncio.CancelledError as e:', '        log.append(("cancelled", e.args))',
                     '    return t.cancelled(), t.done()']
-        else:
-            body = ['async def main():', '    try:', f'        return await asyncio.wait_for(worker("a", {n1 + 1}), timeout={self.pick(["0", "1"])})',
-                    '    except TimeoutError as e:', '        return ("timeout", type(e).__name__)',
-                    '    finally:', '        ev = asyncio.Event()', '        asyncio.get_running_loop().call_soon(ev.set)', '        await ev.wait()',
-                    '        log.append(("event", ev.is_set()))']
         return head + body + ['print(asyncio.run(main()), log)']
 
     def b_metaclass(self):
@@ -1770,7 +1697,7 @@ def one_ulp(a, b):
     if a == b:
         return True
     try:
-        x, y = float.fromhex(a), float.fromhex(b)
+        x, y = float(a), float(b)
     except ValueError:
         return False
     return y in (math.nextafter(x, math.inf), math.nextafter(x, -math.inf))

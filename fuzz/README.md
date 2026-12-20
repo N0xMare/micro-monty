@@ -2,7 +2,8 @@
 
 Its own cargo workspace: the libFuzzer targets in `fuzz_targets/` (including
 `snapshot_restore` with pick `0xF5` for sealed-setup/minor-GC images,
-`logical_state` for `MMSTATE\0\x01` `export_state`/`import_state`, `wasm_abi`
+`logical_state` for `MMSTATE\0\x01` `export_state`/`import_state`, `re_bytecode`
+for raw `re._exec`/`re._match` bytecode programs and saved states, `wasm_abi`
 for ABI v6 wire codecs + `STR_VIEW`/`BYTES_VIEW`, and `wasm_wire_v6` for the
 live ABI v6 wire/reserve/view state machine) and the standalone checkers in
 `src/bin/`, which are not fuzz targets. Each checker
@@ -23,7 +24,7 @@ chunk limits, in fuel slices of 64 units. A run fails when a slice is
 overdrawn by more than 2^21 + 2^17 units without first parking with
 `fuel_wanted` set, or when it ends with an outcome other than its
 fixture's. The sweep also fails if the native inventory (`--inventory`
-lists it) has an entry with no fixture. Pass a substring to run only
+lists it) has an entry with no fixture or a fixture names a removed native. Pass a substring to run only
 matching keys, such as `fuel_sweep str.`. Each failure prints its setup
 and probe to stderr.
 

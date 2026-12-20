@@ -11,7 +11,9 @@
 
 #![allow(unsafe_code, reason = "GlobalAlloc; test code, see the module docs")]
 
-use micro_monty::{Engine, EngineConfig, HostModule, HostValue, Limits, Progress, Resume, Session};
+use micro_monty::{
+    Engine, EngineConfig, HostModule, HostValue, Limits, Progress, Resume, Session, StatePolicy,
+};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -115,6 +117,14 @@ pub struct Measured {
     /// Heap high-water while that image is restored, the session dropped
     /// and the image held.
     pub restore: usize,
+    /// Heap high-water while `export_state` runs on the idle session (above
+    /// the heap before `Session::new`, excluding the snapshot buffer).
+    pub state_export: usize,
+    /// The exported `MMSTATE` payload's size (0 if busy or failed).
+    pub state_image: usize,
+    /// Heap high-water while a fresh session imports that `MMSTATE` payload,
+    /// with the original session and snapshot dropped and the payload held.
+    pub state_import: usize,
     /// How the cell ended (or the compile error).
     pub outcome: String,
     /// The fuel the cell spent.
@@ -160,6 +170,19 @@ impl Measured {
                 ));
             }
         }
+        for (what, peak) in [
+            ("state_export", self.state_export),
+            ("state_import", self.state_import),
+        ] {
+            if peak > Self::run_bound(limit) {
+                return Some(format!(
+                    "{what} heap {peak} > {K} × {limit} + {C} = {} (state {} B, {})",
+                    Self::run_bound(limit),
+                    self.state_image,
+                    self.outcome
+                ));
+            }
+        }
         if self.compile > Self::compile_bound(source_len) {
             return Some(format!(
                 "compile heap {} > {COMPILE_K} × {source_len} + {COMPILE_C}",
@@ -193,6 +216,9 @@ pub fn measure(src: &str, limit: u64, slices: usize) -> Measured {
                 snapshot: 0,
                 image: 0,
                 restore: 0,
+                state_export: 0,
+                state_image: 0,
+                state_import: 0,
                 outcome: format!("compile {}: {}", e.type_name, e.message),
                 fuel: 0,
                 collections: 0,
@@ -200,7 +226,7 @@ pub fn measure(src: &str, limit: u64, slices: usize) -> Measured {
         }
     };
     let base = mark();
-    let (outcome, run, snapshot, image, fuel, collections) = {
+    let (outcome, run, snapshot, image, state_export, state, state_held, fuel, collections) = {
         let mut s = match Session::new(&engine) {
             Ok(s) => s,
             Err(e) => panic!("a new session: {e:?}"),
@@ -238,21 +264,67 @@ pub fn measure(src: &str, limit: u64, slices: usize) -> Measured {
             other => format!("{other:?}").chars().take(40).collect(),
         };
         let run = PEAK.load(Relaxed).saturating_sub(base);
+        let cur_before_snap = CUR.load(Relaxed);
         mark();
         let image = s.snapshot().unwrap_or_default();
         let snapshot = PEAK.load(Relaxed).saturating_sub(base);
-        (outcome, run, snapshot, image, fuel, collections)
+        let image_held = CUR.load(Relaxed).saturating_sub(cur_before_snap);
+        let cur_before_state = CUR.load(Relaxed);
+        mark();
+        let state = s
+            .export_state(StatePolicy::Skip, limit / 8)
+            .map(|e| e.bytes)
+            .unwrap_or_default();
+        let state_export = PEAK
+            .load(Relaxed)
+            .saturating_sub(base)
+            .saturating_sub(image_held);
+        let state_held = CUR.load(Relaxed).saturating_sub(cur_before_state);
+        (
+            outcome,
+            run,
+            snapshot,
+            image,
+            state_export,
+            state,
+            state_held,
+            fuel,
+            collections,
+        )
     };
     mark();
     let restored = (!image.is_empty()).then(|| engine.restore(&image));
-    let restore = PEAK.load(Relaxed).saturating_sub(base);
+    let restore = PEAK
+        .load(Relaxed)
+        .saturating_sub(base)
+        .saturating_sub(state_held);
     drop(restored);
+    let image_len = image.len();
+    drop(image);
+    let state_len = state.len();
+    mark();
+    let state_import = if state.is_empty() {
+        0
+    } else {
+        let mut s2 = match Session::new(&engine) {
+            Ok(s) => s,
+            Err(e) => panic!("state import session: {e:?}"),
+        };
+        let _ = s2.import_state(&state);
+        let peak = PEAK.load(Relaxed).saturating_sub(base);
+        drop(s2);
+        peak
+    };
+    drop(state);
     Measured {
         compile,
         run,
         snapshot,
-        image: image.len(),
+        image: image_len,
         restore,
+        state_export,
+        state_image: state_len,
+        state_import,
         outcome,
         fuel,
         collections,

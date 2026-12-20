@@ -187,6 +187,10 @@ fn main() {
         .iter()
         .filter(|name| name.contains(&filter) && !covered.contains(*name))
         .collect();
+    let stale: Vec<_> = covered.difference(&native).collect();
+    if !stale.is_empty() {
+        eprintln!("stale native fixtures: {stale:?}");
+    }
     if !missing.is_empty() {
         eprintln!("missing native fixtures: {missing:?}");
     }
@@ -202,7 +206,7 @@ fn main() {
         total.exempt,
         start.elapsed().as_secs_f64()
     );
-    if failures != 0 || runs == 0 || !missing.is_empty() {
+    if failures != 0 || runs == 0 || !missing.is_empty() || !stale.is_empty() {
         std::process::exit(1);
     }
 }

@@ -11,8 +11,10 @@
 //! heap's own trigger follows allocation, which is charged.
 //!
 //! The input is the `parse` target's (`parse_input::source`), with
-//! `M = 8388608` defined first; seed it with `fuzz/memory_probes/*.py`
-//! behind a `#` byte, so each runs as written:
+//! `M = 8388608` defined first (and each idle session's `export_state` /
+//! `import_state` is metered under the same limit), or raw `MMSTATE\0` bytes
+//! fed directly into `Session::import_state`; seed it with
+//! `fuzz/memory_probes/*.py` behind a `#` byte, so each runs as written:
 //!
 //! ```bash
 //! mkdir -p fuzz/corpus/memory_bound
@@ -27,10 +29,38 @@ mod memory_meter;
 #[path = "parse_input.rs"]
 mod parse_input;
 
+use micro_monty::{Engine, EngineConfig, Limits, Session};
+
 #[global_allocator]
 static METER: memory_meter::Meter = memory_meter::Meter;
 
 const LIMIT: u64 = 8 << 20;
+
+fn check_state(data: &[u8]) {
+    let bytes = data.to_vec();
+    let result = std::thread::Builder::new()
+        .stack_size(parse_input::STACK)
+        .spawn(move || {
+            let engine =
+                Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(LIMIT)));
+            let (_, peak) = memory_meter::high_water(|| {
+                let mut s = Session::new(&engine).expect("session");
+                let _ = s.import_state(&bytes);
+            });
+            let bound = memory_meter::Measured::run_bound(LIMIT);
+            if peak > bound {
+                panic!(
+                    "import_state heap {peak} > {bound} (input {} B)",
+                    bytes.len()
+                );
+            }
+        })
+        .expect("spawn")
+        .join();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
 
 fn check(src: String) {
     let result = std::thread::Builder::new()
@@ -55,6 +85,10 @@ fn check(src: String) {
 }
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
+    if data.starts_with(b"MMSTATE\0") {
+        check_state(data);
+        return;
+    }
     if let Some(src) = parse_input::source(data) {
         check(src);
     }

@@ -61,7 +61,10 @@ fn check(src: String) {
                 let bytes = program.encode();
                 let back = Program::decode(&bytes).expect("own encoding decodes");
                 // Bytes, not `==`: a NaN constant is not equal to itself.
-                assert!(back.encode() == bytes, "encoding changes the program for {src:?}");
+                assert!(
+                    back.encode() == bytes,
+                    "encoding changes the program for {src:?}"
+                );
             }
         })
         .expect("spawn")

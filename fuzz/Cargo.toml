@@ -65,6 +65,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "re_bytecode"
+path = "fuzz_targets/re_bytecode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "vm_bytecode"
 path = "fuzz_targets/vm_bytecode.rs"
 test = false

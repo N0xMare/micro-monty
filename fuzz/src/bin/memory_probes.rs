@@ -12,7 +12,8 @@
 //! state set to the largest table count the reader admits (see
 //! `restore_counts`).
 //!
-//! Exits non-zero if any probe or restore breaks a bound.
+//! Exits non-zero if any probe fails to compile or any probe, restore, or
+//! `MMSTATE` export/import breaks a bound.
 
 #[path = "../../fuzz_targets/memory_meter.rs"]
 mod memory_meter;
@@ -20,6 +21,7 @@ mod memory_meter;
 use micro_monty::{
     Engine, EngineConfig, HostClass, HostErrorKind, HostException, HostModule, HostParam,
     HostSignature, HostValue, Limits, ParamKind, Progress, Resume, Session, SnapshotError,
+    StateError, StatePolicy,
 };
 
 #[global_allocator]
@@ -43,7 +45,10 @@ fn main() {
         "probe", "limit", "run/L", "run MiB", "compile", "image/L", "snap/L", "rest/L"
     );
     for f in &files {
-        let name = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = f
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let src = std::fs::read_to_string(f).expect("probe source");
         for limit in LIMITS {
             let src2 = src.clone();
@@ -54,9 +59,10 @@ fn main() {
                 .join()
                 .expect("probe thread");
             let bad = m.violation(limit, src.len());
+            let compile_err = m.outcome.starts_with("compile ");
             let per = |n: usize| n as f64 / limit as f64;
             println!(
-                "{name:<22} {:>4}Mi {:>8.2} {:>8.1} {:>8.1}M {:>7.2} {:>7.2} {:>7.2}  {}{}",
+                "{name:<22} {:>4}Mi {:>8.2} {:>8.1} {:>8.1}M {:>7.2} {:>7.2} {:>7.2}  {}{}{}",
                 limit >> 20,
                 per(m.run),
                 m.run as f64 / f64::from(1 << 20),
@@ -65,10 +71,19 @@ fn main() {
                 per(m.snapshot),
                 per(m.restore),
                 m.outcome,
-                if bad.is_some() { "  OVER" } else { "" }
+                if bad.is_some() { "  OVER" } else { "" },
+                if compile_err { "  COMPILE" } else { "" }
             );
             if let Some(v) = bad {
                 eprintln!("{name} at {} MiB: {v}", limit >> 20);
+                failed += 1;
+            }
+            if compile_err {
+                eprintln!(
+                    "{name} at {} MiB: unexpected compile error ({})",
+                    limit >> 20,
+                    m.outcome
+                );
                 failed += 1;
             }
         }
@@ -80,9 +95,9 @@ fn main() {
         memory_meter::COMPILE_K,
         memory_meter::COMPILE_C >> 20
     );
-    failed += restore_heaps() + restore_counts();
+    failed += restore_heaps() + state_heaps() + restore_counts();
     if failed > 0 {
-        eprintln!("{failed} probe or restore runs broke the bound");
+        eprintln!("{failed} probe, restore, or state runs failed");
         std::process::exit(1);
     }
 }
@@ -100,8 +115,16 @@ fn restore_heaps() -> usize {
     let tight =
         Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(RESTORE_LIMIT)));
     for (name, src, fits) in [
-        ("small objects", "xs = [[i] for i in range(1_000_000)]\n", false),
-        ("large objects", "xs = [bytes(1 << 20) for _ in range(48)]\n", false),
+        (
+            "small objects",
+            "xs = [[i] for i in range(1_000_000)]\n",
+            false,
+        ),
+        (
+            "large objects",
+            "xs = [bytes(1 << 20) for _ in range(48)]\n",
+            false,
+        ),
         (
             "segments of both kinds",
             "xs = [[i] for i in range(30_000)]\nys = [bytes(200_000) for _ in range(3)]\n",
@@ -128,6 +151,164 @@ fn restore_heaps() -> usize {
             failed += 1;
         }
     }
+    failed
+}
+
+/// `MMSTATE` (`export_state` / `import_state`) under `RESTORE_LIMIT`:
+/// large payloads exported from a roomy session are refused within the
+/// memory bound, fitting payloads import within the bound, tight exports
+/// stay bounded on both success and `TooLarge`, and forged inflated counts
+/// with valid checksums and trailing padding are rejected before allocating.
+fn state_heaps() -> usize {
+    let mut failed = 0;
+    let roomy = Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(64 << 20)));
+    let tight =
+        Engine::new(EngineConfig::new().with_limits(Limits::new().with_memory(RESTORE_LIMIT)));
+    let bound = memory_meter::Measured::run_bound(RESTORE_LIMIT);
+
+    for (name, src, fits) in [
+        (
+            "small objects",
+            "xs = [[i] for i in range(400_000)]\n",
+            false,
+        ),
+        (
+            "large objects",
+            "xs = [bytes(1 << 20) for _ in range(48)]\n",
+            false,
+        ),
+        (
+            "fitting state",
+            "xs = [[i] for i in range(15_000)]\nys = [bytes(200_000) for _ in range(3)]\nd = {str(i): (i, frozenset({i})) for i in range(2_000)}\n",
+            true,
+        ),
+    ] {
+        let mut s = Session::new(&roomy).expect("session");
+        let code = roomy.compile(src, "state.py").expect("compiles");
+        assert_eq!(s.start(&code), Progress::Complete(None), "{name}");
+        let state = s
+            .export_state(StatePolicy::Strict, 64 << 20)
+            .expect("export_state")
+            .bytes;
+        drop(s);
+        let (expected, peak) = memory_meter::high_water(|| {
+            let mut s2 = Session::new(&tight).expect("session");
+            match s2.import_state(&state) {
+                Ok(()) => fits,
+                Err(StateError::TooLarge | StateError::Py(_)) => !fits,
+                Err(_) => false,
+            }
+        });
+        println!(
+            "import_state of {name} ({} MiB payload) under 8 MiB: {:.1} MiB",
+            state.len() >> 20,
+            peak as f64 / f64::from(1 << 20)
+        );
+        if !expected || peak > bound {
+            eprintln!("import_state of {name}: as expected {expected}, heap {peak} > {bound}");
+            failed += 1;
+        }
+    }
+
+    // Export and import under the tight limit itself (both fitting and capped).
+    for (name, src, max_bytes, should_fit) in [
+        (
+            "tight export fits",
+            "xs = [bytes(200_000) for _ in range(12)]\nd = {str(i): [i, i + 1] for i in range(5_000)}\n",
+            RESTORE_LIMIT,
+            true,
+        ),
+        (
+            "tight export cap",
+            "xs = [bytes(200_000) for _ in range(20)]\n",
+            1 << 20,
+            false,
+        ),
+    ] {
+        let mut s = Session::new(&tight).expect("session");
+        let code = tight.compile(src, "state_exp.py").expect("compiles");
+        assert_eq!(s.start(&code), Progress::Complete(None), "{name}");
+        let (res, peak) =
+            memory_meter::high_water(|| s.export_state(StatePolicy::Strict, max_bytes));
+        drop(s);
+        let ok = match &res {
+            Ok(_) => should_fit,
+            Err(StateError::TooLarge) => !should_fit,
+            Err(_) => false,
+        };
+        println!(
+            "export_state of {name} under 8 MiB: {:.1} MiB",
+            peak as f64 / f64::from(1 << 20)
+        );
+        if !ok || peak > bound {
+            eprintln!("export_state of {name}: ok={ok}, heap {peak} > {bound}");
+            failed += 1;
+        }
+        if let Ok(exp) = res {
+            let (imp_ok, imp_peak) = memory_meter::high_water(|| {
+                let mut s2 = Session::new(&tight).expect("session");
+                s2.import_state(&exp.bytes).is_ok()
+            });
+            if !imp_ok || imp_peak > bound {
+                eprintln!("re-import of {name}: ok={imp_ok}, heap {imp_peak} > {bound}");
+                failed += 1;
+            }
+        }
+    }
+
+    // Forged inflated counts backed by padding bytes (valid xxh64 checksum):
+    // scan_state must reject against Limits::memory before allocating tables.
+    const STATE_HDR: &[u8] = b"MMSTATE\0\x01\x01\x00";
+    let state_pad = 32 << 20;
+    let crafted: [(&str, Vec<u8>); 4] = [
+        ("huge n_nodes", {
+            let mut b = STATE_HDR.to_vec();
+            b.extend_from_slice(&(u32::try_from(state_pad).unwrap_or(u32::MAX)).to_le_bytes());
+            b.resize(b.len() + state_pad, 0);
+            b
+        }),
+        ("huge list count", {
+            let mut b = STATE_HDR.to_vec();
+            b.extend_from_slice(&1u32.to_le_bytes()); // n_nodes = 1
+            b.push(11); // tag::LIST
+            b.extend_from_slice(&(u32::try_from(state_pad / 4).unwrap_or(u32::MAX)).to_le_bytes());
+            b.resize(b.len() + state_pad, 0);
+            b
+        }),
+        ("huge dict count", {
+            let mut b = STATE_HDR.to_vec();
+            b.extend_from_slice(&1u32.to_le_bytes()); // n_nodes = 1
+            b.push(13); // tag::DICT
+            b.extend_from_slice(&(u32::try_from(state_pad / 8).unwrap_or(u32::MAX)).to_le_bytes());
+            b.resize(b.len() + state_pad, 0);
+            b
+        }),
+        ("huge bytes len", {
+            let mut b = STATE_HDR.to_vec();
+            b.extend_from_slice(&1u32.to_le_bytes()); // n_nodes = 1
+            b.push(7); // tag::BYTES
+            b.extend_from_slice(&(u32::try_from(state_pad).unwrap_or(u32::MAX)).to_le_bytes());
+            b.resize(b.len() + state_pad, 0);
+            b
+        }),
+    ];
+    for (name, mut payload) in crafted {
+        let sum = mm_core::xxh64(&payload, 0);
+        payload.extend_from_slice(&sum.to_le_bytes());
+        let (rejected, peak) = memory_meter::high_water(|| {
+            let mut s2 = Session::new(&tight).expect("session");
+            matches!(s2.import_state(&payload), Err(StateError::TooLarge))
+        });
+        println!(
+            "import_state of forged {name} under 8 MiB: {:.1} MiB",
+            peak as f64 / f64::from(1 << 20)
+        );
+        if !rejected || peak > bound {
+            eprintln!("import_state of forged {name}: rejected={rejected}, heap {peak} > {bound}");
+            failed += 1;
+        }
+    }
+
     failed
 }
 

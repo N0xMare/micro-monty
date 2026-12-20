@@ -58,7 +58,7 @@ bench *args:
 # once the tag is pushed, `just seed-floors` is the first commit after it.
 pretag base=prev_tag:
     cargo xtask check --release-gate --timed-steps
-    cargo check --manifest-path fuzz/Cargo.toml --features memory-probes --bins
+    cargo check --manifest-path fuzz/Cargo.toml --features memory-probes,fuel-sweep,budget-sweep,ruff-oracle --bins
     cargo deny --all-features check
     cargo deny --all-features --manifest-path fuzz/Cargo.toml check
     cargo deny --all-features --manifest-path crates/mm-wasm-host/Cargo.toml check
@@ -77,7 +77,7 @@ pretag base=prev_tag:
 # `pretag` becomes this recipe after that comparison (owner, 2026-12-03).
 pretag-one base=prev_tag:
     cargo xtask check --release-gate --timed-steps {{ if base == "none" { "" } else { "--ir-base " + base } }}
-    cargo check --manifest-path fuzz/Cargo.toml --features memory-probes --bins
+    cargo check --manifest-path fuzz/Cargo.toml --features memory-probes,fuel-sweep,budget-sweep,ruff-oracle --bins
     cargo deny --all-features check
     cargo deny --all-features --manifest-path fuzz/Cargo.toml check
     cargo deny --all-features --manifest-path crates/mm-wasm-host/Cargo.toml check

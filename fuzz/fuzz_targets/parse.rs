@@ -48,15 +48,13 @@ fn check(src: String) {
 }
 
 #[cfg(feature = "ruff-oracle")]
-fn differential(
-    src: &str,
-    own: &Result<mm_compile::ast::Module, mm_compile::CompileError>,
-) {
+fn differential(src: &str, own: &Result<mm_compile::ast::Module, mm_compile::CompileError>) {
     if src.contains("\\N") {
         // `\N{...}` is unsupported on purpose.
         return;
     }
-    let lowering = |m: &str| m.starts_with("micro-monty does not support") || m.starts_with("future feature");
+    let lowering =
+        |m: &str| m.starts_with("micro-monty does not support") || m.starts_with("future feature");
     match (own, mm_parse::ruff::parse(src)) {
         (Ok(a), Ok(b)) => assert!(*a == b, "ASTs differ for {src:?}"),
         (Err(a), Err(b)) if lowering(&a.msg) && lowering(&b.msg) => {

@@ -17,7 +17,7 @@
 //! the check off.
 //!
 //! The input is the `parse` target's (`parse_input::source`); seed it with
-//! programs that import bundled modules, use `except*` and asyncio.
+//! programs that import bundled modules and use asyncio.
 //!
 //! ```bash
 //! cd fuzz && cargo +nightly fuzz run run_source
@@ -131,7 +131,9 @@ fn longest_step(engine: &Engine, src: &str) -> Duration {
             }
         };
         worst = worst.max(t.elapsed().saturating_sub(tick));
-        if p != (Progress::Parked { reason: ParkReason::Deadline }) {
+        if p != (Progress::Parked {
+            reason: ParkReason::Deadline,
+        }) {
             break;
         }
     }
