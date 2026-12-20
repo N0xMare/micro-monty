@@ -71,7 +71,7 @@ jobs:
         shell: bash
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates curl git
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3
           curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
@@ -107,13 +107,73 @@ jobs:
             readelf -VW "target/$TARGET/release/$binary" | grep -F GLIBC_ABI_DT_RELR
           done
       - name: Smoke test and build ids
+        timeout-minutes: 5
         env:
           TARGET: ${{ matrix.target }}
           RUN: ${{ matrix.run }}
         run: |
           bin="target/$TARGET/release"
-          printf 'print(sum(i * i for i in range(10)))\n' > smoke.py
-          test "$($RUN "$bin/mm" run smoke.py)" = 285
+          cat > smoke.py <<'PY'
+          import asyncio, json, math, re
+          from collections import Counter
+
+          async def main():
+              words = re.findall('[a-z]+', 'red:1 blue:2 red:3')
+              counts = json.loads(json.dumps(Counter(words)))
+              assert counts == {'red': 2, 'blue': 1}
+              return math.isqrt(sum(i * i for i in range(100)))
+
+          print(asyncio.run(main()))
+          PY
+          test "$($RUN "$bin/mm" run smoke.py)" = 573
+          python3 - "$bin" <<'PY'
+          import json, os, struct, subprocess, sys
+
+          runner = os.environ['RUN'].split()
+          def binary(name):
+              return [*runner, os.path.join(sys.argv[1], name)]
+
+          def mm(*args):
+              return json.loads(subprocess.check_output([*binary('mm'), *args]))
+
+          expected = mm('exec', '--json', '--report-fuel', 'smoke.py')
+          assert expected['exit'] == 0 and expected['stdout'] == '573\n', expected
+          report = mm('exec', '--json', '--snapshot-every', '1000', '--snapshot-dir', 'snap', 'smoke.py')
+          assert report.get('park') == 1, report
+          while 'park' in report:
+              report = mm('resume', '--json', 'snap')
+          assert report == expected, report
+
+          with subprocess.Popen(binary('mm-cell-worker'), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+              def recv():
+                  size, = struct.unpack('>I', worker.stdout.read(4))
+                  return json.loads(worker.stdout.read(size))
+
+              def send(**frame):
+                  data = json.dumps(frame).encode()
+                  worker.stdin.write(struct.pack('>I', len(data)) + data)
+                  worker.stdin.flush()
+
+              revision = 'plakous-cell-protocol.v2'
+              assert recv() == dict(frame='hello', revision=revision, engine='micro-monty',
+                                    adapter='micro-monty-cell-adapter.v1')
+              # qemu-user cannot install the guest seccomp filter. Exercise
+              # revision rejection before confinement on the cross-build.
+              send(frame='configure', revision='plakous-cell-protocol.v1' if runner else revision,
+                   engine=dict(engine='monty', memory_bytes=256 << 20))
+              if runner:
+                  lost = recv()
+                  assert lost['frame'] == 'host_lost' and lost['class'] == 'protocol_violation', lost
+                  assert worker.wait() == 4
+              else:
+                  send(frame='start_cell', cell=1, source='6 * 7', prelude=dict(engine='monty'))
+                  done = recv()
+                  assert done['frame'] == 'cell_done' and done['cell'] == 1, done
+                  assert done['outcome']['outcome'] == 'completed' and done['outcome']['value'] == '42', done
+                  send(frame='shutdown')
+                  assert recv()['frame'] == 'resource_report'
+                  assert worker.wait() == 0
+          PY
           $RUN "$bin/mm" version | tee mm.version
           $RUN "$bin/mm-cell-worker" --version | tee worker.version
           mkdir -p out
@@ -138,6 +198,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Toolchain (rust-toolchain.toml; wasm targets, rust-src)
         run: rustup toolchain install --no-self-update
+      # Package the seven pinned siblings together against Cargo's local
+      # registry; they need not be on crates.io yet.
+      - name: Package and verify crates.io artifacts
+        run: cargo xtask package
       # The versions and digests .agents/setup pins.
       - name: binaryen 133 and wasmtime 50.0.0
         run: |

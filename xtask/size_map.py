@@ -284,13 +284,13 @@ def demangle_legacy(sym):
 
 CRATES = {
     "mm_core": "mm-core", "mm_compile": "mm-compile", "mm_parse": "mm-parse",
-    "mm_engine": "mm-engine", "mm_stdlib": "mm-stdlib", "micro_monty": "facade",
+    "mm_engine": "mm-engine", "mm_natives": "mm-natives", "mm_stdlib": "mm-stdlib", "micro_monty": "facade",
     "hello": "facade", "mm_wasm_guest": "mm-wasm-guest", "mm_wasm_abi": "mm-wasm-abi",
     "mm_wasm_alloc": "alloc (dlmalloc, mm-wasm-alloc)", "dlmalloc": "alloc (dlmalloc, mm-wasm-alloc)",
     "core": "std/core/alloc", "alloc": "std/core/alloc", "std": "std/core/alloc",
     "compiler_builtins": "compiler_builtins", "hashbrown": "std/core/alloc",
 }
-OURS = ("mm_core", "mm_compile", "mm_parse", "mm_engine", "mm_stdlib", "micro_monty",
+OURS = ("mm_core", "mm_compile", "mm_parse", "mm_engine", "mm_natives", "mm_stdlib", "micro_monty",
         "mm_wasm_guest", "mm_wasm_abi", "hello")
 
 
@@ -1388,14 +1388,11 @@ CAPABILITIES = [
     ("decimal (Python only)", r"$^", [], ["decimal"], "-decimal"),
     ("snapshots (engine and mm-core snapshot.rs)", r"^" + E + r"snapshot\.rs::|^crates/mm-core/src/snapshot\.rs::", [], [], None),
     ("exceptions and tracebacks (exc.rs)", r"^" + E + r"exc\.rs::", ["reporting"], [], None),
-    ("match statement (compiler/matching.rs, matching.rs, parser patterns)",
-     r"^crates/mm-compile/src/compiler/matching\.rs|^" + E + r"matching\.rs::|^crates/mm-parse/src/parser\.rs::\w*pattern|dispatch(_rare)?\[[^\]]*MATCH", ["match"], [], None),
     ("hashlib (hashlib.rs, hashlib.py)", r"^" + E + r"hashlib\.rs::", [], ["hashlib"], "-hashlib"),
     ("struct (structmod.rs, struct.py)", r"^" + E + r"structmod\.rs::", [], ["struct"], "-struct"),
     ("random (random.rs, random.py)", r"^" + E + r"random\.rs::", [], ["random"], "-random"),
     ("binascii (binascii.rs, binascii.py)", r"^" + E + r"binascii\.rs::", [], ["binascii"], "-binascii"),
     ("math + libm", r"^" + E + r"(math|libm)\.rs::", [], ["math"], None),
-    ("complex + cmath", r"^" + E + r"(complex|cmath)\.rs::", [], [], None),
     ("str methods and formatting (strmeth, percent, text)", r"^" + E + r"(strmeth|percent|text)\.rs::", ["repr"], [], None),
     ("bytes and bytearray", r"^" + E + r"(bytes|bytearray)\.rs::", [], [], None),
     ("host API (host.rs, facade host_defs)", r"^" + E + r"host\.rs::|^crates/micro-monty/src/host_defs", ["host records"], [], None),

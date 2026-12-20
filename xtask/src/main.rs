@@ -36,7 +36,8 @@
 //! - `step-ir`: each step-oracle row's largest step in instructions
 //!   against its floor (callgrind; the release gate's step bound).
 //! - `gc-stress`: own cases, the corpus and durability on the own cases
-//!   with `MM_GC_STRESS=1` (a collection at every safepoint).
+//!   with full or incremental collections; `--minor` stresses the facade
+//!   over sealed setup instead.
 //! - `handoffs`: the native-to-Python hand-off sites (`need_py()` calls)
 //!   by file and function, written to (`--check`: compared with)
 //!   `xtask/handoff-sites.txt`.
@@ -45,14 +46,9 @@
 //!   gate).
 //! - `difffuzz`: the differential fuzzer against CPython
 //!   (`fuzz/difffuzz/difffuzz.py`).
-//! - `check`: every local gate (fmt, clippy, tests, docs, package,
-//!   parse-diff, the hand-off site list, size, embedding workload, the golden snapshot images, the
-//!   memory-bound probes, the shipped own cases, wasm, conformance `--check`
-//!   on both engines and on mm for wasm32-wasip1, the real session replay,
-//!   durability (same-target, then native <-> wasm32-wasip1 on the own
-//!   cases), bench `--quick`, wasmtime's guest instructions, the step
-//!   instructions) as stages run at the same time where they can; with
-//!   `--timed-steps`, then the step-time oracle alone (`check.rs`).
+//! - `check`: run the dev tier or every release stage (listed in `USAGE`)
+//!   concurrently where possible (`check.rs`). Only `--timed-steps` adds
+//!   the wall-time oracle, last and alone.
 
 #![allow(
     clippy::doc_markdown,
@@ -99,16 +95,21 @@ use std::{
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
-  check                      run every local gate: fmt, clippy, test,
-                             docs, package, parse-diff, size, embedding workload,
-                             the step-time oracle, the golden snapshot images,
-                             the memory-bound probes (fuzz/memory_probes), wasm,
-                             conformance --check (both engines; micro-monty also
-                             on wasm32-wasip1), the real session replay
-                             (conformance/codemode/real/gate.py --check), durability,
-                             durability --cross-target, bench --quick,
-                             wasm-ir (Linux); at the same time where they can, the step-time oracle
-                             last and alone; logs in target/check/logs/
+  features                   test minimal facade builds and check code-mode presets
+  check                      run independent stages concurrently; logs in
+                             target/check/logs/. Stages across both tiers:
+                             fmt, mm, clippy, test, features, docs, package,
+                             parse-diff, handoffs, memory-probes, golden,
+                             size-references, size-head, size, embedding-bench,
+                             shipped-mm, shipped-cases, fresh-copy, bench-quick,
+                             conformance, conformance-mm, conformance-wasip1,
+                             durability, durability-short, durability-cross,
+                             codemode, real-replay, idle-state, overflow-wasip1,
+                             wasm, wasm-host-build, wasm-host, js-host,
+                             steps-build, steps-fuel; Linux: glibc-loader (GNU),
+                             musl, native-ir, wasm-ir, v8-ir, replay-ir-build,
+                             replay-ir, step-ir-rows, step-ir; timed only:
+                             steps and (Linux) steps-musl-build, steps-musl
       --serial               one stage at a time, output on the terminal
       --release-gate         every stage, release builds, durability at
                              1:1000: on main's tip after pushes and before
@@ -132,11 +133,11 @@ tasks:
                              tier's paths, size and the Ir gates (default
                              origin/main; a stack's parent while the parent
                              is gated or waits to be pushed)
-      --ir-base <tag>        the revision the four Ir gates measure from,
+      --ir-base <tag>        the revision the five Ir gates measure from,
                              where it is not --base's: a `v*` tag, for the
                              commit that seeds the floors late (size and
                              the tier's paths stay on --base)
-      --pilot-plan ID PLAN   Linux release gate: write the four stage lists to
+      --pilot-plan ID PLAN   Linux release gate: write the two lanes to
                              PLAN, with a unique run ID and pinned revisions
       --pilot-run PLAN RESULT STAGE[,STAGE...]
                              run one list from PLAN on a dedicated worker;
@@ -198,8 +199,8 @@ tasks:
                              hello.wasm sizes, run a snapshot round trip under
                              wasmtime
   js-host                    hosts/js' tests (node 23.6 or later, no npm ci)
-                             on the default and the bundle guest, as built
-                             by `size --head`, with `wasm-host`'s mod-uuid
+                             on plain and bundled default and code-mode guests
+                             from `size --head`, with `wasm-host`'s mod-uuid
                              guest as the upgrade test's second build (in
                              the release gate)
   wasm-host                  the shipped mm-wasm guest (both targets) against
@@ -290,6 +291,8 @@ tasks:
                              cases must print what they print without, the
                              corpus keep its results, durability on the own
                              cases pass (not in check: about 85 minutes)
+      --incremental          stress incremental marking (MM_GC_STRESS=inc)
+      --minor                stress minor GC over sealed setup in the facade
   handoffs [--check]         write (--check: compare) xtask/handoff-sites.txt,
                              the need_py() hand-off sites by file and function
   restack <commit|a..b>...   cherry-pick commits onto HEAD, blessing the golden
@@ -323,6 +326,7 @@ fn main() -> ExitCode {
     let task = args.next();
     let rest: Vec<String> = args.collect();
     let result = match task.as_deref() {
+        Some("features") if rest.is_empty() => features(),
         Some("check") => check(&rest),
         Some("size") => size(&rest),
         Some("parse-diff") if rest.is_empty() => parse_diff(),
@@ -652,10 +656,8 @@ fn check(args: &[String]) -> Result<(), String> {
             "--profile",
             "gate-test",
         ])),
-        // Builds the workspace never makes (its features unify): the
-        // engine with no module features, the facade with no modules, and
-        // the facade opting out of `asyncio` and `json` and into `ast`
-        // (tests/features.rs).
+        // Builds the workspace never makes (its features unify):
+        // the engine and facade without modules, and isolated presets.
         Stage::new("clippy")
             .run(clippy(&["--workspace"]))
             .run(clippy(&["--package", "mm-engine"]))
@@ -665,19 +667,7 @@ fn check(args: &[String]) -> Result<(), String> {
                 "micro-monty",
                 "--no-default-features",
             ])),
-        Stage::new("features").run(debug_cargo(&[
-            "test",
-            "--package",
-            "micro-monty",
-            "--no-default-features",
-            "--features",
-            "mod-ast",
-            "--locked",
-            "--profile",
-            "gate-test",
-            "--test",
-            "features",
-        ])),
+        Stage::new("features").run(debug_task(&["features"])),
         Stage::new("docs").run(debug_task(&["docs"])),
         Stage::new("package").run(debug_task(&["package"])),
         Stage::new("parse-diff").run(debug_task(&["parse-diff"])),
@@ -755,6 +745,13 @@ fn check(args: &[String]) -> Result<(), String> {
                     "--worker",
                     &format!("target/{profile}/examples/replay_worker"),
                 ],
+                None,
+            )),
+        Stage::new("idle-state")
+            .after(&["real-replay", "codemode"])
+            .run(command(
+                &python(),
+                &["conformance/codemode/real/idle_state.py", "--check"],
                 None,
             )),
         Stage::new("bench-quick").after(&["mm"]).run(mm_task(&[
@@ -950,7 +947,7 @@ fn check(args: &[String]) -> Result<(), String> {
         );
     } else {
         println!(
-            "check: wasm-ir and native-ir skipped (valgrind runs on Linux only), and musl (a Linux target)"
+            "check: skipping Linux-only stages: native-ir, wasm-ir, v8-ir, replay-ir-build, replay-ir, step-ir, step-ir-rows, musl, glibc-loader, steps-musl-build, steps-musl"
         );
     }
     if cfg!(target_os = "linux") {
@@ -1145,12 +1142,12 @@ fn check(args: &[String]) -> Result<(), String> {
                 .own_lane()
                 .run(task(&["step-ir", "--base", ir_base])),
         );
-        if !timed_steps {
-            // The wall-time half runs in `just pretag` and on demand
-            // (`--timed-steps`): on a gate orb its rows moved about 1.7
-            // times between builds with the same instructions [M].
-            stages.retain(|s| !s.name.starts_with("steps-musl") && s.name != "steps");
-        }
+    }
+    if !timed_steps {
+        // The wall-time half runs in `just pretag` and on demand
+        // (`--timed-steps`): on a gate orb its rows moved about 1.7
+        // times between builds with the same instructions [M].
+        stages.retain(|s| !s.name.starts_with("steps-musl") && s.name != "steps");
     }
     if release_gate {
         // The release gate runs the corpus natively once, on the shipped
@@ -1169,7 +1166,7 @@ fn check(args: &[String]) -> Result<(), String> {
             kept.retain(|name| *name != "durability-cross");
         }
         kept.retain(|name| match *name {
-            "native-ir" | "wasm-ir" | "musl" | "codemode" | "step-ir-rows" => {
+            "native-ir" | "wasm-ir" | "musl" | "step-ir-rows" => {
                 cfg!(target_os = "linux")
             }
             "glibc-loader" => glibc_host,
@@ -1343,10 +1340,13 @@ const DEV_ADDS: &[(&[&str], &[&str])] = &[
     // `wasm-host`'s second build. v8-ir, which hashes the host's JS into
     // its keys, judges it in the release gate after the push.
     (&["hosts/js/"], &["wasm-host", "js-host"]),
-    // The recorded sessions' replay and its results. replay-ir, which
+    // The recorded sessions' replay and idle-state census. replay-ir, which
     // counts the same traces, judges them in the release gate after the
     // push.
-    (&["conformance/codemode/real/"], &["real-replay"]),
+    (
+        &["conformance/codemode/real/"],
+        &["real-replay", "idle-state"],
+    ),
     // The worker's seccomp rules for musl's and mimalloc's system calls
     // are compiled for musl only, with their tests: no other dev-tier
     // stage builds them.
@@ -1678,6 +1678,33 @@ fn run_gate(cargo: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Separate invocations keep Cargo from unifying the module sets.
+fn features() -> Result<(), String> {
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let facade = [
+        "--locked",
+        "-p",
+        "micro-monty",
+        "--no-default-features",
+        "--features",
+    ];
+    for module in ["mod-ast", "mod-collections"] {
+        run_gate(
+            &cargo,
+            &[
+                &["test"][..],
+                &facade,
+                &[module, "--profile", "gate-test", "--test", "features"],
+            ]
+            .concat(),
+        )?;
+    }
+    for preset in ["codemode", "codemode-shell", "codemode-ptc"] {
+        run_gate(&cargo, &[&["check"][..], &facade, &[preset]].concat())?;
+    }
+    Ok(())
+}
+
 /// The differential gate: `mm-parse` with its `ruff-oracle` feature (the
 /// phase-1 ruff front end) must agree with the own parser on every corpus
 /// file, own case, bench program and the prelude. A separate cargo
@@ -1951,9 +1978,10 @@ mod tests {
         }
         for path in [
             "conformance/codemode/real/gate.py",
+            "conformance/codemode/real/idle_state.py",
             "conformance/codemode/real/results/gate.jsonl",
         ] {
-            assert_eq!(dev_adds(path), [(&["real-replay"][..], path)]);
+            assert_eq!(dev_adds(path), [(&["real-replay", "idle-state"][..], path)]);
             assert!(
                 !super::RELEASE_GATE_PATHS
                     .iter()

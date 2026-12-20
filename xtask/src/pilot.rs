@@ -1,4 +1,4 @@
-//! The four-orb release-gate pilot. The plan is derived from the local
+//! The two-lane release-gate pilot. The plan is derived from the local
 //! gate graph at the same committed head on every worker. No build or
 //! measurement produced on one worker is consumed on another.
 
@@ -178,6 +178,8 @@ fn build_identity(root: &Path) -> Result<Value, String> {
         "MM_WASM_IR_ACCEPT",
         "MM_V8_IR_ACCEPT",
         "MM_STEP_IR_ACCEPT",
+        "MM_DURABILITY_ACCEPT",
+        "MM_FUEL_ACCEPT",
         "MM_BLESS",
     ] {
         if env::var_os(name).is_some() {

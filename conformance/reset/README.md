@@ -28,8 +28,8 @@ JS host (`hosts/js/test/reset.test.ts`).
 - `sweep.py`: the search for methods that write a `self` they did not
   check. It calls every callable in `dir()` of the builtin types
   (CPython's `dir(builtins)` that are types, and the types without a
-  builtin name) and of the prelude's 30 classes (`PRELUDE`, kept in step
-  with `^class` in `mm-engine/src/prelude.py` by hand) with each shared
+  builtin name) and of the prelude's 12 classes (`PRELUDE`, kept in step
+  with `^class` in `mm-engine/src/prelude.py` by `reset_boundary.rs`) with each shared
   object as `self`: eleven positional argument sets (one of three
   arguments), and each method's keyword-only names and seven common
   keywords. It then makes instances of the prelude's classes from the

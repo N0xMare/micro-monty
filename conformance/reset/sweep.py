@@ -82,12 +82,18 @@ TYPES = [
 # Every class the prelude defines (`^class` in `mm-engine/src/prelude.py`),
 # as a cell reaches it.
 PRELUDE = [
-    ('json.JSONDecodeError', lambda: json.JSONDecodeError), ('json.JSONDecoder', lambda: json.JSONDecoder),
-    ('json.JSONEncoder', lambda: json.JSONEncoder), ('asyncio.Semaphore', lambda: asyncio.Semaphore),
-    ('asyncio.Lock', lambda: asyncio.Lock), ('asyncio.Event', lambda: asyncio.Event),
-    ('struct sequence', lambda: type(sys.version_info)),
-    ('types.GenericAlias', lambda: types.GenericAlias), ('types.UnionType', lambda: types.UnionType),
-    ('globals view', lambda: type(globals())), ('coroutine wrapper', lambda: type(_coro().__await__())),
+    ('JSONDecodeError', lambda: json.JSONDecodeError),
+    ('JSONDecoder', lambda: json.JSONDecoder),
+    ('JSONEncoder', lambda: json.JSONEncoder),
+    ('Semaphore', lambda: asyncio.Semaphore),
+    ('Lock', lambda: asyncio.Lock),
+    ('Event', lambda: asyncio.Event),
+    ('_StructSeq', lambda: type(sys.version_info)),
+    ('GenericAlias', lambda: types.GenericAlias),
+    ('Union', lambda: types.UnionType),
+    ('_GlobalsView', lambda: type(globals())),
+    ('coroutine_wrapper', lambda: type(_coro().__await__())),
+    ('_SysModules', lambda: type(sys.modules)),
 ]
 
 # Instance methods not called: they run the loop for good with nothing to

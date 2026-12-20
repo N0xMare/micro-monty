@@ -481,3 +481,97 @@ fn clock(d: Duration) -> String {
     let s = d.as_secs();
     format!("{}:{:02}", s / 60, s % 60)
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test fixtures")]
+
+    use super::*;
+
+    fn scratch(case: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mm-check-{case}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    fn shell(dir: &Path, script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.current_dir(dir).args(["-ec", script]);
+        cmd
+    }
+
+    #[test]
+    fn dependencies_and_alone_override_list_order() {
+        let dir = scratch("order");
+        let stages = vec![
+            Stage::new("last")
+                .alone()
+                .run(shell(&dir, "test -f joined")),
+            Stage::new("join")
+                .after(&["left", "right"])
+                .run(shell(&dir, "test -f left; test -f right; touch joined")),
+            Stage::new("left")
+                .after(&["start"])
+                .run(shell(&dir, "test -f start; touch left")),
+            Stage::new("right")
+                .after(&["start"])
+                .run(shell(&dir, "test -f start; touch right")),
+            Stage::new("start").run(shell(&dir, "touch start")),
+        ];
+        run(stages, &dir, false, None).unwrap();
+        let cycle = vec![Stage::new("a").after(&["b"]), Stage::new("b").after(&["a"])];
+        assert!(
+            run(cycle, &dir, false, None)
+                .unwrap_err()
+                .contains("no more stages")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failure_stops_running_and_blocks_waiting_stages() {
+        let dir = scratch("cancel");
+        let stages = vec![
+            Stage::new("running")
+                .run(shell(&dir, "touch ready; exec sleep 10"))
+                .run(shell(&dir, "touch continued")),
+            Stage::new("fail").run(shell(
+                &dir,
+                "until test -f ready; do sleep 0.05; done; exit 1",
+            )),
+            Stage::new("waiting")
+                .after(&["fail"])
+                .run(shell(&dir, "touch continued")),
+        ];
+        let mut report = serde_json::Value::Null;
+        let error = run(stages, &dir, false, Some(&mut report)).unwrap_err();
+        assert!(error.starts_with("fail:"), "{error}");
+        let rows = &report["rows"];
+        assert_eq!(rows[0]["status"], "stopped");
+        assert_eq!(rows[1]["status"], "failed");
+        assert_eq!(rows[2]["status"], "not run");
+        assert!(!dir.join("continued").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn oracle_requires_each_named_test_to_pass_exactly_once() {
+        let dir = scratch("oracle");
+        let log = dir.join("steps.log");
+        let expected = ["a".to_owned(), "b".to_owned()];
+        fs::write(&log, "running 2 tests\ntest b ... ok\ntest a ... ok\n").unwrap();
+        assert_eq!(verify_tests(&log, &expected).unwrap(), expected);
+        for extra in [
+            "",
+            "test b ... ignored",
+            "test b ... FAILED",
+            "test a ... ok",
+            "test b ... ok\ntest c ... ok",
+        ] {
+            fs::write(&log, format!("test a ... ok\n{extra}\n")).unwrap();
+            assert!(verify_tests(&log, &expected).is_err(), "{extra}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -353,14 +353,9 @@ pub(crate) fn host_cargo(args: &[&str]) -> Command {
     command
 }
 
-/// `cargo xtask js-host`: `hosts/js`' tests (`node --test`, no `npm ci`:
-/// they import only node's own modules) on the guests the gate already
-/// built, once on the default guest and once with `MM_GUEST=bundle`. It
-/// builds nothing: the default and bundle guests are `cargo xtask size
-/// --head`'s, and the second build one test loads beside them, which only
-/// needs another build id, is `cargo xtask wasm-host`'s guest with
-/// `mod-uuid` (`MM_GUEST_OLD`; `npm run guests` builds `core35` for it,
-/// most of a 5-minute build). `check` runs it after both stages.
+/// `cargo xtask js-host`: run the JS host tests directly on `size --head`'s
+/// plain and bundled guests. `wasm-host` supplies the mod-uuid guest for
+/// the upgrade test (`MM_GUEST_OLD`); no npm install or rebuild needed.
 pub(crate) fn js_host() -> Result<(), String> {
     const UU: &str = "wasm32-unknown-unknown";
     let root = workspace_root();
@@ -369,8 +364,8 @@ pub(crate) fn js_host() -> Result<(), String> {
         .arg("--version")
         .output()
         .map_or_default(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
-    // Node runs the TypeScript sources as they are from 23.6
-    // (hosts/js/package.json's `engines`).
+    // The package supports Node >=20, but running the TypeScript tests
+    // directly requires type stripping, on by default since 23.6.
     let mut parts = version
         .trim_start_matches('v')
         .split('.')
@@ -406,6 +401,7 @@ pub(crate) fn js_host() -> Result<(), String> {
     // The tests read `<name>.wasm` in one directory.
     let dir = root.join("target/js-host/guests");
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let mut suites = vec!["default", "bundle"];
     for (name, path, built_by) in &guests {
         let to = dir.join(format!("{name}.wasm"));
         fs::copy(path, &to).map_err(|e| {
@@ -415,9 +411,32 @@ pub(crate) fn js_host() -> Result<(), String> {
             )
         })?;
     }
-    for guest in ["default", "bundle"] {
-        let status = Command::new(&node)
-            .args(["--test", "--expose-gc", "test/*.test.ts"])
+    for name in ["codemode", "codemode-bundle"] {
+        let file = format!("mm_wasm_guest_{}.wasm", name.replace('-', "_"));
+        let path = root.join(format!("target/mm-wasm-{name}/{UU}/shipped/{file}"));
+        if path
+            .try_exists()
+            .map_err(|e| format!("{}: {e}", path.display()))?
+        {
+            fs::copy(&path, dir.join(format!("{name}.wasm")))
+                .map_err(|e| format!("js-host: cannot copy {}: {e}", path.display()))?;
+            suites.push(name);
+        }
+    }
+    for guest in suites {
+        let mut tests = Command::new(&node);
+        tests.args(["--test", "--expose-gc"]);
+        if guest.starts_with("codemode") {
+            // Two host scenarios require zoneinfo; the reset corpus also
+            // imports default-only modules (types, decimal, gc).
+            tests.args([
+                "--test-skip-pattern=^(host errors, kwargs|the options record:)",
+                "test/host.test.ts",
+            ]);
+        } else {
+            tests.arg("test/*.test.ts");
+        }
+        let status = tests
             .current_dir(root.join("hosts/js"))
             .env("MM_GUEST_DIR", &dir)
             .env("MM_GUEST", guest)
@@ -505,17 +524,22 @@ pub(crate) fn bundle_guest_in(
         ("mm.stdlib", "mm-stdlib", "stdlib_bundle.bin"),
     ] {
         let data = build_output(&release.join("build"), package, file)?;
-        let mut body = Vec::new();
-        leb(&mut body, name.len());
-        body.extend_from_slice(name.as_bytes());
-        body.extend_from_slice(&data);
-        module.push(0);
-        leb(&mut module, body.len());
-        module.extend_from_slice(&body);
+        custom_section(&mut module, name, &data);
     }
     let out = optimized.with_file_name(out_name);
     fs::write(&out, module).map_err(|error| format!("cannot write {}: {error}", out.display()))?;
     Ok(out)
+}
+
+/// The section size includes the length-prefixed name but not the section id.
+fn custom_section(module: &mut Vec<u8>, name: &str, data: &[u8]) {
+    let mut body = Vec::new();
+    leb(&mut body, name.len());
+    body.extend_from_slice(name.as_bytes());
+    body.extend_from_slice(data);
+    module.push(0);
+    leb(module, body.len());
+    module.extend_from_slice(&body);
 }
 
 /// Appends `n` as LEB128.
@@ -528,10 +552,8 @@ fn leb(out: &mut Vec<u8>, mut n: usize) {
 }
 
 /// `file` in the newest `out` directory of `package`'s build script under
-/// `build` (cargo's `target/<target>/release/build`), laid out as cargo
-/// 1.100 does: `build/<package>/<hash>/out`. Directories of the older
-/// `build/<package>-<hash>/out` layout, left by earlier toolchains, are
-/// stale and ignored.
+/// `build` (cargo's `target/<target>/release/build`). Compare file
+/// modification times across both Cargo layouts used by reference builds.
 fn build_output(build: &Path, package: &str, file: &str) -> Result<Vec<u8>, String> {
     // Cargo 1.100 writes `build/<package>/<hash>/out`; 1.99 (the toolchain
     // v0.0.1 pins, which the size gate's release reference builds with)
@@ -716,4 +738,64 @@ pub(crate) fn wasip1_mm(built: bool) -> Result<(PathBuf, PathBuf), String> {
         return Err("wasmtime compile of mm.wasm failed".to_owned());
     }
     Ok((wasmtime, module))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{custom_section, leb};
+
+    fn decode(bytes: &mut &[u8]) -> usize {
+        let mut value = 0;
+        for shift in (0..usize::BITS).step_by(7) {
+            let byte = bytes[0];
+            *bytes = &bytes[1..];
+            value |= usize::from(byte & 0x7f) << shift;
+            if byte < 128 {
+                break;
+            }
+        }
+        value
+    }
+
+    #[test]
+    fn unsigned_leb_is_minimal_and_self_delimiting() {
+        for (n, expected) in [
+            (0, &[0][..]),
+            (127, &[127]),
+            (128, &[128, 1]),
+            (16383, &[255, 127]),
+            (16384, &[128, 128, 1]),
+            (624_485, &[0xe5, 0x8e, 0x26]),
+        ] {
+            let mut encoded = Vec::new();
+            leb(&mut encoded, n);
+            assert_eq!(encoded, expected);
+            encoded.push(42);
+            let mut input = encoded.as_slice();
+            assert_eq!(decode(&mut input), n);
+            assert_eq!(input, [42]);
+        }
+    }
+
+    #[test]
+    fn bundle_sections_preserve_module_and_payloads() {
+        let header = b"\0asm\x01\0\0\0";
+        let mut module = header.to_vec();
+        let sections = [("mm.prelude", &[0xff; 128][..]), ("mm.stdlib", &[0, 1])];
+        for (name, data) in sections {
+            custom_section(&mut module, name, data);
+        }
+        let (prefix, mut rest) = module.split_at(header.len());
+        assert_eq!(prefix, header);
+        for (name, data) in sections {
+            assert_eq!(rest[0], 0);
+            rest = &rest[1..];
+            let size = decode(&mut rest);
+            let (mut body, tail) = rest.split_at(size);
+            let len = decode(&mut body);
+            assert_eq!(body.split_at(len), (name.as_bytes(), data));
+            rest = tail;
+        }
+        assert_eq!(rest, b"");
+    }
 }

@@ -40,7 +40,30 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let stress = match args {
         [] => "1",
         [flag] if flag == "--incremental" => "inc",
-        _ => return Err("usage: cargo xtask gc-stress [--incremental]".to_owned()),
+        // `mm run` never seals a setup. Exercise old-to-young writes,
+        // churn and snapshot restore where setup_done and the minor
+        // collection counters are available, including the large setup.
+        [flag] if flag == "--minor" => {
+            let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+            return crate::run_gate(
+                &cargo,
+                &[
+                    "test",
+                    "--release",
+                    "--locked",
+                    "-p",
+                    "micro-monty",
+                    "--test",
+                    "minor_gc",
+                    "--",
+                    "--include-ignored",
+                    "--skip",
+                    "release_gc_steps_stay_bounded",
+                    "--test-threads=1",
+                ],
+            );
+        }
+        _ => return Err("usage: cargo xtask gc-stress [--incremental | --minor]".to_owned()),
     };
     let mm = micro_monty_binary()?;
     let started = Instant::now();

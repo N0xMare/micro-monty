@@ -701,7 +701,7 @@ pub(crate) fn pre_tag(
 /// count with the tag's build (a tie goes to the tag, the earlier build),
 /// or the head's count with the head's build where the head counts less,
 /// where an accept line raises it past the limit (as a landing does), or
-/// where the tag has no count; names not counted keep their lines.
+/// where the tag has no count; deleted rows do not carry into the new cycle.
 fn seed(root: &Path, gate: &str, sides: &Sides<'_>, rules: &Rules<'_>) -> Result<(), String> {
     let tag_build = build_id(root, Some(sides.base))?;
     let mut want = Floors::new();
@@ -724,8 +724,7 @@ fn seed(root: &Path, gate: &str, sides: &Sides<'_>, rules: &Rules<'_>) -> Result
             },
         );
     }
-    let mut have = here(root, gate)?;
-    write_merged(root, gate, &mut have, &want)?;
+    write(root, gate, &want)?;
     println!("{gate}: seeded {} from the tag", file(gate));
     Ok(())
 }
@@ -1494,6 +1493,35 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn seeding_drops_deleted_step_rows() {
+        let (dir, sha) = repo("seed-steps", &Floors::new());
+        let removed = Floors::from([("musl/old".to_owned(), floor(100, "b-old"))]);
+        write(&dir, "step-ir", &removed).unwrap();
+        let sides = Sides {
+            base: &sha,
+            tag: true,
+            head: &counts(&[("musl/new", 200)]),
+            base_counts: &Counts::new(),
+            keys: &keys(&["musl/new"], "k"),
+            head_build: "b-head",
+            recounted: &Counts::new(),
+        };
+        let rules = Rules {
+            accepted: &|_, _| false,
+            past: &past,
+            swept: &|_| false,
+            rekeys: true,
+            band: exact,
+        };
+        seed(&dir, "step-ir", &sides, &rules).unwrap();
+        assert_eq!(
+            here(&dir, "step-ir").unwrap(),
+            Floors::from([("musl/new".to_owned(), floor(200, "b-head"))])
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The base a tag: the pre-tag check, and `--write-floors` seeding.
     #[test]
     #[allow(
@@ -1583,8 +1611,7 @@ mod tests {
         gone.remove("str");
         assert!(check(&gone)[0].contains("no floor for str"));
         // Seeding: whatever the file held (another cycle's builds, a stale
-        // key, a missing line), the counted lines become `good`; a line no
-        // run counts stays.
+        // key, missing or deleted rows), only the current counts remain.
         let mut old: Floors = good
             .keys()
             .map(|n| (n.clone(), keyed(1, "b-gone", "k-old")))
@@ -1603,9 +1630,7 @@ mod tests {
         );
         let (_, errors) = judge(&dir, "native-ir", &sides, &rules, true).unwrap();
         assert!(errors.is_empty(), "{errors:?}");
-        let mut want = good.clone();
-        want.insert("bogus".to_owned(), floor(1, "b-0"));
-        assert_eq!(here(&dir, "native-ir").unwrap(), want);
+        assert_eq!(here(&dir, "native-ir").unwrap(), good);
         let text = fs::read_to_string(dir.join(file("native-ir"))).unwrap();
         judge(&dir, "native-ir", &sides, &rules, true).unwrap();
         assert_eq!(

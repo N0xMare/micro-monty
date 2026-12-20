@@ -147,3 +147,28 @@ fn a_second_define_leaves_the_subclasses_of_the_old_classes_working() {
         "[('sub', 5), 'q', True, False, False, True, False, ('m',), 1]"
     );
 }
+
+#[test]
+fn sweep_covers_every_prelude_class() {
+    let mut classes: Vec<_> = include_str!("../../mm-engine/src/prelude.py")
+        .lines()
+        .filter_map(|line| line.strip_prefix("class "))
+        .map(|line| line.split(['(', ':']).next().expect("class name"))
+        .collect();
+    let (entries, _) = include_str!("../../../conformance/reset/sweep.py")
+        .split_once("\nPRELUDE = [")
+        .expect("PRELUDE list")
+        .1
+        .split_once("\n]")
+        .expect("end of PRELUDE");
+    let mut swept: Vec<_> = entries
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| line.strip_prefix("('").expect("class entry"))
+        .map(|entry| entry.split_once("', lambda:").expect("class factory").0)
+        .collect();
+    classes.sort_unstable();
+    swept.sort_unstable();
+    assert_eq!(swept, classes);
+}
