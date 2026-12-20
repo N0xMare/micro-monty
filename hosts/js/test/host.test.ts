@@ -68,12 +68,17 @@ function module(): HostModule {
 	};
 }
 
+const zoneDirs = ["/usr/share/zoneinfo", process.env.TZDIR, "/etc/zoneinfo"].filter(
+	(dir): dir is string => Boolean(dir),
+);
+
 const zones = (key: string) => {
-	try {
-		return readFileSync(`/usr/share/zoneinfo/${key}`);
-	} catch {
-		return undefined;
+	for (const dir of zoneDirs) {
+		try {
+			return readFileSync(`${dir}/${key}`);
+		} catch {}
 	}
+	return undefined;
 };
 
 test("templates reset to a fresh cell boundary, with instance-local ownership", () => {

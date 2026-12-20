@@ -227,7 +227,7 @@ hashlib._h_update | bytes | import hashlib\nh = hashlib.sha256(); b = b'a' * {n}
 hashlib._h_copy | - | import hashlib\nh = hashlib.sha256(b'data') | h.copy()
 hashlib._h_digest | bytes | import hashlib\nh = hashlib.shake_128(b'data') | h.digest({n})
 hashlib._h_pbkdf2 | 3,4096,4097,4098,65536,262144 | import hashlib | hashlib.pbkdf2_hmac('sha512', b'pass', b'salt', {n})
-random._mt_new random._mt_seed | 3,1023,1024,1025,1048576 | import random\nx = (1 << {n}) + 1 | random.Random(x)
+random._mt_new random._mt_seed random._mt_chunk | 3,1023,1024,1025,2097151,2097152,2097153,4194304 | import random\nx = (1 << {n}) + 1 | random.Random(x)
 random._mt_random | - | import random\nx = random.Random(3) | x.random()
 random._mt_bits | 3,31,32,33,131071,131072,131073,8388608 | import random\nx = random.Random(3) | x.getrandbits({n})
 random._mt_below | 3,31,32,33,131071,131072,131073,8388608 | import random\nx = random.Random(3); stop = (1 << {n}) + 1 | x.randrange(stop)

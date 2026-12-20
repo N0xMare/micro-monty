@@ -331,48 +331,60 @@ fn read_i64(r: &mut Reader<'_>) -> Option<i64> {
     r.u64().map(u64::cast_signed)
 }
 
-/// Minimal tombstone-free open-addressed `u64 -> u32` map for exporter identity
-/// deduplication. Rollback on skipped globals rebuilds from `queue`.
+/// Minimal tombstone-free open-addressed index table for exporter identity
+/// deduplication. Keys live in `Exporter::queue`; `slots` stores only 4-byte
+/// queue indices (`u32::MAX` = empty), and growth drops the old table before
+/// allocating the new one so rehashes never double peak memory.
 struct IdMap {
-    slots: Vec<(u64, u32)>,
-    used: usize,
+    slots: Vec<u32>,
 }
 
 impl IdMap {
     fn new() -> Self {
-        IdMap {
-            slots: Vec::new(),
-            used: 0,
-        }
+        IdMap { slots: Vec::new() }
     }
 
-    #[inline(never)]
     #[allow(
         clippy::cast_possible_truncation,
         reason = "hash index masked to power-of-two table length"
     )]
-    fn get_or_insert(&mut self, k: u64, next_id: u32) -> (u32, bool) {
-        if self.used * 10 >= self.slots.len() * 6 {
-            let cap = (self.slots.len() * 2).max(16);
-            let old = core::mem::replace(&mut self.slots, vec![(0, u32::MAX); cap]);
-            self.used = 0;
-            for (ok, ov) in old {
-                if ov != u32::MAX {
-                    self.get_or_insert(ok, ov);
-                }
+    fn hash_slot(k: u64, mask: usize) -> usize {
+        let h = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        ((h ^ (h >> 32)) as usize) & mask
+    }
+
+    #[inline(never)]
+    fn rebuild(&mut self, queue: &[Value], cap: usize) {
+        self.slots = Vec::new();
+        if cap == 0 {
+            return;
+        }
+        self.slots.resize(cap, u32::MAX);
+        let mask = cap - 1;
+        for (idx, &v) in queue.iter().enumerate() {
+            let mut i = Self::hash_slot(v.to_bits(), mask);
+            while self.slots[i] != u32::MAX {
+                i = (i + 1) & mask;
             }
+            self.slots[i] = u32::try_from(idx).unwrap_or(u32::MAX);
+        }
+    }
+
+    #[inline(never)]
+    fn get_or_insert(&mut self, queue: &[Value], k: u64, next_id: u32) -> (u32, bool) {
+        if queue.len().saturating_mul(10) >= self.slots.len().saturating_mul(6) {
+            let cap = (self.slots.len() * 2).max(16);
+            self.rebuild(queue, cap);
         }
         let mask = self.slots.len() - 1;
-        let h = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut i = ((h ^ (h >> 32)) as usize) & mask;
+        let mut i = Self::hash_slot(k, mask);
         loop {
-            let (sk, sv) = self.slots[i];
+            let sv = self.slots[i];
             if sv == u32::MAX {
-                self.slots[i] = (k, next_id);
-                self.used += 1;
+                self.slots[i] = next_id;
                 return (next_id, true);
             }
-            if sk == k {
+            if queue[sv as usize].to_bits() == k {
                 return (sv, false);
             }
             i = (i + 1) & mask;
@@ -390,6 +402,9 @@ struct Exporter<'a> {
     id_map: IdMap,
     max_bytes: usize,
     est_bytes: usize,
+    /// Minimum wire bytes committed to nodes already queued in `queue[head..]`
+    /// so huge graphs hit `EXP_TOO_LARGE` before growing `queue` or `id_map`.
+    pending_bytes: usize,
     fail: Option<String>,
 }
 
@@ -411,6 +426,7 @@ impl<'a> Exporter<'a> {
             max_bytes,
             // Header (15) + root_count (4) + checksum (8)
             est_bytes: STATE_MAGIC.len() + 2 + 4 + 4 + 8,
+            pending_bytes: 0,
             fail: None,
         }
     }
@@ -422,12 +438,53 @@ impl<'a> Exporter<'a> {
         EXP_UNSUP
     }
 
+    fn check_budget(&self) -> Result<(), u8> {
+        match self.est_bytes.checked_add(self.pending_bytes) {
+            Some(total) if total <= self.max_bytes => Ok(()),
+            _ => Err(EXP_TOO_LARGE),
+        }
+    }
+
     fn charge(&mut self, bytes: usize) -> Result<(), u8> {
         self.est_bytes = self.est_bytes.checked_add(bytes).ok_or(EXP_TOO_LARGE)?;
-        if self.est_bytes > self.max_bytes {
-            return Err(EXP_TOO_LARGE);
+        self.check_budget()
+    }
+
+    /// Lower bound on wire bytes `encode_node(v)` will emit (`0` for
+    /// unsupported values so `StatePolicy::Skip` skips rather than failing
+    /// with `TooLarge` right at a cap).
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "ty::* built-in kind tags fit in u8"
+    )]
+    fn min_node_bytes(&self, v: Value) -> usize {
+        if v == Value::NONE || v == Value::FALSE || v == Value::TRUE {
+            1
+        } else if self.vm.int_of(v).is_some() || v.as_float().is_some() {
+            9
+        } else if v.is_obj_kind(ty::INT as u8) {
+            1
+        } else if Vm::is_str(v) {
+            5usize.saturating_add(self.vm.str_ref(v).len())
+        } else if Vm::is_bytes(v) {
+            5usize.saturating_add(self.vm.bytes_data(v).len())
+        } else if let Some(b) = self.vm.bytearray_bytes_of(v) {
+            5usize.saturating_add(b.len())
+        } else if self.vm.range_parts_of(v).is_some() {
+            25
+        } else if self.vm.slice_parts_of(v).is_some() {
+            13
+        } else if v.is_obj_kind(ty::LIST as u8) || v.is_obj_kind(ty::TUPLE as u8) {
+            5usize.saturating_add(self.vm.seq_words(v).len().saturating_mul(4))
+        } else if v.is_obj_kind(ty::DICT as u8) || self.vm.set_words_of(v).is_some() {
+            5
+        } else if let Some(cls) = self.vm.user_class(v)
+            && (self.std.dt.contains(&Some(cls)) || Some(cls) == self.std.decimal)
+        {
+            1
+        } else {
+            0
         }
-        Ok(())
     }
 
     #[inline(never)]
@@ -467,10 +524,16 @@ impl<'a> Exporter<'a> {
 
     #[inline(never)]
     fn enqueue(&mut self, v: Value) -> Result<u32, u8> {
-        let next = u32::try_from(self.queue.len()).map_err(|_| EXP_TOO_LARGE)?;
-        let (id, added) = self.id_map.get_or_insert(v.to_bits(), next);
+        let next = u32::try_from(self.queue.len())
+            .ok()
+            .filter(|&n| n < u32::MAX)
+            .ok_or(EXP_TOO_LARGE)?;
+        let (id, added) = self.id_map.get_or_insert(&self.queue, v.to_bits(), next);
         if added {
+            let min = self.min_node_bytes(v);
+            self.pending_bytes = self.pending_bytes.checked_add(min).ok_or(EXP_TOO_LARGE)?;
             self.queue.push(v);
+            self.check_budget()?;
         }
         Ok(id)
     }
@@ -489,13 +552,14 @@ impl<'a> Exporter<'a> {
     }
 
     fn rebuild_ids(&mut self) {
-        self.id_map.slots.clear();
-        self.id_map.used = 0;
-        for (i, &v) in self.queue.iter().enumerate() {
-            let _ = self
-                .id_map
-                .get_or_insert(v.to_bits(), u32::try_from(i).unwrap_or(u32::MAX));
-        }
+        let cap = if self.queue.is_empty() {
+            0
+        } else {
+            ((self.queue.len().saturating_mul(10) / 6) + 1)
+                .next_power_of_two()
+                .max(16)
+        };
+        self.id_map.rebuild(&self.queue, cap);
     }
 
     fn export_value(&mut self, root: Value) -> Result<u32, u8> {
@@ -504,6 +568,7 @@ impl<'a> Exporter<'a> {
         while head < self.queue.len() {
             let v = self.queue[head];
             head += 1;
+            self.pending_bytes -= self.min_node_bytes(v);
             self.encode_node(v)?;
         }
         Ok(root_id)
@@ -601,13 +666,24 @@ impl<'a> Exporter<'a> {
         Ok(())
     }
 
-    #[inline(never)]
-    fn emit_id_seq(&mut self, t: u8, items: &[Value]) -> Result<(), u8> {
-        self.emit_u8(t)?;
-        self.emit_u32(u32::try_from(items.len()).unwrap_or(u32::MAX))?;
-        for &item in items {
-            self.emit_id(item)?;
-        }
+    /// Pre-charges the container's tag, length, and ID table up front so a
+    /// container whose IDs + queued items exceed `max_bytes` fails before
+    /// growing `queue`, `id_map`, or `buf`.
+    fn begin_container(&mut self, t: u8, len: usize, id_bytes: usize) -> Result<(), u8> {
+        let total = len
+            .checked_mul(id_bytes)
+            .and_then(|n| n.checked_add(5))
+            .ok_or(EXP_TOO_LARGE)?;
+        self.charge(total)?;
+        self.buf.push(t);
+        self.buf
+            .extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
+        Ok(())
+    }
+
+    fn push_precharged_id(&mut self, v: Value) -> Result<(), u8> {
+        let id = self.enqueue(v)?;
+        self.buf.extend_from_slice(&id.to_le_bytes());
         Ok(())
     }
 
@@ -665,20 +741,40 @@ impl<'a> Exporter<'a> {
             } else {
                 tag::LIST
             };
-            return self.emit_id_seq(t, &self.vm.seq_items(v).unwrap_or_default());
-        }
-        if v.is_obj_kind(ty::DICT as u8) {
-            let items = self.vm.dict_items_vec(v);
-            self.emit_u8(tag::DICT)?;
-            self.emit_u32(u32::try_from(items.len()).unwrap_or(u32::MAX))?;
-            for (k, val) in items {
-                self.emit_id(k)?;
-                self.emit_id(val)?;
+            let words = self.vm.seq_words(v);
+            self.begin_container(t, words.len(), 4)?;
+            for &w in words {
+                let item = Value::from_bits(w).unwrap_or(Value::UNDEFINED);
+                self.push_precharged_id(item)?;
             }
             return Ok(());
         }
-        if let Some((frozen, items)) = self.vm.set_info_of(v) {
-            return self.emit_id_seq(if frozen { tag::FROZENSET } else { tag::SET }, &items);
+        if v.is_obj_kind(ty::DICT as u8) {
+            let empty = Value::UNDEFINED.to_bits();
+            let pairs = self.vm.dict_entry_words(v).as_chunks::<2>().0;
+            let len = pairs.iter().filter(|[k, _]| *k != empty).count();
+            self.begin_container(tag::DICT, len, 8)?;
+            for &[kw, vw] in pairs {
+                if kw != empty {
+                    let k = Value::from_bits(kw).unwrap_or(Value::UNDEFINED);
+                    let val = Value::from_bits(vw).unwrap_or(Value::UNDEFINED);
+                    self.push_precharged_id(k)?;
+                    self.push_precharged_id(val)?;
+                }
+            }
+            return Ok(());
+        }
+        if let Some((frozen, words)) = self.vm.set_words_of(v) {
+            let empty = Value::UNDEFINED.to_bits();
+            let len = words.iter().filter(|&&w| w != empty).count();
+            self.begin_container(if frozen { tag::FROZENSET } else { tag::SET }, len, 4)?;
+            for &w in words {
+                if w != empty {
+                    let item = Value::from_bits(w).unwrap_or(Value::UNDEFINED);
+                    self.push_precharged_id(item)?;
+                }
+            }
+            return Ok(());
         }
         if let Some(cls) = self.vm.user_class(v) {
             if let Some(dt_idx) = self.std.dt.iter().position(|&c| c == Some(cls)) {
@@ -1173,10 +1269,20 @@ impl Session {
         if exp.est_bytes > cap {
             return Err(StateError::TooLarge);
         }
-        let globals = self.vm.dict_items_vec(self.vm.globals_val());
+        let empty = Value::UNDEFINED.to_bits();
         let mut roots: Vec<(&str, u32)> = Vec::new();
         let mut skipped: Vec<(String, String)> = Vec::new();
-        for (k, v) in globals {
+        for &[kw, vw] in self
+            .vm
+            .dict_entry_words(self.vm.globals_val())
+            .as_chunks::<2>()
+            .0
+        {
+            if kw == empty {
+                continue;
+            }
+            let k = Value::from_bits(kw).unwrap_or(Value::UNDEFINED);
+            let v = Value::from_bits(vw).unwrap_or(Value::NONE);
             let (name, err_reason) = if Vm::is_str(k) {
                 let name = self.vm.str_ref(k);
                 if SKIPPED_DUNDERS.contains(&name)
@@ -1199,6 +1305,7 @@ impl Session {
                     Err(_) => {
                         exp.buf.truncate(saved_buf);
                         exp.est_bytes = saved_est;
+                        exp.pending_bytes = 0;
                         if exp.queue.len() > saved_q {
                             exp.queue.truncate(saved_q);
                             exp.rebuild_ids();

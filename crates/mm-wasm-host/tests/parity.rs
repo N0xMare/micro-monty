@@ -131,7 +131,18 @@ fn transcript(steps: &mut Vec<String>, p: &Progress) -> Option<Resume> {
 }
 
 fn zones() -> micro_monty::ZoneSource {
-    Box::new(|key: &str| std::fs::read(format!("/usr/share/zoneinfo/{key}")).ok())
+    Box::new(|key: &str| {
+        let tzdir = std::env::var_os("TZDIR");
+        let roots = [
+            Some(std::path::Path::new("/usr/share/zoneinfo")),
+            tzdir.as_deref().map(std::path::Path::new),
+            Some(std::path::Path::new("/etc/zoneinfo")),
+        ];
+        roots
+            .into_iter()
+            .flatten()
+            .find_map(|dir| std::fs::read(dir.join(key)).ok())
+    })
 }
 
 const LIMITS: Limits = Limits::new()

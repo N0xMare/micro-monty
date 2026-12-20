@@ -42,7 +42,10 @@ fn main() {
     println!("load {:.1} ms", rt.load_time.as_secs_f64() * 1e3);
 
     // Warm the process (allocator, code pages) with one session.
-    run(&mut rt.session(&options).unwrap(), "import json, re, collections");
+    run(
+        &mut rt.session(&options).unwrap(),
+        "import json, re, collections",
+    );
 
     let before = rss();
     let mut idle: Vec<_> = (0..n).map(|_| rt.session(&options).unwrap()).collect();

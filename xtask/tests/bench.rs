@@ -3,13 +3,26 @@
 #![cfg(unix)]
 #![allow(clippy::expect_used, reason = "test process must start")]
 
+fn fixture_script(name: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let directory = std::env::temp_dir().join(format!("mm-bench-{name}-{}", std::process::id()));
+    fs::create_dir_all(&directory).expect("temporary directory");
+    let binary = directory.join(name);
+    fs::write(&binary, body).expect("fixture script");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("executable fixture");
+    (directory, binary)
+}
+
 #[test]
 fn benchmark_exception_fails_the_quick_gate() {
+    let (directory, binary) = fixture_script("false", "#!/bin/sh\nexit 1\n");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["bench", "--quick", "--engines", "micro-monty"])
-        .env("MM", "/usr/bin/false")
+        .env("MM", &binary)
         .output()
         .expect("xtask starts");
+    std::fs::remove_dir_all(directory).expect("remove fixture");
     assert!(
         !output.status.success(),
         "a Python exception is a regression"
@@ -21,15 +34,21 @@ fn benchmark_exception_fails_the_quick_gate() {
 
 #[test]
 fn comparator_failure_is_not_an_unsupported_feature() {
-    for binary in ["/usr/bin/false", "/bin/echo"] {
+    let cases = [
+        ("qjs-false", "#!/bin/sh\nexit 1\n"),
+        ("qjs-echo", "#!/bin/sh\necho \"$@\"\n"),
+    ];
+    for (name, body) in cases {
+        let (directory, binary) = fixture_script(name, body);
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
             .args(["bench", "--quick", "--engines", "qjs"])
-            .env("QJS", binary)
+            .env("QJS", &binary)
             .output()
             .expect("xtask starts");
+        std::fs::remove_dir_all(directory).expect("remove fixture");
         assert!(
             !output.status.success(),
-            "{binary}: a comparator crash or wrong result must fail the gate"
+            "{name}: a comparator crash or wrong result must fail the gate"
         );
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("startup"), "{error}");

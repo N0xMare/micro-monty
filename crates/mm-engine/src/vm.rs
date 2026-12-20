@@ -5451,21 +5451,13 @@ impl Vm {
         self.new_bytearray(data)
     }
 
-    /// `(is_frozen, elements)` if `v` is a `set` or `frozenset`.
+    /// `(is_frozen, entry_words)` if `v` is a `set` or `frozenset`, borrowed
+    /// (empty slots hold `Value::UNDEFINED.to_bits()`).
     #[doc(hidden)]
-    #[inline(never)]
-    pub fn set_info_of(&self, v: Value) -> Option<(bool, Vec<Value>)> {
+    pub fn set_words_of(&self, v: Value) -> Option<(bool, &[u64])> {
         let (_, k, _, size) = self.set_parts(v)?;
         let keys = self.heap.slot_words(k).unwrap_or(&[]);
-        let empty = Value::UNDEFINED.to_bits();
-        let out = keys
-            .get(..size)
-            .unwrap_or(keys)
-            .iter()
-            .filter(|&&w| w != empty)
-            .filter_map(|&w| Value::from_bits(w))
-            .collect();
-        Some((self.set_frozen(v), out))
+        Some((self.set_frozen(v), keys.get(..size).unwrap_or(keys)))
     }
 
     /// Allocates an empty `set`.

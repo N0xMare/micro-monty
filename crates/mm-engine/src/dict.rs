@@ -699,14 +699,22 @@ impl Vm {
         ))
     }
 
+    /// Entry-table `(key, value)` words of dict `d`, borrowed (empty for
+    /// anything else; deleted slots carry `Value::UNDEFINED.to_bits()`).
+    #[doc(hidden)]
+    pub fn dict_entry_words(&self, d: Value) -> &[u64] {
+        self.dict_items_buf(d)
+            .and_then(|(e, n)| {
+                let w = self.heap.slot_words(e).ok()?;
+                Some(w.get(..n as usize).unwrap_or(w))
+            })
+            .unwrap_or(&[])
+    }
+
     /// Number of pairs `dict_items_vec` returns, counted without copying.
     pub(crate) fn dict_live_len(&self, d: Value) -> usize {
-        let Some(dv) = d.as_obj().and_then(|r| self.dv(r)) else {
-            return 0;
-        };
-        let w = self.heap.slot_words(dv.entries).unwrap_or(&[]);
-        let w = w.get(..2 * dv.used as usize).unwrap_or(w);
-        w.as_chunks::<2>()
+        self.dict_entry_words(d)
+            .as_chunks::<2>()
             .0
             .iter()
             .filter(|[k, _]| Value::from_bits(*k).unwrap_or(Value::UNDEFINED) != Value::UNDEFINED)
@@ -727,14 +735,7 @@ impl Vm {
     /// large as the memory limit allows costs no buffer).
     #[doc(hidden)]
     pub fn dict_keys_in_place(&self, d: Value) -> impl Iterator<Item = Value> + '_ {
-        let words = self
-            .dict_items_buf(d)
-            .and_then(|(e, n)| {
-                let w = self.heap.slot_words(e).ok()?;
-                Some(w.get(..n as usize).unwrap_or(w))
-            })
-            .unwrap_or(&[]);
-        words
+        self.dict_entry_words(d)
             .as_chunks::<2>()
             .0
             .iter()
