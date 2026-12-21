@@ -160,8 +160,16 @@ fn setup(
         if key.starts_with('/') || key.split('/').any(|p| p == ".." || p.is_empty()) {
             return None;
         }
-        std::fs::read(std::path::Path::new("/usr/share/zoneinfo").join(key))
-            .ok()
+        let tzdir = std::env::var_os("TZDIR");
+        let roots = [
+            Some(std::path::Path::new("/usr/share/zoneinfo")),
+            tzdir.as_deref().map(std::path::Path::new),
+            Some(std::path::Path::new("/etc/zoneinfo")),
+        ];
+        roots
+            .into_iter()
+            .flatten()
+            .find_map(|dir| std::fs::read(dir.join(key)).ok())
             .filter(|b| b.starts_with(b"TZif"))
     })));
     session.set_last_expr_value(false);

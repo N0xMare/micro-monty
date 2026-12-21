@@ -965,8 +965,12 @@ def wasm_command(wasmtime, module, scratch, args, zone=None):
     and the case file is passed absolute, as native mm resolves it. wasmtime
     passes no environment through, so `TZ` is set as `mm_env` sets it."""
     command = [wasmtime, 'run', '--dir', f'{scratch}::{scratch}']
-    if os.path.isdir('/usr/share/zoneinfo'):
-        command += ['--dir', '/usr/share/zoneinfo::/usr/share/zoneinfo']
+    zone_dir = next(
+        (d for d in ('/usr/share/zoneinfo', os.environ.get('TZDIR'), '/etc/zoneinfo') if d and os.path.isdir(d)),
+        None,
+    )
+    if zone_dir:
+        command += ['--dir', f'{zone_dir}::/usr/share/zoneinfo']
     command += ['--env', f'TZ={zone or os.environ.get("TZ") or "UTC"}']
     if os.environ.get('MM_GC_STRESS'):
         command += ['--env', f'MM_GC_STRESS={os.environ["MM_GC_STRESS"]}']
