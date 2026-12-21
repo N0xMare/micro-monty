@@ -1,18 +1,18 @@
 # Conformance results: micro-monty
 
-[M] `cargo xtask conformance --engine micro-monty` over the 726 cases of `conformance/monty/` (Monty `66fff6bf`). Each case runs through `mm exec --json` (release build) under `conformance/oracle.py` on CPython 3.14.7, which checks the case's expectation the way Monty's datatest checks its Monty side (see `conformance/README.md`). Per-case results are in `micro-monty.jsonl`; `cargo xtask check` reruns the corpus with `--check` and fails on any change: a newly failing case is a regression, and a newly passing one has to be recorded by regenerating both files with `cargo xtask conformance --engine micro-monty`.
+[M] `cargo xtask conformance --engine micro-monty` over the 726 cases of `conformance/monty/` (Monty `66fff6bf`). Each case runs through `mm exec --json` (release build) under `conformance/oracle.py` on CPython 3.14.11, which checks the case's expectation the way Monty's datatest checks its Monty side (see `conformance/README.md`). Per-case results are in `micro-monty.jsonl`; `cargo xtask check` reruns the corpus with `--check` and fails on any change: a newly failing case is a regression, and a newly passing one has to be recorded by regenerating both files with `cargo xtask conformance --engine micro-monty`.
 
 Tags are those of `summary.md`. `call-external` cases use mm's CLI fixture emulation (see `conformance/README.md`). Skipped: `mount-fs` cases (they need the host filesystem), `excluded` cases (`refcount__*`) and ref-counts expectations. `crash` is a panic, signal or missing report from `mm`; `timeout` is a case that used more than 10 s of mm's CPU time (or ran past 60 s).
 
 | Tag | Cases | Pass | Fail | Skip | Crash | Timeout | Error |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `cpython` | 568 | 510 | 58 | 0 | 0 | 0 | 0 |
+| `cpython` | 568 | 512 | 56 | 0 | 0 | 0 | 0 |
 | `host` | 81 | 66 | 3 | 12 | 0 | 0 | 0 |
 | `monty-specific` | 8 | 2 | 6 | 0 | 0 | 0 | 0 |
 | `excluded` | 69 | 0 | 0 | 69 | 0 | 0 | 0 |
-| total | 726 | 578 | 67 | 81 | 0 | 0 | 0 |
+| total | 726 | 580 | 65 | 81 | 0 | 0 | 0 |
 
-## Failures by first cause (67)
+## Failures by first cause (65)
 
 The first thing that stops each case: a feature `mm` reports it does not support, a 64-bit int limit (`bigint`), one int operation's work past about 50 ms (`int work cap`, docs/spec.md §11), a builtin it lacks, else how the result differs (`wrong output`, `wrong exception`, `wrong traceback`, `no exception raised`, `unexpected <Type>`), or `crash`/`timeout`. Largest first, to order the milestones.
 
@@ -20,7 +20,7 @@ The first thing that stops each case: a feature `mm` reports it does not support
 |---|---:|---|
 | does not support match statements | 18 | `match__all.py`, `match__async.py`, `match__body_traceback.py` |
 | does not support complex numbers | 12 | `class__numeric.py`, `class__operators.py`, `complex__all.py` |
-| unexpected AssertionError | 12 | `collections__deque.py`, `collections__namedtuple.py`, `id__non_overlapping_lifetimes_distinct_types.py` |
+| unexpected AssertionError | 10 | `collections__deque.py`, `collections__namedtuple.py`, `id__non_overlapping_lifetimes_distinct_types.py` |
 | missing builtin | 9 | `builtin__eval_exec.py`, `builtin__exec_import_traceback.py`, `builtin__exec_namespaces.py` |
 | unexpected AttributeError | 5 | `args__macro_errors.py`, `bytes__methods.py`, `math__aggregates.py` |
 | wrong traceback | 4 | `math__acosh_domain_error.py`, `math__atanh_domain_error.py`, `math__gamma_neg_int_error.py` |
@@ -30,7 +30,7 @@ The first thing that stops each case: a feature `mm` reports it does not support
 | no exception raised | 1 | `import__star_error.py` |
 | unexpected LookupError | 1 | `codecs__all.py` |
 
-## Failing cases (67)
+## Failing cases (65)
 
 | Case | Tag | Status | Cause | Reason |
 |---|---|---|---|---|
@@ -70,8 +70,6 @@ The first thing that stops each case: a feature `mm` reports it does not support
 | `id__non_overlapping_lifetimes_same_types.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
 | `import__sys_monty.py` | monty-specific | fail | unexpected AssertionError | unexpected exception: AssertionError: version should be 3.14.0 (Monty), got '&lt;version> (micro-monty)' |
 | `iter__generator_expr_type.py` | monty-specific | fail | unexpected AssertionError | unexpected exception: AssertionError |
-| `str__format.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
-| `str__percent_format.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
 | `typing__get_type_hints.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
 | `typing__get_type_hints_dataclasses.py` | cpython | fail | unexpected AssertionError | unexpected exception: AssertionError |
 | `typing__get_type_hints_external.py` | host | fail | unexpected AssertionError | unexpected exception: AssertionError |

@@ -614,7 +614,7 @@
 {"file":"star__unpack_iterables.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__argument_errors.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__attribute_names.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"str__format.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
+{"file":"str__format.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__format_long_int.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__getitem_index_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__index_not_found.py","tags":["cpython"],"status":"pass","reason":""}
@@ -626,7 +626,7 @@
 {"file":"str__module_arguments.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__ops.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__partition_empty.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"str__percent_format.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError","category":"unexpected AssertionError"}
+{"file":"str__percent_format.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__pyformat.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__rsplit_empty_sep.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__split_empty_sep.py","tags":["cpython"],"status":"pass","reason":""}

@@ -92,7 +92,7 @@
 {"file":"bytes__methods.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__negative_count.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__ops.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"bytes__percent_format.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError"}
+{"file":"bytes__percent_format.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"bytes__startswith_str_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"call_object.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"chain_comparison__all.py","tags":["cpython"],"status":"pass","reason":""}
@@ -248,7 +248,7 @@
 {"file":"fnmatch__module.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"fnmatch__posix.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"frozenset__ops.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"fstring__all.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError: expected precision too big for 0.0001 with '.2147482624g'"}
+{"file":"fstring__all.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"fstring__error_eq_align_on_str.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"fstring__error_float_f_on_str.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"fstring__error_int_d_on_float.py","tags":["cpython"],"status":"pass","reason":""}
@@ -614,7 +614,7 @@
 {"file":"star__unpack_iterables.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__argument_errors.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__attribute_names.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"str__format.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError"}
+{"file":"str__format.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__format_long_int.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__getitem_index_error.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__index_not_found.py","tags":["cpython"],"status":"pass","reason":""}
@@ -626,7 +626,7 @@
 {"file":"str__module_arguments.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__ops.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__partition_empty.py","tags":["cpython"],"status":"pass","reason":""}
-{"file":"str__percent_format.py","tags":["cpython"],"status":"fail","reason":"unexpected exception: AssertionError"}
+{"file":"str__percent_format.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__pyformat.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__rsplit_empty_sep.py","tags":["cpython"],"status":"pass","reason":""}
 {"file":"str__split_empty_sep.py","tags":["cpython"],"status":"pass","reason":""}

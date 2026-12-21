@@ -1,12 +1,12 @@
 # Conformance results: CPython 3.14
 
-[M] `cargo xtask conformance` on CPython 3.14.7, over the 726 cases of `conformance/monty/` (Monty `66fff6bf`). Per-case results are in `cpython-3.14.jsonl`; `cargo xtask check` reruns the corpus with `--check` and fails if they change. Regenerate both files with `cargo xtask conformance`.
+[M] `cargo xtask conformance` on CPython 3.14.11, over the 726 cases of `conformance/monty/` (Monty `66fff6bf`). Per-case results are in `cpython-3.14.jsonl`; `cargo xtask check` reruns the corpus with `--check` and fails if they change. Regenerate both files with `cargo xtask conformance`.
 
 Tags come from each case's file name and `# /// monty` header: `excluded` (`refcount__*`), `monty-specific` (`xfail` includes `cpython`), `host` (`call-external` or `mount-fs`, run on CPython through the datatest's emulated fixtures) and `cpython` (the rest). Monty's own CI also runs these cases on CPython 3.14.
 
 | Tag | Cases | Pass | Fail | Other |
 |---|---:|---:|---:|---:|
-| `cpython` | 568 | 564 | 4 | 0 |
+| `cpython` | 568 | 568 | 0 | 0 |
 | `host` | 81 | 81 | 0 | 0 |
 | `monty-specific` | 8 | 0 | 8 | 0 |
 | `excluded` | 69 | 2 | 0 | 67 |
@@ -14,16 +14,8 @@ Tags come from each case's file name and `# /// monty` header: `excluded` (`refc
 
 `Other` is `skip` (ref-counts expectations, which the datatest skips on CPython), `error` or `timeout`.
 
-## `cpython` cases failing on CPython 3.14 (4)
+## `cpython` cases failing on CPython 3.14 (0)
 
-By kind: CPython unexpected exception: 4.
-
-| Case | Kind | Reason |
-|---|---|---|
-| `bytes__percent_format.py` | CPython unexpected exception | unexpected exception: AssertionError |
-| `fstring__all.py` | CPython unexpected exception | unexpected exception: AssertionError: expected precision too big for 0.0001 with '.2147482624g' |
-| `str__format.py` | CPython unexpected exception | unexpected exception: AssertionError |
-| `str__percent_format.py` | CPython unexpected exception | unexpected exception: AssertionError |
 
 ## `host` cases failing on CPython 3.14 (0)
 
