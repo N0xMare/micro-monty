@@ -22,3 +22,9 @@ v0.0.3 mm_wasm_guest.wasm +36500 owner, 2026-11-26: as hello; struct +5,877 B [M
 v0.0.3 mm_wasm_guest_bundle.wasm +36500 owner, 2026-11-26: as hello; struct +5,873 B [M], the tightest artifact
 v0.0.3 mm_wasm_guest_codemode.wasm +2187734 owner, 2026-12-01: the code-mode guest, new in 0.0.4 (the default guest with the codemode preset), 2,160,240 B [M]; headroom 27,494 B, the default guest's left this cycle
 v0.0.4 mm_wasm_guest_codemode_bundle.wasm +2150000 owner, 2026-12-05: the code-mode bundle guest, new in 0.0.5 (codemode preset + host-bundle custom sections), 2,121,974 B [M]; headroom 28,026 B
+v0.0.5 hello +24000 owner, 2026-12-21: post-0.0.5 polish campaign measures +22,096 B [M] (correctness, memory/step bounds, CPython 3.14.11 parity, Harley-Seal popcount)
+v0.0.5 hello.wasm +21000 owner, 2026-12-21: as hello; measures +19,551 B [M]
+v0.0.5 mm_wasm_guest.wasm +21000 owner, 2026-12-21: as hello plus bounded ABI v6 state exports; measures +19,302 B [M]
+v0.0.5 mm_wasm_guest_bundle.wasm +21000 owner, 2026-12-21: as mm_wasm_guest.wasm; measures +19,394 B [M]
+v0.0.5 mm_wasm_guest_codemode.wasm +12000 owner, 2026-12-21: as mm_wasm_guest.wasm net of dropping traceback and collections-abc from codemode; measures +10,254 B [M]
+v0.0.5 mm_wasm_guest_codemode_bundle.wasm +12000 owner, 2026-12-21: as mm_wasm_guest_codemode.wasm; measures +10,254 B [M]
