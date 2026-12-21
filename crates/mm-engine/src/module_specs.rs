@@ -122,7 +122,7 @@ const SYS_TEXT: &[(&str, &str)] = &[
 const SYS_INT: &[(&str, i64)] = &[
     ("maxsize", i64::MAX),
     ("maxunicode", 0x0010_FFFF),
-    ("hexversion", 0x030E_07F0),
+    ("hexversion", 0x030E_0BF0),
     ("api_version", 1013),
 ];
 
