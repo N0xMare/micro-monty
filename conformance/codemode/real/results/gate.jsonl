@@ -4,7 +4,7 @@
 {"cell": "phase1/codex-ptc-mm/builtins-callbacks/4"}
 {"cell": "phase1/codex-ptc-mm/builtins-callbacks/5"}
 {"cell": "phase1/codex-ptc-mm/builtins-callbacks/6"}
-{"cell": "phase1/codex-ptc-mm/codec-review/1"}
+{"cell": "phase1/codex-ptc-mm/codec-review/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,260p' crates/mm-cell-worker/src/codec.rs\",workdir:\"/home/me/dev/mm-review/w6\"}); console.log(const.stdout)\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-mm/codec-review/2"}
 {"cell": "phase1/codex-ptc-mm/codec-review/3"}
 {"cell": "phase1/codex-ptc-mm/codec-review/4"}
@@ -17,7 +17,7 @@
 {"cell": "phase1/codex-ptc-mm/dict-review/3"}
 {"cell": "phase1/codex-ptc-mm/dict-review/4"}
 {"cell": "phase1/codex-ptc-mm/dict-review/5"}
-{"cell": "phase1/codex-ptc-mm/fuel-loops/1"}
+{"cell": "phase1/codex-ptc-mm/fuel-loops/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"grep -nE 'fuel|for |while ' crates/mm-engine/src/builtins.rs\",workdir:\"/home/me/dev/mm-review/w6\",yield_time_ms:10000,max_output_tokens:12000}); console.log(const.stdout);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-mm/fuel-loops/2"}
 {"cell": "phase1/codex-ptc-mm/fuel-loops/3"}
 {"cell": "phase1/codex-ptc-mm/fuel-loops/4"}
@@ -28,7 +28,7 @@
 {"cell": "phase1/codex-ptc-mm/fuel-loops/9"}
 {"cell": "phase1/codex-ptc-mm/fuel-loops/10"}
 {"cell": "phase1/codex-ptc-mm/loc-census/1"}
-{"cell": "phase1/codex-ptc-mm/own-exceptions/1"}
+{"cell": "phase1/codex-ptc-mm/own-exceptions/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"find conformance/own -type f\",workdir:\"/home/me/dev/mm-review/w6\",yield_time_ms:10000,max_output_tokens:3000}); console.log(const.output);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-mm/own-exceptions/2"}
 {"cell": "phase1/codex-ptc-mm/own-exceptions/3"}
 {"cell": "phase1/codex-ptc-mm/own-exceptions/4"}
@@ -41,21 +41,21 @@
 {"cell": "phase1/codex-ptc-mm/todo-census/1"}
 {"cell": "phase1/codex-ptc-mm/todo-census/2"}
 {"cell": "phase1/codex-ptc-mm/todo-census/3"}
-{"cell": "phase1/codex-ptc-monty/builtins-callbacks/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/builtins.rs\",workdir:\".\",yield_time_ms:10000,max_output_tokens:30000}); console.log(const);\n                                ^^^\nNameError: name 'cmd' is not defined", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import')."}
+{"cell": "phase1/codex-ptc-monty/builtins-callbacks/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/builtins.rs\",workdir:\".\",yield_time_ms:10000,max_output_tokens:30000}); console.log(const);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import').; bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-monty/builtins-callbacks/2"}
 {"cell": "phase1/codex-ptc-monty/builtins-callbacks/3"}
 {"cell": "phase1/codex-ptc-monty/builtins-callbacks/4"}
 {"cell": "phase1/codex-ptc-monty/builtins-callbacks/5"}
 {"cell": "phase1/codex-ptc-monty/builtins-callbacks/6"}
 {"cell": "phase1/codex-ptc-monty/builtins-callbacks/7"}
-{"cell": "phase1/codex-ptc-monty/codec-review/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,260p' crates/mm-cell-worker/src/codec.rs\",workdir:\".\"}); console.log(const.stdout);\n                                ^^^\nNameError: name 'cmd' is not defined", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import')."}
+{"cell": "phase1/codex-ptc-monty/codec-review/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,260p' crates/mm-cell-worker/src/codec.rs\",workdir:\".\"}); console.log(const.stdout);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import').; bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-monty/codec-review/2", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    r = await exec_command({\"cmd\":\"sed -n '1,280p' crates/mm-cell-worker/src/codec.rs\",\"workdir\":\".\"}); print(r[\"stdout\"]);\n                                                                                                              ~^^^^^^^^^^\nKeyError: 'stdout'", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range and `KeyError: stdout` unquoted; mm renders CPython 3.14's carets and `KeyError: 'stdout'`, the key's repr, as CPython, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`)"}
 {"cell": "phase1/codex-ptc-monty/codec-review/3"}
 {"cell": "phase1/codex-ptc-monty/codec-review/4"}
 {"cell": "phase1/codex-ptc-monty/codec-review/5"}
 {"cell": "phase1/codex-ptc-monty/codec-review/6"}
 {"cell": "phase1/codex-ptc-monty/codec-review/7"}
-{"cell": "phase1/codex-ptc-monty/dict-review/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/dict.rs\",workdir:\"/home/me/dev/mm-review/w5\"}); console.log(const.stdout)\n                                ^^^\nNameError: name 'cmd' is not defined", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import')."}
+{"cell": "phase1/codex-ptc-monty/dict-review/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/dict.rs\",workdir:\"/home/me/dev/mm-review/w5\"}); console.log(const.stdout)\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import').; bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-monty/dict-review/2", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    r = await exec_command({\"cmd\":\"sed -n '1,260p' crates/mm-engine/src/dict.rs\", \"workdir\":\"/home/me/dev/mm-review/w5\"}); print(r[\"stdout\"])\n                                                                                                                                 ~^^^^^^^^^^\nKeyError: 'stdout'", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range and `KeyError: stdout` unquoted; mm renders CPython 3.14's carets and `KeyError: 'stdout'`, the key's repr, as CPython, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`)"}
 {"cell": "phase1/codex-ptc-monty/dict-review/3"}
 {"cell": "phase1/codex-ptc-monty/dict-review/4"}
@@ -86,7 +86,7 @@
 {"cell": "phase1/codex-ptc-monty/loc-census/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 2, in <module>\n    print(r[\"stdout\"])\n          ~^^^^^^^^^^\nKeyError: 'stdout'", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range and `KeyError: stdout` unquoted; mm renders CPython 3.14's carets and `KeyError: 'stdout'`, the key's repr, as CPython, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`)"}
 {"cell": "phase1/codex-ptc-monty/loc-census/2"}
 {"cell": "phase1/codex-ptc-monty/loc-census/3"}
-{"cell": "phase1/codex-ptc-monty/own-exceptions/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"find conformance/own -type f | sort\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const.stdout)\n                                ^^^\nNameError: name 'cmd' is not defined", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import')."}
+{"cell": "phase1/codex-ptc-monty/own-exceptions/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"find conformance/own -type f | sort\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const.stdout)\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import').; bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-monty/own-exceptions/2"}
 {"cell": "phase1/codex-ptc-monty/own-exceptions/3"}
 {"cell": "phase1/codex-ptc-monty/own-exceptions/4"}
@@ -97,7 +97,7 @@
 {"cell": "phase1/codex-ptc-monty/snapshot-format/4"}
 {"cell": "phase1/codex-ptc-monty/snapshot-format/5"}
 {"cell": "phase1/codex-ptc-monty/snapshot-format/6"}
-{"cell": "phase1/codex-ptc-monty/todo-census/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"rg -n --no-heading --glob '*.rs' '(TODO|FIXME|XXX)' crates\",workdir:\".\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const);\n                                ^^^\nNameError: name 'cmd' is not defined", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import')."}
+{"cell": "phase1/codex-ptc-monty/todo-census/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"rg -n --no-heading --glob '*.rs' '(TODO|FIXME|XXX)' crates\",workdir:\".\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "Monty's traceback (recorded on plak's Monty worker): frames named `<python-input-N>` and `~` under every range; mm renders CPython 3.14's carets, under the worker's script name `plak-py-ptc.py` (mm-cell-worker `Config::script_name`); unlike CPython, mm intentionally suggests imports only for enabled modules. `cmd` is unavailable (docs/user-guide.md, 'Did you forget to import').; bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase1/codex-ptc-monty/todo-census/2"}
 {"cell": "phase1/codex-ptc-monty/todo-census/3"}
 {"cell": "phase1/codex-ptc-monty/todo-census/4"}
@@ -876,7 +876,7 @@
 {"cell": "phase1/grok-sdk-mm/own-exceptions/1"}
 {"cell": "phase1/grok-sdk-mm/own-exceptions/2"}
 {"cell": "phase1/grok-sdk-mm/own-exceptions/3", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 5, in <module>\n    files = sorted(p for p in root.rglob('*.py'))\n                              ~~~~~~~~~~^^^^^^^^\nRuntimeError: filesystem access is not available in cells; use the nested tools", "stored": {}, "generation_lost": false}, "why": "tokenize module: the import succeeds and the cell fails later, at the sandbox's filesystem refusal"}
-{"cell": "phase1/grok-sdk-mm/own-exceptions/4"}
+{"cell": "phase1/grok-sdk-mm/own-exceptions/4", "output": "3.14.11 (micro-monty)\n[]\nio ok <module 'io' (built-in)>\n", "why": "sys.version updated from 3.14.7 to CPython 3.14.11 (oracle alignment)"}
 {"cell": "phase1/grok-sdk-mm/own-exceptions/5"}
 {"cell": "phase1/grok-sdk-mm/own-exceptions/6"}
 {"cell": "phase1/grok-sdk-mm/own-exceptions/7"}
@@ -1145,12 +1145,12 @@
 {"cell": "phase1/grok-sdk-monty/todo-census/2"}
 {"cell": "phase1/grok-sdk-monty/todo-census/3"}
 {"cell": "phase1/grok-sdk-monty/todo-census/4"}
-{"cell": "phase2/codex-ptc-cache/builtins-callbacks/1"}
+{"cell": "phase2/codex-ptc-cache/builtins-callbacks/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/builtins.rs\",workdir:\"/home/me/dev/mm-review/w5\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const.output)\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-cache/builtins-callbacks/2"}
 {"cell": "phase2/codex-ptc-cache/builtins-callbacks/3"}
 {"cell": "phase2/codex-ptc-cache/builtins-callbacks/4"}
 {"cell": "phase2/codex-ptc-cache/builtins-callbacks/5"}
-{"cell": "phase2/codex-ptc-cache/codec-review/1"}
+{"cell": "phase2/codex-ptc-cache/codec-review/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,240p' crates/mm-cell-worker/src/codec.rs\",workdir:\"/home/me/dev/mm-review/w5\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const.stdout);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-cache/codec-review/2"}
 {"cell": "phase2/codex-ptc-cache/codec-review/3"}
 {"cell": "phase2/codex-ptc-cache/codec-review/4"}
@@ -1158,12 +1158,12 @@
 {"cell": "phase2/codex-ptc-cache/codec-review/6"}
 {"cell": "phase2/codex-ptc-cache/codec-review/7"}
 {"cell": "phase2/codex-ptc-cache/codec-review/8"}
-{"cell": "phase2/codex-ptc-cache/dict-review/1"}
+{"cell": "phase2/codex-ptc-cache/dict-review/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:'sed -n \"1,240p\" docs/spec.md && printf \"\\n--- dict.rs ---\\n\" && nl -ba crates/mm-engine/src/dict.rs',workdir:'.',yield_time_ms:10000,max_output_tokens:30000}); console.log(const);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-cache/dict-review/2"}
 {"cell": "phase2/codex-ptc-cache/dict-review/3"}
 {"cell": "phase2/codex-ptc-cache/dict-review/4"}
 {"cell": "phase2/codex-ptc-cache/dict-review/5"}
-{"cell": "phase2/codex-ptc-cache/fuel-loops/1"}
+{"cell": "phase2/codex-ptc-cache/fuel-loops/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const=await exec_command({cmd:\"sed -n '1,240p' crates/mm-engine/src/builtins.rs\",workdir:\".\"}); console.log(const)\n                              ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-cache/fuel-loops/2"}
 {"cell": "phase2/codex-ptc-cache/fuel-loops/3"}
 {"cell": "phase2/codex-ptc-cache/fuel-loops/4"}
@@ -1176,7 +1176,7 @@
 {"cell": "phase2/codex-ptc-cache/own-exceptions/4"}
 {"cell": "phase2/codex-ptc-cache/own-exceptions/5"}
 {"cell": "phase2/codex-ptc-cache/own-exceptions/6"}
-{"cell": "phase2/codex-ptc-cache/snapshot-format/1"}
+{"cell": "phase2/codex-ptc-cache/snapshot-format/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"sed -n '1,260p' crates/mm-core/src/snapshot.rs && printf '\\n--- ENGINE ---\\n' && sed -n '1,320p' crates/mm-engine/src/snapshot.rs\",workdir:\"/home/me/dev/mm-review/w5\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const.output);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-cache/snapshot-format/2"}
 {"cell": "phase2/codex-ptc-cache/snapshot-format/3"}
 {"cell": "phase2/codex-ptc-cache/snapshot-format/4"}
@@ -1195,7 +1195,7 @@
 {"cell": "phase2/codex-ptc-native/builtins-callbacks/5"}
 {"cell": "phase2/codex-ptc-native/builtins-callbacks/6"}
 {"cell": "phase2/codex-ptc-native/builtins-callbacks/7"}
-{"cell": "phase2/codex-ptc-native/codec-review/1"}
+{"cell": "phase2/codex-ptc-native/codec-review/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:'sed -n \"1,240p\" crates/mm-cell-worker/src/codec.rs && printf \"\\n--- rest ---\\n\" && sed -n \"241,520p\" crates/mm-cell-worker/src/codec.rs',yield_time_ms:10000,max_output_tokens:30000}); console.log(const);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-native/codec-review/2"}
 {"cell": "phase2/codex-ptc-native/codec-review/3"}
 {"cell": "phase2/codex-ptc-native/codec-review/4"}
@@ -1208,7 +1208,7 @@
 {"cell": "phase2/codex-ptc-native/dict-review/3"}
 {"cell": "phase2/codex-ptc-native/dict-review/4"}
 {"cell": "phase2/codex-ptc-native/dict-review/5"}
-{"cell": "phase2/codex-ptc-native/fuel-loops/1"}
+{"cell": "phase2/codex-ptc-native/fuel-loops/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"grep -n \\\"fuel\\|for \\|while \\\" crates/mm-engine/src/builtins.rs\",workdir:\".\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-native/fuel-loops/2"}
 {"cell": "phase2/codex-ptc-native/fuel-loops/3"}
 {"cell": "phase2/codex-ptc-native/fuel-loops/4"}
@@ -1226,7 +1226,7 @@
 {"cell": "phase2/codex-ptc-native/snapshot-format/5"}
 {"cell": "phase2/codex-ptc-native/snapshot-format/6"}
 {"cell": "phase2/codex-ptc-native/snapshot-format/7"}
-{"cell": "phase2/codex-ptc-native/todo-census/1"}
+{"cell": "phase2/codex-ptc-native/todo-census/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"rg -n -i 'TODO|FIXME|XXX' crates --glob '*.rs'\",workdir:\"/home/me/dev/mm-review/w5\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const)\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-native/todo-census/2"}
 {"cell": "phase2/codex-ptc-native/todo-census/3"}
 {"cell": "phase2/codex-ptc-native/todo-census/4"}
@@ -1281,7 +1281,7 @@
 {"cell": "phase2/codex-ptc-wasm/snapshot-format/4"}
 {"cell": "phase2/codex-ptc-wasm/snapshot-format/5"}
 {"cell": "phase2/codex-ptc-wasm/snapshot-format/6"}
-{"cell": "phase2/codex-ptc-wasm/todo-census/1"}
+{"cell": "phase2/codex-ptc-wasm/todo-census/1", "outcome": {"outcome": "failed", "message": "Traceback (most recent call last):\n  File \"plak-py-ptc.py\", line 1, in <module>\n    const = await exec_command({cmd:\"rg -n --glob '*.rs' '(//|/\\\\*|\\\\*)[^\\\\n]*(TODO|FIXME|XXX)' crates\",workdir:\"/home/me/dev/mm-review/w7\",yield_time_ms:10000,max_output_tokens:20000}); console.log(const);\n                                ^^^\nNameError: name 'cmd' is not defined. If you meant a string dict key, quote it: 'cmd'", "stored": {}, "generation_lost": false}, "why": "bare-dict-key NameError hint appended for unquoted `{name: ...}` keys (docs/user-guide.md)"}
 {"cell": "phase2/codex-ptc-wasm/todo-census/2"}
 {"cell": "phase2/codex-ptc-wasm/todo-census/3"}
 {"cell": "phase2/codex-ptc-wasm/todo-census/4"}
