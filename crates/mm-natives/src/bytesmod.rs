@@ -1950,6 +1950,7 @@ enum Piece {
 /// stop inside an item; compare in small windows so a miss near the
 /// start of a large pattern does not pay for the whole pattern.
 #[inline(never)]
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn job_affix(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
     let (src, pats) = (j.v[0], j.v[1]);
     let (lo, hi) = (j.at(W_I), j.at(W_END));
@@ -2004,6 +2005,7 @@ fn job_affix(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Rais
 }
 
 /// The next piece of split job `j`, in search order.
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn split_next(vm: &Vm, j: &mut Job, work: &mut usize) -> Piece {
     let d = vm.bytes_data(j.v[0]);
     let n = d.len();
@@ -2062,6 +2064,7 @@ fn split_next(vm: &Vm, j: &mut Job, work: &mut usize) -> Piece {
 
 /// A [`job::SPLIT`] job: a pass counting the pieces (into `W_O`), then
 /// one making them into a list of that many (value slot 2).
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn job_split(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
     let rev = j.w[W_A + 1] != 0;
     loop {
@@ -2155,6 +2158,8 @@ fn job_repeat(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Rai
 /// of the source for each `k` of the block. A `struct` byte field
 /// uses stride one, zero-padding past the input; `W_A + 2` marks
 /// unpacking, whose result is a singleton tuple.
+#[inline(never)]
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 fn job_stride(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Raised> {
     let Some(out) = j.v[2].as_byte_ref() else {
         return Err(vm.bad_step());
@@ -2173,13 +2178,28 @@ fn job_stride(vm: &mut Vm, j: &mut Job, start: u64) -> Result<Option<Value>, Rai
         let mut buf = [0u8; 1024];
         let n = (total - o).min(buf.len()).min(left);
         let d = vm.bytes_data(j.v[0]);
-        for (t, b) in buf[..n].iter_mut().enumerate() {
-            let at = first.wrapping_add(((o + t) as i64).wrapping_mul(step));
-            *b = usize::try_from(at)
+        let contig = if step == 1 {
+            usize::try_from(first)
                 .ok()
-                .and_then(|k| d.get(k))
-                .copied()
-                .unwrap_or(0);
+                .and_then(|f| f.checked_add(o))
+                .filter(|&s| s.checked_add(n).is_some_and(|e| i64::try_from(e).is_ok()))
+        } else {
+            None
+        };
+        if let Some(s) = contig {
+            let have = d.get(s..).unwrap_or(&[]);
+            let copy = have.len().min(n);
+            buf[..copy].copy_from_slice(&have[..copy]);
+            buf[copy..n].fill(0);
+        } else {
+            for (t, b) in buf[..n].iter_mut().enumerate() {
+                let at = first.wrapping_add(((o + t) as i64).wrapping_mul(step));
+                *b = usize::try_from(at)
+                    .ok()
+                    .and_then(|k| d.get(k))
+                    .copied()
+                    .unwrap_or(0);
+            }
         }
         let ok = vm
             .heap

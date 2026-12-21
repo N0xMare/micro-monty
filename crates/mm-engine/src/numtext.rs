@@ -111,7 +111,7 @@ impl Iterator for NumberChars<'_> {
 
 /// Reads the chars of `text` from `*at` into `sc` for at most `budget`
 /// (see [`TEXT_STEP`]), stopping early once it is done.
-#[cfg_attr(mm_shipped, optimize(size))]
+#[cfg_attr(all(mm_shipped, target_arch = "wasm32"), optimize(size))]
 pub(crate) fn scan_text<S: TextFeed>(
     sc: &mut S,
     text: &[u8],

@@ -418,7 +418,12 @@ impl Vm {
                     if let Some(r) = self.int128_pow(x, y) {
                         return r;
                     }
-                } else if let Some(r) = self.int128_binop(op, x, y) {
+                // Two values with fewer than 127 combined leading zeros have
+                // |x * y| >= 2^128, so skip calling `int128_binop` on them.
+                } else if (op != BinOp::Mul
+                    || x.unsigned_abs().leading_zeros() + y.unsigned_abs().leading_zeros() >= 127)
+                    && let Some(r) = self.int128_binop(op, x, y)
+                {
                     return r;
                 }
             }

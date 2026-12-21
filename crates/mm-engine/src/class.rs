@@ -652,7 +652,7 @@ impl Vm {
     /// base's own method hides a later user class's. One pass over the MRO:
     /// a class dict's dunder keys, or a builtin type's native methods.
     /// Returns the number of MRO entries read.
-    #[cfg_attr(mm_shipped, optimize(size))]
+    #[cfg_attr(all(mm_shipped, target_arch = "wasm32"), optimize(size))]
     fn compute_flags(&mut self, c: Value) -> u64 {
         let mut decided = 0u128;
         let mut flags = 0;

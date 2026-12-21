@@ -454,6 +454,21 @@ fn drain_some(
 /// incremental stress).
 const CHUNK: usize = 1 << 15;
 
+/// Records the remainder of a long object scan in `partial`, kept cold so
+/// [`scan`] stays small enough for [`rescan`] to inline into collection steps.
+#[cold]
+#[inline(never)]
+fn push_partial(partial: &mut PartialScans, a: u32, end: u32) -> bool {
+    if (partial.entries.len() as u64) < partial.limit
+        && partial.entries.try_reserve_exact(1).is_ok()
+    {
+        partial.entries.push((a, end));
+        true
+    } else {
+        false
+    }
+}
+
 /// Marks the value slots of object `a` from slot `from`, at most
 /// [`CHUNK`] of them, leaving the rest in `partial`; the number scanned.
 #[allow(
@@ -486,12 +501,8 @@ fn scan(
         clippy::cast_possible_truncation,
         reason = "slot counts are below 2^32"
     )]
-    if n - from > chunk
-        && (partial.entries.len() as u64) < partial.limit
-        && partial.entries.try_reserve_exact(1).is_ok()
-    {
+    if n - from > chunk && push_partial(partial, a, (from + chunk) as u32) {
         end = from + chunk;
-        partial.entries.push((a, end as u32));
     }
     let n = end - from;
     let Some(slots) = s.data.get(off + 1 + from..off + 1 + end) else {
@@ -512,6 +523,14 @@ fn scan(
 
 /// Rescans every marked object of word segment `idx` (written since it was
 /// scanned); the work done.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        clippy::inline_always,
+        reason = "inlines rescan into collect_step so remark folds chunk=usize::MAX and matches v0.0.5 step-ir [M]"
+    )
+)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 fn rescan(
     words: &mut Words,
     bytes: &mut Bytes,
@@ -1025,7 +1044,7 @@ impl Heap {
                     &mut stack,
                     &mut partial,
                     idx,
-                    chunk,
+                    usize::MAX,
                 );
             }
         }

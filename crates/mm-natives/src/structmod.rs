@@ -869,6 +869,7 @@ fn unpack_one(vm: &mut Vm, code: u8, little: bool, wire: &mut [u8]) -> Result<Va
 
 /// Restore checks stored bounds, not a mutable buffer's current length:
 /// an abandoned job can outlive a later cell that shrinks its operand.
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 pub(crate) fn job_ok(vm: &Vm, vals: &[u64], raw: &[u64]) -> bool {
     let v = |i: usize| mm_engine::nstep::step_val(vals, i);
     let w = |i: usize| mm_engine::nstep::step_word(raw, i);

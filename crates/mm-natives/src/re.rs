@@ -130,6 +130,15 @@ mod bt {
 const ATOMIC_KIND: u32 = 4;
 
 /// Words of a frame with tag `t`, the tag included.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        clippy::inline_always,
+        reason = "hot frame pop inside backtrack under mm-natives opt-level=z"
+    )
+)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+#[cfg_attr(target_arch = "wasm32", inline)]
 fn frame_len(t: u32) -> usize {
     match t {
         bt::GROUPREF | bt::REP1 => 2,
@@ -250,7 +259,15 @@ struct Subj<'a> {
 
 impl Subj<'_> {
     /// The code point at `pos` (< `end`) and the offset after it.
-    #[inline]
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        allow(
+            clippy::inline_always,
+            reason = "hot ASCII fetch inside exec_slice/attempt under mm-natives opt-level=z"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
     fn next(&self, pos: usize) -> Option<(u32, usize)> {
         if pos >= self.end {
             return None;
@@ -407,43 +424,47 @@ impl Run {
 
     /// Pops frames until one resumes the attempt: `true` if it did,
     /// `false` if the attempt failed.
+    #[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
     fn backtrack(&mut self, code: &[u32], s: &Subj<'_>, steps: &mut u64, budget: u64) -> bool {
         loop {
+            let Some(&tag) = self.stack.last() else {
+                *steps += 1;
+                return false;
+            };
             if *steps >= budget {
                 self.push(&[bt::RETRY]);
                 return true;
             }
             *steps += 1;
-            let Some(&tag) = self.stack.last() else {
-                return false;
-            };
             let n = frame_len(tag);
             let Some(base) = self.stack.len().checked_sub(n) else {
                 self.stack.clear();
                 return false;
             };
-            let f: [u32; 6] = {
-                let mut f = [0u32; 6];
-                for (d, &w) in f.iter_mut().zip(&self.stack[base..]) {
-                    *d = w;
-                }
-                f
-            };
-            self.stack.truncate(base);
             match tag {
                 bt::ALT => {
-                    self.pc = f[0] as usize;
-                    self.pos = f[1] as usize;
+                    let (pc, pos) = (self.stack[base] as usize, self.stack[base + 1] as usize);
+                    self.stack.truncate(base);
+                    self.pc = pc;
+                    self.pos = pos;
                     return true;
                 }
                 bt::UNDO => {
-                    if let Some(r) = self.regs.get_mut(f[0] as usize) {
-                        *r = f[1];
+                    let (slot, old) = (self.stack[base] as usize, self.stack[base + 1]);
+                    self.stack.truncate(base);
+                    if let Some(r) = self.regs.get_mut(slot) {
+                        *r = old;
                     }
                 }
                 bt::REPG => {
-                    let (next, min, mut count, mut pos, lit) =
-                        (f[0], f[1], f[2], f[3] as usize, f[4]);
+                    let (next, min, mut count, mut pos, lit) = (
+                        self.stack[base],
+                        self.stack[base + 1],
+                        self.stack[base + 2],
+                        self.stack[base + 3] as usize,
+                        self.stack[base + 4],
+                    );
+                    self.stack.truncate(base);
                     if count <= min {
                         continue;
                     }
@@ -471,7 +492,14 @@ impl Run {
                     return true;
                 }
                 bt::REPL => {
-                    let (next, item, max, count, pos) = (f[0], f[1], f[2], f[3], f[4] as usize);
+                    let (next, item, max, count, pos) = (
+                        self.stack[base],
+                        self.stack[base + 1],
+                        self.stack[base + 2],
+                        self.stack[base + 3],
+                        self.stack[base + 4] as usize,
+                    );
+                    self.stack.truncate(base);
                     if count >= max {
                         continue;
                     }
@@ -486,7 +514,12 @@ impl Run {
                 }
                 bt::BARRIER => {
                     // The atomic group or lookaround's body failed.
-                    let (kind, pos, next) = (f[0], f[1] as usize, f[2]);
+                    let (kind, pos, next) = (
+                        self.stack[base],
+                        self.stack[base + 1] as usize,
+                        self.stack[base + 2],
+                    );
+                    self.stack.truncate(base);
                     if kind != ATOMIC_KIND && kind & 1 != 0 {
                         self.pc = next as usize;
                         self.pos = pos;
@@ -494,8 +527,14 @@ impl Run {
                     }
                 }
                 bt::LAZY => {
-                    let (r, count, pos, body, max) =
-                        (f[0] as usize, f[1], f[2] as usize, f[3], f[4]);
+                    let (r, count, pos, body, max) = (
+                        self.stack[base] as usize,
+                        self.stack[base + 1],
+                        self.stack[base + 2] as usize,
+                        self.stack[base + 3],
+                        self.stack[base + 4],
+                    );
+                    self.stack.truncate(base);
                     let last = self.regs.get(self.ngroups * 2 + 2 + 2 * r).copied();
                     if (max != INF && count >= max) || last == Some(pos as u32) {
                         continue;
@@ -607,6 +646,15 @@ impl Run {
             }};
         }
         let w = |i: usize| code.get(i).copied().ok_or(Stop::Bad);
+        if self.stack.last() == Some(&bt::RETRY) {
+            if self.stack.len() >= self.check_at {
+                return Err(Stop::Grow);
+            }
+            self.stack.pop();
+            if !self.backtrack(code, s, steps, budget) {
+                return Ok(Some(false));
+            }
+        }
         loop {
             *steps += 1;
             if *steps >= budget {
@@ -614,10 +662,6 @@ impl Run {
             }
             if self.stack.len() >= self.check_at {
                 return Err(Stop::Grow);
-            }
-            if self.stack.last() == Some(&bt::RETRY) {
-                self.stack.pop();
-                fail!();
             }
             let pc = self.pc;
             match w(pc)? {
@@ -1714,11 +1758,18 @@ fn exec_slice(
                     }
                 } else if run.mode == 1 && !firsts.is_empty() {
                     // `weight` steps a char, up to the slice's budget.
+                    // Keep the check inline inside `exec_slice`: an iterator
+                    // closure under `mm-natives` `opt-level = "z"` does not
+                    // inherit `optimize(speed)`.
                     while let Some((c, p)) = s.next(at) {
-                        if firsts
-                            .iter()
-                            .any(|&(it, pc)| it.test(&code, pc, c, &mut steps))
-                        {
+                        let mut hit = false;
+                        for &(it, pc) in &firsts {
+                            if it.test(&code, pc, c, &mut steps) {
+                                hit = true;
+                                break;
+                            }
+                        }
+                        if hit {
                             break;
                         }
                         steps += weight;

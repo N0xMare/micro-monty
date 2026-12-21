@@ -330,8 +330,20 @@ impl Vm {
             let result = if tb.is_obj_kind(ty::LIST as u8) {
                 self.list_push(tb, v)
             } else {
-                self.new_list(&[v])
-                    .map(|l| self.set_slot_hot(r, exc_slot::TRACEBACK, l))
+                // Start with room for 4 frames (like `new_list(&[])`) so
+                // typical 2-4 frame unwinds avoid an immediate `list_grow`.
+                self.alloc_items(4).and_then(|buf| {
+                    let _ = self.heap.set_values(buf, 0, &[v]);
+                    let res = self.heap.alloc_init(
+                        ty::LIST,
+                        0,
+                        &[Value::from_ref(buf, ty::BUF as u8)],
+                        &[1],
+                    );
+                    let l = Value::from_ref(self.hx_hot(res)?, ty::LIST as u8);
+                    self.set_slot_hot(r, exc_slot::TRACEBACK, l);
+                    Ok(())
+                })
             };
             if result.is_err() {
                 self.drop_tb_refusal();

@@ -2350,8 +2350,26 @@ impl Vm {
         } else if failed {
             self.exec.slow = false;
             let c = if discard { Cont::Discard } else { Cont::None };
+            #[cfg(target_arch = "wasm32")]
+            let argv = {
+                let mut argv = args.to_vec();
+                // `op::FORMAT` passes `Value::UNDEFINED` as the 3rd arg
+                // placeholder on wasm32 so `""` is only interned when handing
+                // off to `_op_fmt` (keeping it off the fast path and preserving
+                // real exceptions on OOM).
+                if twin == "_op_fmt" && argv.get(2) == Some(&Value::UNDEFINED) {
+                    if let Ok(empty) = self.intern("") {
+                        argv[2] = empty;
+                    } else {
+                        return self.landing(st, Err(Raised), pc, base, st.acc);
+                    }
+                }
+                argv
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let argv = args.to_vec();
             self.prelude_fn(twin)
-                .and_then(|f| self.slow_call(f, args.to_vec(), Value::NONE))
+                .and_then(|f| self.slow_call(f, argv, Value::NONE))
                 .map(|(f, args, _)| self.request_call(f, args, c))
                 .and_then(|_| self.land(st, pc, pc + len, cont))
         } else {
@@ -4749,31 +4767,45 @@ impl Vm {
                     }
                     op::FORMAT => {
                         let conv = u8::try_from(wa!()).unwrap_or(u8::MAX);
-                        // Only the prelude needs a spec. Interning on a real error
-                        // could replace the pending exception with MemoryError.
-                        op_result!(
-                            self.format_op(acc, conv),
-                            2,
-                            Cont::None,
-                            if self.exec.slow {
-                                (
-                                    "_op_fmt",
-                                    &[acc, smi(conv as usize), tri!(self.intern_hot(""))],
-                                )
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            let r = self.format_op(acc, conv);
+                            op_result!(
+                                r,
+                                2,
+                                Cont::None,
+                                ("_op_fmt", &[acc, smi(conv as usize), Value::UNDEFINED])
+                            );
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let r = self.convert(acc, conv).and_then(|v| {
+                                if Vm::is_str(v) {
+                                    Ok(v)
+                                } else if let Some(i) = v.as_int() {
+                                    self.int_str(i)
+                                } else {
+                                    let s = self.format(v, FormatSpec::Text(""))?;
+                                    self.new_str(&s)
+                                }
+                            });
+                            let empty = if r.is_err() && self.exec.slow {
+                                if let Ok(v) = self.intern_hot("") {
+                                    v
+                                } else {
+                                    self.exec.slow = false;
+                                    fail!(false);
+                                }
                             } else {
-                                ("_op_fmt", &[])
-                            }
-                        );
-                    }
-                    op::FORMAT_SPEC => {
-                        let v = reg!(wa!());
-                        let conv = u8::try_from(wb!()).unwrap_or(u8::MAX);
-                        op_result!(
-                            self.format_spec_op(v, conv, acc),
-                            3,
-                            Cont::None,
-                            ("_op_fmt", &[v, smi(conv as usize), acc])
-                        );
+                                Value::UNDEFINED
+                            };
+                            op_result!(
+                                r,
+                                2,
+                                Cont::None,
+                                ("_op_fmt", &[acc, smi(conv as usize), empty])
+                            );
+                        }
                     }
                     op::GET_ATTR => {
                         let slot = icb + (wx!() & 0xffff);
@@ -5186,9 +5218,10 @@ impl Vm {
         Ok(())
     }
 
-    /// Body of `op::FORMAT`, kept out of [`Self::dispatch`] so its
+    /// Body of `op::FORMAT`, kept out of [`Self::dispatch`] on wasm32 so its
     /// temporary `String` does not push the dispatch frame over Cranelift's
     /// register-pressure threshold.
+    #[cfg(target_arch = "wasm32")]
     #[inline(never)]
     fn format_op(&mut self, acc: Value, conv: u8) -> Result<Value, Raised> {
         let v = self.convert(acc, conv)?;
@@ -5200,12 +5233,6 @@ impl Vm {
             let s = self.format(v, FormatSpec::Text(""))?;
             self.new_str(&s)
         }
-    }
-
-    #[inline(never)]
-    fn format_spec_op(&mut self, v: Value, conv: u8, spec: Value) -> Result<Value, Raised> {
-        let v = self.convert(v, conv)?;
-        self.format_str(v, FormatSpec::Value(spec))
     }
 
     /// The rarely executed opcodes, kept out of [`Self::dispatch`] so its
@@ -5613,6 +5640,20 @@ impl Vm {
                         .copy_from_slice(&items[items.len() - after..]);
                     pc += ilen!();
                 }
+            }
+            op::FORMAT_SPEC => {
+                let v = reg!(opd!(0));
+                let conv = u8::try_from(opd!(1)).unwrap_or(u8::MAX);
+                let spec_v = acc;
+                let r = self
+                    .convert(v, conv)
+                    .and_then(|v| self.format_str(v, FormatSpec::Value(spec_v)));
+                op_result!(
+                    r,
+                    3,
+                    Cont::None,
+                    ("_op_fmt", &[v, smi(conv as usize), spec_v])
+                );
             }
             op::DEL_ATTR => {
                 let name = code.names[opd!(0)];

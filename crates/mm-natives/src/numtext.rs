@@ -39,6 +39,7 @@ const BAD_US: u16 = 64;
 const BAD: u16 = 128;
 
 impl NumScan {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn done(&self) -> bool {
         self.has(BAD_US) || self.has(BAD)
     }
@@ -68,6 +69,7 @@ impl NumScan {
         }
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn has(&self, f: u16) -> bool {
         self.flags & f != 0
     }
@@ -82,6 +84,7 @@ impl NumScan {
         }
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn feed(&mut self, c: u8, buf: &mut [u8]) {
         let digit = c.is_ascii_digit();
         if self.has(US) {
@@ -249,6 +252,7 @@ fn float_text(s: &[u8]) -> Option<f64> {
 }
 
 /// Advance a fresh (zero words) or resumed scan by one text budget.
+#[cfg_attr(all(mm_shipped, not(target_arch = "wasm32")), optimize(speed))]
 pub(crate) fn scan_float(
     chars: &mut NumberChars<'_>,
     words: [u64; 5],
