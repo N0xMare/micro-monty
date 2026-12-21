@@ -2019,33 +2019,57 @@ fn walk_sealed<S: Store>(s: &mut Seg<S>, marks: &[u64], out: &mut Sweep) -> (usi
 
 /// Counts set bits in a bitmap. Kept non-generic and out of line so one copy
 /// serves both spaces, `Heap::objects`, and snapshot restore. On baseline
-/// native targets without hardware `popcnt`, batches 4 words per SWAR multiply
-/// and skips 4-word all-zero runs (fast on both sparse and dense bitmaps).
+/// native targets without hardware `popcnt`, reduces 8-word chunks through a
+/// Harley-Seal carry-save adder tree (1 SWAR popcount per 8 words) while
+/// skipping all-zero 8-word runs (fast on both sparse and dense bitmaps).
 #[inline(never)]
 pub(crate) fn bitmap_popcount(words: &[u64]) -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     {
         #[inline]
-        const fn pop_bytes(mut w: u64) -> u64 {
+        const fn csa(a: u64, b: u64, c: u64) -> (u64, u64) {
+            let u = a ^ b;
+            (u ^ c, (a & b) | (u & c))
+        }
+        #[inline]
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "bit count of one u64 is at most 64"
+        )]
+        const fn pop(mut w: u64) -> usize {
             w -= (w >> 1) & 0x5555_5555_5555_5555;
             w = (w & 0x3333_3333_3333_3333) + ((w >> 2) & 0x3333_3333_3333_3333);
-            (w + (w >> 4)) & 0x0f0f_0f0f_0f0f_0f0f
+            let b = (w + (w >> 4)) & 0x0f0f_0f0f_0f0f_0f0f;
+            (b.wrapping_mul(0x0101_0101_0101_0101) >> 56) as usize
         }
-        let mut n = 0usize;
-        let (chunks, rest) = words.as_chunks::<4>();
-        for &[a, b, c, d] in chunks {
-            if (a | b | c | d) != 0 {
-                // Each byte holds at most 8, so 4 summed bytes hold at most 32 <= 255.
-                let sum = pop_bytes(a) + pop_bytes(b) + pop_bytes(c) + pop_bytes(d);
-                n += (sum.wrapping_mul(0x0101_0101_0101_0101) >> 56) as usize;
+        let mut total = 0usize;
+        let mut ones = 0u64;
+        let mut twos = 0u64;
+        let mut fours = 0u64;
+        let (chunks, rest) = words.as_chunks::<8>();
+        for &[a, b, c, d, e, f, g, h] in chunks {
+            if (a | b | c | d | e | f | g | h) == 0 {
+                continue;
             }
+            let (o1, t1) = csa(ones, a, b);
+            let (o2, t2) = csa(o1, c, d);
+            let (o3, t3) = csa(o2, e, f);
+            let (o4, t4) = csa(o3, g, h);
+            ones = o4;
+            let (t5, f1) = csa(twos, t1, t2);
+            let (t6, f2) = csa(t5, t3, t4);
+            twos = t6;
+            let (f3, eights) = csa(fours, f1, f2);
+            fours = f3;
+            total += pop(eights);
         }
+        total = 8 * total + 4 * pop(fours) + 2 * pop(twos) + pop(ones);
         for &w in rest {
             if w != 0 {
-                n += w.count_ones() as usize;
+                total += pop(w);
             }
         }
-        n
+        total
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -2071,4 +2095,38 @@ fn bitmap_mostly_live(starts: &[u64], marks: &[u64]) -> bool {
         }
     }
     live >= dead
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bitmap_popcount;
+    use alloc::vec::Vec;
+
+    fn naive(words: &[u64]) -> usize {
+        words.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    #[test]
+    fn bitmap_popcount_matches_naive_across_lengths_and_patterns() {
+        for len in (0..=32).chain([63, 64, 65, 512]) {
+            let zeros = alloc::vec![0u64; len];
+            assert_eq!(bitmap_popcount(&zeros), 0);
+
+            let ones = alloc::vec![u64::MAX; len];
+            assert_eq!(bitmap_popcount(&ones), len * 64);
+
+            let mut x = 0x9e37_79b9_7f4a_7c15u64 ^ (len as u64);
+            let mut mixed = Vec::with_capacity(len);
+            for i in 0..len {
+                x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = x;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^= z >> 31;
+                // Mix zero chunks (for fast-skip coverage) with dense words.
+                mixed.push(if (i / 8) % 3 == 1 { 0 } else { z });
+            }
+            assert_eq!(bitmap_popcount(&mixed), naive(&mixed));
+        }
+    }
 }

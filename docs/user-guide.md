@@ -1930,17 +1930,16 @@ micro-monty = { version = "0.0.5", default-features = false, features = [
 ## Known differences from CPython
 
 micro-monty aims at the Python that agents write, with output equal to
-CPython 3.14 wherever a feature is supported: 510 of the 568 CPython-scored
+CPython 3.14 wherever a feature is supported: 512 of the 568 CPython-scored
 cases of Monty's test corpus pass \[M\] (`conformance/results/micro-monty.md`).
 Unsupported syntax fails at compile time with "micro-monty does not support
 X".
 
-Some earlier differences have been fixed. With `mod-abc`, `typing.Protocol`
-can share a class with ABC bases (`_ProtocolMeta` derives from `ABCMeta`).
-Slices order like tuples of their components, and `add_note` accepts `str`
-subclasses. As in CPython, `del obj.a` on a descriptor with `__set__` but
-no `__delete__` raises `AttributeError: __delete__`, and `__reversed__ = None`
-makes instances non-reversible.
+Some earlier differences have been fixed. Slices order like tuples of their
+components, and `add_note` accepts `str` subclasses. As in CPython, `del obj.a`
+on a descriptor with `__set__` but no `__delete__` raises
+`AttributeError: __delete__`, and `__reversed__ = None` makes instances
+non-reversible.
 
 ### Left out by design
 
@@ -2384,6 +2383,11 @@ What differs:
     `TypeError: not all arguments converted during string formatting`,
     where CPython takes it as a mapping with nothing to look up
     (`'3' % bytearray(b'q')` is `'3'`).
+  - A `typing.Protocol` class and an ABC as bases of one class
+    (`class C(SizedProto, abc.ABC)`, or a `collections.abc` class) raise
+    `TypeError: metaclass conflict: ...`: CPython's protocol metaclass
+    derives from `ABCMeta`, micro-monty's from `type` so `import typing`
+    loads no `abc`.
 
   Five are silent:
   - `isinstance` against a `@runtime_checkable` protocol tests each

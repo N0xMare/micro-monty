@@ -646,36 +646,52 @@ impl<'a> In<'a> {
         reason = "pcs and operands are checked to fit"
     )]
     fn split_words(&mut self, n: usize) -> Option<Vec<u32>> {
-        let [mut ops, mut reg, mut bytes, mut u, mut i, mut jump] = self.code;
+        let [ops, reg, bytes, u, mut i, mut jump] = self.code;
+        let (mut op_i, mut r_i, mut b_i, mut u_i) = (0usize, 0usize, 0usize, 0usize);
         let mut out = alloc::vec![0u32; n];
+        let dst = out.as_mut_slice();
         let mut next_ic = 0u32;
         let mut pc = 0;
-        while pc < n {
-            let op = byte(&mut ops)?;
-            let mut plan = operand_plan(op);
+        while pc < dst.len() {
+            let op = *ops.get(op_i)?;
+            op_i += 1;
+            let raw = operand_plan(op);
+            let mut plan = raw & 0x7fff_ffff;
             // Both words, the second in the high half.
             let mut w = u64::from(op);
             while plan != 0 {
                 // `r` and `b` take 8 bits and `i` 16, so only `u` and `j`
                 // can overflow their fields (16 and 24 bits).
                 let v = match plan & 7 {
-                    1 => u32::from(byte(&mut reg)?),
-                    2 => u32::from(byte(&mut bytes)?),
+                    1 => {
+                        let b = *reg.get(r_i)?;
+                        r_i += 1;
+                        u32::from(b)
+                    }
+                    2 => {
+                        let b = *bytes.get(b_i)?;
+                        b_i += 1;
+                        u32::from(b)
+                    }
                     3 => {
-                        let mut x = u32::from(byte(&mut u)?);
-                        if x == 255 {
-                            x = u32::try_from(leb(&mut i)?).ok()?.checked_add(255)?;
-                        }
-                        let x = if x == 0 {
-                            next_ic += 1;
-                            next_ic - 1
-                        } else {
+                        let x = u32::from(*u.get(u_i)?);
+                        u_i += 1;
+                        if x == 0 {
+                            let v = next_ic;
+                            if v >> 16 != 0 {
+                                return None;
+                            }
+                            next_ic = v + 1;
+                            v
+                        } else if x < 255 {
                             x - 1
-                        };
-                        if x >> 16 != 0 {
-                            return None;
+                        } else {
+                            let v = u32::try_from(leb(&mut i)?).ok()?.checked_add(254)?;
+                            if v >> 16 != 0 {
+                                return None;
+                            }
+                            v
                         }
-                        x
                     }
                     4 => {
                         let z = u32::try_from(leb(&mut i)?).ok()?;
@@ -697,16 +713,16 @@ impl<'a> In<'a> {
                 w |= u64::from(v) << (plan >> 3 & 63);
                 plan >>= 9;
             }
-            *out.get_mut(pc)? = w as u32;
-            if instr_len(op) == 2 {
-                *out.get_mut(pc + 1)? = (w >> 32) as u32;
+            dst[pc] = w as u32;
+            if raw & (1 << 31) != 0 {
+                *dst.get_mut(pc + 1)? = (w >> 32) as u32;
                 pc += 2;
             } else {
                 pc += 1;
             }
         }
-        self.code = [ops, reg, bytes, u, i, jump];
-        (pc == n).then_some(out)
+        self.code = [&ops[op_i..], &reg[r_i..], &bytes[b_i..], &u[u_i..], i, jump];
+        Some(out)
     }
 
     fn inline_str(&mut self) -> Option<&'a str> {
@@ -728,21 +744,24 @@ impl<'a> In<'a> {
             &mut self.meta
         })?)
         .ok()?;
-        if let Some(slot) = self.memo.get(i) {
+        if let Some(slot) = self.memo.get_mut(i) {
             if let Some(s) = slot {
-                let s = s.clone();
-                self.charge(s.len() as u64)?;
-                return Some(s);
+                self.budget = self.budget?.checked_sub(s.len() as u64);
+                self.budget?;
+                return Some(Arc::clone(s));
             }
-            let s: Arc<str> = Arc::from(self.shared.get(i)?);
+            let text = self.shared.get(i)?;
             // The memo's copy, then this use.
-            self.charge(2 * s.len() as u64)?;
-            self.memo[i] = Some(s.clone());
+            self.budget = self.budget?.checked_sub(2 * text.len() as u64);
+            self.budget?;
+            let s: Arc<str> = Arc::from(text);
+            *slot = Some(Arc::clone(&s));
             return Some(s);
         }
-        let i = i - self.memo.len();
-        self.charge(self.pool.get(i)?.len() as u64)?;
-        self.pool.get(i).cloned()
+        let s = self.pool.get(i - self.memo.len())?;
+        self.budget = self.budget?.checked_sub(s.len() as u64);
+        self.budget?;
+        Some(Arc::clone(s))
     }
 
     /// The pool itself, appended to `pool`: one allocation per string,

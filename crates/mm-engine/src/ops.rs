@@ -418,10 +418,11 @@ impl Vm {
                     if let Some(r) = self.int128_pow(x, y) {
                         return r;
                     }
-                // Two values with fewer than 127 combined leading zeros have
-                // |x * y| >= 2^128, so skip calling `int128_binop` on them.
+                // Two values outside `[-2^64, 2^64)` have `|x * y| >= 2^128`,
+                // so skip `int128_binop` via a high-word range check.
                 } else if (op != BinOp::Mul
-                    || x.unsigned_abs().leading_zeros() + y.unsigned_abs().leading_zeros() >= 127)
+                    || (-(1i128 << 64)..(1i128 << 64)).contains(&x)
+                    || (-(1i128 << 64)..(1i128 << 64)).contains(&y))
                     && let Some(r) = self.int128_binop(op, x, y)
                 {
                     return r;

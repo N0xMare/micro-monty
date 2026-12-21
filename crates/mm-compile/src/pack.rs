@@ -427,7 +427,7 @@ fn refill(body: &[u8], buf: u64, nb: u32, at: usize) -> (u64, u32, usize) {
         let k = (63 - nb) >> 3;
         (
             buf | (u64::from_le_bytes(*w) << nb),
-            nb + k * 8,
+            nb | 0x38,
             at + k as usize,
         )
     } else {
@@ -452,7 +452,7 @@ fn decode_with(n: usize, lit0: &Huff, lit1: &Huff, dist: &Huff, body: &[u8]) -> 
     while pos < dst.len() {
         let (hi, e) = if two_ctx {
             let mut hit = None;
-            for slot in &mut dst[pos..] {
+            while pos < dst.len() {
                 if nb < 15 {
                     (buf, nb, at) = refill(body, buf, nb, at);
                 }
@@ -469,7 +469,7 @@ fn decode_with(n: usize, lit0: &Huff, lit1: &Huff, dist: &Huff, body: &[u8]) -> 
                 nb -= l;
                 #[allow(clippy::cast_possible_truncation, reason = "e < 0x1000")]
                 let b = (e >> 4) as u8;
-                *slot = b;
+                dst[pos] = b;
                 prev = b;
                 pos += 1;
             }
@@ -481,7 +481,7 @@ fn decode_with(n: usize, lit0: &Huff, lit1: &Huff, dist: &Huff, body: &[u8]) -> 
             // Fast 1-context literal run: skips context tracking and tests both
             // fast-table hit (`e != 0`) and literal (`s < 256`) in one compare.
             let mut hit = None;
-            for slot in &mut dst[pos..] {
+            while pos < dst.len() {
                 if nb < 15 {
                     (buf, nb, at) = refill(body, buf, nb, at);
                 }
@@ -496,7 +496,7 @@ fn decode_with(n: usize, lit0: &Huff, lit1: &Huff, dist: &Huff, body: &[u8]) -> 
                 nb -= l;
                 #[allow(clippy::cast_possible_truncation, reason = "e < 0x1000")]
                 {
-                    *slot = (e >> 4) as u8;
+                    dst[pos] = (e >> 4) as u8;
                 }
                 pos += 1;
             }

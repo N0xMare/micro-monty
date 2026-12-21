@@ -34,6 +34,13 @@ fn bare_key_hint_is_at_the_failing_name_only() {
         "def f():\n    return {'é': [1, 2], cmd : 4}\nf()",
         "{'a': {\n  # key\n  cmd: 1\n}}",
         "{'[lambda]': (1, 2), cmd: 3}",
+        r"{'a\'': 1, cmd: 2}",
+        "rf'''{ {cmd: 1} }'''",
+        "{**{}, cmd: 1}",
+        r"x = 1
+s = rf'C:\{x}'
+{cmd: 1}",
+        r"rf'\{ {cmd: 1} }'",
     ] {
         let e = error(src);
         assert_eq!(e.type_name, "NameError");
@@ -271,19 +278,17 @@ assert hashlib.blake2b(s, key=s, salt=s, person=s).digest() == hashlib.blake2b(b
 
 #[cfg(feature = "mod-typing")]
 #[test]
-fn protocols_with_optional_abc() {
+fn protocols_do_not_import_abc() {
     succeeds(
-        r"from typing import Protocol
+        r"import sys
+from typing import Protocol, runtime_checkable
+assert 'abc' not in sys.modules
+@runtime_checkable
 class P(Protocol):
     def read(self): ...
-try:
-    import abc
-except ImportError:
-    assert issubclass(type(P), type)
-else:
-    class C(P, abc.ABC):
-        def read(self): return 42
-    assert C().read() == 42",
+class C:
+    def read(self): return 42
+assert isinstance(C(), P) and C().read() == 42",
     );
 }
 

@@ -122,6 +122,28 @@ fn libm_differs(py: &Path) -> Option<String> {
     })
 }
 
+/// If the host's CPython loads `math` as a dynamic extension (as Python 3.14.11
+/// standalone and Homebrew builds do), return `(raw_path, repr_path)` so
+/// CPython's `ImportError` location and `.path` normalize to mm's built-in
+/// `(unknown location)` / `None`.
+fn math_file(py: &Path) -> Option<(String, String)> {
+    let out = Command::new(py)
+        .args([
+            "-c",
+            "import math; f = getattr(math, '__file__', None)\nif f:\n print(f)\n print(repr(f))",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let raw = lines.next().filter(|s| !s.is_empty())?.to_owned();
+    let repr = lines.next().filter(|s| !s.is_empty())?.to_owned();
+    Some((raw, repr))
+}
+
 /// The address space CPython gets on Linux, in KiB (8 GiB). Every case's
 /// output is the same under it as without it [M].
 const ORACLE_AS_KIB: u64 = 8 << 20;
@@ -131,15 +153,15 @@ const ORACLE_AS_KIB: u64 = 8 << 20;
 /// than a host should have (517's `getrandbits(2**40)`, 128 GiB) expects
 /// `MemoryError`, which CPython raises only where the kernel refuses the
 /// request. With 125 GiB of RAM and 32 GiB of swap the kernel granted it,
-/// and CPython filled 114 GiB before the OOM killer stopped it [M]. On
-/// macOS the main thread's stack is at its hard limit: the 8 MiB default
-/// (64 MiB is the hard limit) is too small for CPython 3.14's own recursion
-/// guard on the deep cases (324), where Linux passes.
+/// and CPython filled 114 GiB before the OOM killer stopped it [M]. The
+/// stack soft limit is raised to 64 MiB (matching macOS's hard limit) so
+/// standalone Linux CPython 3.14.11's recursion guard does not fail early
+/// on the 8 MiB default stack in deep cases (324).
 fn oracle(py: &Path) -> Command {
     let limit = if cfg!(target_os = "macos") {
         "ulimit -s hard".to_owned()
     } else if cfg!(target_os = "linux") {
-        format!("ulimit -v {ORACLE_AS_KIB}")
+        format!("ulimit -v {ORACLE_AS_KIB} && {{ ulimit -s 65536 2>/dev/null || true; }}")
     } else {
         return Command::new(py);
     };
@@ -212,6 +234,7 @@ fn own_cases_match_cpython() {
     );
     let py = python();
     let libm = libm_differs(&py);
+    let math_loc = math_file(&py);
     let skip = |case: &Path| {
         ORACLE_DIFFERS
             .iter()
@@ -229,7 +252,7 @@ fn own_cases_match_cpython() {
         if skip(case).is_some() {
             return (mine, None);
         }
-        let theirs = run(
+        let mut theirs = run(
             oracle(&py)
                 .arg("-X")
                 .arg("utf8")
@@ -238,6 +261,17 @@ fn own_cases_match_cpython() {
                 .env_remove("PYTHONSTARTUP"),
             case,
         );
+        if let Some((raw, repr)) = &math_loc {
+            let paren = format!("({raw})");
+            theirs.stdout = theirs
+                .stdout
+                .replace(&paren, "(unknown location)")
+                .replace(repr, "None");
+            theirs.stderr = theirs
+                .stderr
+                .replace(&paren, "(unknown location)")
+                .replace(repr, "None");
+        }
         (mine, Some(theirs))
     });
     for (case, (mine, theirs)) in cases.iter().zip(runs) {

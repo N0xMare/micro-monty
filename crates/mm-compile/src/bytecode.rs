@@ -882,18 +882,20 @@ const fn operand_tables() -> ([u8; 256], [OperandFormat; 256], usize) {
     (ids, forms, len)
 }
 
-/// Opcode `op`'s operands as [`plan`] lists them.
+/// Opcode `op`'s operands as [`plan`] lists them, with bit 31 set for
+/// two-word instructions.
 pub(crate) fn operand_plan(op: u8) -> u32 {
     OPERAND_FORMATS[FORMAT_IDS[op as usize] as usize].plan
 }
 
 /// Format `fmt`'s operands, nine bits each, the first in the low bits:
 /// the kind (1 `r`, 2 `b`, 3 `u`, 4 `i`, 5 `j`), then the operand's bit
-/// offset in the instruction's two words (the second word from bit 32).
+/// offset in the instruction's two words (the second word from bit 32),
+/// plus bit 31 set when the instruction takes two words.
 const fn plan(fmt: &str) -> u32 {
     let b = fmt.as_bytes();
     let l = layout(fmt);
-    let mut p = 0;
+    let mut p = if l.words == 2 { 1 << 31 } else { 0 };
     let mut i = 0;
     while i < b.len() {
         let kind = match b[i] {

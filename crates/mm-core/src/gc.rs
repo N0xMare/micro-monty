@@ -411,14 +411,6 @@ fn rescan_sealed(
     }
 }
 
-/// A step may only grow the partial list within the budget left before
-/// taking the mark stack out of the heap. If a cursor does not fit, finish
-/// that object now, just as on allocator failure.
-struct PartialScans {
-    entries: Vec<(u32, u32)>,
-    limit: u64,
-}
-
 /// Like [`drain`], but stops once `budget` units of work (an object and
 /// its value slots) are done. Returns the budget left: 0 if it stopped
 /// early (the stack may still hold work).
@@ -431,20 +423,31 @@ fn drain_some(
     words: &mut Words,
     bytes: &mut Bytes,
     stack: &mut Vec<u32>,
-    partial: &mut PartialScans,
+    partial: &mut Vec<(u32, u32)>,
+    partial_limit: u64,
     mut budget: u64,
     chunk: usize,
 ) -> u64 {
     while budget > 0 {
-        let (a, from) = if let Some(p) = partial.entries.pop() {
+        let (a, from) = if let Some(p) = partial.pop() {
             p
         } else if let Some(a) = stack.pop() {
             (a, 0)
         } else {
             return budget;
         };
-        budget =
-            budget.saturating_sub(1 + scan(words, bytes, stack, partial, a, from as usize, chunk));
+        budget = budget.saturating_sub(
+            1 + scan(
+                words,
+                bytes,
+                stack,
+                partial,
+                partial_limit,
+                a,
+                from as usize,
+                chunk,
+            ),
+        );
     }
     0
 }
@@ -454,25 +457,12 @@ fn drain_some(
 /// incremental stress).
 const CHUNK: usize = 1 << 15;
 
-/// Records the remainder of a long object scan in `partial`, kept cold so
-/// [`scan`] stays small enough for [`rescan`] to inline into collection steps.
-#[cold]
-#[inline(never)]
-fn push_partial(partial: &mut PartialScans, a: u32, end: u32) -> bool {
-    if (partial.entries.len() as u64) < partial.limit
-        && partial.entries.try_reserve_exact(1).is_ok()
-    {
-        partial.entries.push((a, end));
-        true
-    } else {
-        false
-    }
-}
-
 /// Marks the value slots of object `a` from slot `from`, at most
-/// [`CHUNK`] of them, leaving the rest in `partial`; the number scanned.
+/// [`CHUNK`] of them, leaving the rest in `partial` (within `partial_limit`);
+/// the number scanned.
 #[allow(
     clippy::inline_always,
+    clippy::too_many_arguments,
     reason = "wasm32 keeps the incremental mark loop as calls otherwise, 2x slower [M]"
 )]
 #[inline(always)]
@@ -480,7 +470,8 @@ fn scan(
     words: &mut Words,
     bytes: &mut Bytes,
     stack: &mut Vec<u32>,
-    partial: &mut PartialScans,
+    partial: &mut Vec<(u32, u32)>,
+    partial_limit: u64,
     a: u32,
     from: usize,
     chunk: usize,
@@ -501,8 +492,12 @@ fn scan(
         clippy::cast_possible_truncation,
         reason = "slot counts are below 2^32"
     )]
-    if n - from > chunk && push_partial(partial, a, (from + chunk) as u32) {
+    if n - from > chunk
+        && (partial.len() as u64) < partial_limit
+        && partial.try_reserve_exact(1).is_ok()
+    {
         end = from + chunk;
+        partial.push((a, end as u32));
     }
     let n = end - from;
     let Some(slots) = s.data.get(off + 1 + from..off + 1 + end) else {
@@ -523,19 +518,12 @@ fn scan(
 
 /// Rescans every marked object of word segment `idx` (written since it was
 /// scanned); the work done.
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    allow(
-        clippy::inline_always,
-        reason = "inlines rescan into collect_step so remark folds chunk=usize::MAX and matches v0.0.5 step-ir [M]"
-    )
-)]
-#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 fn rescan(
     words: &mut Words,
     bytes: &mut Bytes,
     stack: &mut Vec<u32>,
-    partial: &mut PartialScans,
+    partial: &mut Vec<(u32, u32)>,
+    partial_limit: u64,
     idx: usize,
     chunk: usize,
 ) -> u64 {
@@ -557,10 +545,52 @@ fn rescan(
                 reason = "segment indices are below 2^15"
             )]
             let a = ((idx as u32) << crate::space::SEG_BITS) | off as u32;
-            work += 1 + scan(words, bytes, stack, partial, a, 0, chunk);
+            work += 1 + scan(words, bytes, stack, partial, partial_limit, a, 0, chunk);
         }
     }
     work
+}
+
+/// Rescans every marked object of word segment `idx` completely during remark,
+/// without chunking or partial cursors. Kept out of line on native so
+/// `collect_step`'s `drain_some` loop stays register-resident (`#100`, `#104`).
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn rescan_all(words: &mut Words, bytes: &mut Bytes, stack: &mut Vec<u32>, idx: usize) {
+    let nwords = words.marks.get(idx).map_or(0, |m| m.len());
+    for w in 0..nwords {
+        let (Some(s), Some(&m)) = (
+            words.segs.get(idx),
+            words.marks.get(idx).and_then(|m| m.get(w)),
+        ) else {
+            break;
+        };
+        let mut bits = m & s.starts.get(w).copied().unwrap_or(0);
+        while bits != 0 {
+            let off = w * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let Some(s) = words.segs.get(idx) else {
+                break;
+            };
+            let Some(header) = s.data.read(off) else {
+                continue;
+            };
+            let n = Header::nvals_of(header) as usize;
+            let Some(slots) = s.data.get(off + 1..off + 1 + n) else {
+                continue;
+            };
+            for &val in slots {
+                mark_value(
+                    &words.segs,
+                    &mut words.marks,
+                    &bytes.segs,
+                    &mut bytes.marks,
+                    stack,
+                    val,
+                );
+            }
+        }
+    }
 }
 
 /// Clears a segment's [`crate::space::DIRTY_REFS`]; whether it was set.
@@ -928,10 +958,8 @@ impl Heap {
         // a full collection would mark everything again, in one step.
         let held = self.inc.mark == Mark::Held;
         let chunk = if self.inc.verify { 64 } else { CHUNK };
-        let mut partial = PartialScans {
-            limit: self.inc.partial.capacity() as u64 + self.available_bytes() / 8,
-            entries: core::mem::take(&mut self.inc.partial),
-        };
+        let partial_limit = self.inc.partial.capacity() as u64 + self.available_bytes() / 8;
+        let mut partial = core::mem::take(&mut self.inc.partial);
         let mut stack = core::mem::take(&mut self.mark_stack);
         let done = loop {
             let before = budget;
@@ -940,6 +968,7 @@ impl Heap {
                 &mut self.bytes,
                 &mut stack,
                 &mut partial,
+                partial_limit,
                 budget,
                 chunk,
             );
@@ -961,6 +990,7 @@ impl Heap {
                         &mut self.bytes,
                         &mut stack,
                         &mut partial,
+                        partial_limit,
                         idx,
                         chunk,
                     );
@@ -1007,8 +1037,8 @@ impl Heap {
         self.mark_stack = stack;
         // The image records the entries, not spare capacity. Return that
         // space before the guest can allocate or the session can park.
-        partial.entries.shrink_to_fit();
-        self.inc.partial = partial.entries;
+        partial.shrink_to_fit();
+        self.inc.partial = partial;
         let Some(done) = done else {
             // Not converging: the guest waits for this mark from now on,
             // and for the next few from their start, doubling while marks
@@ -1027,10 +1057,8 @@ impl Heap {
         self.mark_roots(roots, true);
         let mut stack = core::mem::take(&mut self.mark_stack);
         // The remark drains all work in this step; no cursors are needed.
-        let mut partial = PartialScans {
-            entries: Vec::new(),
-            limit: 0,
-        };
+        #[cfg(target_arch = "wasm32")]
+        let mut partial = Vec::new();
         for idx in 1..self.words.segs.len() {
             if self
                 .words
@@ -1038,11 +1066,15 @@ impl Heap {
                 .get_mut(idx)
                 .is_some_and(|s| take_refs(&mut s.dirty))
             {
+                #[cfg(not(target_arch = "wasm32"))]
+                rescan_all(&mut self.words, &mut self.bytes, &mut stack, idx);
+                #[cfg(target_arch = "wasm32")]
                 rescan(
                     &mut self.words,
                     &mut self.bytes,
                     &mut stack,
                     &mut partial,
+                    0,
                     idx,
                     usize::MAX,
                 );

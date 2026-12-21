@@ -116,6 +116,7 @@ pub fn asyncio_names() -> String {
     out
 }
 
+#[inline]
 fn importable(vm: &Vm, name: &str) -> bool {
     BUNDLED.contains(&name) || vm.stdlib_modules().iter().any(|m| m.name == name)
 }
@@ -461,7 +462,7 @@ fn name_hint_text(
                     }
                 }
             }
-            let (mut cands, mut n, mut has) = (Vec::new(), 0, 0u32);
+            let (mut cands, mut n, mut has) = (Vec::with_capacity(200), 0, 0u32);
             if Vm::is_str(locals) {
                 for l in vm.str_ref(locals).split('\n') {
                     add(&mut cands, &mut n, &mut has, l);
@@ -474,11 +475,17 @@ fn name_hint_text(
             }
             for (i, e) in mm_engine::prelude::AS_BUILTINS.into_iter().enumerate() {
                 if has & (1 << i) == 0 {
-                    add(&mut cands, &mut n, &mut 0, e);
+                    n += 1;
+                    if n <= MAX_CANDIDATES {
+                        cands.push(e);
+                    }
                 }
             }
             for e in ["False", "None", "True"] {
-                add(&mut cands, &mut n, &mut 0, e);
+                n += 1;
+                if n <= MAX_CANDIDATES {
+                    cands.push(e);
+                }
             }
             let c = if n <= MAX_CANDIDATES {
                 suggest(&cands, vm.str_ref(name))
@@ -533,74 +540,277 @@ fn name_hint_text(
     (!hint.is_empty()).then_some(hint)
 }
 
-/// Only suggest quoting a bare key at the failing position. Bound the
-/// extra lexer work on this report-only path.
+/// Byte range of 0-based `target` line in `src`, matching `source_line_ranges`
+/// without allocating a line table.
+fn line_range(src: &str, target: usize) -> Option<(usize, usize)> {
+    let bytes = src.as_bytes();
+    let mut line = 0usize;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' || b == b'\r' {
+            if line == target {
+                return Some((start, i));
+            }
+            line += 1;
+            i += 1 + usize::from(b == b'\r' && bytes.get(i + 1) == Some(&b'\n'));
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    (line == target).then_some((start, bytes.len()))
+}
+
+/// Advances `i` past a non-interpolated Python string body up to `at`.
+fn skip_plain_str(bytes: &[u8], i: &mut usize, at: usize, q: u8, triple: bool) {
+    while *i < at {
+        if bytes[*i] == b'\\' {
+            *i = (*i + 2).min(at);
+        } else if triple && bytes.get(*i..*i + 3) == Some(&[q, q, q]) {
+            *i += 3;
+            return;
+        } else if !triple && bytes[*i] == q {
+            *i += 1;
+            return;
+        } else {
+            *i += 1;
+        }
+    }
+}
+
+/// Innermost traceback entry `(code, pc)` of `exc`, without allocating.
+fn tb_first(vm: &Vm, exc: Value) -> Option<(u32, u32)> {
+    let tb = vm.vslot(exc, exc_slot::TRACEBACK);
+    if !tb.is_obj_kind(ty::LIST as u8) {
+        return None;
+    }
+    for idx in 0..vm.list_len(tb) {
+        if let Some(i) = vm.list_get(tb, idx).as_int() {
+            return Some((
+                u32::try_from(i >> 28).unwrap_or(0),
+                u32::try_from(i & 0x0FFF_FFFF).unwrap_or(0),
+            ));
+        }
+    }
+    None
+}
+
+/// Only suggest quoting a bare key at the failing position. Scan only the
+/// prefix before the failing name on a fixed stack, with zero heap allocation.
+#[allow(
+    clippy::too_many_lines,
+    reason = "flat state machine over source bytes"
+)]
 fn dict_key(vm: &Vm, exc: Value, name: &str) -> Option<()> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
     enum Delim {
-        FString,
+        FStr(u8, bool, bool),
         Field,
         FSpec,
         Dict,
         Lambda,
         Other,
     }
-    use Delim::{Dict, FSpec, FString, Field, Lambda, Other};
+    use Delim::{Dict, FSpec, FStr, Field, Lambda, Other};
 
-    let &(ci, pc) = vm.tb_entries(exc).first()?;
+    let (ci, pc) = tb_first(vm, exc)?;
     let pos = vm.code_obj(ci)?.code.position(pc)?.pos;
     let src = &vm.source_of(ci)?.text;
     if src.len() > 4096 || pos.line == 0 || pos.line != pos.end_line || !src.contains(':') {
         return None;
     }
-    let &(start, end) = mm_compile::source_line_ranges(src).get(pos.line as usize - 1)?;
+    let (start, end) = line_range(src, pos.line as usize - 1)?;
     let line = src.get(start..end)?;
-    let (col, _) = line.char_indices().nth(pos.col as usize)?;
+    let col = if line.is_ascii() {
+        let c = pos.col as usize;
+        (c < line.len()).then_some(c)?
+    } else {
+        line.char_indices().nth(pos.col as usize)?.0
+    };
     let tail = line.get(col..)?.strip_prefix(name)?.trim_start();
     if !tail.starts_with(':') || tail.starts_with(":=") {
         return None;
     }
     let at = start + col;
-    let (tokens, _) = mm_parse::tokens(src);
-    let mut stack = Vec::new();
+    let bytes = src.as_bytes();
+    let mut stack = [Other; 64];
+    let mut depth = 0usize;
     let mut key_start = false;
-    for (kind, a, b) in tokens {
-        if a as usize >= at {
-            break;
-        }
-        // tokenize: COMMENT and NL are insignificant between a comma and key.
-        if matches!(kind, 65 | 66) {
-            continue;
-        }
-        let token = src.get(a as usize..b as usize)?;
-        key_start = matches!(token, "{" | ",");
-        match kind {
-            59 | 62 => stack.push(FString), // f/t-string start
-            60 | 63 => {}                   // literal text, including escaped braces
-            61 | 64 => {
-                stack.pop()?;
+    let mut i = 0usize;
+    while i < at {
+        let top = depth.checked_sub(1).map(|d| stack[d]);
+        match top {
+            Some(FStr(q, triple, raw)) => {
+                if triple && bytes.get(i..i + 3) == Some(&[q, q, q]) {
+                    depth -= 1;
+                    key_start = false;
+                    i += 3;
+                } else if !triple && bytes[i] == q {
+                    depth -= 1;
+                    key_start = false;
+                    i += 1;
+                } else if bytes[i] == b'\\' {
+                    if !raw && bytes.get(i + 1) == Some(&b'N') && bytes.get(i + 2) == Some(&b'{') {
+                        i += 3;
+                        while i < at && bytes[i] != b'}' {
+                            i += 1;
+                        }
+                        i = (i + 1).min(at);
+                    } else if matches!(bytes.get(i + 1), Some(b'\\' | b'\'' | b'"')) {
+                        i = (i + 2).min(at);
+                    } else {
+                        i += 1;
+                    }
+                } else if bytes[i] == b'{' {
+                    if bytes.get(i + 1) == Some(&b'{') {
+                        i += 2;
+                    } else {
+                        if depth >= stack.len() {
+                            return None;
+                        }
+                        stack[depth] = Field;
+                        depth += 1;
+                        key_start = false;
+                        i += 1;
+                    }
+                } else if bytes[i] == b'}' {
+                    if bytes.get(i + 1) == Some(&b'}') {
+                        i += 2;
+                    } else {
+                        return None;
+                    }
+                } else {
+                    i += 1;
+                }
             }
-            _ => match token {
-                "(" | "[" => stack.push(Other),
-                ")" | "]" | "}" => {
-                    stack.pop()?;
+            Some(FSpec) => {
+                if bytes[i] == b'{' {
+                    if depth >= stack.len() {
+                        return None;
+                    }
+                    stack[depth] = Field;
+                    depth += 1;
+                    key_start = false;
+                } else if bytes[i] == b'}' {
+                    depth -= 1;
+                    key_start = false;
                 }
-                "{" if matches!(stack.last(), Some(FString | FSpec)) => stack.push(Field),
-                "{" => stack.push(Dict),
-                ":" if matches!(stack.last(), Some(Field)) => *stack.last_mut()? = FSpec,
-                // A comma in lambda parameters or a comprehension target
-                // does not introduce another key.
-                "lambda" if matches!(stack.last(), Some(Dict | Lambda)) => stack.push(Lambda),
-                ":" if matches!(stack.last(), Some(Lambda)) => {
-                    stack.pop();
+                i += 1;
+            }
+            _ => match bytes[i] {
+                b' ' | b'\t' | b'\r' | b'\n' | 0x0C | b'\\' => i += 1,
+                b'#' => {
+                    while i < at && !matches!(bytes[i], b'\n' | b'\r') {
+                        i += 1;
+                    }
                 }
-                "for" if matches!(stack.last(), Some(Dict)) => {
-                    *stack.last_mut()? = Other;
+                b'(' | b'[' => {
+                    if depth >= stack.len() {
+                        return None;
+                    }
+                    stack[depth] = Other;
+                    depth += 1;
+                    key_start = false;
+                    i += 1;
                 }
-                _ => {}
+                b'{' => {
+                    if depth >= stack.len() {
+                        return None;
+                    }
+                    stack[depth] = Dict;
+                    depth += 1;
+                    key_start = true;
+                    i += 1;
+                }
+                b')' | b']' | b'}' => {
+                    depth = depth.checked_sub(1)?;
+                    key_start = false;
+                    i += 1;
+                }
+                b',' => {
+                    key_start = true;
+                    i += 1;
+                }
+                b':' => {
+                    key_start = false;
+                    if bytes.get(i + 1) == Some(&b'=') {
+                        i += 2;
+                    } else {
+                        if let Some(last) = depth.checked_sub(1) {
+                            match stack[last] {
+                                Field => stack[last] = FSpec,
+                                Lambda => depth -= 1,
+                                _ => {}
+                            }
+                        }
+                        i += 1;
+                    }
+                }
+                q @ (b'\'' | b'"') => {
+                    key_start = false;
+                    let triple = bytes.get(i..i + 3) == Some(&[q, q, q]);
+                    i += if triple { 3 } else { 1 };
+                    skip_plain_str(bytes, &mut i, at, q, triple);
+                }
+                c if c.is_ascii_alphabetic() || c == b'_' || c >= 0x80 => {
+                    let s = i;
+                    i += 1;
+                    while i < at
+                        && (bytes[i].is_ascii_alphanumeric()
+                            || bytes[i] == b'_'
+                            || bytes[i] >= 0x80)
+                    {
+                        i += 1;
+                    }
+                    let ident = &bytes[s..i];
+                    if i < at
+                        && matches!(bytes[i], b'\'' | b'"')
+                        && (1..=2).contains(&ident.len())
+                        && ident.iter().all(|b| {
+                            matches!(
+                                b,
+                                b'f' | b'F' | b't' | b'T' | b'r' | b'R' | b'b' | b'B' | b'u' | b'U'
+                            )
+                        })
+                    {
+                        key_start = false;
+                        let q = bytes[i];
+                        let triple = bytes.get(i..i + 3) == Some(&[q, q, q]);
+                        i += if triple { 3 } else { 1 };
+                        let is_f = ident.iter().any(|b| matches!(b, b'f' | b'F' | b't' | b'T'));
+                        let raw = ident.iter().any(|b| matches!(b, b'r' | b'R'));
+                        if is_f {
+                            if depth >= stack.len() {
+                                return None;
+                            }
+                            stack[depth] = FStr(q, triple, raw);
+                            depth += 1;
+                        } else {
+                            skip_plain_str(bytes, &mut i, at, q, triple);
+                        }
+                    } else {
+                        key_start = false;
+                        if ident == b"lambda" && matches!(top, Some(Dict | Lambda)) {
+                            if depth >= stack.len() {
+                                return None;
+                            }
+                            stack[depth] = Lambda;
+                            depth += 1;
+                        } else if ident == b"for" && top == Some(Dict) {
+                            stack[depth - 1] = Other;
+                        }
+                    }
+                }
+                _ => {
+                    key_start = false;
+                    i += 1;
+                }
             },
         }
     }
-    (key_start && matches!(stack.last(), Some(Dict))).then_some(())
+    (key_start && depth > 0 && stack[depth - 1] == Dict).then_some(())
 }
 
 fn hint_of(vm: &mut Vm, exc: Value, with_tb: bool) -> Value {

@@ -61,7 +61,8 @@ fn sub_cost(a: char, b: char) -> usize {
     }
 }
 
-/// CPython's `levenshtein_distance` (Python/suggestions.c).
+/// CPython's `levenshtein_distance` (Python/suggestions.c), using fixed stack
+/// buffers (`ra, rb <= MAX_STRING`) so suggestions allocate nothing on the heap.
 #[cold]
 #[inline(never)]
 #[cfg_attr(mm_shipped, optimize(size))]
@@ -79,6 +80,9 @@ fn levenshtein(a: &str, b: &str, max_cost: usize) -> usize {
     } else {
         b.chars().count()
     };
+    if na.abs_diff(nb) * MOVE_COST > max_cost {
+        return max_cost.saturating_add(1);
+    }
     let pre = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
     let post = a
         .chars()
@@ -92,23 +96,31 @@ fn levenshtein(a: &str, b: &str, max_cost: usize) -> usize {
         return MOVE_COST * (ra + rb);
     }
     if ra > MAX_STRING || rb > MAX_STRING {
-        return max_cost + 1;
+        return max_cost.saturating_add(1);
     }
-    let mut a: Vec<char> = a.chars().skip(pre).take(ra).collect();
-    let mut b: Vec<char> = b.chars().skip(pre).take(rb).collect();
-    if b.len() < a.len() {
-        core::mem::swap(&mut a, &mut b);
+    let (short_s, short_len, long_s, long_len) = if rb < ra {
+        (b, rb, a, ra)
+    } else {
+        (a, ra, b, rb)
+    };
+    let mut short = ['\0'; MAX_STRING];
+    for (dst, ch) in short[..short_len].iter_mut().zip(short_s.chars().skip(pre)) {
+        *dst = ch;
     }
-    if (b.len() - a.len()) * MOVE_COST > max_cost {
-        return max_cost + 1;
+    let mut long = ['\0'; MAX_STRING];
+    for (dst, ch) in long[..long_len].iter_mut().zip(long_s.chars().skip(pre)) {
+        *dst = ch;
     }
-    let mut row: Vec<usize> = (1..=a.len()).map(|i| i * MOVE_COST).collect();
+    let mut row = [0usize; MAX_STRING];
+    for (i, slot) in row[..short_len].iter_mut().enumerate() {
+        *slot = (i + 1) * MOVE_COST;
+    }
     let mut result = 0;
-    for (bi, &bc) in b.iter().enumerate() {
+    for (bi, &bc) in long[..long_len].iter().enumerate() {
         let mut distance = bi * MOVE_COST;
         result = distance;
         let mut minimum = usize::MAX;
-        for (i, &ac) in a.iter().enumerate() {
+        for (i, &ac) in short[..short_len].iter().enumerate() {
             let substitute = distance + sub_cost(bc, ac);
             distance = row[i];
             let insert_delete = result.min(distance) + MOVE_COST;
@@ -117,7 +129,7 @@ fn levenshtein(a: &str, b: &str, max_cost: usize) -> usize {
             minimum = minimum.min(result);
         }
         if minimum > max_cost {
-            return max_cost + 1;
+            return max_cost.saturating_add(1);
         }
     }
     result
@@ -142,8 +154,11 @@ pub fn suggest<'a>(candidates: &[&'a str], wrong: &str) -> Option<&'a str> {
         if c == wrong {
             continue;
         }
-        let max =
-            ((crate::text::char_len(c) + wlen + 3) * MOVE_COST / 6).min(best.saturating_sub(1));
+        let clen = crate::text::char_len(c);
+        let max = ((clen + wlen + 3) * MOVE_COST / 6).min(best.saturating_sub(1));
+        if clen.abs_diff(wlen) * MOVE_COST > max {
+            continue;
+        }
         let d = levenshtein(wrong, c, max);
         if d > max {
             continue;
