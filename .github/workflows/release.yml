@@ -41,6 +41,12 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish_npm_version:
+        description: "Optional version (e.g. 0.0.6) to publish verified npm tarball via OIDC; leave empty for dry run"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -394,7 +400,7 @@ jobs:
   publish-npm:
     name: Publish @micro-monty/wasm to npm
     needs: [native, wasm, npm]
-    if: github.ref_type == 'tag' && vars.NPM_AUTO_PUBLISH == 'true'
+    if: (github.ref_type == 'tag' || inputs.publish_npm_version != '') && vars.NPM_AUTO_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -411,10 +417,12 @@ jobs:
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           REF_NAME: ${{ github.ref_name }}
+          DISPATCH_VERSION: ${{ inputs.publish_npm_version }}
         run: |
-          version="${REF_NAME#v}"
-          tarball="out-npm/micro-monty-wasm-${version}.tgz"
+          version="${DISPATCH_VERSION:-${REF_NAME#v}}"
+          tarball="./out-npm/micro-monty-wasm-${version}.tgz"
           test -f "$tarball"
+          npm --version
           if [ -n "$NPM_TOKEN" ]; then
             cfg=$(mktemp)
             trap 'rm -f "$cfg"' EXIT
