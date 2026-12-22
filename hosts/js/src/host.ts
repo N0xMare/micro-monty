@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 /**
  * A JavaScript host for the `mm-wasm` guest (crates/mm-wasm-guest) on any
  * runtime with WebAssembly: Node, Deno, Bun, browsers, and Cloudflare Workers
