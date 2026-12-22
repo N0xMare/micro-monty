@@ -10,6 +10,148 @@ repository. The 0.0.1 entry stays as published: the docs it cites
 hashes are pre-release history, kept in the private archive
 `N0xMare/micro-monty-archive` (branch `history-0.0.1`).
 
+## 0.0.6 (2026-12-21)
+
+The sixth release, from `c482ee9`: comprehensive hardening across logical
+state, ABI v6 state exports, regex/MT19937 step bounds, GC and scheduler
+scratch, and native OOM accounting; CPython `3.14.11` parity and
+`bytearray` completion; non-ABI-breaking JS/Wasm host ergonomics (`drive()`,
+unified async `workerd`, shared Rust Wasm runtimes); engine modularization
+(`builtins.rs` split into 14 modules, cold float/byte natives in
+`mm-natives`); and faster IR/wall performance across native, Wasmtime, V8,
+and real agent sessions (`wasm-ir` 0.9960×, `v8-ir` 0.9980×, `replay-ir`
+−3.29% allocator calls, Wasmtime wall time 0.972× [M]). Every API may have
+changed since 0.0.5, and images written by 0.0.5 do not restore: the build
+ids below are new.
+
+### Build ids
+
+A snapshot restores only on a build with the id that wrote it [M, on
+the release commit, `micro-monty`'s `build_id` example and `mm version`]:
+
+- `e154e1bc80bb3ec0ec0718fc62e805c052aa413eb5074e2e8173c2a86915ef75`: the
+  facade's default features: an embedding with no opt-in module, the shipped
+  `mm_wasm_guest` and `mm_wasm_guest_bundle`, and `mm-cell-worker` built on
+  its own.
+- `91df55809b0c4e934039d87c9a6b0f2470003afc16f3c97574b4371de65a1a83`: with
+  `mod-uuid`, `mod-unicodedata`, `mod-html-entities` and `mod-ast`, as `mm`
+  (native and `wasm32-wasip1`) builds it, and any binary built together with
+  `mm`.
+- `9afbcea7c98c6f352adc132d1815a759c7a3876114d5d34837bbf09effdfb616`: the
+  facade with `default-features = false` and the `codemode` preset, as
+  `mm_wasm_guest_codemode` and `mm_wasm_guest_codemode_bundle` build it.
+
+### Published crates and packages
+
+Seven Rust crates on crates.io, at 0.0.6 and pinning each other with
+`=0.0.6`: `micro-monty`, `mm-core`, `mm-compile`, `mm-parse`, `mm-engine`,
+`mm-natives` and `mm-stdlib`. Still not published on crates.io: `mm-cli`,
+`mm-cell-worker`, `mm-wasm-abi`, `mm-wasm-guest`, `mm-wasm-host` and
+`mm-wasm-alloc`. The GitHub release attaches all five native binary
+archives, all four `mm-wasm` ABI v6 guests (default, bundle, codemode, and
+codemode-bundle), and the `@micro-monty/wasm` 0.0.6 npm tarball (`hosts/js`,
+published publicly under `@micro-monty/wasm`).
+
+### Added
+
+- **JS & Rust Wasm host ergonomics (ABI v6, non-breaking):**
+  - `@micro-monty/wasm`: added `drive(session, options)` for continuing
+    stopped/restored cells, runtime-clock driving and fuel accounting across
+    stops, reservation cleanup on rejected resumes, unified async
+    `createRuntime()` alongside `createRuntimeSync()` in `workerd`, and
+    error-payload memory reservation.
+  - `mm-wasm-host`: added shared Rust Wasm runtime support across sessions
+    and bounded `export_state` working memory (`#[non_exhaustive] StateExport`).
+- **`bytearray` API completion:** full `bytearray` support across `re`
+  (bytes-pattern subjects), `hashlib`, `json.loads`, and bytes methods.
+- **Benchmarks & fuzzing:** added `bench/re.py`, repaired post-0.0.5 fuzz
+  harnesses, and added `re_bytecode` and `MMSTATE` memory metering.
+
+### Changed
+
+- **CPython `3.14.11` alignment:** updated `sys.version_info` to
+  `(3, 14, 11, 'final', 0)` and `sys.hexversion` to `0x030E_0BF0`; aligned
+  float precision bounds, nonfinite percent formatting, descriptor deletion,
+  slice ordering, empty `dict` subclass JSON dumps, inplace repeat identity,
+  `add_note` with `str` subclasses, `traceback` caret formatting, and
+  report-only dict-key hints with CPython 3.14.11 (`512/568` CPython-scored
+  Monty corpus cases, `+2` vs 0.0.5 [M]).
+- **Engine structure & stdlib identity:** split `builtins.rs` (7,553 LoC)
+  into 14 focused modules under `crates/mm-engine/src/builtins/`; sectioned
+  `snapshot.rs`; moved cold float/byte natives (`numtext.rs`, `bytesmod.rs`)
+  into `mm-natives` (`opt-level = "z"`); widened stdlib feature identity to
+  128 bits; trimmed `mod-traceback` and `mod-collections-abc` from the
+  `codemode` preset (saving `199,693 B` vs default guest [M]); guarded
+  optional `unicodedata` in `codecs.py`.
+- **Hot-path & GC speed:** preserved live inline caches across GC (with
+  shape-only compaction invalidation); replaced native 4-word SWAR
+  `bitmap_popcount` with an 8-word Harley-Seal carry-save adder tree;
+  eliminated heap allocations in `exc::levenshtein`, `excmod::dict_key`,
+  and source prefix scanning; tightened bytecode/pack decoding in
+  `mm-compile`; pinned `mm-cell-worker` to `plakous-cell = "=0.0.4"` from
+  crates.io.
+
+### Fixed
+
+- Contained logical-state panics and bounded `MMSTATE` decode and
+  `export_state` working memory allocations.
+- Bounded scheduler and GC mark scratch, preserved sealed setups, guarded
+  format nesting, bounded regex register files/scans/slice budgets, chunked
+  large-key MT19937 seeding (`random._mt_chunk`), admitted native scratch
+  buffers before side effects, reused heap space on bigint imports,
+  preserved native OOM accounting, checked entropy before allocation, and
+  charged `os.urandom` fuel once.
+- Fixed standalone CPython 3.14.11 `conformance_own` portability, TZDIR /
+  `/etc/zoneinfo` fallback, and platform/xtask checks (dropped obsolete
+  email and `mm_size_wasm` cfg checks).
+
+### Measured at release [M]
+
+On the release commit (`c482ee9` + version bump, Rust 1.100.0, binaryen
+133, Linux x86_64):
+
+- **Shipped sizes (`cargo xtask size`) vs 0.0.5:** `hello.wasm`
+  2,092,669 B (+19,528), native `hello` 2,267,352 B (+22,048),
+  `mm_wasm_guest.wasm` 2,179,848 B (+19,341; 1,126,090 B gzip-9 /
+  967,336 B brotli-11), `mm_wasm_guest_bundle.wasm` 2,180,903 B (+19,362),
+  `mm_wasm_guest_codemode.wasm` 1,980,155 B (+10,224), and
+  `mm_wasm_guest_codemode_bundle.wasm` 1,980,793 B (+10,254; 932,462 B
+  gzip-9 / 779,051 B brotli-11, −1,361 B brotli-11 vs 0.0.5).
+- **Instruction counts & wall time vs 0.0.5:** `native-ir` 17/17 passing
+  (`exceptions` 0.9747×, `fmt` 0.9821×, `startup` +86 Ir); `wasm-ir`
+  0.9960× geomean (`startup` −1,216 Ir, `exceptions` 0.9770×, `sort`
+  0.9858×); `v8-ir` 0.9981× plain / 0.9980× bundle geomean; `replay-ir`
+  0.9988× Ir without allocator, 0.9671× allocator calls (−3.29%, 0/159
+  regressions); advisory `wasm-wall` Wasmtime geomean 0.972× (`floats`
+  0.857×, `generators` 0.932×), V8 geomean 0.996× plain / 1.003× bundle;
+  `step-ir` 1,425/1,425 passing on `c482ee9` (version bump shifted 3
+  musl/mimalloc crate-hash rows `#181`/`#467`, glibc 1.0000×); uncapped
+  timed 50 ms step oracle **12/12 passing** across glibc, musl malloc and
+  musl mimalloc.
+- **Conformance, durability & long runs:** 512/568 CPython-scored Monty
+  corpus cases (100% of supported features; all 56 remaining are explicitly
+  omitted or documented in `docs/user-guide.md`), 66/69 runnable host
+  cases, 495/495 own cases, 1,793/1,793 `codemode` check, 3,055/3,055
+  `overflow-wasip1`, 2,841/2,841 recorded real cells across 160 sessions,
+  1,764/1,764 native durability runs (217,117 parks; 2,453/2,453 at
+  `--record`, 990/990 cross-target), `gc-stress --minor` 11/11, `carry`
+  (`v0.0.1 → 0.0.6`) 1,136/1,136 cells exact, `cargo deny` clean across all
+  3 lockfiles, `mm-wasm-host` 48/48, `@micro-monty/wasm` 220/220, and
+  `mm-cell-worker` (musl + seccomp) 35/35.
+
+### Known issues
+
+- Carries forward the standing 0.0.5 known issues (cross-target
+  code-reclamation debt in images, class-syntax `TypedDict` qualifiers,
+  `__index__` deprecation warnings, OOM retries inside exception formatting
+  / plain `with` exit, `strptime` Python fallback step bound, read-only
+  `sys.modules`, `type` reflection omissions, `typing._ProtocolMeta(type)`
+  to avoid loading `abc.py` on `import typing`, and the documented CPython
+  differences in `docs/user-guide.md`).
+- `fuzz/difffuzz`'s program generator still emits syntax and methods
+  trimmed in 0.0.5 (`match`, `ExceptionGroup`, `StopAsyncIteration`,
+  `str.swapcase`, `math.comb`, `float.fromhex`, etc.).
+
 ## 0.0.5 (2026-12-07)
 
 The fifth release, from `f091974`: empirical code-mode trim (−169 to

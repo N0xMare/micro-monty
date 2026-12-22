@@ -17,33 +17,41 @@ as part of its conformance gate.
 
 ## Size, speed and specs
 
-Measured at v0.0.5 (`cargo xtask size`, Rust 1.100.0, binaryen 133) [M]:
+Measured at v0.0.6 (`cargo xtask size`, Rust 1.100.0, binaryen 133) [M]:
 
 - **Shipped binary sizes (stripped, `opt-level`, `-Cpanic=immediate-abort`):**
-  - Native `hello`: **2,245,304 B** (`-169,344 B` vs v0.0.4).
-  - `hello.wasm` (`wasm32-unknown-unknown`): **2,073,141 B** (`-174,280 B` vs v0.0.4).
-  - Default Wasm guest `mm_wasm_guest.wasm`: **2,160,507 B** raw (**1,116,533 B** gzip-9 / **959,701 B** brotli-11; `-185,748 B` raw vs v0.0.4).
-  - Code-mode bundle Wasm guest `mm_wasm_guest_codemode_bundle.wasm`: **1,970,539 B** raw (**932,528 B** gzip-9 / **780,412 B** brotli-11); code-mode guest `mm_wasm_guest_codemode.wasm`: **1,969,931 B** raw (`-171,755 B` vs v0.0.4).
-- **Speed vs CPython 3.14.7 (`bench/`, Core Ultra 7 265K, pinned):** **12 of 17**
-  benchmarks beat CPython 3.14.7 on wall-clock median (`startup` 6.94× at 0.81 ms,
-  `aio` 3.07×, `loop` 2.92×, `json` 1.98×, `floats` 1.83×, `closure` 1.76×,
-  `fib` 1.37×, `str` 1.33×, `dict` 1.29×, `generators` 1.05×, `sort` 1.02×,
-  `classes` 1.02×). Sealed-setup minor GC cuts 24 MiB setup-churn worst-step
-  latency by **36.6×** (`18.65 ms → 0.51 ms`).
+  - Native `hello`: **2,267,352 B** (`+22,048 B` vs v0.0.5).
+  - `hello.wasm` (`wasm32-unknown-unknown`): **2,092,669 B** (`+19,528 B` vs v0.0.5).
+  - Default Wasm guest `mm_wasm_guest.wasm`: **2,179,848 B** raw (**1,126,090 B** gzip-9 / **967,336 B** brotli-11; `+19,341 B` raw vs v0.0.5).
+  - Code-mode bundle Wasm guest `mm_wasm_guest_codemode_bundle.wasm`: **1,980,793 B** raw (**932,462 B** gzip-9 / **779,051 B** brotli-11, `-1,361 B` brotli-11 vs v0.0.5); code-mode guest `mm_wasm_guest_codemode.wasm`: **1,980,155 B** raw (`+10,224 B` vs v0.0.5, `199,693 B` smaller than default).
+- **Speed & IR vs CPython and v0.0.5:** At v0.0.5 (`bench/`, Core Ultra 7 265K,
+  pinned), **12 of 17** benchmarks beat CPython 3.14 on wall-clock median
+  (`startup` 6.94× at 0.81 ms, `aio` 3.07×, `loop` 2.92×, `json` 1.98×, `floats`
+  1.83×, `closure` 1.76×, `fib` 1.37×, `str` 1.33×, `dict` 1.29×, `generators`
+  1.05×, `sort` 1.02×, `classes` 1.02×); v0.0.6 improves further across every
+  IR gate (`wasm-ir` 0.9960× geomean, `startup` −1,216 Ir; `v8-ir` 0.9980×;
+  `replay-ir` 0.9988× Ir and **−3.29%** allocator calls; Wasmtime wall time
+  `0.972×`). Sealed-setup minor GC cuts 24 MiB setup-churn worst-step latency by
+  **36.6×** (`18.65 ms → 0.51 ms`), and the shipped 50 ms step oracle passes
+  12/12 across glibc, musl malloc and musl mimalloc.
 - **Session footprint & templates:** about 95 KB per set-up session and 0.10 ms
   for a new session plus setup [M, v0.0.1; not re-measured since]; native
   `SessionTemplate` caches a post-restore idle VM for fast `memcpy`-fork
-  instantiation and `reset_to`.
+  instantiation (~10 µs trusted fork) and `reset_to`.
 - **Durable & logical snapshots:** a cell parked anywhere restores in a new
   process, natively or across targets (`native ↔ wasm32-wasip1`), on a build
-  with the same `build_id` (1,761/1,761 native runs across 217,208 parks and
-  990/990 cross-target runs). Between cells, `Session::export_state` /
-  `Session::import_state` serialize build-independent logical state (`MMSTATE`)
-  with cycles, sharing, `datetime.*`, and `Decimal`.
-- **Conformance:** 100% of the model-written code-mode solutions that pass on
-  CPython pass on micro-monty (`1,722/1,722`, `conformance/codemode`), plus
-  `495/495` own cases, `726/726` Monty corpus gate parity, and `160` recorded
-  real agent sessions (`2,841` cells).
+  with the same `build_id` (1,764/1,764 native runs across 217,117 parks,
+  2,453/2,453 at full `--record` policy, and 990/990 cross-target runs).
+  Between cells, `Session::export_state` / `Session::import_state` serialize
+  bounded, build-independent logical state (`MMSTATE`) with cycles, sharing,
+  `datetime.*`, and `Decimal`.
+- **Conformance (CPython 3.14.11 oracle):** 100% of the model-written code-mode
+  solutions that pass on CPython pass on micro-monty (`1,793/1,793`
+  `conformance/codemode` check), plus `495/495` own cases, `512/568` CPython
+  Monty corpus cases (`512/512` on included features; all 56 remaining are
+  explicitly omitted/documented), `66/69` runnable host cases, `3,055/3,055`
+  overflow-checked Wasm cases, and `160` recorded real agent sessions (`2,841`
+  cells).
 
 ## Platforms
 
@@ -78,13 +86,13 @@ console.log(r.kind === "complete" && toJs(r.progress.completion?.value)); // 42
 s.dispose();
 ```
 
-Zero runtime dependencies, bundling the shipped `mm_wasm_guest_codemode_bundle.wasm` ABI v6 guest (**1.97 MiB** raw / **780 KiB** brotli-11 `[M]`). See [hosts/js/README.md](hosts/js/README.md) for Cloudflare Workers (`workerd`), browsers, and runtime-agnostic `@micro-monty/wasm/core` + `@micro-monty/wasm/guest.wasm` usage.
+Zero runtime dependencies, bundling the shipped `mm_wasm_guest_codemode_bundle.wasm` ABI v6 guest (**1.89 MiB** / 1,980,793 B raw, **761 KiB** / 779,051 B brotli-11 `[M]`). See [hosts/js/README.md](hosts/js/README.md) for Cloudflare Workers (`workerd`), browsers, and runtime-agnostic `@micro-monty/wasm/core` + `@micro-monty/wasm/guest.wasm` usage.
 
 **Rust (`crates.io`, `no_std` engine):**
 
 ```toml
 [dependencies]
-micro-monty = "0.0.5"
+micro-monty = "0.0.6"
 ```
 
 The [user guide](docs/user-guide.md) is the crate's documentation: embedding, host functions, limits, snapshots, feature presets, `no_std` usage, the `mm` CLI, and Wasm hosts.

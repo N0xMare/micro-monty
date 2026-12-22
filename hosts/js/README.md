@@ -215,9 +215,10 @@ plain guest: a bundle guest fails to instantiate there. Snapshots cross between
 each plain/bundle pair (same build id: `default` ↔ `bundle`, and `codemode` ↔
 `codemode-bundle`). `npm run guests` writes all four to `guests/`;
 `MM_GUEST=bundle npm test` runs the tests on the bundle guest. `cargo xtask
-js-host` (in the release gate) runs the tests on `default` and `bundle` without
-`npm run guests`, and `cargo xtask wasm-host` tests all five targets including
-`codemode` and `codemode-bundle`.
+js-host` (in the release gate) runs the tests on all four guests (`default`,
+`bundle`, `codemode` and `codemode-bundle`) without `npm run guests`, and
+`cargo xtask wasm-host` tests all five targets including `codemode` and
+`codemode-bundle`.
 
 ### Differences from the wasmtime host
 

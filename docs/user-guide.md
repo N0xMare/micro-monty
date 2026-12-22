@@ -17,11 +17,11 @@ release builds, unless stated.
 
 ```toml
 [dependencies]
-micro-monty = "0.0.5"   # or { git = "https://github.com/N0xMare/micro-monty" }
+micro-monty = "0.0.6"   # or { git = "https://github.com/N0xMare/micro-monty" }
 ```
 
 Releases are `0.0.x`, and Cargo treats each one as incompatible with the
-next: `"0.0.5"` never upgrades to 0.0.6 on its own. With no compatibility
+next: `"0.0.6"` never upgrades to 0.0.7 on its own. With no compatibility
 layers between releases, moving is a deliberate change, and its snapshots
 follow [Upgrading: drain old builds](#upgrading-drain-old-builds).
 
@@ -1577,8 +1577,8 @@ Four guests are built:
   module's data segments into every instance.
 - **`mm_wasm_guest_codemode.wasm`**, the code-mode guest: the default guest
   with the `codemode` module preset (see "Smaller module sets for code-mode
-  agents") instead of the default modules. At v0.0.5 it is 190,576 bytes
-  (about 191 KB) smaller \[M\]. The stdlib bytecode is in its data segments.
+  agents") instead of the default modules. At v0.0.6 it is 199,693 bytes
+  (about 200 KB) smaller \[M\]. The stdlib bytecode is in its data segments.
   Use it for hosts that run the plain guest, such as wasmtime without
   `mm_host.bundle_read`. Its build id is the preset's, shared with
   `mm_wasm_guest_codemode_bundle.wasm`.
@@ -1763,12 +1763,12 @@ after any restore. Instance linear memory does not shrink while reused.
 
 ## Binary size
 
-Sizes of the shipped builds at v0.0.5 (`cargo xtask size`: release,
+Sizes of the shipped builds at v0.0.6 (`cargo xtask size`: release,
 `panic=immediate-abort`, `wasm-opt -Oz` on wasm) \[M\]: `hello.wasm` (the
-facade's example, `wasm32-unknown-unknown`) 2,073,141 B, native `hello`
-(x86_64 Linux) 2,245,304 B, `mm_wasm_guest.wasm` 2,160,507 B,
-`mm_wasm_guest_bundle.wasm` 2,161,541 B, `mm_wasm_guest_codemode.wasm`
-1,969,931 B and `mm_wasm_guest_codemode_bundle.wasm` 1,970,539 B.
+facade's example, `wasm32-unknown-unknown`) 2,092,669 B, native `hello`
+(x86_64 Linux) 2,267,352 B, `mm_wasm_guest.wasm` 2,179,848 B,
+`mm_wasm_guest_bundle.wasm` 2,180,903 B, `mm_wasm_guest_codemode.wasm`
+1,980,155 B and `mm_wasm_guest_codemode_bundle.wasm` 1,980,793 B.
 
 **Native RELR.** Shipped GNU/Linux executables use packed relative
 relocations and require glibc 2.36 or newer. Embedders enable RELR at their
@@ -1821,7 +1821,7 @@ named references, but not names only HTML 5 defines. `ast` is CPython's
 tree) and adds about 48 KB to `hello.wasm` \[M\]. To enable one, list it:
 
 ```toml
-micro-monty = { version = "0.0.5", features = ["mod-uuid", "mod-ast"] }
+micro-monty = { version = "0.0.6", features = ["mod-uuid", "mod-ast"] }
 ```
 
 To leave default modules out, turn off the default features and list the
@@ -1845,7 +1845,7 @@ Without `mod-asyncio` (about 51 KB of `hello.wasm` \[M\]),
 feature changes the build id.
 
 ```toml
-micro-monty = { version = "0.0.5", default-features = false, features = ["mod-re", "mod-collections"] }
+micro-monty = { version = "0.0.6", default-features = false, features = ["mod-re", "mod-collections"] }
 ```
 
 ### Smaller module sets for code-mode agents
@@ -1866,11 +1866,11 @@ cells import, with the modules they import: `abc`, `asyncio`, `base64`,
 `operator`, `os`, `pathlib`, `random`, `re`, `struct`, `textwrap`,
 `tokenize`, `typing` and `warnings`. It omits `mod-collections-abc` and
 `mod-traceback`: `typing` loads collection ABCs on demand, and `asyncio`
-can report unretrieved exceptions without `traceback`. At v0.0.5 the plain
-code-mode guest saves about 191 KB versus the default guest \[M\].
+can report unretrieved exceptions without `traceback`. At v0.0.6 the plain
+code-mode guest saves about 200 KB versus the default guest \[M\].
 
 ```toml
-micro-monty = { version = "0.0.5", default-features = false, features = ["codemode"] }
+micro-monty = { version = "0.0.6", default-features = false, features = ["codemode"] }
 ```
 
 **The `codemode-shell` preset** (12 features, zero transitive drag): the minimal
@@ -1880,7 +1880,7 @@ shell/filesystem code-mode set (`asyncio`, `base64`, `binascii`, `collections`,
 `abc`, or `heapq`, and `os`/`time` use `_mm.index` when `operator` is absent.
 
 ```toml
-micro-monty = { version = "0.0.5", default-features = false, features = ["codemode-shell"] }
+micro-monty = { version = "0.0.6", default-features = false, features = ["codemode-shell"] }
 ```
 
 **The `codemode-ptc` preset** (27 root modules; 37 with transitive dependencies):
@@ -1892,7 +1892,7 @@ out 20 default features: `codecs`, `collections-abc`, `contextlib`, `copy`,
 `pprint`, `string`, `tempfile`, `tokenize`, `traceback`, `typing` and `warnings`.
 
 ```toml
-micro-monty = { version = "0.0.5", default-features = false, features = ["codemode-ptc"] }
+micro-monty = { version = "0.0.6", default-features = false, features = ["codemode-ptc"] }
 ```
 
 **Code mode** (38 explicit features): a broader manual list, also called
@@ -1901,7 +1901,7 @@ micro-monty = { version = "0.0.5", default-features = false, features = ["codemo
 and `traceback`. It still omits `zoneinfo`, `calendar`, `tomllib` and `shlex`.
 
 ```toml
-micro-monty = { version = "0.0.5", default-features = false, features = [
+micro-monty = { version = "0.0.6", default-features = false, features = [
     "mod-json", "mod-re", "mod-collections", "mod-itertools", "mod-functools",
     "mod-datetime", "mod-random", "mod-asyncio", "mod-typing", "mod-base64",
     "mod-hashlib", "mod-operator", "mod-heapq", "mod-bisect", "mod-textwrap",
@@ -1919,7 +1919,7 @@ that only read and search code, this smaller manual list (20 explicit
 features) omits `ast` and most data-processing modules:
 
 ```toml
-micro-monty = { version = "0.0.5", default-features = false, features = [
+micro-monty = { version = "0.0.6", default-features = false, features = [
     "mod-json", "mod-re", "mod-collections", "mod-itertools", "mod-functools",
     "mod-random", "mod-asyncio", "mod-typing", "mod-base64", "mod-hashlib",
     "mod-operator", "mod-heapq", "mod-bisect", "mod-binascii", "mod-os",
@@ -2131,13 +2131,13 @@ What differs:
   is true on CPython; match the start of the text. `ensure_future(coro)`
   there raises the same text, not CPython's `There is no current event
   loop`, and `gather(coro)` there is still accepted. Tasks left at the end
-  of `asyncio.run` are cancelled in creation order (CPython 3.14.7 cancels
+  of `asyncio.run` are cancelled in creation order (CPython 3.14.11 cancels
   them in the iteration order of `asyncio.all_tasks()`, a set of tasks
   hashed by identity), "Task exception was never retrieved" is reported
   when it ends, and task reprs and reports have no `coro=<...>` or source
   locations.
 - A task that awaits itself gets CPython's `RuntimeError: Task cannot
-  await on itself: <Task …>` at its next step. On CPython 3.14.7 any later
+  await on itself: <Task …>` at its next step. On CPython 3.14.11 any later
   `await` of that task while it is pending, by itself or by another task,
   raises `RuntimeError: await wasn't used with future`; here a second
   self-await raises the self-await error again and another task awaits it
@@ -2145,12 +2145,12 @@ What differs:
 - A `SystemExit` or `KeyboardInterrupt` that leaves a task ends the run
   and `asyncio.run` raises it, as on CPython, even when it leaves in the
   loop iteration where the main coroutine ends with another task pending
-  (where CPython 3.14.7 raises `RuntimeError: Event loop stopped before
+  (where CPython 3.14.11 raises `RuntimeError: Event loop stopped before
   Future completed.`).
 - A cancelled gather raises the `CancelledError` of its last listed
   child. When that child is a task that cancelled itself with a
   message, caught it and returned before the gather was made, CPython
-  3.14.7 gives the error that message; here it is `CancelledError()`.
+  3.14.11 gives the error that message; here it is `CancelledError()`.
 - Near the memory limit the loop drops nothing it accepted. A task's first
   step that has no room to start waits for one collection and is tried
   again; if it still does not fit it stays queued and `MemoryError` is

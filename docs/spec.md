@@ -1,6 +1,6 @@
 # micro-monty: architecture
 
-Status: released as 0.0.5; this file describes `main`. Owner: n0x.
+Status: released as 0.0.6; this file describes `main`. Owner: n0x.
 
 This is the architecture of micro-monty: how it works, the rules it keeps,
 its contracts with hosts and its limits. Read it before changing engine
@@ -166,7 +166,7 @@ untrusted sandbox, and size comes from the rules in §5, not from the language.
 ## 4. Language subset (Python 3.14)
 
 Why 3.14: Monty's corpus is written against CPython 3.14, so it is the oracle
-that makes the corpus usable (on 3.14.7, 645 of 649 non-`monty-specific`
+that makes the corpus usable (on 3.14.11, 649 of 649 non-`monty-specific`
 cases pass; on 3.12.14, 443 [M]), and 3.14's error messages and tracebacks
 are the most helpful to models (§8.4). T-strings are rejected.
 
@@ -1165,13 +1165,13 @@ Line counts include Rust under `src/` and Python under `src/` or `python/`.
 
 | Crate | std? | Lines [M] | Contents |
 |---|---|---:|---|
-| `mm-core` | no_std | 9.5k | `Value`, arena (word and byte spaces), mark-sweep GC with side mark bitmap, incremental marking, write barrier, interning, shapes, FULL arena export/import |
-| `mm-compile` | no_std | 9.6k | Engine AST, symbol tables, bytecode, exception and position tables, IC slot allocation, constant folding, superinstructions, the packed-code encoding. Depends on no heap |
-| `mm-engine` | no_std | 75k Rust, 5.1k Python | Dispatch loop, frame stack, calls, exceptions, generators and coroutines, async scheduler, ICs, fuel, parking, host calls, builtins, `json`, `asyncio`, bigint, bytes and the prelude (`prelude.py`) |
-| `mm-natives` | no_std | 16.8k | Cold native operations and stdlib modules (`re`, `math`, `hashlib`, `random`, `datetime` parsers, `struct`, `ast`, `tokenize`, `unicodedata`, …) |
-| `mm-stdlib` | no_std | 0.1k Rust, 45.6k Python | One `mod-*` feature per module; the bundled Python modules under `python/`, compiled at build time (§12), and the feature bitmask |
+| `mm-core` | no_std | 9.8k | `Value`, arena (word and byte spaces), mark-sweep GC with side mark bitmap, incremental marking, write barrier, interning, shapes, FULL arena export/import |
+| `mm-compile` | no_std | 9.7k | Engine AST, symbol tables, bytecode, exception and position tables, IC slot allocation, constant folding, superinstructions, the packed-code encoding. Depends on no heap |
+| `mm-engine` | no_std | 76.2k Rust, 5.3k Python | Dispatch loop, frame stack, calls, exceptions, generators and coroutines, async scheduler, ICs, fuel, parking, host calls, builtins, `json`, `asyncio`, bigint, bytes and the prelude (`prelude.py`) |
+| `mm-natives` | no_std | 17.3k | Cold native operations and stdlib modules (`re`, `math`, `hashlib`, `random`, `datetime` parsers, `struct`, `ast`, `tokenize`, `unicodedata`, cold float/byte natives, …) |
+| `mm-stdlib` | no_std | 0.6k Rust, 45.7k Python | One `mod-*` feature per module; the bundled Python modules under `python/`, compiled at build time (§12), and the 128-bit feature bitmask |
 | `mm-parse` | no_std | 7.7k | The own parser: indentation tokenizer and Pratt parser to the engine AST. The ruff front end survives only behind the `ruff-oracle` feature, the oracle of `cargo xtask parse-diff` |
-| `micro-monty` | std | 8.3k | The facade and Rust SDK: engine, sessions, limits, progress and resume, park, snapshots, host modules |
+| `micro-monty` | std | 8.5k | The facade and Rust SDK: engine, sessions, limits, progress and resume, park, snapshots, host modules |
 | `mm-cli` | std, bin | 1.6k Rust, 62 Python | The `mm` binary (`run`, `exec --json`, `resume`) the conformance, durability and bench gates drive; `publish = false` |
 | `mm-cell-worker` | std, lib + bin | 2.7k | An embedding example: a worker for one external cell protocol (`plakous-cell-protocol.v2`), used in local integration testing (§10.2); `publish = false` |
 | `mm-wasm-abi` | std | 2.7k | The `mm-wasm` guest interface: export and import names, codes, the binary encoding; `publish = false` |
@@ -1370,17 +1370,17 @@ because executable formats and code size differ per target. The ceilings
 until 2026-11-13 and the reasons for their raises stay in
 `xtask/size-ceilings.txt`, read-only (owner decision D2).
 
-**Sizes at v0.0.5** [M, the release commit on `f091974`, Rust 1.100.0,
+**Sizes at v0.0.6** [M, the release commit on `c482ee9`, Rust 1.100.0,
 binaryen 133, `cargo xtask size`]:
 
 | Artifact | Bytes |
 |---|---:|
-| `hello.wasm` (`wasm32-unknown-unknown`, after `wasm-opt -Oz`) | 2,073,141 |
-| native `hello` (x86_64, PIE) | 2,245,304 |
-| `mm_wasm_guest.wasm` | 2,160,507 |
-| `mm_wasm_guest_bundle.wasm` | 2,161,541 |
-| `mm_wasm_guest_codemode.wasm` | 1,969,931 |
-| `mm_wasm_guest_codemode_bundle.wasm` | 1,970,539 |
+| `hello.wasm` (`wasm32-unknown-unknown`, after `wasm-opt -Oz`) | 2,092,669 |
+| native `hello` (x86_64, PIE) | 2,267,352 |
+| `mm_wasm_guest.wasm` | 2,179,848 |
+| `mm_wasm_guest_bundle.wasm` | 2,180,903 |
+| `mm_wasm_guest_codemode.wasm` | 1,980,155 |
+| `mm_wasm_guest_codemode_bundle.wasm` | 1,980,793 |
 
 At v0.0.1 (`1cfcde3`; not re-measured since), `hello.wasm` was
 1,811,762 bytes of code and 455,312 of data. Code by crate: mm-engine
@@ -3972,13 +3972,13 @@ opens a draft release.
   at `66fff6bf` (MIT; notice in `THIRD_PARTY.md`). `cargo xtask
   conformance` understands Monty's `# /// monty` headers and
   `# Return=`/`# Raise=`/`TRACEBACK` expectations, scores each case through
-  `conformance/oracle.py` against CPython 3.14.7 (the oracle,
+  `conformance/oracle.py` against CPython 3.14.11 (the oracle,
   patch-pinned because patch releases change error text) and tags it
   `cpython`, `host`, `monty-specific` or `excluded` (the 69 `refcount__*`
   cases). `call-external` cases run with `mm exec --host-fixtures`, mm's
   emulation of the datatest's host functions; `mount-fs` cases are skipped.
   `--engine micro-monty` writes `conformance/results/micro-monty.jsonl` and
-  `.md` (currently `cpython` 510 of 568, `host` 66 of 81, `monty-specific`
+  `.md` (currently `cpython` 512 of 568, `host` 66 of 81, `monty-specific`
   2 of 8 [M]); `--check` fails on any change, a newly passing case included
   until it is recorded. The corpus also runs on `mm` built for
   `wasm32-wasip1` under wasmtime (`--target wasm32-wasip1 --check`), which
@@ -4191,7 +4191,7 @@ opens a draft release.
   refcounting, serde snapshots, regex and bigint crates and protocol are
   not reused. Monty's helpers for the datatest are vendored unmodified in
   `conformance/monty-scripts`.
-- **CPython 3.14.7**: the conformance oracle (installed by `.agents/setup`
+- **CPython 3.14.11**: the conformance oracle (installed by `.agents/setup`
   through uv; `PYTHON` overrides). Its pure-Python stdlib modules
   (`Lib/_pydatetime.py`, `Lib/heapq.py`, `Lib/bisect.py`,
   `Lib/collections/__init__.py`, `Lib/json/`, …) are the base of the
